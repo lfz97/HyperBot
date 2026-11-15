@@ -33,21 +33,22 @@ type fakeView struct {
 	clearCalls int
 }
 
-func (f *fakeView) Version() uint64                 { return 1 }
-func (f *fakeView) Records() []string               { return f.records }
-func (f *fakeView) RunStateJSON() string            { return `{"running":false}` }
-func (f *fakeView) TodoText() string                { return "" }
-func (f *fakeView) NoticeJSON() string              { return `{"kind":"none"}` }
-func (f *fakeView) StartupInfo() ([]string, bool)   { return nil, false }
-func (f *fakeView) SkillItemsJSON() string          { return "[]" }
-func (f *fakeView) SubmitInput(line string) bool    { return true }
-func (f *fakeView) Interrupt() bool                 { return true }
-func (f *fakeView) Shutdown()                       {}
-func (f *fakeView) NewConversation() bool           { f.newCalls++; return !f.denyNew }
-func (f *fakeView) ClearRecords() bool              { f.clearCalls++; return !f.denyClear }
-func (f *fakeView) ListResumeItems() string         { return "[]" }
-func (f *fakeView) CheckoutSession(id string) error { return nil }
-func (f *fakeView) FirstStartupJSON() string        { return `{"state":"ready"}` }
+func (f *fakeView) Version() uint64                  { return 1 }
+func (f *fakeView) Records() []string                { return f.records }
+func (f *fakeView) RunStateJSON() string             { return `{"running":false}` }
+func (f *fakeView) TodoText() string                 { return "" }
+func (f *fakeView) NoticeJSON() string               { return `{"kind":"none"}` }
+func (f *fakeView) StartupInfo() ([]string, bool)    { return nil, false }
+func (f *fakeView) SkillItemsJSON() string           { return "[]" }
+func (f *fakeView) SubmitInput(line string) bool     { return true }
+func (f *fakeView) Interrupt() bool                  { return true }
+func (f *fakeView) Shutdown()                        {}
+func (f *fakeView) NewConversation() bool            { f.newCalls++; return !f.denyNew }
+func (f *fakeView) ClearRecords() bool               { f.clearCalls++; return !f.denyClear }
+func (f *fakeView) ListResumeItems() string          { return "[]" }
+func (f *fakeView) CheckoutSession(id string) error  { return nil }
+func (f *fakeView) StartGoal(objective string) error { return nil }
+func (f *fakeView) FirstStartupJSON() string         { return `{"state":"ready"}` }
 func (f *fakeView) ApplyFirstStartupConfig(vals map[string]string) error {
 	return nil
 }

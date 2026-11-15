@@ -34,6 +34,7 @@ On first run, `.hyperbot/hyperbot.yaml` is generated automatically. Fill in your
 | `/` | Command list (keep typing to filter; Enter completes the selection, press Enter again to run it) |
 | `/new` | Start a new conversation |
 | `/clear` | Clear the screen (on-screen records only, conversation context is kept) |
+| `/goal <objective>` | Start goal mode for this session; the main agent will not end with a normal summary before the goal is achieved |
 | `/resume` | Resume a previous session (pick from a popup) |
 | `/exit` | Quit |
 

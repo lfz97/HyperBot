@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/engine/agent"
 	functionTools "HyperBot/service/engine/tools/functions"
 
+	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
@@ -33,6 +34,9 @@ type agentRole struct {
 
 	// 状态栏回调：主 agent 全开（todo/记忆/在途任务），Worker 只留基础状态栏。
 	statusOpt llmagent.Option
+
+	// withGoal 只给主 agent：Goal 是 engagement 的完成定义，Worker 不持有。
+	withGoal bool
 }
 
 // buildAgent 装配主 agent 与 Worker 的唯一入口。
@@ -88,6 +92,16 @@ func (e *Engine) buildAgent(role agentRole) (*llmagent.LLMAgent, error) {
 	if role.description != "" {
 		opts = append(opts, llmagent.WithDescription(role.description))
 	}
+	if role.withGoal {
+		// Goal 的静态说明已经写进 systemprompt.md；关闭扩展的 guidance 注入，
+		// 避免每次 BeforeModel 在 system 前部插一条动态消息破坏前缀缓存。
+		opts = append(opts, llmagent.WithExtensions(
+			goalext.New(
+				goalext.WithGuidance(false),
+				goalext.WithMaxRetries(3),
+			),
+		))
+	}
 	opts = append(opts, role.statusOpt)
 	return agent.ConfigBaseAgent(
 		role.name,
@@ -121,6 +135,7 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		prompt:      (*e).Systemprompt,
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
+		withGoal:    true,
 		statusOpt:   agent.SetBeforeModelStatusCallback(e, e, clamp),
 	})
 }

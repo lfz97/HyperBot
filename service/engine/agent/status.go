@@ -15,6 +15,7 @@ import (
 	"github.com/mackerelio/go-osstat/memory"
 	"github.com/rivo/uniseg"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
+	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	agentmemory "trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -54,6 +55,7 @@ func SetBeforeModelStatusCallback(display Display, flight FlightReporter, clamp 
 			if flight != nil {
 				flight.AppendFlightStatus(ctx, &status)
 			}
+			injectGoalStatus(ctx, &status)
 
 			args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
 			clampMaxTokens(ctx, args.Request, clamp)
@@ -116,6 +118,21 @@ func injectTodoStatus(ctx context.Context, display Display, status *string) {
 		}
 		*status += todoStatus
 	}
+}
+
+// injectGoalStatus 把当前 active goal 追加到尾部状态栏。Goal 扩展的静态
+// guidance 已关闭（避免破坏前缀缓存），因此 objective 由这里每次模型调用注入；
+// terminal goal 不再追加，避免已经结束的目标继续干扰当前回合。
+func injectGoalStatus(ctx context.Context, status *string) {
+	inv, ok := agent.InvocationFromContext(ctx)
+	if !ok || inv == nil || inv.Session == nil {
+		return
+	}
+	g, ok, err := goalext.GetGoal(inv.Session)
+	if err != nil || !ok || g.Status != goalext.GoalStatusActive {
+		return
+	}
+	appendStatusBlock(status, fmt.Sprintf("[GOAL] STATUS: %s | OBJECTIVE: %s", g.Status, g.Objective))
 }
 
 // 每次模型调用独立检索：用户完整输入召回相似任务，当前轮所有 reasoning 的尾部

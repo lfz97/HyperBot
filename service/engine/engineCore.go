@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"HyperBot/service/engine/observability"
 
 	"github.com/google/uuid"
+	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/log"
+	"trpc.group/trpc-go/trpc-agent-go/session"
 )
 
 // GetEngineService 创建引擎实例（轻量：只装配字段，不触盘）。
@@ -247,6 +250,37 @@ func (e *Engine) NewConversation() bool {
 	e.newSessionID()
 	(*e).setNotice(NoticeNewConversation, "")
 	return true
+}
+
+// StartGoal /goal <objective>：把 objective 写入当前 session 的 active goal。
+// 必须在 Runner.Run 之前调用；running 时拒绝，避免 goal.Start 与在途 invocation
+// 各自持有不同 session 快照。objective 为空时由引擎给出 usage notice。
+func (e *Engine) StartGoal(objective string) error {
+	objective = strings.TrimSpace(objective)
+	if objective == "" {
+		e.setNotice(NoticeWarning, "usage: /goal <objective>")
+		return fmt.Errorf("goal objective is required")
+	}
+	if e.isRunning() {
+		e.setNotice(NoticeWarning, "agent is running, try /goal later")
+		return fmt.Errorf("agent is running")
+	}
+	if (*e).Config_p == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
+		e.setNotice(NoticeWarning, "engine is not ready")
+		return fmt.Errorf("engine is not ready")
+	}
+
+	key := session.Key{
+		AppName:   (*e).Agentname,
+		UserID:    (*(*e).Config_p).User.UserID,
+		SessionID: (*(*e).AgentRunner_p).SessionId,
+	}
+	if _, err := goalext.Start(context.Background(), (*e).SessionService_p, key, objective); err != nil {
+		e.setNotice(NoticeWarning, "failed to start goal: "+err.Error())
+		return err
+	}
+	e.setNotice(NoticeSuccess, "goal started")
+	return nil
 }
 
 // ClearRecords /clear：丢弃全部消息记录（连命令本身也不留痕）。running 拒绝同 NewConversation。

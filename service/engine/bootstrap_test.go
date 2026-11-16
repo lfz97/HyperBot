@@ -3,11 +3,62 @@ package engine
 import (
 	stdlog "log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
+
+func TestCheckFirstRunCreatesSkills(t *testing.T) {
+	const helperEnv = "HYPERBOT_TEST_CHECK_FIRST_RUN"
+	if os.Getenv(helperEnv) == "1" {
+		env, err := Check()
+		if err != nil {
+			t.Fatalf("Check() error = %v", err)
+		}
+		if env.LogFile != nil {
+			defer env.LogFile.Close()
+		}
+		if !env.ConfigCreated {
+			t.Fatal("首启应创建默认配置并标记 ConfigCreated")
+		}
+		if env.SkillFolderPath == "" {
+			t.Fatal("首启创建默认配置后仍应设置 SkillFolderPath")
+		}
+		wantSkills := filepath.Join(env.ExeDir, HyperBotConfigFolder, SkillsFolder)
+		if env.SkillFolderPath != wantSkills {
+			t.Fatalf("SkillFolderPath = %q, want %q", env.SkillFolderPath, wantSkills)
+		}
+		info, err := os.Stat(env.SkillFolderPath)
+		if err != nil {
+			t.Fatalf("首启应创建 skills 目录: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("SkillFolderPath %q 不是目录", env.SkillFolderPath)
+		}
+		return
+	}
+
+	// 复制测试二进制到临时目录后重跑本用例，使 os.Executable 锚定隔离的首启环境。
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(exePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exeCopy := filepath.Join(t.TempDir(), filepath.Base(exePath))
+	if err := os.WriteFile(exeCopy, binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exeCopy, "-test.run=^TestCheckFirstRunCreatesSkills$")
+	cmd.Env = append(os.Environ(), helperEnv+"=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("首启子进程失败: %v\n%s", err, output)
+	}
+}
 
 // 日志文件打不开（只读目录 / ENOTDIR）时必须降级为黑洞而非静默放弃：
 // 静默放弃会让框架日志回落到 stdout/stderr，污染 TUI 终端

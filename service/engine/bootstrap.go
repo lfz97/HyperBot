@@ -84,7 +84,19 @@ func Check() (*BootEnv, error) {
 	// ③ 框架日志重定向到文件：Check 与 TUI 并发启动，越早静音 stderr，日志污染 TUI 的窗口越小
 	env.redirectFrameworkLog()
 
-	// ④ 配置文件：不存在则写入默认模板，本次启动进入首次启动配置流程
+	// ④ skills 文件夹：不存在则创建默认的
+	env.SkillFolderPath = filepath.Join(env.ConfigFolderPath, SkillsFolder)
+	if _, err := os.Stat(env.SkillFolderPath); err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("failed to check skills directory: %w", err)
+		}
+		if err := os.MkdirAll(env.SkillFolderPath, os.ModePerm); err != nil {
+			return nil, fmt.Errorf("failed to create default skills directory: %w", err)
+		}
+		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "skills folder not found, created default"})
+	}
+
+	// ⑤ 配置文件：不存在则写入默认模板，本次启动进入首次启动配置流程
 	env.HyperBotConfigPath = filepath.Join(env.ConfigFolderPath, HyperBotConfig)
 	if _, err := os.Stat(env.HyperBotConfigPath); err != nil {
 		if !os.IsNotExist(err) {
@@ -101,18 +113,6 @@ func Check() (*BootEnv, error) {
 		}
 		env.ConfigCreated = true
 		return env, nil
-	}
-
-	// ⑤ skills 文件夹：不存在则创建默认的
-	env.SkillFolderPath = filepath.Join(env.ConfigFolderPath, SkillsFolder)
-	if _, err := os.Stat(env.SkillFolderPath); err != nil {
-		if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("failed to check skills directory: %w", err)
-		}
-		if err := os.MkdirAll(env.SkillFolderPath, os.ModePerm); err != nil {
-			return nil, fmt.Errorf("failed to create default skills directory: %w", err)
-		}
-		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "skills folder not found, created default"})
 	}
 
 	return env, nil

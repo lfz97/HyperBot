@@ -23,8 +23,26 @@ import (
 	taskruntask "trpc.group/trpc-go/trpc-agent-go/tool/taskrun"
 )
 
+type configStore struct {
+	mu      sync.RWMutex
+	current *config.Config
+}
+
+func (s *configStore) replace(c *config.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.current = c
+}
+
+// snapshot 返回当前配置；replace 发布后的配置不得原地修改。
+func (s *configStore) snapshot() *config.Config {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.current
+}
+
 type Engine struct {
-	Config_p            *config.Config                //yaml配置
+	config              configStore
 	Agentname           string                        //Agent名称
 	CWD                 string                        //当前工作目录（os.Getwd()）
 	ExeDir              string                        //可执行文件所在目录，资产锚点
@@ -123,7 +141,7 @@ func (e *Engine) newRunner() error {
 	}
 	(*e).AgentRunner_p = &Agentrunner{
 		Runner: mr,
-		Stream: (*(*e).Config_p).Model.Stream,
+		Stream: e.config.snapshot().Model.Stream,
 	}
 
 	// agent 级后台任务：主 agent 用它派 Worker，每个 Worker 跑在自己的 child session 里。
@@ -169,14 +187,15 @@ func (e *Engine) loadConfig() {
 		(*e).setNotice(NoticeWarning, fmt.Sprintf("config reload failed, using previous config: %v", err))
 		return
 	}
-	(*e).Config_p = c
+	e.config.replace(c)
 }
 
 func (e *Engine) loadMCPFromConfig() []tool.ToolSet {
+	cfg := e.config.snapshot()
 	latestmcps := []tool.ToolSet{}
 	idx := 0
-	if len((*(*e).Config_p).HttpMcp) != 0 {
-		for _, mcpConfig := range (*(*e).Config_p).HttpMcp {
+	if len(cfg.HttpMcp) != 0 {
+		for _, mcpConfig := range cfg.HttpMcp {
 			if mcpConfig.Enabled == true {
 				if mcpConfig.Name == "" { //未配置名称时分配默认名，避免工具前缀冲突
 					mcpConfig.Name = fmt.Sprintf("mcp_%d", idx)
@@ -188,8 +207,8 @@ func (e *Engine) loadMCPFromConfig() []tool.ToolSet {
 
 		}
 	}
-	if len((*(*e).Config_p).StdinMcp) != 0 {
-		for _, stdinMcpConfig := range (*(*e).Config_p).StdinMcp {
+	if len(cfg.StdinMcp) != 0 {
+		for _, stdinMcpConfig := range cfg.StdinMcp {
 			if stdinMcpConfig.Enabled == true {
 				if stdinMcpConfig.Name == "" {
 					stdinMcpConfig.Name = fmt.Sprintf("mcp_%d", idx)

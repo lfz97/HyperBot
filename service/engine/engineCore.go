@@ -49,8 +49,9 @@ func (e *Engine) Init() error {
 	if err := e.flush(); err != nil {
 		return err
 	}
-	if (*e).Config_p.Observability.Enabled {
-		obs := (*e).Config_p.Observability
+	cfg := e.config.snapshot()
+	if cfg.Observability.Enabled {
+		obs := cfg.Observability
 		ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
 		if ob == nil {
 			e.setNotice(NoticeWarning, fmt.Sprintf("observability service %q is not supported, tracing disabled", obs.Service))
@@ -69,7 +70,7 @@ func (e *Engine) Init() error {
 	}
 	if env.ConfigCreated {
 		// 快照模板 model 块为配置页预填值并进入 config 态（成对写入见 setBootState）。
-		e.setBootState(BootConfigNeeded, templateModelFields(e.Config_p.Model))
+		e.setBootState(BootConfigNeeded, templateModelFields(cfg.Model))
 		return nil
 	}
 	// 挪自原 Run 尾段：就绪路径的会话 ID 与启动横幅在此一次完成。
@@ -83,9 +84,9 @@ func (e *Engine) Init() error {
 
 // flush 释放上一轮装配的运行时资产后重跑 ⑥–⑪ + newRunner。
 // 幂等：不改变语义状态，重复调用只是把资产按当前配置再重建一遍，结果收敛。
-// 首次启动配置提交后整条装配路径重跑：引擎无需知道哪些组件快照了 config
-// （session service 的 summarizer 拷贝了 config.Model 值——整体重建一次性
-// 全部覆盖）。仅可在无回合进行中时调用
+// 首次启动配置提交后整条装配路径重跑。session service 的摘要模型配置
+// 由动态摘要器在每次摘要时现取（见 assemble.go），热重载不依赖本函数重建。
+// 仅可在无回合进行中时调用
 // （首次启动的配置页是模态的，天然满足；装配错误由调用方决定呈现方式）。
 func (e *Engine) flush() error {
 	e.releaseRuntime()
@@ -265,14 +266,15 @@ func (e *Engine) StartGoal(objective string) error {
 		e.setNotice(NoticeWarning, "agent is running, try /goal later")
 		return fmt.Errorf("agent is running")
 	}
-	if (*e).Config_p == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
+	cfg := e.config.snapshot()
+	if cfg == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
 		e.setNotice(NoticeWarning, "engine is not ready")
 		return fmt.Errorf("engine is not ready")
 	}
 
 	key := session.Key{
 		AppName:   (*e).Agentname,
-		UserID:    (*(*e).Config_p).User.UserID,
+		UserID:    cfg.User.UserID,
 		SessionID: (*(*e).AgentRunner_p).SessionId,
 	}
 	if _, err := goalext.Start(context.Background(), (*e).SessionService_p, key, objective); err != nil {
@@ -303,7 +305,7 @@ func (e *Engine) newSessionID() {
 // 调用时机在 Init 就绪尾段（newSessionID 之后、BootReady 写入之前），
 // 此时 bootstrap/newRunner/newSessionID 均已完成。
 func (e *Engine) startupInfoLines() []string {
-	cfg := (*e).Config_p.Model
+	cfg := e.config.snapshot().Model
 	cwd := (*e).CWD
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(cwd, home) {
 		cwd = "~" + cwd[len(home):]

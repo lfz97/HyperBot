@@ -25,10 +25,10 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	}
 	e := &Engine{
 		Agentname:    "HyperBot",
-		Config_p:     &config.Config{Model: m},
 		Systemprompt: "MAIN PROMPT",
 		WorkerPrompt: "WORKER PROMPT",
 	}
+	e.config.replace(&config.Config{Model: m})
 	// SkillRepo 用空临时目录：装配路径对非 nil repo 走真实分支（WithSkills 挂载
 	// 的 skill 工具在 Declaration 时会读 repo，nil 会 panic——生产路径由
 	// buildAgent 的判空守卫兜底，这里不测那个分支）。
@@ -42,7 +42,7 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	taskTools := taskrun.NewTools(
 		nil,
 		taskrun.WithDefaultAgentName(workerAgentName),
-		taskrun.WithSessionService(hyperbotsession.NewMemorySessionService(m, nil)),
+		taskrun.WithSessionService(hyperbotsession.NewMemorySessionService(hyperbotsession.NewSummarizer(m, nil))),
 	)
 	e.taskTools = &taskTools
 	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}

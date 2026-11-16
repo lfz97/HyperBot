@@ -101,7 +101,7 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 
 	ch, err := e.AgentRunner_p.Runner.Run(
 		context.Background(),
-		e.Config_p.User.UserID,
+		e.config.snapshot().User.UserID,
 		sessionID,
 		model.NewUserMessage("measurement probe"),
 		agent.WithRequestID(reqID),

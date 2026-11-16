@@ -3,10 +3,12 @@ package session
 import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/models"
+	"context"
 	"embed"
 	"fmt"
 	"regexp"
 	"strings"
+
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
@@ -16,22 +18,20 @@ import (
 //go:embed prompt/*
 var promptFiles embed.FS
 
-var (
-	systemSummarizerPrompt string
-	userSummarizerPrompt   string
-	reThink                = regexp.MustCompile(`<think>[\s\S]*?<\/think>`)
-)
+var reThink = regexp.MustCompile(`<think>[\s\S]*?<\/think>`)
 
 const (
 	CheckTokenThresholdPercent float64 = 0.6
 	maxSummaryWords            int     = 5000
 )
 
-func initSummarizerPrompts() {
-	systemSummarizerPrompt_b, _ := promptFiles.ReadFile("prompt/system.md")
-	systemSummarizerPrompt = string(systemSummarizerPrompt_b)
-	userSummarizerPrompt_b, _ := promptFiles.ReadFile("prompt/user.md")
-	userSummarizerPrompt = string(userSummarizerPrompt_b)
+// mustReadPrompt 读取编译期嵌入的提示词；路径错误属于构建错误，启动即失败。
+func mustReadPrompt(name string) string {
+	b, err := promptFiles.ReadFile(name)
+	if err != nil {
+		panic(fmt.Sprintf("read embedded summarizer prompt %s: %v", name, err))
+	}
+	return string(b)
 }
 
 // summarySink 摘要生成后投一条摘要记录；消费方小接口，session 包不依赖任何 TUI 类型。
@@ -45,17 +45,28 @@ func NewSummarizer(m config.Model, sink summarySink) summary.SessionSummarizer {
 
 // NewSummarizerWithThreshold 用调用方给定的阈值百分比替代默认值（供 cmd/ctxbench 评测复用生产路径）。
 func NewSummarizerWithThreshold(m config.Model, sink summarySink, thresholdPercent float64) summary.SessionSummarizer {
-	initSummarizerPrompts()
 	//设置tiktoken计算方式，默认的方式太不准确了
 	counter, _ := tiktoken.New(m.Model)
 	summary.SetTokenCounter(counter)
-	var summarizerModel model.Model
 
-	if m.APIType == "openai" {
-		summarizerModel = models.Openai(m)
-	} else if m.APIType == "anthropic" {
-		summarizerModel = models.Anthropic(m)
+	return summary.NewSummarizer(
+		newSummarizerModel(m),
+		summarizerOptions(sink, thresholdPercent)...,
+	)
+}
+
+func newSummarizerModel(m config.Model) model.Model {
+	switch m.APIType {
+	case "openai":
+		return models.Openai(m)
+	case "anthropic":
+		return models.Anthropic(m)
+	default:
+		return nil
 	}
+}
+
+func summarizerOptions(sink summarySink, thresholdPercent float64) []summary.Option {
 	opts := []summary.Option{
 		// 请求占用超过窗口 thresholdPercent 时触发压缩。勿与其他 threshold 机制混用：
 		// s.checks 是 AND 短路求值，叠加会变成"两者都过才触发"。
@@ -63,9 +74,9 @@ func NewSummarizerWithThreshold(m config.Model, sink summarySink, thresholdPerce
 			summary.WithContextThresholdRatio(thresholdPercent),
 		),
 		summary.WithMaxSummaryWords(maxSummaryWords), // 单位为词
-		summary.WithSystemPrompt(systemSummarizerPrompt),
-		summary.WithPrompt(userSummarizerPrompt),
-		summary.WithSkipRecent(func(events []event.Event) int { // 保留最后一轮完整对话，压缩后最新语境仍在
+		summary.WithSystemPrompt(mustReadPrompt("prompt/system.md")),
+		summary.WithPrompt(mustReadPrompt("prompt/user.md")),
+		summary.WithSkipRecentContext(func(_ context.Context, events []event.Event) int { // 保留最后一轮完整对话，压缩后最新语境仍在
 			skip := 0
 			for i := len(events) - 1; i >= 0; i-- {
 				skip++
@@ -88,15 +99,9 @@ func NewSummarizerWithThreshold(m config.Model, sink summarySink, thresholdPerce
 	}
 	if sink != nil {
 		opts = append(opts, summary.WithPostSummaryHook(func(s *summary.PostSummaryHookContext) error {
-			cleanSummary := reThink.ReplaceAllString(s.Summary, "") // 去掉 <think>...</think>
-			sink.AppendSummary(cleanSummary)
+			sink.AppendSummary(reThink.ReplaceAllString(s.Summary, "")) // 去掉  thinking...
 			return nil
 		}))
 	}
-	sum := summary.NewSummarizer(
-		summarizerModel,
-		opts...,
-	)
-	return sum
-
+	return opts
 }

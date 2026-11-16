@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"HyperBot/service/engine/agent"
+	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
@@ -40,10 +41,10 @@ type agentRole struct {
 }
 
 // buildAgent 装配主 agent 与 Worker 的唯一入口。
-func (e *Engine) buildAgent(role agentRole) (*llmagent.LLMAgent, error) {
+func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent.LLMAgent, error) {
 	// ConfigBaseAgent 对未知 APIType 是静默不设模型（agent 建得出来、跑起来才失败），
 	// 这里先挡住，给出可读的配置错误。
-	apiType := (*(*e).Config_p).Model.APIType
+	apiType := modelConfig.APIType
 	if apiType != "openai" && apiType != "anthropic" {
 		return nil, errors.New("unsupported API type, check the Model.APIType field in your config")
 	}
@@ -58,13 +59,13 @@ func (e *Engine) buildAgent(role agentRole) (*llmagent.LLMAgent, error) {
 	toolsets = append(toolsets, (*e).mcpToolsets...)
 
 	// tiktoken 计数器：compaction 阈值判定与 max_tokens 钳制共用；失败为 nil，各自 fail-open
-	counter, _ := tiktoken.New((*(*e).Config_p).Model.Model)
+	counter, _ := tiktoken.New(modelConfig.Model)
 
 	opts := []llmagent.Option{
 		llmagent.WithGenerationConfig(model.GenerationConfig{
-			MaxTokens:       &(*(*e).Config_p).Model.MaxTokens,
-			Stream:          (*(*e).Config_p).Model.Stream,
-			ReasoningEffort: (*(*e).Config_p).Model.ReasoningEffortPtr(), // 思考强度，来自配置 reasoning_effort 字段，留空不下发
+			MaxTokens:       &modelConfig.MaxTokens,
+			Stream:          modelConfig.Stream,
+			ReasoningEffort: modelConfig.ReasoningEffortPtr(), // 思考强度，来自配置 reasoning_effort 字段，留空不下发
 		}), llmagent.WithTools(tools),
 		llmagent.WithGlobalInstruction(role.prompt),
 		llmagent.WithToolSets(toolsets),
@@ -105,13 +106,14 @@ func (e *Engine) buildAgent(role agentRole) (*llmagent.LLMAgent, error) {
 	opts = append(opts, role.statusOpt)
 	return agent.ConfigBaseAgent(
 		role.name,
-		(*(*e).Config_p).Model,
+		modelConfig,
 		opts,
 	), nil
 }
 
 // initMainAgent 装配主 agent：与用户对话、自己执行、按需派 Worker。
 func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
+	modelConfig := e.config.snapshot().Model
 	extra := make([]tool.Tool, 0, 16)
 	if (*e).SqliteMemoryService != nil {
 		extra = append(extra, (*e).SqliteMemoryService.Tools()...) //记忆工具加入全局工具列表，Agent 才能调用
@@ -124,11 +126,11 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
 	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（uistate.go）与
 	// AppendFlightStatus（flight.go），flight 非 nil 才注入在途任务摘要。
-	counter, _ := tiktoken.New((*(*e).Config_p).Model.Model)
+	counter, _ := tiktoken.New(modelConfig.Model)
 	clamp := &agent.TokenClampConfig{
 		Counter:       counter,
-		ContextWindow: (*(*e).Config_p).Model.ContextWindow,
-		CfgMaxTokens:  (*(*e).Config_p).Model.MaxTokens,
+		ContextWindow: modelConfig.ContextWindow,
+		CfgMaxTokens:  modelConfig.MaxTokens,
 	}
 	return e.buildAgent(agentRole{
 		name:        (*e).Agentname,
@@ -137,24 +139,25 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		extraTools:  extra,
 		withGoal:    true,
 		statusOpt:   agent.SetBeforeModelStatusCallback(e, e, clamp),
-	})
+	}, modelConfig)
 }
 
 // initWorker 装配后台任务执行者：同一套工具、同一份技能库、同一个模型，
 // 但没有记忆、没有 todo、没有调度权——它只把手里那一件事做完并交回报告。
 func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
+	modelConfig := e.config.snapshot().Model
 	// Worker 只注入基础状态栏（时间/工作目录/内存）+ max_tokens 钳制：
 	// 不读主对话的 todo、不查记忆、不关心在途的兄弟任务。
-	counter, _ := tiktoken.New((*(*e).Config_p).Model.Model)
+	counter, _ := tiktoken.New(modelConfig.Model)
 	clamp := &agent.TokenClampConfig{
 		Counter:       counter,
-		ContextWindow: (*(*e).Config_p).Model.ContextWindow,
-		CfgMaxTokens:  (*(*e).Config_p).Model.MaxTokens,
+		ContextWindow: modelConfig.ContextWindow,
+		CfgMaxTokens:  modelConfig.MaxTokens,
 	}
 	return e.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
 		statusOpt:   agent.SetWorkerStatusCallback(clamp),
-	})
+	}, modelConfig)
 }

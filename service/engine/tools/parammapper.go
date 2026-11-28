@@ -1,7 +1,7 @@
 package tools
 
 import (
-	functionTools "HyperBot/service/engine/tools/functions"
+	functionTools "HyperBot/service/engine/tools/functiontools"
 	localexec "HyperBot/service/engine/tools/toolsets/localexec"
 )
 

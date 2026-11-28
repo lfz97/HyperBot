@@ -12,4 +12,5 @@ type Model struct {
 	ShowReasoning               bool   `yaml:"show_reasoning"`   // 是否显示推理/思考内容
 	ReasoningEffort             string `yaml:"reasoning_effort"` // 思考强度档位（low/medium/high/max），留空不下发该参数
 	HttpTimeout                 int    `yaml:"httptimeout"`
+	Vision                      bool   `yaml:"vision"` //是否支持视觉
 }

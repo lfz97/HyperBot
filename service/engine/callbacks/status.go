@@ -1,4 +1,8 @@
-package agent
+package callbacks
+
+// Package callbacks 装配 llmagent 的模型回调：每次 BeforeModel 在请求尾部注入状态栏
+// （[STATUS]/[TODO]/[MEMORY]/[GOAL]/[IN-FLIGHT]），并做动态 max_tokens 钳制。
+// 主 agent 与 Worker 各自选用不同组合，装配入口在 engine/members.go。
 
 import (
 	"context"
@@ -10,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functiontools"
 
 	"github.com/mackerelio/go-osstat/memory"
 	"github.com/rivo/uniseg"

@@ -10,8 +10,9 @@ import (
 	"fmt"
 
 	"HyperBot/service/engine/agent"
+	"HyperBot/service/engine/callbacks"
 	"HyperBot/service/engine/config"
-	functionTools "HyperBot/service/engine/tools/functions"
+	functionTools "HyperBot/service/engine/tools/functiontools"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -34,7 +35,7 @@ type agentRole struct {
 	extraTools []tool.Tool
 
 	// 状态栏回调：主 agent 全开（todo/记忆/在途任务），Worker 只留基础状态栏。
-	statusOpt llmagent.Option
+	callbacks []llmagent.Option
 
 	// withGoal 只给主 agent：Goal 是 engagement 的完成定义，Worker 不持有。
 	withGoal bool
@@ -52,7 +53,9 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools))
 	tools = append(tools, (*e).builtinTools...)
 	tools = append(tools, role.extraTools...)
-
+	if modelConfig.Vision {
+		tools = append(tools, functionTools.GetImageTools()...)
+	}
 	// 执行工具集与 MCP 工具集是共享实例：同一份作业表、同一批 MCP 子进程。
 	toolsets := make([]tool.ToolSet, 0, 1+len((*e).mcpToolsets))
 	toolsets = append(toolsets, (*e).builtinToolsets...)
@@ -103,7 +106,7 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 			),
 		))
 	}
-	opts = append(opts, role.statusOpt)
+	opts = append(opts, role.callbacks...)
 	return agent.ConfigBaseAgent(
 		role.name,
 		modelConfig,
@@ -123,11 +126,11 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		extra = append(extra, (*e).taskTools.All()...) // start/list/get/wait/cancel/read_task_run_transcript
 	}
 
-	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
+	// 状态栏 + 动态max_tokens钳制（公式见 callbacks/maxtokens.go）。
 	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（uistate.go）与
 	// AppendFlightStatus（flight.go），flight 非 nil 才注入在途任务摘要。
 	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &agent.TokenClampConfig{
+	clamp := &callbacks.TokenClampConfig{
 		Counter:       counter,
 		ContextWindow: modelConfig.ContextWindow,
 		CfgMaxTokens:  modelConfig.MaxTokens,
@@ -138,7 +141,10 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
 		withGoal:    true,
-		statusOpt:   agent.SetBeforeModelStatusCallback(e, e, clamp),
+		callbacks: []llmagent.Option{
+			callbacks.SetBeforeModelStatusCallback(e, e, clamp),
+			callbacks.SetToolResultMessagesCallback(),
+		},
 	}, modelConfig)
 }
 
@@ -149,7 +155,7 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 	// Worker 只注入基础状态栏（时间/工作目录/内存）+ max_tokens 钳制：
 	// 不读主对话的 todo、不查记忆、不关心在途的兄弟任务。
 	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &agent.TokenClampConfig{
+	clamp := &callbacks.TokenClampConfig{
 		Counter:       counter,
 		ContextWindow: modelConfig.ContextWindow,
 		CfgMaxTokens:  modelConfig.MaxTokens,
@@ -158,6 +164,6 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
-		statusOpt:   agent.SetWorkerStatusCallback(clamp),
+		callbacks:   []llmagent.Option{callbacks.SetWorkerStatusCallback(clamp)},
 	}, modelConfig)
 }

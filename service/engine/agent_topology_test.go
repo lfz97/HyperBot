@@ -9,7 +9,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	hyperbotsession "HyperBot/service/engine/session"
-	functionTools "HyperBot/service/engine/tools/functions"
+	functionTools "HyperBot/service/engine/tools/functiontools"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"

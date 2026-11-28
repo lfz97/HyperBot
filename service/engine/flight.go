@@ -20,7 +20,7 @@ const (
 	flightMaxFinished = 2
 )
 
-// AppendFlightStatus 把在途任务摘要追加到 status 尾部（满足 agent.FlightReporter）。
+// AppendFlightStatus 把在途任务摘要追加到 status 尾部（满足 callbacks.FlightReporter）。
 //
 // 只做展示，不记账：没有"已读/未读"标记。完成就显示完成，模型自己判断要不要
 // 去取结果；某条什么时候从视野里消失只由条数决定。整条链路没有需要跨调用维护

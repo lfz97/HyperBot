@@ -8,7 +8,7 @@ import (
 	"HyperBot/service/engine/config"
 	m "HyperBot/service/engine/memory"
 	s "HyperBot/service/engine/session"
-	functionTools "HyperBot/service/engine/tools/functions"
+	functionTools "HyperBot/service/engine/tools/functiontools"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"context"
 	"embed"

@@ -215,7 +215,7 @@ func (e *Engine) TodoText() string {
 	return e.todoText
 }
 
-// SetTodoText 更新清单文本（满足 agent.Display 消费方小接口）。
+// SetTodoText 更新清单文本（满足 callbacks.Display 消费方小接口）。
 // ⚠️ 空串也必须写入：清单全部完成后框架会返回 ""，消费端靠空串把清单栏塌回 0 行。
 func (e *Engine) SetTodoText(text string) {
 	e.mu.Lock()

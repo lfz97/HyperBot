@@ -8,6 +8,7 @@ package tui
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -23,6 +24,10 @@ type EngineView interface {
 	SkillItemsJSON() string
 	SubmitInput(line string) bool
 	Interrupt() bool
+	// ── ask_user 待答（external tool）──
+	AskJSON() string               // 待答批次快照 JSON（"null"=无）
+	AnswerAskJSON(raw string) bool // 提交答案并续跑；false=批次已失效/引擎忙
+	CancelAsk() bool               // Esc 关闭：回填"未回答"结果并续跑
 	// ── 斜杠命令的能力接口（命令注册表在前端 dispatchSlash）──
 	Shutdown()                        // /exit：释放 runner/MCP，前端随后自行退出
 	NewConversation() bool            // /new：running 时拒绝（false）
@@ -47,6 +52,19 @@ func (t *TUI) fetchRunState() (wireRunState, bool) {
 	return rs, true
 }
 
+// fetchAsk 拉取待答批次；"null"/坏数据都返回 nil（下一帧重拉）。
+func (t *TUI) fetchAsk() *wireAskBatch {
+	raw := strings.TrimSpace(t.engine.AskJSON())
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var batch wireAskBatch
+	if err := json.Unmarshal([]byte(raw), &batch); err != nil || len(batch.Questions) == 0 {
+		return nil
+	}
+	return &batch
+}
+
 // fetchStartupInfo 拉取启动横幅信息行；false=引擎尚未就绪，横幅只在数据齐后出现一次。
 func (t *TUI) fetchStartupInfo() ([]string, bool) {
 	return t.engine.StartupInfo()
@@ -63,7 +81,7 @@ func (t *TUI) fetchTodoText() string { return t.engine.TodoText() }
 
 // fetchNotice 组装底部通知文本：槽位在 TTL 内则显示通知，否则回落常驻 hint
 // （运行态多一条 esc 提示）。w 用于按终端宽度裁剪 hint，避免底部栏折行。
-func (t *TUI) fetchNotice(running bool, w int) string {
+func (t *TUI) fetchNotice(running, awaiting bool, w int) string {
 	var wn wireNotice
 	if err := json.Unmarshal([]byte(t.engine.NoticeJSON()), &wn); err == nil {
 		if setAt, err := time.Parse(time.RFC3339, wn.SetAt); err == nil &&
@@ -71,7 +89,7 @@ func (t *TUI) fetchNotice(running bool, w int) string {
 			return renderNotice(wn.Kind, wn.Text)
 		}
 	}
-	return composeHint(running, w)
+	return composeHint(running, awaiting, w)
 }
 
 // fetchSkillItems 拉取并解析引擎技能目录；与内置命令的合并在 slash.go。

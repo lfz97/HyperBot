@@ -23,6 +23,10 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return t, tea.Quit
 	}
 
+	// ask_user 是最高优先级模态：提问期间所有按键只归表单，Esc 是唯一出口。
+	if t.ask.isVisible() {
+		return t.askKeyHandler(m)
+	}
 	// 模态层：各浮层自持按键语义（isVisible 均可安全调用）。
 	if t.cfgPage.isVisible() {
 		return t.configPageKeyHandler(m)

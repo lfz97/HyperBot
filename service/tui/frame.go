@@ -70,6 +70,20 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		t.cfgPage.open(m.bootField)
 	}
 
+	// ask_user：按 batch ID 开关模态。引擎在 run 收尾的同一临界区发布
+	// awaiting，帧看到它时 run 已经结束；同一批次的重复帧不能重置表单状态
+	// （光标/已填答案），只有 ID 变化才重新开框。
+	if m.ask != nil {
+		if t.ask == nil {
+			t.ask = newAskForm()
+		}
+		if !t.ask.isVisible() || t.ask.batch.ID != m.ask.ID {
+			t.ask.open(*m.ask)
+		}
+	} else if t.ask.isVisible() {
+		t.ask.close()
+	}
+
 	return t, tea.Batch(cmds...)
 }
 

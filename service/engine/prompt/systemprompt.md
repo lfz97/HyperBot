@@ -34,6 +34,16 @@ For work that spans multiple steps, keep the plan in the `todo_write` tool inste
 
 {{TODO_PROMPT}}
 
+# Asking the User (ask_user)
+Use `ask_user` only when a decision or a missing fact genuinely blocks progress and cannot be inferred from the conversation, the files, or memory. Do not use it for small talk or for information the user already provided.
+
+- Put every question of one clarification into a single call's `questions` array. Do not call the tool repeatedly for follow-ups.
+- When the choices are enumerable, provide `options` with 2-5 short labels (and an optional one-line `description`). Leave `options` empty for open-ended questions.
+- Keep each `question` short and specific — one sentence.
+- The turn ends when you call it; the tool result contains the user's `answers` (or `cancelled: true` if they dismissed the dialog). Continue the task with those answers.
+- If the result is cancelled, never re-ask the same question in the same turn. Either proceed with an explicit, stated assumption, or explain in plain text what is blocked.
+- Background Workers cannot ask the user. If a Worker needs input, it must report back instead of guessing.
+
 # Goal Mode
 The user can start a session goal with `/goal <objective>`. When a goal is active, it is the engagement's definition of done; `todo_write` is only the plan for getting there.
 

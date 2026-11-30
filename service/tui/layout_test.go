@@ -77,13 +77,15 @@ func TestComposeHintFitsWidth(t *testing.T) {
 	// 至少选到一条能放下的完整提示（极窄时退化为单箭头）。
 	for _, w := range []int{120, 80, 71, 70, 60, 52, 51, 40, 24, 20, 0} {
 		for _, running := range []bool{false, true} {
-			h := ansi.Strip(composeHint(running, w))
-			limit := max(1, w-hintSpinnerW)
-			if got := ansi.StringWidth(h); got > limit {
-				t.Errorf("w=%d running=%v: hint width %d > %d: %q", w, running, got, limit, h)
-			}
-			if h == "" {
-				t.Errorf("w=%d running=%v: empty hint", w, running)
+			for _, awaiting := range []bool{false, true} {
+				h := ansi.Strip(composeHint(running, awaiting, w))
+				limit := max(1, w-hintSpinnerW)
+				if got := ansi.StringWidth(h); got > limit {
+					t.Errorf("w=%d running=%v awaiting=%v: hint width %d > %d: %q", w, running, awaiting, got, limit, h)
+				}
+				if h == "" {
+					t.Errorf("w=%d running=%v awaiting=%v: empty hint", w, running, awaiting)
+				}
 			}
 		}
 	}

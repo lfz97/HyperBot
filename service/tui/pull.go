@@ -114,8 +114,8 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		st.view, st.spans = t.composeView(st)
 	}
 
-	// 通知栏槽位：TTL 内显示通知，否则回落常驻 hint（运行态多一条 esc 提示）。
-	notice := t.fetchNotice(rs.Running, w)
+	// 通知栏槽位：TTL 内显示通知，否则回落常驻 hint（运行态/待答各有提示）。
+	notice := t.fetchNotice(rs.Running, rs.Awaiting, w)
 
 	// 首次启动状态：拉到终态（config/ready）即停；config 态的帧携带预填值
 	// 作为一次性开页信号，applyFrame 据此建页（引擎装配与 TUI 并发起跑，
@@ -139,5 +139,6 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		running:   rs.Running,
 		fatal:     rs.Fatal,
 		bootField: bootField,
+		ask:       t.fetchAsk(),
 	}, true
 }

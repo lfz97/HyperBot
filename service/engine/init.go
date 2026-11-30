@@ -61,6 +61,12 @@ type Engine struct {
 	builtinTools        []tool.Tool                   //内置function清单，启动时确定，不自动刷新
 	builtinToolsets     []tool.ToolSet                //内置工具集，启动时确定，不自动刷新
 
+	// ask_user 外部工具（声明型，TUI 执行）。只经 agent.WithExternalTools 注入
+	// 交互轮，不入 builtinTools——Worker 不持有。
+	askUser      tool.Tool
+	pendingAsk   *pendingAsk // 待答批次（awaiting=true 时非 nil），e.mu 守护
+	askCancelled bool        // 本轮已取消过弹框：模型再追问时直接闭环，不再弹框
+
 	// taskrun 后台任务面：主 agent 经 taskTools 派 Worker，每个 Worker 跑在
 	// 独立 child session 里。worker 是原子发布的当代实例——工厂只做原子读，
 	// 构造永远发生在 refresh（主 goroutine）上，并发 spawn 不会重复 reload。

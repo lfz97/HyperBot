@@ -9,6 +9,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
+	"HyperBot/service/engine/tools/askuser"
 
 	"github.com/google/uuid"
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
@@ -21,6 +22,7 @@ import (
 func GetEngineService(name string) *Engine {
 	return &Engine{
 		Agentname: name,
+		askUser:   askuser.New(),
 		notice:    notice{Kind: NoticeNone},
 		bootState: BootBooting,
 		// retry 不在此构造：每轮 turn 由 SubmitInput 重铸（跨轮零残留），
@@ -243,6 +245,10 @@ func (e *Engine) Shutdown() {
 // NewConversation /new：重置 SessionID 开新对话。running 时拒绝：
 // SessionId 读写无锁，turn 进行中重置是 data race，这里显式兜底。
 func (e *Engine) NewConversation() bool {
+	if e.isAwaiting() {
+		e.setNotice(NoticeWarning, "answer or cancel the pending question first")
+		return false
+	}
 	if e.isRunning() {
 		e.setNotice(NoticeWarning, "agent is running, try /new later")
 		return false

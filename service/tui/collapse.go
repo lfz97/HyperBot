@@ -142,6 +142,10 @@ func thinkingExpandedHeader() string {
 
 // toolBlock 工具块：默认折叠成头部行 + 首个参数摘要；点开后完整 toolView。
 func (t *TUI) toolBlock(entry *wireToolCall, result string, id string, w int) string {
+	// ask_user 不走折叠：问答本身就是结论，折叠只剩一个没信息量的标题。
+	if entry.name == askUserToolName {
+		return msgIndent.Render(askUserView(entry.args, result, w))
+	}
 	if !t.expand.expanded(id) {
 		return msgIndent.Render(toolCollapsedView(entry.name, []byte(entry.args), w))
 	}

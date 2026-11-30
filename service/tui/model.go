@@ -17,8 +17,41 @@ type wireFatal struct {
 }
 
 type wireRunState struct {
-	Running bool       `json:"running"`
-	Fatal   *wireFatal `json:"fatal"`
+	Running  bool       `json:"running"`
+	Awaiting bool       `json:"awaiting"` // ask_user 待答：run 已结束，等用户操作
+	Fatal    *wireFatal `json:"fatal"`
+}
+
+// wireAskBatch / wireAskQuestion / wireAskOption 与引擎侧 AskBatch 对齐：
+// AskJSON 的跨界快照，TUI 据此开关 ask 模态。
+type wireAskBatch struct {
+	ID        string            `json:"id"`
+	Questions []wireAskQuestion `json:"questions"`
+}
+
+type wireAskQuestion struct {
+	ID            string          `json:"id"`
+	Text          string          `json:"question"`
+	Options       []wireAskOption `json:"options,omitempty"`
+	AllowFreeText bool            `json:"allowFreeText"`
+}
+
+type wireAskOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// wireAskAnswer / wireAskReply 是 TUI 回传引擎的答案形状（与 ask.go 对齐）。
+type wireAskAnswer struct {
+	QuestionID string   `json:"questionId"`
+	Selected   []string `json:"selected,omitempty"`
+	FreeText   string   `json:"freeText,omitempty"`
+	Answered   bool     `json:"answered"`
+}
+
+type wireAskReply struct {
+	ID      string          `json:"id"`
+	Answers []wireAskAnswer `json:"answers"`
 }
 
 // wireNotice 通知栏槽位快照。
@@ -65,6 +98,7 @@ type frameMsg struct {
 	running   bool        // agent 是否在运行（spinner 开关依据）
 	fatal     *wireFatal
 	bootField map[string]string // 非nil=首次启动待配置（config 态，携带预填值；一次性开页信号）
+	ask       *wireAskBatch     // 非nil=ask_user 待答（按 batch ID 开/关模态）
 }
 
 // pullSkipMsg 坏帧保活消息。pullCmd 的 fn 绝不能返回 nil（nil 不会触发

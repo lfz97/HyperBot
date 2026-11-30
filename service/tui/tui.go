@@ -36,6 +36,7 @@ type TUI struct {
 	bottom     *bottom
 	resume     *resumeList // /resume 弹框（会话恢复选择）
 	cfgPage    *configPage // 首次启动配置页（模态，帧携带 bootField 时建页）
+	ask        *askForm    // ask_user 待答模态（帧携带 ask 时开，最上层）
 
 	// 块折叠（collapse.go）：expand 是唯一一处事件循环写、pull goroutine 读
 	// 的状态（互斥锁保护）；spans/anchor 只在事件循环上读写。
@@ -70,6 +71,7 @@ func NewTui(view EngineView) *TUI {
 		engine:  view,
 		resume:  newResumeList(),
 		cfgPage: newConfigPage(),
+		ask:     newAskForm(),
 		pull:    newPullState(),
 		expand:  newExpandState(),
 	}
@@ -92,6 +94,10 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t.applyFrame(m)
 
 	case cursor.BlinkMsg:
+		if t.ask.isVisible() && t.ask.editing {
+			t.ask.input, cmd = t.ask.input.Update(m)
+			return t, cmd
+		}
 		t.ta, cmd = t.ta.Update(m)
 		return t, cmd
 
@@ -99,6 +105,10 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t.keyMsgHandler(m)
 
 	case tea.PasteMsg: // v2 默认开启 bracketed paste，整段文本（含换行）以 PasteMsg 到达
+		if t.ask.isVisible() && t.ask.editing {
+			t.ask.input, cmd = t.ask.input.Update(m)
+			return t, cmd
+		}
 		if t.cfgPage.isVisible() {
 			//配置页模态：粘贴语义=整字段覆盖（清掉预填值再插入），而非在
 			//光标处拼接；apikey 是主要粘贴对象。二选一项无输入框，吞掉即可。
@@ -122,11 +132,17 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t, nil
 
 	case tea.MouseWheelMsg: //鼠标滚动
+		if t.ask.isVisible() {
+			return t, nil // 模态期间滚动/点击不穿透到下层
+		}
 		t.vp, cmd = t.vp.Update(m)
 		t.recalcComponentSize()
 		return t, cmd
 
 	case tea.MouseClickMsg: //鼠标点击：命中可折叠块头部则切换展开（collapse.go）
+		if t.ask.isVisible() {
+			return t, nil
+		}
 		return t.mouseClickHandler(m)
 
 	case sp.TickMsg: //spinner 帧链（运行态时由 applyFrame 的 Start() 起链）

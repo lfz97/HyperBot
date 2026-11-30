@@ -28,6 +28,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	tailReasoning := &strings.Builder{} // 流式尾段：末尾连续 delta 累积的思考/正文
 	tailContent := &strings.Builder{}
 	toolBuf := map[string]*wireToolCall{} // 工具调用缓冲（随扫描重建）
+	var toolOrder []string                // 工具调用的出现顺序（map 无序，悬空块要靠它定位）
 	for i, line := range recs {
 		var rec wireRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -43,13 +44,13 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 				// 结果以 delta 先到时由它消费缓冲：ID 用该记录序号（重放确定性
 				// 保证后续定稿记录不会再命中缓冲，块不重复）。
 				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
-					id := fmt.Sprintf("tool:%d", i)
+					id := blockIDForTool(entry, i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
 			} else {
 				tailReasoning.WriteString(m.ReasoningContent)
 				tailContent.WriteString(m.Content)
-				bufferToolCalls(&m, toolBuf)
+				bufferToolCalls(&m, toolBuf, &toolOrder)
 			}
 
 		} else if rec.Type == "message" {
@@ -59,11 +60,11 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 			}
 			if m.Role == "tool" {
 				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
-					id := fmt.Sprintf("tool:%d", i)
+					id := blockIDForTool(entry, i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
 			} else {
-				bufferToolCalls(&m, toolBuf)
+				bufferToolCalls(&m, toolBuf, &toolOrder)
 				// 思考块并入本条：定稿自带则用它，否则用流式尾累积（两者本应
 				// 同文），只渲染一次不重复；ID 用定稿记录序号（跨重组稳定）。
 				// 尾段的流式展开在此消费，但清理在 applyFrame 的迁移检测做
@@ -93,6 +94,19 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	// 流式尾段 live：按累积内容整体出渲染版（流式期间看到的就是最终形态）。
 	// 尚无记录序号可依附，用伪 ID（冲刷时清理，见 flushTailBlocks）。
 	blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, tailThinkID)
+	// 没有 tool result 的 ask_user 调用：external tool 的 run 在调用后结束，
+	// 回答由调用方回填、不会以事件形式回来，所以这个调用在本帧永远等不到
+	// 配对。按出现顺序补一个待答块（/resume 重放同一条 message 记录，因此
+	// 历史会话也能看到当时问过什么）。
+	for _, key := range toolOrder {
+		entry := toolBuf[key]
+		if entry == nil || entry.name != askUserToolName {
+			continue
+		}
+		// 问答题不做折叠，也就不需要块 ID（无 ID 即不进点击热区）。
+		blocks = append(blocks, viewBlock{text: t.toolBlock(entry, "", "", w)})
+	}
+
 	// 终态消息拼在最后（引擎置 fatal 后 park，不再有新记录）
 	if st.lastFatal != nil && st.lastFatal.Text != "" {
 		blocks = append(blocks, viewBlock{text: renderFatal(st.lastFatal.Text, st.lastFatal.Style, w)})
@@ -125,10 +139,19 @@ var boundaryViews = map[string]func(text string, w int) string{
 	"summary": summaryView,
 }
 
+// blockIDForTool 工具块的折叠身份：ask_user 不折叠，返回空 ID 使其不进入
+// 点击热区（span 只登记非空 ID）。
+func blockIDForTool(entry *wireToolCall, recordIdx int) string {
+	if entry == nil || entry.name == askUserToolName {
+		return ""
+	}
+	return fmt.Sprintf("tool:%d", recordIdx)
+}
+
 // bufferToolCalls 缓冲工具调用（等结果到达后拼工具行）。
 // provider 可能把一次调用拆成多个增量片段：同 ID 合并、无 ID 按 index 兜底、
 // 名字非空才覆盖、参数按字节续接——完整调用与分片调用两种形态都稳。
-func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall) {
+func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, order *[]string) {
 	for i, tc := range m.ToolCalls {
 		key := tc.ID
 		if key == "" {
@@ -138,11 +161,30 @@ func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall) {
 		if entry == nil {
 			entry = &wireToolCall{}
 			toolBuf[key] = entry
+			if order != nil {
+				*order = append(*order, key)
+			}
 		}
 		if tc.Function.Name != "" {
 			entry.name = tc.Function.Name
 		}
-		entry.args += string(tc.Function.Arguments)
+		// 同一调用可能先以流式分片、再以定稿完整参数各到一次。直接续接会把
+		// 完整参数拼两遍（JSON 解析失败，工具块/问答块都退化成空白）。规则：
+		// 新块是已有内容的超集 → 用新块覆盖（定稿快照）；完全相同 → 忽略。
+		chunk := string(tc.Function.Arguments)
+		if chunk == "" {
+			continue
+		}
+		switch {
+		case entry.args == "":
+			entry.args = chunk
+		case entry.args == chunk:
+			// 分片续接到位后定稿又给了一份完整参数：忽略重复。
+		case strings.HasPrefix(chunk, entry.args):
+			entry.args = chunk
+		default:
+			entry.args += chunk
+		}
 	}
 }
 
@@ -242,18 +284,20 @@ const hintSpinnerW = 12
 // composeHint 常驻兜底提示。按宽度逐档降级：底部是单行栏，超宽会折行并
 // 改变视口高度（recalcComponentSize 每帧按它算），窄终端宁可少说一句。
 // 每档都是完整可读的提示，不做词中截断。
-func composeHint(running bool, w int) string {
+func composeHint(running, awaiting bool, w int) string {
 	avail := w - hintSpinnerW
 	full := "type / for commands · click ▸ to expand"
-	if running {
-		full = "esc to interrupt · " + full
-	}
 	short := "/ commands · click ▸"
-	if running {
-		short = "esc interrupt · / · click ▸"
-	}
 	tiny := "/ · ▸"
-	if running {
+	switch {
+	case awaiting:
+		// 弹框是最上层，这里的提示只在弹框被遮挡/极窄终端时兜底。
+		full = "answer the question · esc cancel"
+		short = "answer · esc cancel"
+		tiny = "answer · esc"
+	case running:
+		full = "esc to interrupt · " + full
+		short = "esc interrupt · / · click ▸"
 		tiny = "esc · / · ▸"
 	}
 	for _, h := range []string{full, short, tiny} {

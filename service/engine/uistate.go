@@ -61,9 +61,10 @@ type Fatal struct {
 
 // RunState 运行状态快照（幂等，last-write-wins）。
 type RunState struct {
-	Running bool   `json:"running"`
-	Retrying bool  `json:"retrying"` // 退避/重试阶段（观察态，TUI 可显示"重试中"）
-	Fatal   *Fatal `json:"fatal"`    // 非 nil 表示进程应结束
+	Running  bool   `json:"running"`  // 有 run 在跑（turn 内）
+	Awaiting bool   `json:"awaiting"` // 有 ask_user 待答，且没有 run 在跑（与 Running 互斥）
+	Retrying bool   `json:"retrying"` // 退避/重试阶段（观察态，TUI 可显示"重试中"）
+	Fatal    *Fatal `json:"fatal"`    // 非 nil 表示进程应结束
 }
 
 // SkillItem 帮助页的一行（JSON 形状 {"cmd","desc"}）。
@@ -177,6 +178,7 @@ func (e *Engine) RunStateJSON() string {
 	e.mu.Lock()
 	rs := RunState{
 		Running:  e.runState.Running,
+		Awaiting: e.runState.Awaiting,
 		Retrying: e.retry.retrying,
 		Fatal:    e.runState.Fatal,
 	}
@@ -344,9 +346,15 @@ func (e *Engine) SubmitInput(line string) bool {
 	if strings.TrimSpace(line) == "" {
 		return false //空输入拒绝：占坑/充值/turn 一概不发生
 	}
+	if e.isAwaiting() {
+		// 等待态的正常输入通道是弹框；这里只是兜底，防止未来出现第二调用方。
+		(*e).setNotice(NoticeWarning, "answer or cancel the pending question first")
+		return false
+	}
 	if !e.tryClaimRunning() {
 		return false
 	}
+	e.clearAskCancelled()
 	// 每轮重铸重试控制器：构造期不注入、跨轮零残留（streak/观察态/取消意图
 	// 全部归零）。必须与占坑同序同步执行——重铸若发生在 turn 内（异步），
 	// 落在"占坑完成→重铸完成"间隙的 Esc 会写在旧控制器上被重铸丢弃。
@@ -360,7 +368,7 @@ func (e *Engine) SubmitInput(line string) bool {
 	// Interrupt 从提交时刻起就有可 Cancel 的目标，不依赖 turn 的起跑时序。
 	reqID := uuid.NewString()
 	(*e).setCurRequestID(reqID)
-	go e.turn(line, reqID)
+	go e.turn([]model.Message{{Role: model.RoleUser, Content: line}}, reqID, nil)
 	return true
 }
 
@@ -369,6 +377,7 @@ func (e *Engine) SubmitInput(line string) bool {
 //  2. retry.cancelRequested 取消意图——Esc 落在 runner 注册表空窗（注册前
 //     窗口或重试退避间隙，Cancel 查不到）时由退避 tick / Run 边界 / turn
 //     成功收尾消费（消费点分析见 retry_controller.go）。
+//
 // 非运行期返回 false 可安全忽略。返回值语义是"信号已接收"，不是"已停止"——
 // 停止判定只认 TUI 帧拉取的 running 状态（Esc 丢失于空窗时指示器继续转，
 // 用户再按一次即命中已注册的 run，无需显式重试逻辑）。
@@ -398,22 +407,33 @@ func (e *Engine) Interrupt() bool {
 func (e *Engine) tryClaimRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.runState.Running {
+	if e.runState.Running || e.runState.Awaiting {
 		return false
 	}
 	e.runState.Running = true
 	return true
 }
 
-// endTurn 收尾 turn：清 retry 瞬态（防 idle 期残留 retrying 的错误显示）并复位
-// running，同一临界区。跨轮泄漏已由 SubmitInput 的每轮重铸根除，这里的同临界区
-// 是防御深度（重铸前若有任何直写路径残留，收尾清场兜底）。
-func (e *Engine) endTurn() {
+// finishTurn 收尾 turn：清 retry 瞬态（防 idle 期残留 retrying 的错误显示）并复位
+// running，同一临界区。pending 非 nil 时同一临界区发布等待态（awaiting），保证
+// TUI 看到弹框时 run 已经收尾——否则 30ms 的拉取帧可能抢在 endTurn 之前把框推给
+// 用户，回答轮就会和收尾竞态。
+func (e *Engine) finishTurn(pending *pendingAsk) {
 	e.mu.Lock()
 	e.retry.resetTransient()
 	e.runState.Running = false
+	if pending != nil {
+		(*e).pendingAsk = pending
+		e.runState.Awaiting = true
+	} else {
+		(*e).pendingAsk = nil
+		e.runState.Awaiting = false
+	}
 	e.mu.Unlock()
 }
+
+// endTurn 只收尾、不发布待答批次（测试与内部模拟用；生产路径统一走 turn）。
+func (e *Engine) endTurn() { e.finishTurn(nil) }
 
 // consumeCancelRequested 读取并清除取消意图（退避 tick、Run 边界、turn
 // 成功收尾三个消费点共用；读即清）。
@@ -482,4 +502,11 @@ func (e *Engine) isRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.runState.Running
+}
+
+// isAwaiting 是否有 ask_user 待答（run 已结束、等用户操作）。
+func (e *Engine) isAwaiting() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.runState.Awaiting
 }

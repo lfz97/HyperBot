@@ -23,7 +23,8 @@ import (
 type fakeManagedRunner struct {
 	mu        sync.Mutex
 	runIDs    []string
-	messages  []string // 每次 Run 收到的 invocation 消息内容
+	messages  []string        // 每次 Run 收到的 invocation 消息内容
+	full      []model.Message // 每次 Run 收到的完整 invocation 消息
 	cancelled []string
 	runCalled chan struct{}
 	cur       chan *event.Event
@@ -44,6 +45,7 @@ func (f *fakeManagedRunner) Run(
 	f.mu.Lock()
 	f.runIDs = append(f.runIDs, ro.RequestID)
 	f.messages = append(f.messages, msg.Content)
+	f.full = append(f.full, msg)
 	f.cur = ch
 	f.mu.Unlock()
 	f.runCalled <- struct{}{}
@@ -103,6 +105,12 @@ func (f *fakeManagedRunner) sendCurrent(evt *event.Event) {
 		ch <- evt
 		close(ch)
 	}
+}
+
+func (f *fakeManagedRunner) sentFullMessages() []model.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]model.Message(nil), f.full...)
 }
 
 func (f *fakeManagedRunner) sentMessages() []string {
@@ -224,7 +232,7 @@ func TestPendingCancelConsumedAtRunBoundary(t *testing.T) {
 	if got := len(fake.cancelIDs()); got != 0 {
 		t.Fatalf("无 requestID 时不该调 Cancel, got %d", got)
 	}
-	e.turn("hello", "req-pending-cancel") // 同步跑：第一个 Run 边界应消费取消意图
+	e.turn([]model.Message{{Role: model.RoleUser, Content: "hello"}}, "req-pending-cancel", nil) // 同步跑：第一个 Run 边界应消费取消意图
 
 	if got := fake.runCount(); got != 0 {
 		t.Fatal("取消意图必须在 Run 之前生效（不得发起 Run）")

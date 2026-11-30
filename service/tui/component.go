@@ -123,6 +123,10 @@ func (t *TUI) draw() string {
 	if t.resume.isVisible() {
 		content = t.overlayCentered(resumeBoxWidth, resumeBoxHeight, content, t.resume.View(t.width, t.height))
 	}
+	// ask_user 最后叠加：提问期间它必须是唯一可交互层。
+	if t.ask.isVisible() {
+		content = t.overlayCentered(askBoxWidth, askBoxHeight, content, t.ask.View(t.width, t.height))
+	}
 	return content
 }
 

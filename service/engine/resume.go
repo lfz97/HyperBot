@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/event"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 )
 
@@ -39,6 +40,10 @@ func (e *Engine) ListResumeItems() string {
 // running 时拒绝切换：SessionId 读写无锁，并发切换是 data race（对未来输入入口的兜底）；
 // 拒绝/失败时弹框保持，用户可重选。
 func (e *Engine) CheckoutSession(id string) error {
+	if e.isAwaiting() {
+		(*e).setNotice(NoticeWarning, "answer or cancel the pending question first")
+		return fmt.Errorf("question pending")
+	}
 	if e.isRunning() {
 		(*e).setNotice(NoticeWarning, "agent is running, try /resume later")
 		return fmt.Errorf("conversation in progress")
@@ -142,6 +147,17 @@ func (e *Engine) switchSession(id string) error {
 func (e *Engine) replayEvent(ev *event.Event) {
 	if ev.Response == nil {
 		return
+	}
+	// 调用方传入的 tool 消息（external tool 的回答/取消）也会以 Author="user"
+	// 落盘；必须先按消息角色判定，否则重放会把 tool result 当成用户文本，
+	// 在气泡里铺一坨 raw JSON。工具消息走 message 记录，交给 render.go 与
+	// 前一条 assistant tool_call 配对渲染。
+	for _, ch := range ev.Response.Choices {
+		m := ch.Message
+		if m.Role == model.RoleTool || m.ToolID != "" {
+			e.AppendRecordJSON(wireMsg(RecMessage, m))
+			return
+		}
 	}
 	if ev.Author == "user" {
 		for _, ch := range ev.Response.Choices {

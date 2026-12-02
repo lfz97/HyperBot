@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/viewimage"
 
 	"github.com/mackerelio/go-osstat/memory"
 	"github.com/rivo/uniseg"
@@ -183,7 +184,12 @@ func buildMemoryQueries(messages []model.Message) (string, string) {
 		msg := messages[i]
 		switch msg.Role {
 		case model.RoleUser:
-			if content := strings.TrimSpace(msg.Content); content != "" {
+			content := strings.TrimSpace(msg.Content)
+			// view 续跑插入的图片消息不是用户输入，继续向前找真正的 user query。
+			if strings.HasPrefix(content, viewimage.MarkerPrefix) {
+				continue
+			}
+			if content != "" {
 				slices.Reverse(reasoningParts)
 				reasoning := strings.Join(reasoningParts, " ")
 				return content, tailSentences(reasoning, memoryQuerySentences)

@@ -148,6 +148,7 @@ Auto-generated to `hyperbot.yaml` on first run. Supports:
 - `maxtokens` (int): max generation tokens per request, default 25600 (`config.Model.MaxTokens`, wired into `model.GenerationConfig.MaxTokens` via `WithGenerationConfig` in `service/engine/init.go`; safe for Claude 4.x floor 32k and DeepSeek 64k — Claude 3.5 and older cap at 8192)
 - `show_reasoning` (bool): display reasoning/thinking content
 - `stream` (bool): enable streaming output
+- `vision` (bool): 仅多模态模型开启；为 true 时给主 Agent 注册 `view` 工具（Worker 不注册），模型可读取本地图片路径并把图片以 user 消息续传给模型；默认 `false`
 - MCP services (SSE or streamable_http) — per-server `timeout` (seconds, per-call limit, default 120)
 - Stdin MCP processes — same `timeout` field
 - `observability` block (langfuse trace 上报，默认 `enabled: false`)：`service`(仅 "langfuse")/`host`(host:port 无 scheme)/`public`/`secret`/`insecure`/`enabled`；留空字段回落 `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`/`LANGFUSE_HOST` 环境变量；启用后对话内容会上报 Langfuse；本段改动需重启进程生效

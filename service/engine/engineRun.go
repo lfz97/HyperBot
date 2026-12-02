@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"time"
 
+	"HyperBot/service/engine/tools/viewimage"
+
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // ---------- 一轮对话 ----------
@@ -26,17 +29,23 @@ func (e *Engine) turn(prompt string, reqID string) {
 	// endTurn 单临界区清 retry 瞬态+running 的理由见其注释。
 	defer (*e).endTurn()
 
+	vision := e.config.snapshot().Model.Vision
+	message := model.Message{Role: model.RoleUser, Content: prompt}
+	var cont *viewContinuation
+	viewRounds := 0
+
 	for {
 		if e.consumeCancelRequested() {
 			// 取消意图兑现（Run 边界消费点）：覆盖退避结束后的下轮重试
 			// 与注册表空窗的 Esc。负载场景分析见 retry_controller.go。
+			e.closeViewContinuation(context.Background(), cont)
 			(*e).setNotice(NoticeCancelled, "")
 			return
 		}
 		// reqID 请求粒度（SubmitInput 铸造，错误重试沿用）：失败的 run 在 Run
 		// 返回错误前已注销，同 ID 复用无冲突；极端竞速撞上上一轮收尾的
 		// "already running" 会走错误预算自愈（退避 3s 远大于收尾时长）。
-		err := e.agentRunOnce(context.Background(), prompt, reqID)
+		staged, err := e.agentRunOnce(context.Background(), message, reqID, cont)
 		if err == nil { //正常结束，或被用户取消
 			// 取消的提示兜底：完成事件（RunOutcome）的投递会被已取消的 ctx
 			// 掐断（框架 EmitEventWithTimeout 在 ctx done 后丢事件，实测 WARN
@@ -44,22 +53,61 @@ func (e *Engine) turn(prompt string, reqID string) {
 			// cancelRequested 是取消意图的可靠记账，在成功分支消费它：
 			// run 被取消 → 此刻必然残留 true；正常完成 → 无残留不误报。
 			if e.consumeCancelRequested() {
+				e.closeViewCalls(context.Background(), staged)
+				e.closeViewContinuation(context.Background(), cont)
 				(*e).setNotice(NoticeCancelled, "")
+				return
 			}
-			return
+			if len(staged) == 0 {
+				return
+			}
+			// 模型调用了 view：本次 run 以 assistant(tool_calls) 结束后被框架
+			// 主动终止。补齐 tool 结果和图片，再发起续跑。
+			if !vision {
+				e.closeViewCalls(context.Background(), staged)
+				return
+			}
+			viewRounds++
+			if viewRounds > maxViewRounds {
+				e.closeViewCalls(context.Background(), staged)
+				(*e).appendTyped(RecWarn, fmt.Sprintf("view: stopped after %d consecutive image rounds", maxViewRounds))
+				return
+			}
+			cont = e.newViewContinuation(staged)
+			e.recordViewContinuation(cont)
+			message = model.Message{Role: model.RoleUser}
+			continue
 		}
 		n, exhausted := (*e).retryFail()
 		if exhausted {
+			// 放弃自动重试前收尾 view：失败 run 里已经落盘的 assistant(tool_calls)
+			// 必须补上 tool 结果，否则下一轮模型请求会因悬空调用失败。
+			e.closeViewCalls(context.Background(), staged)
+			e.closeViewContinuation(context.Background(), cont)
 			// 放弃自动重试，把控制权交还用户：SubmitInput 回到可占坑状态，下一次提交
 			// 用户输入时充值。预算不在这里充值——耗尽只可能由零输出失败触发。
 			(*e).appendTyped("error", fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
 			return
+		}
+		// 失败前模型已经发出 view 调用：先补齐新的续跑，再走重试。
+		// 旧续跑若未落盘完整，也在这里补 tool 结果，避免被新计划覆盖后悬空。
+		if len(staged) > 0 {
+			e.closeViewContinuation(context.Background(), cont)
+			if !vision || viewRounds >= maxViewRounds {
+				e.closeViewCalls(context.Background(), staged)
+			} else {
+				viewRounds++
+				cont = e.newViewContinuation(staged)
+				e.recordViewContinuation(cont)
+			}
 		}
 		// 必须在 Sleep 之前打：sleep 期间引擎不收输入，用户需要知道程序在等什么。
 		(*e).appendTyped("warn", fmt.Sprintf("retrying in %ds (attempt %d/%d)...", (*e).retryBackoff()/time.Second, n, (*e).retryLimit()))
 		// 退避可中断：以 tick 粒度响应取消意图（Esc 在退避里的生效延迟
 		// 从"等满整个 gap"降到 ≤tick），取消则本轮直接收尾。
 		if !e.retrySleep((*e).retryBackoff()) {
+			e.closeViewCalls(context.Background(), staged)
+			e.closeViewContinuation(context.Background(), cont)
 			(*e).setNotice(NoticeCancelled, "")
 			return
 		}
@@ -69,7 +117,7 @@ func (e *Engine) turn(prompt string, reqID string) {
 		// 验证，等价 pi 的"干净重放"语义）。不喂错误详情：预算耗尽只可能由
 		// 零输出失败（网络/API 类）触发，模型修复不了 500——喂回去只会往
 		// session 里落一条永久噪音消息污染后续每一轮上下文。
-		prompt = ""
+		message = model.Message{Role: model.RoleUser}
 	}
 }
 
@@ -99,28 +147,58 @@ func (e *Engine) retrySleep(d time.Duration) bool {
 // 处理取消、收集失败前的部分输出。返回 nil 表示成功或被取消。
 // reqID 由调用方（turn）铸造：WithRequestID 传入后 runner 把它注入每个
 // 事件的 event.RequestID，并据此支持 Cancel/RunStatus（见 Interrupt）。
-func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID string) *AgentError {
-	eventChan, err := (*(*e).AgentRunner_p).Runner.Run(
-		Ctx,
-		e.config.snapshot().User.UserID,
-		(*(*e).AgentRunner_p).SessionId,
-		model.Message{
-			Role:    model.RoleUser,
-			Content: userPrompt,
-		},
-		agent.WithRequestID(reqID), //调用方记账：中断/状态查询按此 id 定位本 run
+//
+// cont 非 nil 时本 run 是 view 续跑：WithUserMessageRewriter 只补发尚未落盘的
+// 后缀，最后一条图片 user 消息成为 invocation.Message。第二个返回值是本 run
+// 里被框架推迟的 view 调用（来自已落盘的 assistant(tool_calls) 定稿事件）。
+func (e *Engine) agentRunOnce(
+	Ctx context.Context,
+	userMessage model.Message,
+	reqID string,
+	cont *viewContinuation,
+) ([]pendingViewCall, *AgentError) {
+	modelConfig := e.config.snapshot().Model
+	opts := []agent.RunOption{
+		agent.WithRequestID(reqID),                         //调用方记账：中断/状态查询按此 id 定位本 run
 		agent.WithToolCallArgumentsJSONRepairEnabled(true), //开启工具调用参数的JSON修复功能，解决因模型输出格式不规范导致的工具调用失败问题
 		// 开启 pre-LLM 延迟诊断 span（含 compaction 的 summary/rebuild 两段）：
 		// Langfuse 只收 OTel span，不开则压缩阶段在 trace 里是黑盒。
 		// 事件开关显式关掉——诊断 span 已足够，不要往事件流里灌状态事件。
 		agent.WithLatencyDiagnostics(true),
 		agent.WithLatencyDiagnosticsEvents(false),
+	}
+	if modelConfig.Vision {
+		// view 永远交给 engine 执行：框架发出 assistant(tool_calls) 后结束本次
+		// invocation，由 turn 读取图片并续跑。
+		opts = append(opts, agent.WithToolExecutionFilter(
+			tool.NewExcludeToolNamesFilter(viewimage.ToolName),
+		))
+	}
+	if cont != nil {
+		// 续跑输入不是一条新 user 消息：本次要补的 tool 结果/图片由 rewriter 决定。
+		userMessage = model.Message{Role: model.RoleUser}
+		if suffix := e.unpersistedViewMessages(Ctx, cont.messages); len(suffix) > 0 {
+			opts = append(opts, agent.WithUserMessageRewriter(
+				func(context.Context, *agent.UserMessageRewriteArgs) ([]model.Message, error) {
+					return suffix, nil
+				},
+			))
+		}
+	}
+
+	var staged []pendingViewCall
+	eventChan, err := (*(*e).AgentRunner_p).Runner.Run(
+		Ctx,
+		e.config.snapshot().User.UserID,
+		(*(*e).AgentRunner_p).SessionId,
+		userMessage,
+		opts...,
 	)
 	if err != nil {
 		err = fmt.Errorf("AgentRunner.Run failed: %v", err)
 		// 在源头打印，与下面的 TerminalError 分支保持一致：每类错误只打一次。
 		(*e).appendTyped("error", err.Error())
-		return &AgentError{
+		return staged, &AgentError{
 			Error:     err,
 			ErrorType: "RunError",
 		}
@@ -132,7 +210,7 @@ func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID stri
 			if event.IsTerminalError() {
 				err = fmt.Errorf("event returned TerminalError: %v", event.Error)
 				(*e).appendTyped("error", err.Error())
-				return &AgentError{
+				return staged, &AgentError{
 					Error:     err,
 					ErrorType: "TerminalError",
 				}
@@ -141,13 +219,22 @@ func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID stri
 
 		}
 		if (*event).Response != nil && len((*(*event).Response).Choices) > 0 {
+			response := (*(*event).Response)
 
 			(*e).retryRecharge() // 收到任何带 Choices 的 Response 事件（含流式部分块）即归零。
-			for _, choice := range (*(*event).Response).Choices {
+			for _, choice := range response.Choices {
 
-				(*e).emitChoice(choice, (*(*event).Response).IsPartial)
+				(*e).emitChoice(choice, response.IsPartial)
 			}
-
+			// 只从定稿事件收集 view 调用：流式增量会重复携带同一调用，
+			// 且定稿事件的参数已经过 JSON 修复。
+			if modelConfig.Vision && !response.IsPartial {
+				for _, choice := range response.Choices {
+					for _, call := range choice.Message.ToolCalls {
+						staged = mergeViewCall(staged, call)
+					}
+				}
+			}
 		}
 		if event.IsRunnerCompletion() {
 			// 取消检测挂到框架的完成事件上（原 ctx.Done 分支已随桥接删除）：
@@ -162,6 +249,6 @@ func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID stri
 
 	}
 
-	return nil
+	return staged, nil
 
 }

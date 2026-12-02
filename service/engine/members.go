@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/viewimage"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -121,6 +122,11 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	extra = append(extra, functionTools.GetTodoTools()...) // 框架内置 todo_write：计划只由主 agent 持有
 	if (*e).taskTools != nil {
 		extra = append(extra, (*e).taskTools.All()...) // start/list/get/wait/cancel/read_task_run_transcript
+	}
+	// view 只给主 agent：图片作为当前对话的续跑输入，Worker 没有可延续的对话。
+	// 工具本身只声明不执行——执行由 WithToolExecutionFilter 推迟到 engine 处理。
+	if modelConfig.Vision {
+		extra = append(extra, viewimage.New())
 	}
 
 	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。

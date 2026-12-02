@@ -142,3 +142,41 @@ func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 		}
 	}
 }
+
+func TestViewToolOnlyOnVisionMainAgent(t *testing.T) {
+	e := newAgentTopologyEngine(t)
+	if toolNameSet(mainToolsForTest(t, e))["view"] {
+		t.Fatal("view must stay disabled when Model.Vision is false")
+	}
+
+	modelConfig := e.config.snapshot().Model
+	modelConfig.Vision = true
+	e.config.replace(&config.Config{Model: modelConfig})
+
+	mainTools := toolNameSet(mainToolsForTest(t, e))
+	workerTools := toolNameSet(workerToolsForTest(t, e))
+	if !mainTools["view"] {
+		t.Fatal("vision main agent must expose the view tool")
+	}
+	if workerTools["view"] {
+		t.Fatal("worker must not expose the view tool")
+	}
+}
+
+func mainToolsForTest(t *testing.T, e *Engine) []tool.Tool {
+	t.Helper()
+	main, err := e.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent: %v", err)
+	}
+	return main.Tools()
+}
+
+func workerToolsForTest(t *testing.T, e *Engine) []tool.Tool {
+	t.Helper()
+	worker, err := e.initWorker()
+	if err != nil {
+		t.Fatalf("initWorker: %v", err)
+	}
+	return worker.Tools()
+}

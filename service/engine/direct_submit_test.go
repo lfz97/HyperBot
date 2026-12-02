@@ -24,6 +24,7 @@ type fakeManagedRunner struct {
 	mu        sync.Mutex
 	runIDs    []string
 	messages  []string // 每次 Run 收到的 invocation 消息内容
+	runOpts   []agent.RunOptions
 	cancelled []string
 	runCalled chan struct{}
 	cur       chan *event.Event
@@ -44,6 +45,7 @@ func (f *fakeManagedRunner) Run(
 	f.mu.Lock()
 	f.runIDs = append(f.runIDs, ro.RequestID)
 	f.messages = append(f.messages, msg.Content)
+	f.runOpts = append(f.runOpts, ro)
 	f.cur = ch
 	f.mu.Unlock()
 	f.runCalled <- struct{}{}
@@ -109,6 +111,15 @@ func (f *fakeManagedRunner) sentMessages() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.messages...)
+}
+
+func (f *fakeManagedRunner) lastRunOptions() agent.RunOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.runOpts) == 0 {
+		return agent.RunOptions{}
+	}
+	return f.runOpts[len(f.runOpts)-1]
 }
 
 func newDirectSubmitEngine(fake *fakeManagedRunner) *Engine {

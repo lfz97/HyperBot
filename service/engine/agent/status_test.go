@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/engine/tools/viewimage"
+
 	agentmemory "trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -126,5 +128,22 @@ func TestRenderMemoryEntriesShowsReasoningZeroHits(t *testing.T) {
 	want := "[MEMORY]\n[USER] 0 hits\n[REASONING] 0 hits"
 	if block != want {
 		t.Errorf("unexpected dual-channel zero-hits block: %q", block)
+	}
+}
+
+func TestBuildMemoryQueriesSkipsViewImageMessage(t *testing.T) {
+	messages := []model.Message{
+		{Role: model.RoleUser, Content: "看下截图"},
+		{Role: model.RoleAssistant, ReasoningContent: "需要读取图片。"},
+		{Role: model.RoleTool, Content: "view: loaded 1 image(s): shot.png"},
+		{Role: model.RoleUser, Content: viewimage.MarkerPrefix + "1 image(s) for tool call(s): call_1"},
+	}
+
+	userQuery, reasoningQuery := buildMemoryQueries(messages)
+	if userQuery != "看下截图" {
+		t.Fatalf("user query=%q, want the original prompt", userQuery)
+	}
+	if reasoningQuery != "需要读取图片。" {
+		t.Fatalf("reasoning query=%q, want current-turn reasoning", reasoningQuery)
 	}
 }

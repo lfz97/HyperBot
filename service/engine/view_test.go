@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/viewimage"
@@ -131,23 +132,10 @@ func TestUnpersistedViewMessagesReturnsSuffix(t *testing.T) {
 }
 
 func TestTurnContinuesAfterViewCall(t *testing.T) {
-	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	fake, e := newVisionTurnEngine(t)
 	dir := t.TempDir()
 	data := []byte(strings.Repeat("view-image-payload-", 8))
 	imagePath := writeTempImage(t, dir, "shot.png", data)
-
-	e.Agentname = "HyperBot"
-	e.config.replace(&config.Config{
-		Model: config.Model{Vision: true},
-		User:  config.User{UserID: "user-1"},
-	})
-	svc := inmemory.NewSessionService()
-	key := session.Key{AppName: e.Agentname, UserID: "user-1", SessionID: "s-direct-submit"}
-	if _, err := svc.CreateSession(context.Background(), key, nil); err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	e.SessionService_p = svc
 
 	if !e.SubmitInput("look at the screenshot") {
 		t.Fatal("idle engine must accept input")
@@ -199,6 +187,74 @@ func TestTurnContinuesAfterViewCall(t *testing.T) {
 	if !strings.Contains(strings.Join(e.Records(), "\n"), "view: loaded 1 image(s)") {
 		t.Fatal("TUI records should show the view tool result")
 	}
+}
+
+// TestTerminalErrorStillContinuesDeferredViewCalls 锁住 runResult 的契约：
+// err 非 nil 时 viewCalls 仍要生效——失败 run 可能已落盘 assistant(tool_calls)，
+// 丢下它们会让重试因悬空调用失败。
+func TestTerminalErrorStillContinuesDeferredViewCalls(t *testing.T) {
+	fake, e := newVisionTurnEngine(t)
+	imagePath := writeTempImage(t, t.TempDir(), "shot.png", []byte("payload"))
+
+	if !e.SubmitInput("look at the screenshot") {
+		t.Fatal("idle engine must accept input")
+	}
+	<-fake.runCalled
+	// 重试控制器由 SubmitInput 重铸，必须在起跑后再压缩退避间隔。
+	e.mu.Lock()
+	e.retry.gap = 5 * time.Millisecond
+	e.mu.Unlock()
+
+	// 先发定稿 assistant(tool_calls)，再以 terminal error 收场。
+	fake.mu.Lock()
+	ch := fake.cur
+	fake.mu.Unlock()
+	ch <- &event.Event{Response: &model.Response{Choices: []model.Choice{{Message: model.Message{
+		Role: model.RoleAssistant,
+		ToolCalls: []model.ToolCall{{
+			ID:       "call_view_1",
+			Function: model.FunctionDefinitionParam{Name: viewimage.ToolName, Arguments: viewCallArgs(t, []string{imagePath}, "auto")},
+		}},
+	}}}}}
+	ch <- &event.Event{Response: &model.Response{
+		Done:  true,
+		Error: &model.ResponseError{Type: "api_error", Message: "boom"},
+	}}
+	close(ch)
+
+	<-fake.runCalled // 重试：失败前收集到的 view 调用应转为续跑
+	second := fake.lastRunOptions()
+	if second.UserMessageRewriter == nil {
+		t.Fatal("terminal error must not drop deferred view calls")
+	}
+	rewritten, err := second.UserMessageRewriter(context.Background(), &agent.UserMessageRewriteArgs{})
+	if err != nil {
+		t.Fatalf("rewriter: %v", err)
+	}
+	if len(rewritten) != 2 || rewritten[0].Role != model.RoleTool || rewritten[1].Role != model.RoleUser {
+		t.Fatalf("rewritten=%+v, want tool then image user message", rewritten)
+	}
+
+	fake.closeCurrent()
+	waitIdle(t, e)
+}
+
+func newVisionTurnEngine(t *testing.T) (*fakeManagedRunner, *Engine) {
+	t.Helper()
+	fake := newFakeManagedRunner()
+	e := newDirectSubmitEngine(fake)
+	e.Agentname = "HyperBot"
+	e.config.replace(&config.Config{
+		Model: config.Model{Vision: true},
+		User:  config.User{UserID: "user-1"},
+	})
+	svc := inmemory.NewSessionService()
+	key := session.Key{AppName: e.Agentname, UserID: "user-1", SessionID: "s-direct-submit"}
+	if _, err := svc.CreateSession(context.Background(), key, nil); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	e.SessionService_p = svc
+	return fake, e
 }
 
 func newViewSessionEngine(t *testing.T) (*Engine, *session.Session) {

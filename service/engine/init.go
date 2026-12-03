@@ -90,7 +90,7 @@ type Engine struct {
 	startupOK bool
 	skills    []SkillItem
 
-	// ── turn 生命周期记账（e.mu 守护，成对读写在 uistate.go 的 helper）──
+	// ── turn 生命周期记账（e.mu 守护，成对读写在 engineState.go 的 helper）──
 	// curRequestID 是当前 turn 的 requestID（请求粒度）：由 SubmitInput 铸造、
 	// 错误重试沿用同一个。Interrupt 据此调 runner.Cancel 精确终止在途 run。
 	// 取消意图与重试观察态在 retry（retry_controller.go），不在此处。

@@ -133,7 +133,7 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	}
 
 	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
-	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（uistate.go）与
+	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（engineState.go）与
 	// AppendFlightStatus（flight.go），flight 非 nil 才注入在途任务摘要。
 	counter, _ := tiktoken.New(modelConfig.Model)
 	clamp := &agent.TokenClampConfig{

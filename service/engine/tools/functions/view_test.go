@@ -117,11 +117,11 @@ func TestViewReencodesWhenOverByteBudget(t *testing.T) {
 	if base64.StdEncoding.EncodedLen(len(out)) > maxOutputBase64Bytes {
 		t.Fatalf("output base64 %d over budget %d", base64.StdEncoding.EncodedLen(len(out)), maxOutputBase64Bytes)
 	}
-	if res[viewFormatKey] != "png" && res[viewFormatKey] != "jpeg" {
-		t.Fatalf("unexpected output format %q", res[viewFormatKey])
+	if res[viewFormatKey] != "jpeg" {
+		t.Fatalf("over-budget image must be re-encoded to jpeg, got %q", res[viewFormatKey])
 	}
-	if !strings.Contains(res[viewNoteKey], "re-encoded") && !strings.Contains(res[viewNoteKey], "resized") {
-		t.Fatalf("Note must report what compression did, got %q", res[viewNoteKey])
+	if !strings.Contains(res[viewNoteKey], "re-encoded png -> jpeg") {
+		t.Fatalf("Note must report the re-encode, got %q", res[viewNoteKey])
 	}
 	// 输出仍是可解码的图片。
 	if _, _, err := image.Decode(bytes.NewReader(out)); err != nil {

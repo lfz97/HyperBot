@@ -11,7 +11,6 @@ import (
 	"image"
 	_ "image/gif" // 注册 gif 解码（取首帧）
 	"image/jpeg"
-	"image/png"
 	"os"
 
 	"golang.org/x/image/draw"
@@ -28,11 +27,14 @@ const (
 	maxOutputBase64Bytes = 2_000_000
 	// maxOutputDim 是压缩输出的长边上限（provider 都会再缩放，更大无收益）。
 	maxOutputDim = 2000
+	// jpegQuality 是重编码质量：截屏文字在此质量下仍可读，体积足够小。
+	jpegQuality = 80
 )
 
-// compressImage 把一张已校验的图片压到预算内：长边先缩到 maxOutputDim，再在
-// PNG 与多档 JPEG 里取预算内最小者；仍超就按 0.75 缩尺寸重试。已在预算内且
-// 尺寸不超的图原样返回（不重编码损失）。返回压缩字节、输出格式与变化说明。
+// compressImage 把一张已校验的图片压到预算内：长边先缩到 maxOutputDim，重编码
+// 为 JPEG；仍超预算就按 0.75 缩尺寸重试（每次都从原图缩放，避免累积损失）。
+// 已在预算内且尺寸不超的图原样返回（不重编码损失）。返回压缩字节、输出格式
+// 与变化说明。
 func compressImage(data []byte, srcFormat string) ([]byte, string, string, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -62,9 +64,19 @@ func compressImage(data []byte, srcFormat string) ([]byte, string, string, error
 		}
 	}
 	for {
-		out, format, ok := bestEncoding(img, w, h)
-		if ok {
-			return out, format, compressionNote(origW, origH, w, h, srcFormat, format, len(data), len(out)), nil
+		src := img
+		if w != origW || h != origH {
+			dst := image.NewRGBA(image.Rect(0, 0, w, h))
+			draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
+			src = dst
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: jpegQuality}); err != nil {
+			return nil, "", "", fmt.Errorf("encode jpeg: %w", err)
+		}
+		out := buf.Bytes()
+		if base64.StdEncoding.EncodedLen(len(out)) <= maxOutputBase64Bytes {
+			return out, "jpeg", compressionNote(origW, origH, w, h, srcFormat, len(data), len(out)), nil
 		}
 		if w <= 256 && h <= 256 {
 			return nil, "", "", fmt.Errorf("cannot compress image under %d bytes (base64)", maxOutputBase64Bytes)
@@ -79,46 +91,17 @@ func compressImage(data []byte, srcFormat string) ([]byte, string, string, error
 	}
 }
 
-// bestEncoding 在给定尺寸下试 PNG 与多档 JPEG，返回预算内最小的候选。
-func bestEncoding(img image.Image, w, h int) ([]byte, string, bool) {
-	src := img
-	if w != img.Bounds().Dx() || h != img.Bounds().Dy() {
-		dst := image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
-		src = dst
-	}
-	var best []byte
-	var bestFormat string
-	consider := func(b []byte, format string) {
-		if base64.StdEncoding.EncodedLen(len(b)) <= maxOutputBase64Bytes &&
-			(best == nil || len(b) < len(best)) {
-			best, bestFormat = b, format
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, src); err == nil {
-		consider(append([]byte(nil), buf.Bytes()...), "png")
-	}
-	for _, q := range []int{85, 70, 55} {
-		buf.Reset()
-		if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: q}); err == nil {
-			consider(append([]byte(nil), buf.Bytes()...), "jpeg")
-		}
-	}
-	return best, bestFormat, best != nil
-}
-
 // compressionNote 给模型说明压缩做了什么（尺寸/格式变化），无变化返回空串。
-func compressionNote(origW, origH, w, h int, srcFormat, format string, origBytes, outBytes int) string {
+func compressionNote(origW, origH, w, h int, srcFormat string, origBytes, outBytes int) string {
 	var note string
 	if w != origW || h != origH {
 		note = fmt.Sprintf("resized %dx%d -> %dx%d", origW, origH, w, h)
 	}
-	if format != srcFormat {
+	if srcFormat != "jpeg" {
 		if note != "" {
 			note += ", "
 		}
-		note += fmt.Sprintf("re-encoded %s -> %s", srcFormat, format)
+		note += fmt.Sprintf("re-encoded %s -> jpeg", srcFormat)
 	}
 	if note != "" {
 		note += fmt.Sprintf(" (%d KB -> %d KB)", origBytes/1024, outBytes/1024)

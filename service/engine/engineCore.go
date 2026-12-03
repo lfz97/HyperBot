@@ -24,7 +24,7 @@ func GetEngineService(name string) *Engine {
 		notice:    notice{Kind: NoticeNone},
 		bootState: BootBooting,
 		// retry 不在此构造：每轮 turn 由 SubmitInput 重铸（跨轮零残留），
-		// 见 uistate.go newTurnRetry。
+		// 见 engineState.go newTurnRetry。
 	}
 }
 

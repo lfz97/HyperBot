@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/viewimage"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -38,6 +39,11 @@ type agentRole struct {
 
 	// withGoal 只给主 agent：Goal 是 engagement 的完成定义，Worker 不持有。
 	withGoal bool
+
+	// withView 只给主 agent 且 model.vision 开启时：注册 view 工具，并把图片
+	// 作为一条排队 user 消息送回同一轮 run。Worker 没有可延续的用户对话，
+	// 图片消息对它没有归宿。
+	withView bool
 }
 
 // buildAgent 装配主 agent 与 Worker 的唯一入口。
@@ -49,7 +55,9 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		return nil, errors.New("unsupported API type, check the Model.APIType field in your config")
 	}
 
-	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools))
+	// tools 装配顺序：内置工具 → 角色专属工具。view 只在 model.vision 开启时
+	// 出现在主 agent 的工具表里（见 initMainAgent）。
+	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools)+1)
 	tools = append(tools, (*e).builtinTools...)
 	tools = append(tools, role.extraTools...)
 
@@ -104,6 +112,16 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		))
 	}
 	opts = append(opts, role.statusOpt)
+	if role.withView {
+		// view 由模型正常调用（不需要 WithToolExecutionFilter 推迟）：工具本身
+		// 只读文件、立刻返回结构化结果，图片再经 AfterTool 回调排进同一轮 steer 队列。
+		// 这样 tool 轮的生命周期、session 落盘与重试边界全部归框架所有。
+		opts = append(opts, llmagent.WithToolCallbacks(&tool.Callbacks{
+			AfterTool: []tool.AfterToolCallbackStructured{
+				viewimage.AfterToolCallback((*e).enqueueViewImage),
+			},
+		}))
+	}
 	return agent.ConfigBaseAgent(
 		role.name,
 		modelConfig,
@@ -122,6 +140,12 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	if (*e).taskTools != nil {
 		extra = append(extra, (*e).taskTools.All()...) // start/list/get/wait/cancel/read_task_run_transcript
 	}
+	// view 只给主 agent：图片作为当前对话的排队输入送回同一轮，Worker 没有可
+	// 延续的用户对话，送进去的图片消息没有归宿。
+	withView := modelConfig.Vision
+	if withView {
+		extra = append(extra, viewimage.New())
+	}
 
 	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
 	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（uistate.go）与
@@ -138,6 +162,7 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
 		withGoal:    true,
+		withView:    withView,
 		statusOpt:   agent.SetBeforeModelStatusCallback(e, e, clamp),
 	}, modelConfig)
 }

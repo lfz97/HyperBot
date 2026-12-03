@@ -122,6 +122,50 @@ func TestMainAndWorkerShareExecutionTools(t *testing.T) {
 	}
 }
 
+func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
+	e := newAgentTopologyEngine(t)
+
+	// 默认关闭：主 agent 与 Worker 都看不到 view 工具。
+	main, err := e.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent: %v", err)
+	}
+	worker, err := e.initWorker()
+	if err != nil {
+		t.Fatalf("initWorker: %v", err)
+	}
+	if toolNameSet(main.Tools())["view"] {
+		t.Fatal("view must stay hidden while model.vision is off")
+	}
+	if toolNameSet(worker.Tools())["view"] {
+		t.Fatal("worker must never see the view tool")
+	}
+
+	// 打开 vision：只有主 agent 注册 view，Worker 仍然没有——它没有可延续的
+	// 用户对话，图片消息对它没有归宿。
+	e.config.replace(&config.Config{Model: config.Model{
+		APIType:       "openai",
+		Model:         "test-model",
+		MaxTokens:     1024,
+		ContextWindow: 8192,
+		Vision:        true,
+	}})
+	main, err = e.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent (vision): %v", err)
+	}
+	worker, err = e.initWorker()
+	if err != nil {
+		t.Fatalf("initWorker (vision): %v", err)
+	}
+	if !toolNameSet(main.Tools())["view"] {
+		t.Fatal("main agent must expose view when model.vision is on")
+	}
+	if toolNameSet(worker.Tools())["view"] {
+		t.Fatal("worker must not expose view even with model.vision on")
+	}
+}
+
 func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	e.ConfigFolderPath = ".hyperbot"

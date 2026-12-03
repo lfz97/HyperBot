@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/tools/viewimage"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
@@ -164,7 +164,7 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 		// view 的图片消息（引擎经 steer 队列插入的 user 消息）只记标记文本：
 		// ContentParts 里是图片原始字节，序列化进记录会让整个日志变成 base64 墙。
 		// 模型侧看到的仍是完整消息——剥掉的只是 UI 记录这一份副本。
-		if m.Role == model.RoleUser && viewimage.IsViewMarker(m.Content) {
+		if m.Role == model.RoleUser && agent.IsViewMarker(m.Content) {
 			e.appendTyped(RecUser, strings.TrimSpace(m.Content))
 			return
 		}

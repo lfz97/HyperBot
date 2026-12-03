@@ -12,7 +12,6 @@ import (
 	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
-	"HyperBot/service/engine/tools/viewimage"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -34,16 +33,13 @@ type agentRole struct {
 	// Worker 一个都不挂——它调不动别人，也不维护跨轮状态。
 	extraTools []tool.Tool
 
-	// 状态栏回调：主 agent 全开（todo/记忆/在途任务），Worker 只留基础状态栏。
-	statusOpt llmagent.Option
-
 	// withGoal 只给主 agent：Goal 是 engagement 的完成定义，Worker 不持有。
 	withGoal bool
 
-	// withView 只给主 agent 且 model.vision 开启时：注册 view 工具，并把图片
-	// 作为一条排队 user 消息送回同一轮 run。Worker 没有可延续的用户对话，
-	// 图片消息对它没有归宿。
-	withView bool
+	// callbacks 是这个 agent 的全部框架回调（状态栏、max_tokens 钳制、view 图片
+	// 投递），由 agent.MainCallbacks / agent.WorkerCallbacks 一次装齐：WithModelCallbacks
+	// 与 WithToolCallbacks 都是整体覆盖语义，不在别处零散追加。
+	callbacks []llmagent.Option
 }
 
 // buildAgent 装配主 agent 与 Worker 的唯一入口。
@@ -55,9 +51,7 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		return nil, errors.New("unsupported API type, check the Model.APIType field in your config")
 	}
 
-	// tools 装配顺序：内置工具 → 角色专属工具。view 只在 model.vision 开启时
-	// 出现在主 agent 的工具表里（见 initMainAgent）。
-	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools)+1)
+	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools))
 	tools = append(tools, (*e).builtinTools...)
 	tools = append(tools, role.extraTools...)
 
@@ -111,17 +105,7 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 			),
 		))
 	}
-	opts = append(opts, role.statusOpt)
-	if role.withView {
-		// view 由模型正常调用（不需要 WithToolExecutionFilter 推迟）：工具本身
-		// 只读文件、立刻返回结构化结果，图片再经 AfterTool 回调排进同一轮 steer 队列。
-		// 这样 tool 轮的生命周期、session 落盘与重试边界全部归框架所有。
-		opts = append(opts, llmagent.WithToolCallbacks(&tool.Callbacks{
-			AfterTool: []tool.AfterToolCallbackStructured{
-				viewimage.AfterToolCallback((*e).enqueueViewImage),
-			},
-		}))
-	}
+	opts = append(opts, role.callbacks...)
 	return agent.ConfigBaseAgent(
 		role.name,
 		modelConfig,
@@ -142,9 +126,10 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	}
 	// view 只给主 agent：图片作为当前对话的排队输入送回同一轮，Worker 没有可
 	// 延续的用户对话，送进去的图片消息没有归宿。
-	withView := modelConfig.Vision
-	if withView {
-		extra = append(extra, viewimage.New())
+	var enqueueView func(model.Message) error
+	if modelConfig.Vision {
+		extra = append(extra, functionTools.GetViewTools()...)
+		enqueueView = e.enqueueViewImage
 	}
 
 	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
@@ -162,8 +147,7 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
 		withGoal:    true,
-		withView:    withView,
-		statusOpt:   agent.SetBeforeModelStatusCallback(e, e, clamp),
+		callbacks:   agent.MainCallbacks(e, e, clamp, enqueueView),
 	}, modelConfig)
 }
 
@@ -183,6 +167,6 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
-		statusOpt:   agent.SetWorkerStatusCallback(clamp),
+		callbacks:   agent.WorkerCallbacks(clamp),
 	}, modelConfig)
 }

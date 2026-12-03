@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/tools/viewimage"
+	engineAgent "HyperBot/service/engine/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -68,7 +68,7 @@ func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 	e := newViewTestEngine(fake)
 	e.setCurRequestID("req-1")
 
-	msg := model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")
+	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
 	msg.AddImageData([]byte("png"), "auto", "png")
 	if err := e.enqueueViewImage(msg); err != nil {
 		t.Fatalf("enqueueViewImage: %v", err)
@@ -77,20 +77,20 @@ func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 	if len(ids) != 1 || ids[0] != "req-1" {
 		t.Fatalf("request ids = %v, want [req-1]", ids)
 	}
-	if len(messages) != 1 || !viewimage.IsViewMarker(messages[0].Content) {
+	if len(messages) != 1 || !engineAgent.IsViewMarker(messages[0].Content) {
 		t.Fatalf("queued messages = %+v, want one view marker", messages)
 	}
 }
 
 func TestEnqueueViewImageRequiresActiveRun(t *testing.T) {
 	e := newViewTestEngine(nil)
-	if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
 		t.Fatal("enqueue without an active requestID must fail")
 	}
 	// runner 未就绪时同样要拒绝，而不是静默丢弃。
 	e.setCurRequestID("req-1")
 	e.AgentRunner_p = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
 		t.Fatal("enqueue without a runner must fail")
 	}
 }
@@ -102,13 +102,13 @@ func TestEnqueueViewImageRefundsBudgetOnFailure(t *testing.T) {
 
 	// 失败尝试不消耗名额：连续失败 maxViewDeliveries 次后，名额仍应全部可用。
 	for i := 0; i < maxViewDeliveries; i++ {
-		msg := model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")
+		msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
 		if err := e.enqueueViewImage(msg); err == nil {
 			t.Fatalf("attempt %d must surface the runner error", i)
 		}
 	}
 	fake.err = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err != nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
 		t.Fatalf("budget must be intact after failed attempts: %v", err)
 	}
 }
@@ -119,18 +119,18 @@ func TestViewSteerBudgetResetsPerRequest(t *testing.T) {
 	e.setCurRequestID("req-1")
 
 	for i := 0; i < maxViewDeliveries; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err != nil {
+		if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
 	// 到顶后同一 requestID 不再投递（防模型反复看图导致无限循环）。
-	if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
 		t.Fatalf("delivery beyond max %d must be refused", maxViewDeliveries)
 	}
 
 	// 新一轮 turn 用新的 requestID，计数清零。
 	e.setCurRequestID("req-2")
-	if err := e.enqueueViewImage(model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")); err != nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
 		t.Fatalf("new request must start with a fresh budget: %v", err)
 	}
 	ids, _ := fake.snapshot()
@@ -145,7 +145,7 @@ func TestEmitChoiceRecordsViewMarkerWithoutImageBytes(t *testing.T) {
 	e := newViewTestEngine(nil)
 	e.config.replace(&config.Config{Model: config.Model{ShowReasoning: true}})
 
-	msg := model.NewUserMessage(viewimage.MarkerPrefix + "1 image(s)")
+	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
 	msg.AddImageData([]byte("secret-png-bytes"), "auto", "png")
 	e.emitChoice(model.Choice{Index: 0, Message: msg}, false)
 
@@ -163,7 +163,7 @@ func TestEmitChoiceRecordsViewMarkerWithoutImageBytes(t *testing.T) {
 	if err := json.Unmarshal([]byte(records[0]), &rec); err != nil {
 		t.Fatalf("record json: %v", err)
 	}
-	if rec.Type != RecUser || !strings.HasPrefix(rec.Text, viewimage.MarkerPrefix) {
+	if rec.Type != RecUser || !strings.HasPrefix(rec.Text, engineAgent.ViewMarkerPrefix) {
 		t.Fatalf("record = %+v, want a user record carrying the marker", rec)
 	}
 }

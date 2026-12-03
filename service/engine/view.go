@@ -2,12 +2,16 @@ package engine
 
 // view.go view 工具的引擎侧投递路径。
 //
+// 三个部分的分工：工具本体在 tools/functions/view.go（只校验、把可用路径回给
+// 模型），AfterTool 回调在 agent/callbacks.go（读文件、包成一条 role=user 消息），
+// 本文件负责把它排进当前 run 并记名额。
+//
 // 图片不能随 tool 消息返回：Chat Completions 的 tool 结果只能是字符串，图片
 // ContentParts 会被适配器直接丢弃（只剩一个空回执）。所以改走 steer：
-// AfterTool 回调把图片拆成一条 role=user 消息，经 runner.EnqueueUserMessage
-// 排进**当前同一个 run**，框架在本轮全部 tool 结果落盘之后、下一次模型请求
-// 之前插入。结构因此固定为 assistant(tool_calls) → tool(...) → user(images)，
-// 不会拆开 tool_call 与 tool_response。
+// 回调组好的消息经 runner.EnqueueUserMessage 排进**当前同一个 run**，框架在
+// 本轮全部 tool 结果落盘之后、下一次模型请求之前插入。结构因此固定为
+// assistant(tool_calls) → tool(...) → user(images)，不会拆开 tool_call 与
+// tool_response。
 //
 // 这不是新起一轮 run：续跑由框架在同一 invocation 内完成，session 写入也由
 // 框架的排队消息事件负责（本包不直接 AppendEvent）。

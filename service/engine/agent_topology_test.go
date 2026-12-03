@@ -4,6 +4,7 @@ package engine
 // 记忆 / todo / 调度这类"状态与权限"，不能少掉干活的能力。
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -163,6 +164,43 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	}
 	if toolNameSet(worker.Tools())["view"] {
 		t.Fatal("worker must not expose view even with model.vision on")
+	}
+}
+
+// view 必须是框架可执行的 CallableTool。曾用嵌入 tool.Tool 接口的包装层挂
+// ResultFormatter：接口嵌入不提升 Call 方法，工具在运行时被框架拒绝（unsupported
+// tool type），而声明与拓扑断言全部正常——只有真正经框架接口调一次才暴露。
+func TestViewToolIsCallableThroughFramework(t *testing.T) {
+	e := newAgentTopologyEngine(t)
+	e.config.replace(&config.Config{Model: config.Model{
+		APIType:       "openai",
+		Model:         "test-model",
+		MaxTokens:     1024,
+		ContextWindow: 8192,
+		Vision:        true,
+	}})
+	main, err := e.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent: %v", err)
+	}
+
+	var view tool.Tool
+	for _, tl := range main.Tools() {
+		if d := tl.Declaration(); d != nil && d.Name == functionTools.ViewToolName {
+			view = tl
+		}
+	}
+	if view == nil {
+		t.Fatal("main agent must expose view when model.vision is on")
+	}
+	callable, ok := view.(tool.CallableTool)
+	if !ok {
+		t.Fatalf("view is %T, which is not tool.CallableTool", view)
+	}
+	// 错误必须来自工具自己的参数校验，而不是框架的类型拒绝。
+	if _, err := callable.Call(context.Background(), []byte(`{"Paths":[]}`)); err == nil ||
+		!strings.Contains(err.Error(), "`Paths` must not be empty") {
+		t.Fatalf("Call must reach View's own validation, got err=%v", err)
 	}
 }
 

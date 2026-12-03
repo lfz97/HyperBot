@@ -7,6 +7,7 @@ A terminal-native AI Agent assistant: multi-model (OpenAI / Anthropic), MCP tool
 - **Multi-model**: OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude. Switch models with one config line; DeepSeek variants are auto-detected
 - **MCP integration**: SSE / Streamable HTTP / stdin transports, any number of toolsets configured via a YAML list
 - **Local command execution**: built-in command lifecycle tools (submit → status → output → intervene → kill). PTY-based, so interactive tools like `ssh` and `sudo` work. The agent can autonomously complete the "write code → compile → run → debug" loop
+- **Multimodal image reading**: enable `model.vision` to give the agent a `view` tool — local images are content-sniffed, auto-compressed to fit provider limits, and delivered back into the same turn via the steer queue
 - **Context management**: automatic session summarization + tool result compaction + on-demand retrieval — long conversations never overflow the model's context window
 - **Long-term memory**: key information is auto-extracted to SQLite after each turn and retrieved into context in later conversations
 - **Skill system**: drop a `SKILL.md` into `.hyperbot/skills/` to inject domain knowledge
@@ -67,6 +68,7 @@ model:
   contextwindow: 64000            # Context window; must be ≤ the model's actual limit
   anthropicAuthHeaderTransfer: false  # true=Authorization Bearer, false=X-Api-Key
   stream: true                    # Streaming output
+  vision: false                   # Multimodal image reading via the view tool (multimodal models only)
 ```
 
 MCP services are configured via the `mcp` (HTTP) and `stdin_mcp` (subprocess) lists. Other options are documented as comments in the generated config file.

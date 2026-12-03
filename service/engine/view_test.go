@@ -68,7 +68,7 @@ func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 	e := newViewTestEngine(fake)
 	e.setCurRequestID("req-1")
 
-	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
+	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")
 	msg.AddImageData([]byte("png"), "auto", "png")
 	if err := e.enqueueViewImage(msg); err != nil {
 		t.Fatalf("enqueueViewImage: %v", err)
@@ -84,13 +84,13 @@ func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 
 func TestEnqueueViewImageRequiresActiveRun(t *testing.T) {
 	e := newViewTestEngine(nil)
-	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err == nil {
 		t.Fatal("enqueue without an active requestID must fail")
 	}
 	// runner 未就绪时同样要拒绝，而不是静默丢弃。
 	e.setCurRequestID("req-1")
 	e.AgentRunner_p = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err == nil {
 		t.Fatal("enqueue without a runner must fail")
 	}
 }
@@ -102,13 +102,13 @@ func TestEnqueueViewImageRefundsBudgetOnFailure(t *testing.T) {
 
 	// 失败尝试不消耗名额：连续失败 maxViewDeliveries 次后，名额仍应全部可用。
 	for i := 0; i < maxViewDeliveries; i++ {
-		msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
+		msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")
 		if err := e.enqueueViewImage(msg); err == nil {
 			t.Fatalf("attempt %d must surface the runner error", i)
 		}
 	}
 	fake.err = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err != nil {
 		t.Fatalf("budget must be intact after failed attempts: %v", err)
 	}
 }
@@ -119,18 +119,18 @@ func TestViewSteerBudgetResetsPerRequest(t *testing.T) {
 	e.setCurRequestID("req-1")
 
 	for i := 0; i < maxViewDeliveries; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
+		if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
 	// 到顶后同一 requestID 不再投递（防模型反复看图导致无限循环）。
-	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err == nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err == nil {
 		t.Fatalf("delivery beyond max %d must be refused", maxViewDeliveries)
 	}
 
 	// 新一轮 turn 用新的 requestID，计数清零。
 	e.setCurRequestID("req-2")
-	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")); err != nil {
+	if err := e.enqueueViewImage(model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")); err != nil {
 		t.Fatalf("new request must start with a fresh budget: %v", err)
 	}
 	ids, _ := fake.snapshot()
@@ -145,7 +145,7 @@ func TestEmitChoiceRecordsViewMarkerWithoutImageBytes(t *testing.T) {
 	e := newViewTestEngine(nil)
 	e.config.replace(&config.Config{Model: config.Model{ShowReasoning: true}})
 
-	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image(s)")
+	msg := model.NewUserMessage(engineAgent.ViewMarkerPrefix + "1 image")
 	msg.AddImageData([]byte("secret-png-bytes"), "auto", "png")
 	e.emitChoice(model.Choice{Index: 0, Message: msg}, false)
 

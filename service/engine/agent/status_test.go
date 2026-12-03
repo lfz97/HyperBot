@@ -65,7 +65,7 @@ func TestBuildMemoryQueriesSkipsViewImageMessages(t *testing.T) {
 		{Role: model.RoleAssistant, ReasoningContent: "需要读取图片确认堆栈。"},
 		{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{ID: "call-1", Function: model.FunctionDefinitionParam{Name: "view"}}}},
 		{Role: model.RoleTool, ToolID: "call-1", Content: "view: loaded 1 image(s)"},
-		{Role: model.RoleUser, Content: ViewMarkerPrefix + "1 image(s)"},
+		{Role: model.RoleUser, Content: ViewMarkerPrefix + "1 image"},
 	}
 
 	userQuery, reasoningQuery := buildMemoryQueries(messages)
@@ -80,7 +80,7 @@ func TestBuildMemoryQueriesSkipsViewImageMessages(t *testing.T) {
 func TestBuildMemoryQueriesIgnoresMarkerOnlyTurn(t *testing.T) {
 	// 只有标记消息、没有真实用户输入时不发起召回（空 query 由调用方跳过）。
 	messages := []model.Message{
-		{Role: model.RoleUser, Content: ViewMarkerPrefix + "2 image(s)"},
+		{Role: model.RoleUser, Content: ViewMarkerPrefix + "2 image"},
 	}
 	userQuery, reasoningQuery := buildMemoryQueries(messages)
 	if userQuery != "" || reasoningQuery != "" {

@@ -1,12 +1,17 @@
 package functionTools
 
-// view 工具的单元测试：按内容识别格式、体积硬上限、逐路径失败不影响整次调用。
-// 夹具用真实魔数——view 只认文件头，假字节会被判为非图片。
+// view 工具的单元测试：按内容识别格式、压缩到预算内、原始体积硬上限、
+// 校验失败直接报错。夹具用真实编码的图片——view 只认文件头，假字节会被拒。
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +20,27 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-var (
-	pngMagic  = []byte("\x89PNG\r\n\x1a\n")
-	jpegMagic = []byte("\xFF\xD8\xFF\xE0\x00\x10JFIF")
-	gifMagic  = []byte("GIF89a\x01\x00")
-	webpMagic = []byte("RIFF\x04\x00\x00\x00WEBPVP8 ")
-)
+// makePNG 生成一张真实 PNG：noise=true 用随机像素（压不动，逼出重编码路径），
+// 否则用渐变（压缩率高）。
+func makePNG(t *testing.T, w, h int, noise bool) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	rng := rand.New(rand.NewSource(1))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if noise {
+				img.Set(x, y, color.RGBA{R: uint8(rng.Intn(256)), G: uint8(rng.Intn(256)), B: uint8(rng.Intn(256)), A: 255})
+			} else {
+				img.Set(x, y, color.RGBA{R: uint8(x * 255 / w), G: uint8(y * 255 / h), B: 128, A: 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
 
 func writeBytes(t *testing.T, path string, data []byte) string {
 	t.Helper()
@@ -30,48 +50,92 @@ func writeBytes(t *testing.T, path string, data []byte) string {
 	return path
 }
 
-func callView(t *testing.T, paths []string, detail string) map[string]string {
+func callView(t *testing.T, path string) map[string]string {
 	t.Helper()
-	res, err := View(context.Background(), viewRequest{Paths: paths, Detail: detail})
+	res, err := View(context.Background(), viewRequest{Path: path})
 	if err != nil {
 		t.Fatalf("View: %v", err)
 	}
 	return res
 }
 
-func loadedImages(t *testing.T, res map[string]string) []ViewImage {
+func outputBytes(t *testing.T, res map[string]string) []byte {
 	t.Helper()
-	var images []ViewImage
-	if err := json.Unmarshal([]byte(res[viewLoadedKey]), &images); err != nil {
-		t.Fatalf("Loaded %q is not a JSON array of images: %v", res[viewLoadedKey], err)
+	b, err := os.ReadFile(res[viewFileKey])
+	if err != nil {
+		t.Fatalf("read compressed temp file: %v", err)
 	}
-	return images
+	return b
 }
 
-func TestViewLoadsImagesByContentInArgumentOrder(t *testing.T) {
-	dir := t.TempDir()
-	a := writeBytes(t, filepath.Join(dir, "a.png"), pngMagic)
-	// 后缀与内容不符：.jpg 里是 PNG 字节，格式以内容为准。
-	b := writeBytes(t, filepath.Join(dir, "b.jpg"), pngMagic)
-	// 没有后缀的图片照样可用。
-	c := writeBytes(t, filepath.Join(dir, "noext"), jpegMagic)
+func TestViewSmallImagePassesThroughUnchanged(t *testing.T) {
+	data := makePNG(t, 64, 64, false)
+	path := writeBytes(t, filepath.Join(t.TempDir(), "small.png"), data)
 
-	res := callView(t, []string{a, b, c}, " HIGH ")
-	images := loadedImages(t, res)
-	if len(images) != 3 {
-		t.Fatalf("loaded %d images, want 3: %+v", len(images), images)
+	res := callView(t, path)
+	if res[viewPathKey] != path || res[viewFormatKey] != "png" {
+		t.Fatalf("result = %+v", res)
 	}
-	want := []struct{ path, format string }{{a, "png"}, {b, "png"}, {c, "jpeg"}}
-	for i, w := range want {
-		if images[i].Path != w.path || images[i].Format != w.format {
-			t.Fatalf("images[%d] = %+v, want path=%s format=%s", i, images[i], w.path, w.format)
-		}
+	if _, ok := res[viewNoteKey]; ok {
+		t.Fatalf("an image within all limits must not be re-encoded, got Note %q", res[viewNoteKey])
 	}
-	if res[viewDetailKey] != "high" {
-		t.Fatalf("Detail = %q, want high (normalized)", res[viewDetailKey])
+	if got := outputBytes(t, res); !bytes.Equal(got, data) {
+		t.Fatal("compressed output must equal the original when no compression is needed")
 	}
-	if _, ok := res[viewFailedKey]; ok {
-		t.Fatalf("all paths succeeded but result carries Failed: %q", res[viewFailedKey])
+	// 临时文件是副本，不是原文件——回调删它不会伤到用户文件。
+	if res[viewFileKey] == path {
+		t.Fatal("File must be a temp copy, not the original path")
+	}
+}
+
+func TestViewDownscalesLargeDimensions(t *testing.T) {
+	path := writeBytes(t, filepath.Join(t.TempDir(), "wide.png"), makePNG(t, 3000, 2000, false))
+
+	res := callView(t, path)
+	out := outputBytes(t, res)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode output: %v", err)
+	}
+	if cfg.Width > maxOutputDim || cfg.Height > maxOutputDim {
+		t.Fatalf("output %dx%d exceeds max dim %d", cfg.Width, cfg.Height, maxOutputDim)
+	}
+	if !strings.Contains(res[viewNoteKey], "resized 3000x2000") {
+		t.Fatalf("Note must report the resize, got %q", res[viewNoteKey])
+	}
+	if base64.StdEncoding.EncodedLen(len(out)) > maxOutputBase64Bytes {
+		t.Fatal("output over base64 budget")
+	}
+}
+
+func TestViewReencodesWhenOverByteBudget(t *testing.T) {
+	// 1200x1200 随机像素：尺寸不超但 PNG 压不动（约 5.7MB），必须重编码才进预算。
+	path := writeBytes(t, filepath.Join(t.TempDir(), "noise.png"), makePNG(t, 1200, 1200, true))
+
+	res := callView(t, path)
+	out := outputBytes(t, res)
+	if base64.StdEncoding.EncodedLen(len(out)) > maxOutputBase64Bytes {
+		t.Fatalf("output base64 %d over budget %d", base64.StdEncoding.EncodedLen(len(out)), maxOutputBase64Bytes)
+	}
+	if res[viewFormatKey] != "png" && res[viewFormatKey] != "jpeg" {
+		t.Fatalf("unexpected output format %q", res[viewFormatKey])
+	}
+	if !strings.Contains(res[viewNoteKey], "re-encoded") && !strings.Contains(res[viewNoteKey], "resized") {
+		t.Fatalf("Note must report what compression did, got %q", res[viewNoteKey])
+	}
+	// 输出仍是可解码的图片。
+	if _, _, err := image.Decode(bytes.NewReader(out)); err != nil {
+		t.Fatalf("output is not a decodable image: %v", err)
+	}
+}
+
+func TestViewIdentifiesImageByContentNotExtension(t *testing.T) {
+	dir := t.TempDir()
+	// 后缀与内容不符：.jpg 里是 PNG 字节，按内容识别并正常压缩。
+	mislabeled := writeBytes(t, filepath.Join(dir, "b.jpg"), makePNG(t, 32, 32, false))
+	res := callView(t, mislabeled)
+	if res[viewFormatKey] != "png" {
+		t.Fatalf("format = %q, want png (content-based)", res[viewFormatKey])
 	}
 }
 
@@ -80,124 +144,83 @@ func TestViewRejectsNonImagesRegardlessOfExtension(t *testing.T) {
 	text := writeBytes(t, filepath.Join(dir, "notes.png"), []byte("just text, not an image"))
 	binary := writeBytes(t, filepath.Join(dir, "bin.png"), []byte{0x00, 0x01, 0x02, 0xfe, 0xff})
 
-	res := callView(t, []string{text, binary}, "")
-	if images := loadedImages(t, res); len(images) != 0 {
-		t.Fatalf("non-images were loaded: %+v", images)
-	}
-	failed := res[viewFailedKey]
-	if !strings.Contains(failed, text) || !strings.Contains(failed, binary) {
-		t.Fatalf("Failed %q must name every rejected path", failed)
-	}
-	if !strings.Contains(failed, "unsupported image type") {
-		t.Fatalf("Failed %q must explain the unsupported type", failed)
+	for _, path := range []string{text, binary} {
+		_, err := View(context.Background(), viewRequest{Path: path})
+		if err == nil || !strings.Contains(err.Error(), "unsupported image type") {
+			t.Fatalf("%s: want unsupported image type error, got %v", path, err)
+		}
 	}
 }
 
-func TestViewEnforcesHardSizeLimit(t *testing.T) {
+func TestViewEnforcesInputHardLimit(t *testing.T) {
 	dir := t.TempDir()
-
-	// 稀疏文件：体积到达上限而不必真的写入这么多字节。
-	atLimit := filepath.Join(dir, "limit.png")
-	f, err := os.Create(atLimit)
+	over := filepath.Join(dir, "over.png")
+	f, err := os.Create(over)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(int64(maxImageRawBytes)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteAt(pngMagic, 0); err != nil {
+	if err := f.Truncate(maxInputBytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
 
-	overLimit := filepath.Join(dir, "over.png")
-	f, err = os.Create(overLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Truncate(int64(maxImageRawBytes) + 1); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-
-	if images := loadedImages(t, callView(t, []string{atLimit}, "")); len(images) != 1 {
-		t.Fatalf("an image of exactly %d bytes must be accepted", maxImageRawBytes)
-	}
-	res := callView(t, []string{overLimit}, "")
-	if images := loadedImages(t, res); len(images) != 0 {
-		t.Fatalf("an image over the limit was loaded: %+v", images)
-	}
-	if !strings.Contains(res[viewFailedKey], "image too large") {
-		t.Fatalf("Failed %q must state the size limit", res[viewFailedKey])
-	}
-	// 上限折算成 base64 后不得超过设定值。
-	if got := 4 * ((maxImageRawBytes + 2) / 3); got > maxImageBase64Bytes {
-		t.Fatalf("base64 of a max-size image is %d bytes, over the %d limit", got, maxImageBase64Bytes)
+	if _, err := View(context.Background(), viewRequest{Path: over}); err == nil ||
+		!strings.Contains(err.Error(), "image too large") {
+		t.Fatalf("over-limit input must be rejected with the size limit, got %v", err)
 	}
 }
 
-func TestViewReportsPerPathFailuresWithoutError(t *testing.T) {
+func TestViewRejectsBadPaths(t *testing.T) {
 	dir := t.TempDir()
-	ok := writeBytes(t, filepath.Join(dir, "ok.gif"), gifMagic)
-	missing := filepath.Join(dir, "missing.png")
 	if err := os.Mkdir(filepath.Join(dir, "dir.png"), 0755); err != nil {
 		t.Fatal(err)
 	}
-
-	res := callView(t, []string{ok, missing, filepath.Join(dir, "dir.png"), "  "}, "")
-	if images := loadedImages(t, res); len(images) != 1 || images[0].Format != "gif" {
-		t.Fatalf("loaded = %+v, want only the readable gif", images)
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"", "`Path` cannot be empty"},
+		{"   ", "`Path` cannot be empty"},
+		{filepath.Join(dir, "missing.png"), "no such file"},
+		{filepath.Join(dir, "dir.png"), "path is a directory"},
 	}
-	failed := res[viewFailedKey]
-	if !strings.Contains(failed, missing) || !strings.Contains(failed, "path is a directory") {
-		t.Fatalf("Failed %q must explain each failed path", failed)
-	}
-}
-
-func TestViewRejectsEmptyAndOversizedCalls(t *testing.T) {
-	if _, err := View(context.Background(), viewRequest{}); err == nil {
-		t.Fatal("empty paths must be rejected")
-	}
-	paths := make([]string, maxImagesPerCall+1)
-	for i := range paths {
-		paths[i] = "x.png"
-	}
-	if _, err := View(context.Background(), viewRequest{Paths: paths}); err == nil {
-		t.Fatalf("more than %d paths must be rejected", maxImagesPerCall)
+	for _, c := range cases {
+		_, err := View(context.Background(), viewRequest{Path: c.path})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("path %q: want error containing %q, got %v", c.path, c.want, err)
+		}
 	}
 }
 
 func TestParseViewResult(t *testing.T) {
-	webp := writeBytes(t, filepath.Join(t.TempDir(), "w.webp"), webpMagic)
-	res := callView(t, []string{webp}, "low")
+	path := writeBytes(t, filepath.Join(t.TempDir(), "w.png"), makePNG(t, 16, 16, false))
+	res := callView(t, path)
 
-	images, detail, ok := ParseViewResult(res)
-	if !ok || len(images) != 1 || images[0].Format != "webp" || detail != "low" {
-		t.Fatalf("ParseViewResult = %+v, %q, %v", images, detail, ok)
+	img, ok := ParseViewResult(res)
+	if !ok || img.File != res[viewFileKey] || img.Format != "png" || img.Path != path {
+		t.Fatalf("ParseViewResult = %+v, %v", img, ok)
 	}
 
-	// 没有可用图片、不是 view 的结果、工具报错（nil）：都不得触发投递。
-	empty := callView(t, []string{filepath.Join(t.TempDir(), "none.png")}, "")
-	if _, _, ok := ParseViewResult(empty); ok {
-		t.Fatal("a result with no loaded images must not be delivered")
+	// 投递失败的结果、别的工具的结果、工具报错（nil）：都不得触发投递。
+	if _, ok := ParseViewResult(ViewUndelivered(errors.New("x"))); ok {
+		t.Fatal("an undelivered result must not be parsed as a loadable image")
 	}
-	if _, _, ok := ParseViewResult(map[string]string{"Content": "text"}); ok {
+	if _, ok := ParseViewResult(map[string]string{"Content": "text"}); ok {
 		t.Fatal("another tool's result must not be parsed as view")
 	}
-	if _, _, ok := ParseViewResult(nil); ok {
+	if _, ok := ParseViewResult(nil); ok {
 		t.Fatal("nil result must not be delivered")
 	}
 }
 
 func TestViewUndelivered(t *testing.T) {
-	res := ViewUndelivered("high", errors.New("no active run to steer"))
-	images, _, ok := ParseViewResult(res)
-	if ok || len(images) != 0 {
-		t.Fatalf("undelivered result must carry no loadable images: %+v", images)
+	res := ViewUndelivered(errors.New("no active run to steer"))
+	if _, ok := ParseViewResult(res); ok {
+		t.Fatalf("undelivered result must not be deliverable: %+v", res)
 	}
-	if res[viewDetailKey] != "high" || !strings.Contains(res[viewFailedKey], "not delivered") ||
+	if !strings.Contains(res[viewFailedKey], "not delivered") ||
 		!strings.Contains(res[viewFailedKey], "no active run to steer") {
-		t.Fatalf("undelivered result must keep detail and explain the failure: %+v", res)
+		t.Fatalf("undelivered result must explain the failure: %+v", res)
 	}
 }
 
@@ -214,7 +237,7 @@ func TestGetViewToolsCallable(t *testing.T) {
 	if !ok {
 		t.Fatalf("view tool is %T, which the framework cannot execute", tools[0])
 	}
-	if _, err := callable.Call(context.Background(), []byte(`{"Paths":[]}`)); err == nil {
+	if _, err := callable.Call(context.Background(), []byte(`{"Path":""}`)); err == nil {
 		t.Fatal("Call must reach View's own validation")
 	}
 }

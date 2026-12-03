@@ -198,8 +198,8 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 		t.Fatalf("view is %T, which is not tool.CallableTool", view)
 	}
 	// 错误必须来自工具自己的参数校验，而不是框架的类型拒绝。
-	if _, err := callable.Call(context.Background(), []byte(`{"Paths":[]}`)); err == nil ||
-		!strings.Contains(err.Error(), "`Paths` must not be empty") {
+	if _, err := callable.Call(context.Background(), []byte(`{"Path":""}`)); err == nil ||
+		!strings.Contains(err.Error(), "`Path` cannot be empty") {
 		t.Fatalf("Call must reach View's own validation, got err=%v", err)
 	}
 }

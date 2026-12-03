@@ -8,7 +8,6 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 
@@ -86,20 +85,19 @@ func viewSteerAfterTool(enqueue func(model.Message) error) tool.AfterToolCallbac
 		if args == nil || args.ToolName != functionTools.ViewToolName {
 			return nil, nil
 		}
-		images, detail, ok := functionTools.ParseViewResult(args.Result)
+		img, ok := functionTools.ParseViewResult(args.Result)
 		if !ok {
 			return nil, nil
 		}
-		msg := model.NewUserMessage(fmt.Sprintf("%s%d image(s)", ViewMarkerPrefix, len(images)))
-		for _, img := range images {
-			data, err := os.ReadFile(img.Path)
-			if err != nil {
-				return &tool.AfterToolResult{CustomResult: functionTools.ViewUndelivered(detail, err)}, nil
-			}
-			msg.AddImageData(data, detail, img.Format)
+		data, err := os.ReadFile(img.File)
+		os.Remove(img.File) // 压缩版临时文件，读完即删（原文件不动）
+		if err != nil {
+			return &tool.AfterToolResult{CustomResult: functionTools.ViewUndelivered(err)}, nil
 		}
+		msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
+		msg.AddImageData(data, "auto", img.Format)
 		if err := enqueue(msg); err != nil {
-			return &tool.AfterToolResult{CustomResult: functionTools.ViewUndelivered(detail, err)}, nil
+			return &tool.AfterToolResult{CustomResult: functionTools.ViewUndelivered(err)}, nil
 		}
 		// 成功不替换结果：工具结果原样保留。
 		return nil, nil

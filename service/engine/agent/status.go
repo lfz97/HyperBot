@@ -16,7 +16,6 @@ import (
 	"github.com/rivo/uniseg"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
-	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	agentmemory "trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -38,50 +37,16 @@ type FlightReporter interface {
 	AppendFlightStatus(ctx context.Context, status *string)
 }
 
-// 在消息末尾追加当前状态栏（时间、工作目录、内存、todo、相关记忆、在途任务）。
+// 状态栏：在消息末尾追加当前状态（时间、工作目录、内存、todo、相关记忆、在途任务）。
 // 追加在末尾而非头部：状态栏每次变化，放头部会破坏自动前缀缓存（实测尾部99%命中 vs 头部0）；
 // 因此必须关闭框架的 system 前置重排（openai.WithOptimizeForCache，见 openai.go）。
 // 状态栏不进 session（仅存在于当次请求副本），不污染摘要/上下文压缩。
-//
-// clamp 非 nil 时在注入后做动态 max_tokens 钳制。两个动作必须注册在同一个 *model.Callbacks 上：
-// RegisterBeforeModel 是 append 语义，llmagent.WithModelCallbacks 是整体覆盖语义，拆开会互相顶掉。
-func SetBeforeModelStatusCallback(display Display, flight FlightReporter, clamp *TokenClampConfig) llmagent.Option {
-	modelCallbacks := model.NewCallbacks().RegisterBeforeModel(
-		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
-			var status string
-			injectBaseStatus(ctx, &status)
-			injectTodoStatus(ctx, display, &status)
-			injectMemoryStatus(ctx, args.Request.Messages, &status)
-			if flight != nil {
-				flight.AppendFlightStatus(ctx, &status)
-			}
-			injectGoalStatus(ctx, &status)
+// 注入动作分散在各 inject* 函数里，注册点统一在 callbacks.go（MainCallbacks /
+// WorkerCallbacks）；clamp 非 nil 时在注入后做动态 max_tokens 钳制。
 
-			args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
-			clampMaxTokens(ctx, args.Request, clamp)
-			return nil, nil
-		},
-	)
-	return llmagent.WithModelCallbacks(modelCallbacks)
-}
-
-// SetWorkerStatusCallback 只注入基础状态栏（时间、工作目录、内存）+ max_tokens 钳制。
-// Worker 是无记忆的一次性执行者：不读主对话的 todo 清单、不做记忆检索、
-// 不关心在途的兄弟任务——那些是主 agent 的全局视野，混进 Worker 的请求
-// 只会稀释它对单一任务的注意力。
-func SetWorkerStatusCallback(clamp *TokenClampConfig) llmagent.Option {
-	modelCallbacks := model.NewCallbacks().RegisterBeforeModel(
-		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
-			var status string
-			injectBaseStatus(ctx, &status)
-
-			args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
-			clampMaxTokens(ctx, args.Request, clamp)
-			return nil, nil
-		},
-	)
-	return llmagent.WithModelCallbacks(modelCallbacks)
-}
+// Worker 只注入基础状态栏（时间、工作目录、内存）+ max_tokens 钳制，不读主对话
+// 的 todo 清单、不做记忆检索、不关心在途的兄弟任务——那些是主 agent 的全局视野，
+// 混进 Worker 的请求只会稀释它对单一任务的注意力（装配见 WorkerCallbacks）。
 
 // 基础状态栏：时间、工作目录、内存。
 func injectBaseStatus(_ context.Context, status *string) {
@@ -183,11 +148,18 @@ func buildMemoryQueries(messages []model.Message) (string, string) {
 		msg := messages[i]
 		switch msg.Role {
 		case model.RoleUser:
-			if content := strings.TrimSpace(msg.Content); content != "" {
-				slices.Reverse(reasoningParts)
-				reasoning := strings.Join(reasoningParts, " ")
-				return content, tailSentences(reasoning, memoryQuerySentences)
+			content := strings.TrimSpace(msg.Content)
+			if content == "" {
+				continue
 			}
+			// view 工具插入的图片消息是引擎生成的标记文本，不是用户表达；
+			// 用它做召回查询只会把 "[view] attached ..." 送进检索。
+			if IsViewMarker(content) {
+				continue
+			}
+			slices.Reverse(reasoningParts)
+			reasoning := strings.Join(reasoningParts, " ")
+			return content, tailSentences(reasoning, memoryQuerySentences)
 		case model.RoleAssistant:
 			if reasoning := strings.TrimSpace(msg.ReasoningContent); reasoning != "" {
 				reasoningParts = append(reasoningParts, reasoning)

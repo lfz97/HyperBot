@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -160,6 +161,13 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 	}
 	if !isPartial {
 		m := choice.Message
+		// view 的图片消息（引擎经 steer 队列插入的 user 消息）只记标记文本：
+		// ContentParts 里是图片原始字节，序列化进记录会让整个日志变成 base64 墙。
+		// 模型侧看到的仍是完整消息——剥掉的只是 UI 记录这一份副本。
+		if m.Role == model.RoleUser && agent.IsViewMarker(m.Content) {
+			e.appendTyped(RecUser, strings.TrimSpace(m.Content))
+			return
+		}
 		if !showReasoning {
 			m.ReasoningContent = ""
 		}
@@ -369,6 +377,7 @@ func (e *Engine) SubmitInput(line string) bool {
 //  2. retry.cancelRequested 取消意图——Esc 落在 runner 注册表空窗（注册前
 //     窗口或重试退避间隙，Cancel 查不到）时由退避 tick / Run 边界 / turn
 //     成功收尾消费（消费点分析见 retry_controller.go）。
+//
 // 非运行期返回 false 可安全忽略。返回值语义是"信号已接收"，不是"已停止"——
 // 停止判定只认 TUI 帧拉取的 running 状态（Esc 丢失于空窗时指示器继续转，
 // 用户再按一次即命中已注册的 run，无需显式重试逻辑）。
@@ -464,6 +473,14 @@ func (e *Engine) setCurRequestID(id string) {
 	e.mu.Lock()
 	e.curRequestID = id
 	e.mu.Unlock()
+}
+
+// curRequestIDSnapshot 读取当前 turn 的 requestID。steer 投递需要它作为
+// runner.EnqueueUserMessage 的目标 run；没有活跃 run 时返回空串。
+func (e *Engine) curRequestIDSnapshot() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.curRequestID
 }
 
 // ── 会话恢复弹框 ──────────────────────────────────────────

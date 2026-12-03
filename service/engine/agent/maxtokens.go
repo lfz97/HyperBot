@@ -1,9 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	_ "image/gif" // 注册解码器供 image.DecodeConfig 读尺寸
+	_ "image/jpeg"
+	_ "image/png"
 	"log"
+
+	_ "golang.org/x/image/webp"
 
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -44,6 +51,7 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 		}
 		inputTokens = n
 	}
+	inputTokens += countImageTokens(req.Messages)
 	inputTokens += countToolSchemaTokens(ctx, cfg.Counter, req.Tools)
 
 	ceiling := cfg.ContextWindow - inputTokens - clampSummaryReserveTokens - clampBufferTokens
@@ -57,6 +65,37 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 	}
 	mt := ceiling
 	req.MaxTokens = &mt
+}
+
+// countImageTokens 估算消息里图片部分的 token。框架 tiktoken 计数器只数文本
+// （Content/reasoning/text parts/tool calls），图片计 0；但 provider 按图片尺寸
+// 计费而非 base64 长度，漏算会让钳制偏松（输入+max_tokens 超窗被 provider 拒）。
+// 不能按 base64 字符数去数——那会高估上百倍。
+func countImageTokens(messages []model.Message) int {
+	total := 0
+	for _, m := range messages {
+		for _, p := range m.ContentParts {
+			if p.Type == model.ContentTypeImage && p.Image != nil && len(p.Image.Data) > 0 {
+				total += estimateImageTokens(p.Image.Data)
+			}
+		}
+	}
+	return total
+}
+
+// estimateImageTokens 按尺寸估算单图 token：取 Anthropic 的 (宽×高)/750 作保守
+// 上界（OpenAI 切片计费与 DeepSeek 缩放后计费都更低），宁多勿少。读不出尺寸时
+// 按一张典型截图保守估 2000。
+func estimateImageTokens(data []byte) int {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 2000
+	}
+	t := cfg.Width * cfg.Height / 750
+	if t < 85 {
+		t = 85
+	}
+	return t
 }
 
 // countToolSchemaTokens 统计工具 schema（名称+描述+参数 JSON）的 token 数。

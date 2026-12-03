@@ -57,6 +57,37 @@ func TestBuildMemoryQueriesDoesNotCrossTurn(t *testing.T) {
 	}
 }
 
+func TestBuildMemoryQueriesSkipsViewImageMessages(t *testing.T) {
+	// view 工具插入的图片消息是引擎生成的标记文本，不是用户表达；召回查询必须
+	// 落到它前面那条真正的用户输入上。
+	messages := []model.Message{
+		{Role: model.RoleUser, Content: "看一下这张截图里的报错"},
+		{Role: model.RoleAssistant, ReasoningContent: "需要读取图片确认堆栈。"},
+		{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{ID: "call-1", Function: model.FunctionDefinitionParam{Name: "view"}}}},
+		{Role: model.RoleTool, ToolID: "call-1", Content: "view: loaded 1 image(s)"},
+		{Role: model.RoleUser, Content: ViewMarkerPrefix + "1 image"},
+	}
+
+	userQuery, reasoningQuery := buildMemoryQueries(messages)
+	if userQuery != "看一下这张截图里的报错" {
+		t.Fatalf("user query = %q, want the real user turn", userQuery)
+	}
+	if reasoningQuery != "需要读取图片确认堆栈。" {
+		t.Fatalf("reasoning query = %q, want the current-turn reasoning", reasoningQuery)
+	}
+}
+
+func TestBuildMemoryQueriesIgnoresMarkerOnlyTurn(t *testing.T) {
+	// 只有标记消息、没有真实用户输入时不发起召回（空 query 由调用方跳过）。
+	messages := []model.Message{
+		{Role: model.RoleUser, Content: ViewMarkerPrefix + "2 image"},
+	}
+	userQuery, reasoningQuery := buildMemoryQueries(messages)
+	if userQuery != "" || reasoningQuery != "" {
+		t.Fatalf("expected empty queries, got user=%q reasoning=%q", userQuery, reasoningQuery)
+	}
+}
+
 func newEntry(id, text string, score float64) *agentmemory.Entry {
 	return &agentmemory.Entry{ID: id, Memory: &agentmemory.Memory{Memory: text}, Score: score}
 }

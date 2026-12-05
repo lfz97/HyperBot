@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,76 +32,37 @@ var skipDirs = map[string]bool{
 	"node_modules": true,
 }
 
-// walkFiles 遍历 root（支持单文件或目录），跳过 .git 与 node_modules。
-// pattern 非空时按 doublestar/v4 语法过滤相对路径；matchBaseOnly 为 true 且
-// pattern 不含 '/'（例如 Grep 的 "*.go" 扩展名过滤）时补全 "**/" 前缀以覆盖子目录。
-func walkFiles(root, pattern string, matchBaseOnly bool, fn func(path string) error) error {
-	info, err := os.Stat(root)
+// skipDirsFS 在 fs.ReadDir 阶段剔除 skipDirs，供 doublestar.GlobWalk 在保留
+// 路径前缀剪枝的同时跳过版本库与依赖目录。
+type skipDirsFS struct {
+	fs.FS
+}
+
+func (s skipDirsFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if skipDirs[name] {
+		return nil, nil
+	}
+	entries, err := fs.ReadDir(s.FS, name)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("path does not exist: %w", err)
-		}
-		return fmt.Errorf("failed to stat path: %w", err)
+		return nil, err
 	}
-
-	effPattern := strings.TrimPrefix(filepath.ToSlash(pattern), "./")
-	if effPattern != "" {
-		if !doublestar.ValidatePattern(effPattern) {
-			return fmt.Errorf("invalid glob pattern: %s", pattern)
+	out := make([]fs.DirEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() && skipDirs[e.Name()] {
+			continue
 		}
-		if matchBaseOnly && !strings.Contains(effPattern, "/") && effPattern != "**" {
-			effPattern = "**/" + effPattern
-		}
+		out = append(out, e)
 	}
+	return out, nil
+}
 
-	if !info.IsDir() {
-		if effPattern != "" {
-			target := filepath.Base(root)
-			if strings.Contains(strings.TrimPrefix(filepath.ToSlash(pattern), "./"), "/") {
-				target = filepath.ToSlash(root)
-			}
-			matched, err := doublestar.Match(effPattern, target)
-			if err != nil {
-				return fmt.Errorf("invalid glob pattern: %w", err)
-			}
-			if !matched {
-				return nil
-			}
-		}
-		return fn(root)
+func normalizeGlobPattern(pattern string) (string, error) {
+	clean := strings.TrimPrefix(filepath.ToSlash(pattern), "./")
+	clean = strings.TrimPrefix(clean, "/")
+	if clean != "" && !doublestar.ValidatePattern(clean) {
+		return "", fmt.Errorf("invalid glob pattern: %s", pattern)
 	}
-
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if path == root {
-				return walkErr
-			}
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if rel != "." && skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if effPattern != "" {
-			matched, err := doublestar.Match(effPattern, filepath.ToSlash(rel))
-			if err != nil {
-				return fmt.Errorf("invalid glob pattern: %w", err)
-			}
-			if !matched {
-				return nil
-			}
-		}
-		return fn(path)
-	})
+	return clean, nil
 }
 
 // fileInfo 是 LS 返回的单条目录项信息
@@ -236,43 +198,105 @@ type globRequest struct {
 	Root    string `json:"Root" jsonschema:"description=Directory path to start searching from. Defaults to the current directory."`
 }
 
+const maxGlobScanMatches = 50000
+
+var errGlobScanCap = errors.New("glob scan cap reached")
+
 func Glob(ctx context.Context, req globRequest) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.Pattern == "" {
 		return nil, errors.New("`Pattern` cannot be empty")
 	}
 	if req.Root == "" {
 		req.Root = "."
 	}
+	cleanPattern, err := normalizeGlobPattern(req.Pattern)
+	if err != nil {
+		return nil, err
+	}
+	if cleanPattern == "" {
+		return nil, errors.New("`Pattern` cannot be empty")
+	}
+
+	info, err := os.Stat(req.Root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("path does not exist: %w", err)
+		}
+		return nil, fmt.Errorf("failed to stat path: %w", err)
+	}
 
 	matchedFiles := []string{}
 	totalMatches := 0
-	// Matches 是 JSON 字符串套 JSON 数组：预算按序列化后的长度控制，避免海量文件爆上下文。
-	budget := 2 // "[]"
+	scanCapped := false
+	// Matches 是外层 map 里的 JSON 数组字符串：外层再经一次 json.Marshal 转义引号与反斜杠。
+	// "\"[]\"" 占 4 字节，每项外层真实增量 = modeltext.Size(string(itemBytes)) - 2 (+1 逗号)。
+	outerBudget := 4
 	truncated := false
-	err := walkFiles(req.Root, req.Pattern, false, func(path string) error {
+	const overheadReserve = 512
+
+	collect := func(fullPath string) error {
 		totalMatches++
 		if truncated {
+			if totalMatches >= maxGlobScanMatches {
+				scanCapped = true
+				return errGlobScanCap
+			}
 			return nil
 		}
-		itemBytes, err := json.Marshal(path)
+		itemBytes, err := json.Marshal(fullPath)
 		if err != nil {
 			return err
 		}
-		extra := len(itemBytes)
+		extra := modeltext.Size(string(itemBytes)) - 2
 		if len(matchedFiles) > 0 {
 			extra++ // comma
 		}
-		// 保留余量给外层 map 序列化（引号与转义）
-		if modeltext.Size(strings.Repeat("x", budget+extra)) > modeltext.MaxInlineBytes-512 {
+		if outerBudget+extra > modeltext.MaxInlineBytes-overheadReserve {
 			truncated = true
 			return nil
 		}
-		matchedFiles = append(matchedFiles, path)
-		budget += extra
+		matchedFiles = append(matchedFiles, fullPath)
+		outerBudget += extra
 		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+
+	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return map[string]string{"Matches": "[]"}, nil
+		}
+		matched, err := doublestar.Match(cleanPattern, filepath.Base(req.Root))
+		if err != nil {
+			return nil, fmt.Errorf("invalid glob pattern: %w", err)
+		}
+		if matched {
+			if err := collect(req.Root); err != nil && !errors.Is(err, errGlobScanCap) {
+				return nil, err
+			}
+		}
+	} else {
+		fsys := skipDirsFS{FS: os.DirFS(req.Root)}
+		err = doublestar.GlobWalk(fsys, cleanPattern, func(rel string, d fs.DirEntry) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// WithFilesOnly + WithNoFollow 下软链接/FIFO/socket 仍会进回调，只保留常规文件（或指向常规文件的软链接）。
+			if !d.Type().IsRegular() {
+				if d.Type()&fs.ModeSymlink == 0 {
+					return nil
+				}
+				fi, statErr := os.Stat(filepath.Join(req.Root, filepath.FromSlash(rel)))
+				if statErr != nil || !fi.Mode().IsRegular() {
+					return nil
+				}
+			}
+			return collect(filepath.Join(req.Root, filepath.FromSlash(rel)))
+		}, doublestar.WithFilesOnly(), doublestar.WithNoFollow())
+		if err != nil && !errors.Is(err, errGlobScanCap) {
+			return nil, err
+		}
 	}
 
 	jsonBytes, err := json.Marshal(matchedFiles)
@@ -284,10 +308,14 @@ func Glob(ctx context.Context, req globRequest) (map[string]string, error) {
 	}
 	if truncated {
 		res["Truncated"] = "true"
-		res["TotalMatches"] = fmt.Sprintf("%d", totalMatches)
+		totalStr := fmt.Sprintf("%d", totalMatches)
+		if scanCapped {
+			totalStr += "+"
+		}
+		res["TotalMatches"] = totalStr
 		res["Note"] = fmt.Sprintf(
-			"Result truncated at the %d-byte inline budget after %d files; %d matches in total. Narrow the glob pattern.",
-			modeltext.MaxInlineBytes, len(matchedFiles), totalMatches)
+			"Result truncated at the %d-byte inline budget after %d files (%s matches in total). Narrow the glob pattern.",
+			modeltext.MaxInlineBytes, len(matchedFiles), totalStr)
 	}
 	return res, nil
 }

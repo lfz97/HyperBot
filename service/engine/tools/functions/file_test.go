@@ -390,3 +390,84 @@ func TestGlobDoublestarAndExclusions(t *testing.T) {
 		t.Fatal("expected error for invalid glob pattern")
 	}
 }
+
+func TestReadFileShortEscapedAndBinaryGuards(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1) 65536 个空行：验证增量预算与二分收缩不会退化为 O(N^2) 重格式化，且严格在 64KB 预算内。
+	emptyLinesPath := filepath.Join(dir, "emptylines.txt")
+	if err := os.WriteFile(emptyLinesPath, []byte(strings.Repeat("\n", modeltext.MaxInlineBytes)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	resEmpty, err := ReadFile(context.Background(), readFileRequest{Path: emptyLinesPath})
+	if err != nil {
+		t.Fatalf("ReadFile empty lines: %v", err)
+	}
+	if size := inlineJSONSize(t, resEmpty); size > modeltext.MaxInlineBytes {
+		t.Fatalf("empty-lines page serialized to %d bytes, over budget %d", size, modeltext.MaxInlineBytes)
+	}
+	if resEmpty["EOF"] != "false" || resEmpty["TotalLines"] != strconv.Itoa(modeltext.MaxInlineBytes) {
+		t.Fatalf("unexpected empty-lines metadata: TotalLines=%q EOF=%q", resEmpty["TotalLines"], resEmpty["EOF"])
+	}
+
+	// 2) 含大量 JSON 转义膨胀字符（< > & 序列化为 \u003c 等 6 倍膨胀）的短行文件：严格不超 64KB。
+	escapedPath := filepath.Join(dir, "escaped.html")
+	if err := os.WriteFile(escapedPath, []byte(strings.Repeat("<div>&amp;</div>\n", 4000)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	resEsc, err := ReadFile(context.Background(), readFileRequest{Path: escapedPath})
+	if err != nil {
+		t.Fatalf("ReadFile escaped lines: %v", err)
+	}
+	if size := inlineJSONSize(t, resEsc); size > modeltext.MaxInlineBytes {
+		t.Fatalf("escaped-lines page serialized to %d bytes, over budget %d", size, modeltext.MaxInlineBytes)
+	}
+
+	// 3) 二进制文件在默认行模式下直接报错提示改用 Offset/Bytes 或 view，避免乱码或无换行大块内存占用。
+	binPath := filepath.Join(dir, "sample.bin")
+	if err := os.WriteFile(binPath, []byte("header\x00\x01\x02binary"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(context.Background(), readFileRequest{Path: binPath}); err == nil {
+		t.Fatal("expected error when reading binary file in line mode")
+	}
+}
+
+func TestGlobBudgetAndSymlinkSafety(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "pkg")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// 5500 个短路径：双层 JSON 序列化会转义所有内层双引号与路径分隔符，验证外层总字节严格 <= 64KB。
+	for i := 0; i < 5500; i++ {
+		p := filepath.Join(sub, fmt.Sprintf("f%04d.go", i))
+		if err := os.WriteFile(p, []byte("package pkg\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 指向目录的循环符号链接与悬空符号链接不得混入结果或引发死循环
+	_ = os.Symlink(dir, filepath.Join(sub, "loop.go"))
+	_ = os.Symlink(filepath.Join(dir, "missing"), filepath.Join(sub, "dangling.go"))
+
+	res, err := Glob(context.Background(), globRequest{Pattern: "**/*.go", Root: dir})
+	if err != nil {
+		t.Fatalf("Glob budget test: %v", err)
+	}
+	if size := inlineJSONSize(t, res); size > modeltext.MaxInlineBytes {
+		t.Fatalf("Glob serialized to %d bytes, over budget %d", size, modeltext.MaxInlineBytes)
+	}
+	if res["Truncated"] != "true" || res["TotalMatches"] != "5500" {
+		t.Fatalf("expected Truncated=true and TotalMatches=5500, got Truncated=%q TotalMatches=%q", res["Truncated"], res["TotalMatches"])
+	}
+
+	// 已取消的 context 立即返回错误
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Glob(canceledCtx, globRequest{Pattern: "**/*.go", Root: dir}); err == nil {
+		t.Fatal("expected error for canceled context in Glob")
+	}
+	if _, err := SearchInFile(canceledCtx, searchInFileRequest{Path: dir, Regex: "package"}); err == nil {
+		t.Fatal("expected error for canceled context in Grep")
+	}
+}

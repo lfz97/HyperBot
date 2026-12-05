@@ -136,28 +136,21 @@ func orderedKeys(name string, obj map[string]any, in bool) []string {
 	for k := range obj {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	if allDigits(keys) {
-		sort.Slice(keys, func(i, j int) bool {
-			a, _ := strconv.Atoi(keys[i])
-			b, _ := strconv.Atoi(keys[j])
-			return a < b
-		})
-	}
-	return keys
-}
-
-// allDigits 全部键均为纯数字（≥1 个）。
-func allDigits(keys []string) bool {
-	if len(keys) == 0 {
-		return false
-	}
-	for _, k := range keys {
-		if _, err := strconv.Atoi(k); err != nil {
+	sort.Slice(keys, func(i, j int) bool {
+		ai, errI := strconv.Atoi(keys[i])
+		aj, errJ := strconv.Atoi(keys[j])
+		switch {
+		case errI == nil && errJ == nil:
+			return ai < aj
+		case errI == nil:
+			return true
+		case errJ == nil:
 			return false
+		default:
+			return keys[i] < keys[j]
 		}
-	}
-	return true
+	})
+	return keys
 }
 
 // ── 值与 JSON 工具函数 ───────────────────────────────────
@@ -247,6 +240,9 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 				continue
 			}
 			str := stringValue(v)
+			if formatted, ok := formatGrepEntry(str); ok {
+				str = formatted
+			}
 			if expanded, ok := expandJSONList(str); ok {
 				// 值本身是 JSON 数组（ls/glob 的"JSON 套 JSON"形态）：展开成每元素一行
 				blocks = append(blocks, textBlock{text: expanded})
@@ -374,7 +370,7 @@ func toolView(name string, args []byte, result string, w int) string {
 				startLine := 1
 				if sl, hasSL := intField(obj, "StartLine"); hasSL && sl > 0 {
 					startLine = sl
-					s = stripLineNumberPrefix(s, startLine)
+					s = stripLineNumberPrefix(s)
 				}
 				resCodeLines = codeBlockLines(path, s, startLine, avail)
 			}
@@ -460,6 +456,37 @@ func toolView(name string, args []byte, result string, w int) string {
 	return strings.Join(lines, "\n")
 }
 
+// formatGrepEntry 将 Grep 的单条 matchInfo JSON 展开为可读的 "path:line: content"，
+// 避免前缀字段挤满 80 字符截断预算而吞掉真正的匹配正文。
+func formatGrepEntry(s string) (string, bool) {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || t[0] != '{' {
+		return "", false
+	}
+	var m struct {
+		Path         string  `json:"Path"`
+		StartLineNum *int    `json:"StartLineNum"`
+		EndLineNum   int     `json:"EndLineNum"`
+		MatchContent *string `json:"MatchContent"`
+	}
+	if err := json.Unmarshal([]byte(t), &m); err != nil || m.StartLineNum == nil || m.MatchContent == nil {
+		return "", false
+	}
+	lineSpec := strconv.Itoa(*m.StartLineNum)
+	if m.EndLineNum > *m.StartLineNum {
+		lineSpec = fmt.Sprintf("%d-%d", *m.StartLineNum, m.EndLineNum)
+	}
+	loc := lineSpec
+	if m.Path != "" {
+		loc = m.Path + ":" + lineSpec
+	}
+	body := strings.TrimSpace(*m.MatchContent)
+	if strings.Contains(body, "\n") {
+		return loc + "\n" + *m.MatchContent, true
+	}
+	return loc + ": " + body, true
+}
+
 // intField 从 JSON 对象提取整数（兼容数字与字符串形态，如 ReadFile 结果的 "StartLine":"10"）。
 func intField(obj map[string]any, key string) (int, bool) {
 	v, ok := obj[key]
@@ -480,24 +507,28 @@ func intField(obj map[string]any, key string) (int, bool) {
 	}
 }
 
-// stripLineNumberPrefix 剥离 ReadFile 行模式输出的 "<num> | " 行号前缀，
+// stripLineNumberPrefix 用 strings.Cut 剥离 ReadFile 行模式输出的 "<num> | " 行号前缀，
 // 避免高亮器把行号当成代码词法、且防止 codeBlockLines 重复画两列行号。
-func stripLineNumberPrefix(content string, startLine int) string {
+func stripLineNumberPrefix(content string) string {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "")
 	norm = strings.TrimSuffix(norm, "\n")
 	lines := strings.Split(norm, "\n")
 	stripped := make([]string, len(lines))
 	for i, ln := range lines {
-		expected := strconv.Itoa(startLine + i)
-		trimmed := strings.TrimLeft(ln, " ")
-		if strings.HasPrefix(trimmed, expected+" | ") {
-			stripped[i] = trimmed[len(expected)+3:]
-		} else if trimmed == expected+" |" {
-			stripped[i] = ""
-		} else {
+		prefix, rest, ok := strings.Cut(ln, " | ")
+		if !ok {
+			if trimmed := strings.TrimLeft(ln, " "); strings.HasSuffix(trimmed, " |") {
+				prefix = trimmed[:len(trimmed)-2]
+				rest = ""
+			} else {
+				return content
+			}
+		}
+		if _, err := strconv.Atoi(strings.TrimSpace(prefix)); err != nil {
 			return content
 		}
+		stripped[i] = rest
 	}
 	return strings.Join(stripped, "\n")
 }

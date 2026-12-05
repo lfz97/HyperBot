@@ -2,17 +2,21 @@ package functionTools
 
 import (
 	"HyperBot/service/engine/tools/modeltext"
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/pmezard/go-difflib/difflib"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/pmezard/go-difflib/difflib"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
@@ -49,27 +53,49 @@ func WriteFile(ctx context.Context, req struct {
 
 	return map[string]string{
 		"BytesWritten": strconv.Itoa(length),
-		"content":      req.Content,
 	}, nil
 }
 
 type readFileRequest struct {
-	Path   string `json:"Path" jsonschema:"description=Path of the file to read."`
-	Bytes  int    `json:"Bytes" jsonschema:"description=Read window size in bytes. Defaults to 1024."`
-	Offset int    `json:"Offset" jsonschema:"description=Byte offset to start reading from. Defaults to 0 which reads from the beginning of the file."`
+	Path      string `json:"Path" jsonschema:"description=Path of the file to read."`
+	StartLine int    `json:"StartLine" jsonschema:"description=Optional 1-based start line (inclusive) for line-range mode. Cannot be combined with Offset/Bytes."`
+	EndLine   int    `json:"EndLine" jsonschema:"description=Optional 1-based end line (inclusive) for line-range mode. Defaults to reading until EOF (subject to the 64KB inline budget). Cannot be combined with Offset/Bytes."`
+	Bytes     int    `json:"Bytes" jsonschema:"description=Byte-pagination mode: read window size in bytes. Used with Offset (e.g. reading large command output tails)."`
+	Offset    int    `json:"Offset" jsonschema:"description=Byte-pagination mode: byte offset to start reading from."`
 }
 
 func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, error) {
-
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
+	if req.StartLine < 0 {
+		return nil, errors.New("`StartLine` must >= 0")
+	}
+	if req.EndLine < 0 {
+		return nil, errors.New("`EndLine` must >= 0")
+	}
 	if req.Bytes < 0 {
-		return nil, errors.New("`bytes` must >= 0")
+		return nil, errors.New("`Bytes` must >= 0")
 	}
 	if req.Offset < 0 {
 		return nil, errors.New("`Offset` must >= 0")
 	}
+	lineModeRequested := req.StartLine > 0 || req.EndLine > 0
+	byteModeRequested := req.Offset > 0 || req.Bytes > 0
+	if lineModeRequested && byteModeRequested {
+		return nil, errors.New("cannot combine StartLine/EndLine with Offset/Bytes")
+	}
+	if req.StartLine > 0 && req.EndLine > 0 && req.EndLine < req.StartLine {
+		return nil, errors.New("`EndLine` must >= `StartLine`")
+	}
+
+	if byteModeRequested {
+		return readFileBytes(req)
+	}
+	return readFileLines(req)
+}
+
+func readFileBytes(req readFileRequest) (map[string]string, error) {
 	if req.Bytes == 0 {
 		req.Bytes = 1024
 	}
@@ -123,6 +149,142 @@ func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, erro
 		"EOF":        strconv.FormatBool(int64(next) >= total),
 		"Content":    string(content),
 	}, nil
+}
+
+func readFileLines(req readFileRequest) (map[string]string, error) {
+	fd, err := os.OpenFile(req.Path, os.O_RDONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	defer fd.Close()
+
+	startLine := req.StartLine
+	if startLine == 0 {
+		startLine = 1
+	}
+
+	reader := bufio.NewReader(fd)
+	var collected []string
+	totalLines := 0
+	rawBudget := 0
+	budgetTruncated := false
+
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			totalLines++
+			if totalLines >= startLine && (req.EndLine == 0 || totalLines <= req.EndLine) && !budgetTruncated {
+				clean := strings.TrimRight(line, "\r\n")
+				// 快速预估：行号前缀最多 ~10 字节，避免对超长大文件无谓收集过多行。
+				if len(collected) > 0 && rawBudget+len(clean)+12 > modeltext.MaxInlineBytes {
+					budgetTruncated = true
+				} else {
+					collected = append(collected, clean)
+					rawBudget += len(clean) + 1
+				}
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				break
+			}
+			return nil, readErr
+		}
+	}
+
+	if totalLines == 0 || startLine > totalLines {
+		res := map[string]string{
+			"ReadPath":   req.Path,
+			"StartLine":  strconv.Itoa(startLine),
+			"EndLine":    "0",
+			"TotalLines": strconv.Itoa(totalLines),
+			"EOF":        "true",
+			"Content":    "",
+		}
+		if totalLines > 0 && startLine > totalLines {
+			res["Note"] = fmt.Sprintf("StartLine %d is beyond EOF (total %d lines).", startLine, totalLines)
+		}
+		return res, nil
+	}
+
+	formatCollected := func(lines []string) string {
+		if len(lines) == 0 {
+			return ""
+		}
+		endNum := startLine + len(lines) - 1
+		numW := len(strconv.Itoa(endNum))
+		var sb strings.Builder
+		for i, l := range lines {
+			if i > 0 {
+				sb.WriteByte('\n')
+			}
+			fmt.Fprintf(&sb, "%*d | %s", numW, startLine+i, l)
+		}
+		return sb.String()
+	}
+
+	// 留出外层 map 键名和元字段余量，确保整体序列化严格在 64KB 预算内。
+	const overheadReserve = 512
+	limit := modeltext.MaxInlineBytes - overheadReserve
+	singleLineTruncated := false
+	var formatted string
+	for {
+		formatted = formatCollected(collected)
+		if modeltext.Size(formatted) <= limit {
+			break
+		}
+		if len(collected) > 1 {
+			collected = collected[:len(collected)-1]
+			budgetTruncated = true
+			continue
+		}
+		// 单行自身超预算：按 rune 边界收缩到预算内
+		singleLineTruncated = true
+		budgetTruncated = true
+		prefix := fmt.Sprintf("%d | ", startLine)
+		raw := []byte(collected[0])
+		capBytes := len(raw)
+		for capBytes > 0 {
+			capBytes /= 2
+			trimmed := modeltext.TrimPartialRune(raw[:capBytes])
+			if len(trimmed) == 0 && capBytes > 0 {
+				trimmed = raw[:capBytes]
+			}
+			candidate := prefix + string(trimmed)
+			if modeltext.Size(candidate) <= limit || capBytes <= 1 {
+				collected[0] = string(trimmed)
+				formatted = candidate
+				break
+			}
+		}
+		break
+	}
+
+	actualEnd := startLine + len(collected) - 1
+	eof := actualEnd >= totalLines && !singleLineTruncated
+	res := map[string]string{
+		"ReadPath":   req.Path,
+		"StartLine":  strconv.Itoa(startLine),
+		"EndLine":    strconv.Itoa(actualEnd),
+		"TotalLines": strconv.Itoa(totalLines),
+		"EOF":        strconv.FormatBool(eof),
+		"Content":    formatted,
+	}
+	if !eof && !singleLineTruncated {
+		res["NextLine"] = strconv.Itoa(actualEnd + 1)
+	}
+	if budgetTruncated {
+		if singleLineTruncated {
+			res["Note"] = fmt.Sprintf(
+				"Line %d exceeded the %d-byte inline budget and was truncated; use Offset/Bytes byte-pagination mode to read the rest of this line.",
+				startLine, modeltext.MaxInlineBytes)
+		} else {
+			res["Note"] = fmt.Sprintf(
+				"Result capped at the %d-byte inline budget (lines %d-%d of %d); pass StartLine=%d to continue reading.",
+				modeltext.MaxInlineBytes, startLine, actualEnd, totalLines, actualEnd+1)
+		}
+	}
+	return res, nil
 }
 
 // EditFile：编辑指定文件中的内容，支持替换指定的旧内容为新内容。默认仅允许唯一匹配时替换（多处匹配会报错），设置replace_all为true则全量替换。
@@ -185,7 +347,13 @@ func EditFile(ctx context.Context, req struct {
 	}, nil
 }
 
+const (
+	binaryCheckBytes = 8192
+	maxGrepLineBytes = 16384 // 防止压缩后的超长单行（如 minified JS）撑爆单条结果预算
+)
+
 type matchInfo struct {
+	Path         string `json:"Path"`
 	StartlineNum int    `json:"StartLineNum"`
 	EndlineNum   int    `json:"EndLineNum"`
 	MatchContent string `json:"MatchContent"`
@@ -193,8 +361,171 @@ type matchInfo struct {
 
 // searchInFileRequest 是 Grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
 type searchInFileRequest struct {
-	Path  string `json:"Path" jsonschema:"description=Path of the file to search in."`
-	Regex string `json:"Regex" jsonschema:"description=The regular expression to search for."`
+	Path    string `json:"Path" jsonschema:"description=Path of the file or directory to search in."`
+	Regex   string `json:"Regex" jsonschema:"description=The regular expression to search for."`
+	Glob    string `json:"Glob" jsonschema:"description=Optional glob pattern to filter files when searching a directory (e.g. '*.go', 'src/**/*.ts')."`
+	Context int    `json:"Context" jsonschema:"description=Optional number of context lines to include before and after each match. Defaults to 0."`
+}
+
+type lineWindow struct {
+	start int // 1-based inclusive
+	end   int // 1-based inclusive
+}
+
+func readTextFileForGrep(path string) ([]byte, bool, error) {
+	fd, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer fd.Close()
+
+	head := make([]byte, binaryCheckBytes)
+	n, err := io.ReadFull(fd, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, false, err
+	}
+	head = head[:n]
+	if bytes.IndexByte(head, 0) >= 0 {
+		return nil, true, nil
+	}
+	if n < binaryCheckBytes || err == io.EOF || err == io.ErrUnexpectedEOF {
+		return head, false, nil
+	}
+	rest, err := io.ReadAll(fd)
+	if err != nil {
+		return nil, false, err
+	}
+	buf := make([]byte, len(head)+len(rest))
+	copy(buf, head)
+	copy(buf[len(head):], rest)
+	return buf, false, nil
+}
+
+func splitLinesWithOffsets(content []byte) ([]string, []int) {
+	if len(content) == 0 {
+		return nil, nil
+	}
+	var lines []string
+	var starts []int
+	start := 0
+	for start < len(content) {
+		starts = append(starts, start)
+		idx := bytes.IndexByte(content[start:], '\n')
+		if idx == -1 {
+			lines = append(lines, strings.TrimSuffix(string(content[start:]), "\r"))
+			break
+		}
+		lines = append(lines, strings.TrimSuffix(string(content[start:start+idx]), "\r"))
+		start += idx + 1
+	}
+	return lines, starts
+}
+
+func lineOfOffset(starts []int, off int) int {
+	if len(starts) == 0 {
+		return 0
+	}
+	line := sort.Search(len(starts), func(i int) bool { return starts[i] > off })
+	if line < 1 {
+		return 1
+	}
+	if line > len(starts) {
+		return len(starts)
+	}
+	return line
+}
+
+func matchLineRange(starts []int, startOff, endOff int) (int, int) {
+	startLine := lineOfOffset(starts, startOff)
+	endLine := startLine
+	if endOff > startOff {
+		endLine = lineOfOffset(starts, endOff-1)
+	}
+	return startLine, endLine
+}
+
+func formatWindowLines(lines []string, start, end int) string {
+	var sb strings.Builder
+	for i := start; i <= end; i++ {
+		if i > start {
+			sb.WriteByte('\n')
+		}
+		l := lines[i-1]
+		if len(l) > maxGrepLineBytes {
+			trimmed := modeltext.TrimPartialRune([]byte(l[:maxGrepLineBytes]))
+			if len(trimmed) == 0 {
+				trimmed = []byte(l[:maxGrepLineBytes])
+			}
+			l = string(trimmed) + "… [line truncated]"
+		}
+		sb.WriteString(l)
+	}
+	return sb.String()
+}
+
+func grepFileMatches(filePath string, re *regexp.Regexp, ctxLines int, isDir bool) ([]matchInfo, error) {
+	contentBytes, isBin, err := readTextFileForGrep(filePath)
+	if err != nil {
+		// 目录递归时跳过不可读文件/悬空符号链接；单文件调用直接返回错误。
+		if isDir {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if isBin || len(contentBytes) == 0 {
+		return nil, nil
+	}
+
+	matches := re.FindAllIndex(contentBytes, -1)
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	lines, starts := splitLinesWithOffsets(contentBytes)
+	if len(lines) == 0 {
+		return nil, nil
+	}
+
+	var windows []lineWindow
+	for _, match := range matches {
+		sLine, eLine := matchLineRange(starts, match[0], match[1])
+		winStart := sLine - ctxLines
+		if winStart < 1 {
+			winStart = 1
+		}
+		winEnd := eLine + ctxLines
+		if winEnd > len(lines) {
+			winEnd = len(lines)
+		}
+		if len(windows) == 0 {
+			windows = append(windows, lineWindow{start: winStart, end: winEnd})
+			continue
+		}
+		last := &windows[len(windows)-1]
+		// Context > 0 时合并重叠或首尾紧邻的上下文窗口；Context == 0 时只合并同行/跨行重叠命中，保留逐行计数。
+		mergeLimit := last.end
+		if ctxLines > 0 {
+			mergeLimit = last.end + 1
+		}
+		if winStart <= mergeLimit {
+			if winEnd > last.end {
+				last.end = winEnd
+			}
+		} else {
+			windows = append(windows, lineWindow{start: winStart, end: winEnd})
+		}
+	}
+
+	res := make([]matchInfo, 0, len(windows))
+	for _, w := range windows {
+		res = append(res, matchInfo{
+			Path:         filePath,
+			StartlineNum: w.start,
+			EndlineNum:   w.end,
+			MatchContent: formatWindowLines(lines, w.start, w.end),
+		})
+	}
+	return res, nil
 }
 
 func SearchInFile(ctx context.Context, req searchInFileRequest) (map[string]string, error) {
@@ -204,54 +535,63 @@ func SearchInFile(ctx context.Context, req searchInFileRequest) (map[string]stri
 	if req.Regex == "" {
 		return nil, errors.New("`Regex` cannot be empty")
 	}
+	if req.Context < 0 {
+		return nil, errors.New("`Context` must >= 0")
+	}
 	re_p, err := regexp.Compile(req.Regex) //不用MustCompile：失败时Panic，Compile返回error
 	if err != nil {
 		return nil, errors.New("invalid regex pattern")
 	}
-	contentBytes, err := os.ReadFile(req.Path)
+	fi, err := os.Stat(req.Path)
 	if err != nil {
 		return nil, err
 	}
-	// 匹配列表按 inline 预算设防：防止宽松正则把整个文件（序列化后放大数倍）塞进模型上下文，超限即截断并告知总数。
+	isDir := fi.IsDir()
+
+	// 匹配列表按 inline 预算设防：防止宽松正则把大量文件（序列化后放大数倍）塞进模型上下文，超限即截断并告知总数。
 	m := map[string]string{}
-	matches := re_p.FindAllIndex(contentBytes, -1)
 	index := 0
+	totalMatches := 0
 	total := 0
 	truncated := false
-	for _, match := range matches {
-		startOffset := match[0]
-		endOffset := match[1]
+	const overheadReserve = 512
 
-		startlineNum := strings.Count(string(contentBytes[:startOffset]), "\n") + 1
-		endlineNum := strings.Count(string(contentBytes[:endOffset]), "\n") + 1
-
-		matchContent_b := contentBytes[startOffset:endOffset]
-		info := matchInfo{
-			StartlineNum: startlineNum,
-			EndlineNum:   endlineNum,
-			MatchContent: string(matchContent_b),
-		}
-		infoBytes, err := json.Marshal(info)
+	err = walkFiles(req.Path, req.Glob, true, func(filePath string) error {
+		fileMatches, err := grepFileMatches(filePath, re_p, req.Context, isDir)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		// 条目开销按最终序列化形式度量（值 + `"N":` 键 + 逗号），预算按完整开销累计，保证结果不超限。
-		cost := modeltext.Size(strconv.Itoa(index)) + 2 + modeltext.Size(string(infoBytes))
-		if total+cost > modeltext.MaxInlineBytes {
-			truncated = true
-			break
+		for _, info := range fileMatches {
+			totalMatches++
+			if truncated {
+				continue
+			}
+			infoBytes, err := json.Marshal(info)
+			if err != nil {
+				return err
+			}
+			// 条目开销按最终序列化形式度量（值 + `"N":` 键 + 逗号），预算按完整开销累计，保证结果不超限。
+			cost := modeltext.Size(strconv.Itoa(index)) + 2 + modeltext.Size(string(infoBytes))
+			if total+cost > modeltext.MaxInlineBytes-overheadReserve {
+				truncated = true
+				continue
+			}
+			m[strconv.Itoa(index)] = string(infoBytes)
+			total += cost
+			index++
 		}
-		m[strconv.Itoa(index)] = string(infoBytes)
-		total += cost
-		index++
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if truncated {
 		m["Truncated"] = "true"
-		m["TotalMatches"] = strconv.Itoa(len(matches))
+		m["TotalMatches"] = strconv.Itoa(totalMatches)
 		m["Note"] = fmt.Sprintf(
 			"Result truncated at the %d-byte inline budget after %d matches; %d matches in total. "+
-				"Narrow the regex or read the file with ReadFile instead.",
-			modeltext.MaxInlineBytes, index, len(matches))
+				"Narrow the regex/Glob or read specific files with ReadFile instead.",
+			modeltext.MaxInlineBytes, index, totalMatches)
 	}
 	return m, nil
 }
@@ -347,7 +687,7 @@ func GetFileOperationsTools() []tool.Tool {
 	rftool := function.NewFunctionTool(
 		ReadFile,
 		function.WithName(readFileToolName),
-		function.WithDescription("Read content from the specified file, with a configurable read window size and byte offset. The page size is capped at the inline budget: if the requested window would exceed it after JSON serialization (e.g. binary or control characters), the window is shrunk and the returned page is smaller than requested; use NextOffset to continue reading."),
+		function.WithDescription("Read content from the specified file. Supports two modes: (1) line-range mode (default, or with 1-based inclusive StartLine/EndLine), returning line-numbered Content and NextLine; (2) byte-pagination mode (with Offset/Bytes, e.g. for reading large command output tails), returning raw Content and NextOffset. Both modes enforce the 64KB inline JSON budget."),
 	)
 	eftool := function.NewFunctionTool(
 		EditFile,
@@ -357,7 +697,7 @@ func GetFileOperationsTools() []tool.Tool {
 	sftool := function.NewFunctionTool(
 		SearchInFile,
 		function.WithName(grepToolName),
-		function.WithDescription("Search the specified file with a regular expression and return the line numbers and content of all matches. Uses Go RE2 syntax: lookahead, lookbehind and backreference are not supported. `.` does not match newlines by default; use `(?s)` to match across lines. `^` and `$` match the start and end of the whole text by default; use `(?m)` to match line starts and ends. The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
+		function.WithDescription("Search a file or recursively search a directory (skipping .git, node_modules, and binary files) with a regular expression, returning full matching lines and optional Context lines (overlapping windows merged). Supports optional Glob filtering (e.g. '*.go', 'src/**/*.ts'). Uses Go RE2 syntax: lookahead, lookbehind and backreference are not supported. `.` does not match newlines by default; use `(?s)` to match across lines. `^` and `$` match the start and end of the whole text by default; use `(?m)` to match line starts and ends. The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
 	)
 	dftool := function.NewFunctionTool(
 		DeleteFile,

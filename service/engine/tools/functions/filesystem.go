@@ -1,16 +1,18 @@
 package functionTools
 
 import (
+	"HyperBot/service/engine/tools/modeltext"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/otiai10/copy"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/otiai10/copy"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
@@ -22,6 +24,84 @@ const (
 	mvToolName    string = "MV"
 	globToolName  string = "Glob"
 )
+
+// skipDirs 目录遍历默认跳过的依赖与版本库目录，Glob 与 Grep 共用。
+var skipDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+}
+
+// walkFiles 遍历 root（支持单文件或目录），跳过 .git 与 node_modules。
+// pattern 非空时按 doublestar/v4 语法过滤相对路径；matchBaseOnly 为 true 且
+// pattern 不含 '/'（例如 Grep 的 "*.go" 扩展名过滤）时补全 "**/" 前缀以覆盖子目录。
+func walkFiles(root, pattern string, matchBaseOnly bool, fn func(path string) error) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("path does not exist: %w", err)
+		}
+		return fmt.Errorf("failed to stat path: %w", err)
+	}
+
+	effPattern := strings.TrimPrefix(filepath.ToSlash(pattern), "./")
+	if effPattern != "" {
+		if !doublestar.ValidatePattern(effPattern) {
+			return fmt.Errorf("invalid glob pattern: %s", pattern)
+		}
+		if matchBaseOnly && !strings.Contains(effPattern, "/") && effPattern != "**" {
+			effPattern = "**/" + effPattern
+		}
+	}
+
+	if !info.IsDir() {
+		if effPattern != "" {
+			target := filepath.Base(root)
+			if strings.Contains(strings.TrimPrefix(filepath.ToSlash(pattern), "./"), "/") {
+				target = filepath.ToSlash(root)
+			}
+			matched, err := doublestar.Match(effPattern, target)
+			if err != nil {
+				return fmt.Errorf("invalid glob pattern: %w", err)
+			}
+			if !matched {
+				return nil
+			}
+		}
+		return fn(root)
+	}
+
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == root {
+				return walkErr
+			}
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if rel != "." && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if effPattern != "" {
+			matched, err := doublestar.Match(effPattern, filepath.ToSlash(rel))
+			if err != nil {
+				return fmt.Errorf("invalid glob pattern: %w", err)
+			}
+			if !matched {
+				return nil
+			}
+		}
+		return fn(path)
+	})
+}
 
 // fileInfo 是 LS 返回的单条目录项信息
 type fileInfo struct {
@@ -151,58 +231,65 @@ func MV(ctx context.Context, req struct {
 	}, nil
 }
 
-func Glob(ctx context.Context, req struct {
-	Regex string `json:"Regex" jsonschema:"description=Regular expression matched against file names."`
-	Root  string `json:"Root" jsonschema:"description=Path to start searching from. Defaults to the current directory."`
-	Depth int    `json:"Depth" jsonschema:"description=Search depth. Defaults to 0 which only covers the same directory; pass -1 for unlimited depth."`
-}) (map[string]string, error) {
-	if req.Depth < -1 {
-		return nil, errors.New("`depth` must be -1 (for unlimited) or a non-negative integer")
+type globRequest struct {
+	Pattern string `json:"Pattern" jsonschema:"description=Standard glob pattern to match file paths (supports **, *, ?, [abc], {a,b}, e.g. '**/*.go', '*.md')."`
+	Root    string `json:"Root" jsonschema:"description=Directory path to start searching from. Defaults to the current directory."`
+}
+
+func Glob(ctx context.Context, req globRequest) (map[string]string, error) {
+	if req.Pattern == "" {
+		return nil, errors.New("`Pattern` cannot be empty")
 	}
 	if req.Root == "" {
 		req.Root = "."
 	}
-	_, err := os.Stat(req.Root)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("path does not exist: %w", err)
+
+	matchedFiles := []string{}
+	totalMatches := 0
+	// Matches 是 JSON 字符串套 JSON 数组：预算按序列化后的长度控制，避免海量文件爆上下文。
+	budget := 2 // "[]"
+	truncated := false
+	err := walkFiles(req.Root, req.Pattern, false, func(path string) error {
+		totalMatches++
+		if truncated {
+			return nil
 		}
-		return nil, fmt.Errorf("failed to stat path: %w", err)
-	}
-	regex_p, err := regexp.Compile(req.Regex)
-	if err != nil {
-		return nil, fmt.Errorf("invalid regex pattern: %w", err)
-	}
-	mathesFiles := []string{}
-	err = filepath.WalkDir(req.Root, func(path string, d os.DirEntry, err error) error {
-		rel, err := filepath.Rel(req.Root, path)
+		itemBytes, err := json.Marshal(path)
 		if err != nil {
 			return err
 		}
-		if rel != "." {
-			// 深度 = 相对路径中用分隔符分隔的组件数
-			depth := len(strings.Split(rel, string(os.PathSeparator))) - 1
-			if depth > req.Depth && req.Depth >= 0 {
-				return filepath.SkipDir
-			}
+		extra := len(itemBytes)
+		if len(matchedFiles) > 0 {
+			extra++ // comma
 		}
-		if !d.IsDir() {
-			if regex_p.MatchString(d.Name()) {
-				mathesFiles = append(mathesFiles, path)
-			}
+		// 保留余量给外层 map 序列化（引号与转义）
+		if modeltext.Size(strings.Repeat("x", budget+extra)) > modeltext.MaxInlineBytes-512 {
+			truncated = true
+			return nil
 		}
+		matchedFiles = append(matchedFiles, path)
+		budget += extra
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to walk directory: %w", err)
+		return nil, err
 	}
-	jsonBytes, err := json.Marshal(mathesFiles)
+
+	jsonBytes, err := json.Marshal(matchedFiles)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal results: %w", err)
 	}
-	return map[string]string{
+	res := map[string]string{
 		"Matches": string(jsonBytes),
-	}, nil
+	}
+	if truncated {
+		res["Truncated"] = "true"
+		res["TotalMatches"] = fmt.Sprintf("%d", totalMatches)
+		res["Note"] = fmt.Sprintf(
+			"Result truncated at the %d-byte inline budget after %d files; %d matches in total. Narrow the glob pattern.",
+			modeltext.MaxInlineBytes, len(matchedFiles), totalMatches)
+	}
+	return res, nil
 }
 
 // 获取文件系统相关工具集合
@@ -230,7 +317,7 @@ func GetFileSystemTools() []tool.Tool {
 	globTool := function.NewFunctionTool(
 		Glob,
 		function.WithName(globToolName),
-		function.WithDescription("Search for file names by regular expression, with a configurable root directory and search depth."),
+		function.WithDescription("Find files matching a standard glob pattern (doublestar syntax: *, **, ?, {a,b}), automatically skipping .git and node_modules."),
 	)
 	return []tool.Tool{lstool, mkdirTool, copyTool, mvTool, globTool}
 }

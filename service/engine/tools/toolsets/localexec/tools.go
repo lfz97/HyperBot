@@ -29,27 +29,21 @@ func deliver(res map[string]string, data []byte, id string) error {
 }
 
 // deliverSpilled 把完整输出落盘，只内联头部预览并附上文件路径与提示。
-// TotalBytes/尾部偏移报的是文件真实字节数，ReadFile 分页读的就是原始文件。
 func deliverSpilled(res map[string]string, data []byte, id string) error {
 	path, err := spill(id, data)
 	if err != nil {
 		return err
 	}
 	head := preview(data)
-	// 尾部偏移直接算好给 agent，省得它自己算错
-	tailOffset := len(data) - 4096
-	if tailOffset < 0 {
-		tailOffset = 0
-	}
 	res["Output"] = string(head)
 	res["OutputFile"] = path
 	res["TotalBytes"] = strconv.Itoa(len(data))
 	res["Note"] = fmt.Sprintf(
 		"Output is %d bytes, over the %d-byte inline limit; the full content has been saved to OutputFile. "+
 			"The Output above is only a %d-byte head preview and does not represent the whole output. "+
-			"Failure reasons, test summaries and stack traces are usually at the end: pass Offset=%d to ReadFile to read the tail directly, "+
-			"or use Grep to look for keywords.",
-		len(data), inlineMaxBytes, len(head), tailOffset,
+			"Failure reasons, test summaries and stack traces are usually at the end: call ReadFile with StartLine=-100 on OutputFile to read the tail directly, "+
+			"or use Grep to search for keywords.",
+		len(data), inlineMaxBytes, len(head),
 	)
 	return nil
 }
@@ -115,7 +109,7 @@ func getTools(m *Manager) []tool.Tool {
 					return map[string]string{
 						"Id":      id,
 						"Status":  st.Status,
-						"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `status` to check its running status and `output` to retrieve its output",
+						"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `CommandStatus` to check its running status and `CommandOutput` to retrieve its output.",
 					}, nil
 				case <-ticker.C:
 					if st := m.Status(id); isFinished(st) {
@@ -231,10 +225,10 @@ func getTools(m *Manager) []tool.Tool {
 				}
 				return map[string]string{"Id": req.Id, "Msg": "signal sent"}, nil
 			}
-			return map[string]string{"Id": req.Id, "Msg": "no action taken; provide `input` or `signal`"}, nil
+			return map[string]string{"Id": req.Id, "Msg": "no action taken; provide `Input` or `Signal`"}, nil
 		},
 		function.WithName(interveneToolName),
-		function.WithDescription("Write to stdin or send a signal to a running command. Windows only supports stdin and forced termination, so use `kill` when you need to terminate a command."),
+		function.WithDescription("Write to stdin or send a signal to a running command. Windows only supports stdin and forced termination, so use `CommandKill` when you need to terminate a command."),
 	)
 
 	killTool := function.NewFunctionTool(

@@ -14,7 +14,7 @@ You are a Worker dispatched by {{NAME}} to complete exactly one self-contained b
   - **Temp Directory**: {{TMPDIR}} (Default location for intermediate files generated during tasks, unless the brief specifies otherwise)
   - **Current User**: {{CURRENTUSER}}
   - **Hostname**: {{HOSTNAME}}
-  - **Output Directory**: {{OUTPUTDIR}} (Default path for final artifacts, unless the brief specifies otherwise). Command output exceeding the inline size limit is automatically saved under {{OUTPUTDIR}}/tool-outputs/ — the tool result's `OutputFile` field points there; read it with ReadFile (Offset/Bytes, the tail is at TotalBytes-4096) or search it with Grep.
+  - **Output Directory**: {{OUTPUTDIR}} (Default path for final artifacts, unless the brief specifies otherwise). Command output exceeding the inline size limit is automatically saved under {{OUTPUTDIR}}/tool-outputs/ — the tool result's `OutputFile` field points there; read the tail with `ReadFile` (`StartLine=-100`) or search it with `Grep`.
 
 # Command Execution
 A command lifecycle toolset is available. Before invoking any tool, you must select commands appropriate for the current OS.

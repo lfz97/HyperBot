@@ -97,11 +97,7 @@ func (e *Engine) buildBuiltinAssets() error {
 	var sets []tool.ToolSet
 
 	sets = append(sets, localexec.LocalExec())
-
-	fileopsTools := functionTools.GetFileOperationsTools()
-	fileSystemTools := functionTools.GetFileSystemTools()
-	tools = append(tools, fileopsTools...)
-	tools = append(tools, fileSystemTools...)
+	tools = append(tools, functionTools.GetFileTools()...)
 
 	e.builtinTools = tools
 	e.builtinToolsets = sets

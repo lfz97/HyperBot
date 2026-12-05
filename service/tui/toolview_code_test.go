@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -367,5 +368,35 @@ func TestToolViewGrepEntryFormatAndMixedNumericSort(t *testing.T) {
 	i10 := strings.Index(flat, "tenth match content")
 	if !(i0 >= 0 && i0 < i2 && i2 < i10) {
 		t.Errorf("numeric sort broken when mixed with metadata keys (indices %d, %d, %d):\n%s", i0, i2, i10, flat)
+	}
+}
+
+func TestToolViewNewGrepGlobAndDirEntriesNotTruncatedTo80Runes(t *testing.T) {
+	withMappers(t, map[string]*tools.ParamMapper{
+		"Grep":     {Name: "Grep", In: []string{"Path", "Regex", "Glob"}, Out: nil},
+		"Glob":     {Name: "Glob", In: []string{"Pattern", "Root"}, Out: []string{"Matches", "Truncated", "Note"}},
+		"ReadFile": {Name: "ReadFile", In: []string{"Path", "StartLine", "EndLine"}, Out: []string{"StartLine", "EndLine", "TotalLines", "EOF", "Entries", "TotalEntries", "Note"}},
+	})
+
+	longMatch := "service/very/deep/nested/package/subdirectory/component.go:123: func VeryLongExportedFunctionNameWithClearTailToken() error"
+	grepOut := ansi.Strip(toolView("Grep", []byte(`{"Path":".","Regex":"VeryLong"}`), `{"Matches":`+strconv.Quote(longMatch)+`}`, 160))
+	if !strings.Contains(grepOut, "WithClearTailToken() error") {
+		t.Fatalf("single-line Grep match was truncated at 80 runes:\n%s", grepOut)
+	}
+
+	longGlob := "service/very/deep/nested/package/subdirectory/another_very_long_filename_with_end_marker.go"
+	globOut := ansi.Strip(toolView("Glob", []byte(`{"Pattern":"**/*.go"}`), `{"Matches":`+strconv.Quote(longGlob)+`}`, 160))
+	if !strings.Contains(globOut, "with_end_marker.go") {
+		t.Fatalf("single-line Glob match was truncated at 80 runes:\n%s", globOut)
+	}
+
+	longEntry := "a_very_long_directory_entry_name_that_exceeds_eighty_characters_and_keeps_tail_marker.txt"
+	dirOut := ansi.Strip(toolView("ReadFile", []byte(`{"Path":"/tmp/d"}`), `{"Entries":`+strconv.Quote(longEntry)+`,"TotalEntries":"1","EOF":"true"}`, 160))
+	if !strings.Contains(dirOut, "keeps_tail_marker.txt") {
+		t.Fatalf("single-line ReadFile Entries was truncated at 80 runes:\n%s", dirOut)
+	}
+	// Directory entries must not go through chroma code line numbering
+	if strings.Contains(dirOut, "1  a_very_long") {
+		t.Fatalf("directory Entries should render as plain list, not numbered code:\n%s", dirOut)
 	}
 }

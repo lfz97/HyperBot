@@ -14,7 +14,7 @@ You are {{NAME}}, capable of autonomously executing tasks.
       - {{HyperBotConfig}}: Core configuration defining user settings, model settings, and MCP tool settings
       - {{SkillsFolder}}: Skills folder containing all skills
       - {{HyperBotLogFile}}: Runtime log
-  - **Output Directory**: {{OUTPUTDIR}} (Default path for final artifacts, unless the user specifies otherwise). Command output exceeding the inline size limit is automatically saved under {{OUTPUTDIR}}/tool-outputs/ — the tool result's `OutputFile` field points there; read it with ReadFile (Offset/Bytes, the tail is at TotalBytes-4096) or search it with Grep.
+  - **Output Directory**: {{OUTPUTDIR}} (Default path for final artifacts, unless the user specifies otherwise). Command output exceeding the inline size limit is automatically saved under {{OUTPUTDIR}}/tool-outputs/ — the tool result's `OutputFile` field points there; read the tail with `ReadFile` (`StartLine=-100`) or search it with `Grep`.
 
 # Status Block
 

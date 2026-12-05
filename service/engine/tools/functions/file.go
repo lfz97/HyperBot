@@ -4,76 +4,102 @@ import (
 	"HyperBot/service/engine/tools/modeltext"
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
-	"github.com/bmatcuk/doublestar/v4"
-	"github.com/charlievieth/fastwalk"
 	"github.com/pmezard/go-difflib/difflib"
-	"trpc.group/trpc-go/trpc-agent-go/tool"
-	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-func WriteFile(ctx context.Context, req struct {
+const (
+	writeFileToolName = "WriteFile"
+	readFileToolName  = "ReadFile"
+	editFileToolName  = "EditFile"
+
+	inlineReserveBytes = 1024 // headroom for JSON keys & metadata inside MaxInlineBytes
+	inlineBudget       = modeltext.MaxInlineBytes - inlineReserveBytes
+	maxReadLineBytes   = 8192 // worst-case 6x JSON escaping stays < inlineBudget for 1 line
+	maxTailReadLines   = 2000
+	binaryProbeBytes   = 8192
+)
+
+var fileLocks sync.Map // clean abs path -> *sync.Mutex
+
+func lockFile(path string) func() {
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	v, _ := fileLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+type writeFileRequest struct {
 	Path    string `json:"Path" jsonschema:"description=Path of the file to write."`
 	Content string `json:"Content" jsonschema:"description=Content to write into the file."`
-	Append  bool   `json:"Append" jsonschema:"description=Enable append mode. Defaults to false which overwrites the whole file; true appends to the end of the file."`
-}) (map[string]string, error) {
+	Append  bool   `json:"Append,omitempty" jsonschema:"description=Append to the end of the file instead of overwriting. Defaults to false."`
+}
 
+func WriteFile(ctx context.Context, req writeFileRequest) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
-	var fd *os.File
-	var err error
-	if req.Append {
-		fd, err = os.OpenFile(req.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			return nil, err
-		}
-		defer fd.Close()
-	} else {
-		fd, err = os.OpenFile(req.Path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-		if err != nil {
-			return nil, err
-		}
-		defer fd.Close()
+	if strings.HasSuffix(req.Path, "/") || strings.HasSuffix(req.Path, "\\") || strings.HasSuffix(req.Path, string(filepath.Separator)) {
+		return nil, errors.New("path is a directory")
 	}
 
-	length, err := fd.WriteString(req.Content)
-	if err != nil {
+	defer lockFile(req.Path)()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	if info, err := os.Stat(req.Path); err == nil && info.IsDir() {
+		return nil, errors.New("path is a directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(req.Path), 0o755); err != nil {
+		return nil, err
+	}
+
+	flags := os.O_CREATE | os.O_WRONLY
+	if req.Append {
+		flags |= os.O_APPEND
+	} else {
+		flags |= os.O_TRUNC
+	}
+	fd, err := os.OpenFile(req.Path, flags, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	n, writeErr := fd.WriteString(req.Content)
+	closeErr := fd.Close()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+
 	return map[string]string{
-		"BytesWritten": strconv.Itoa(length),
+		"BytesWritten": strconv.Itoa(n),
 	}, nil
 }
 
-const (
-	defaultByteReadWindow = 4096     // 与 localexec 落盘尾部 TotalBytes-4096 对齐
-	maxLineCountScanBytes = 32 << 20 // 超过 32MB 的大文件不额外全盘扫剩余行数
-)
-
 type readFileRequest struct {
-	Path      string `json:"Path" jsonschema:"description=Path of the file to read."`
-	StartLine int    `json:"StartLine" jsonschema:"description=Optional 1-based start line (inclusive) for line-range mode. Cannot be combined with Offset/Bytes."`
-	EndLine   int    `json:"EndLine" jsonschema:"description=Optional 1-based end line (inclusive) for line-range mode. Defaults to reading until EOF (subject to the 64KB inline budget). Cannot be combined with Offset/Bytes."`
-	Bytes     int    `json:"Bytes" jsonschema:"description=Byte-pagination mode: read window size in bytes. Defaults to 4096 when Offset is set (e.g. reading large command output tails)."`
-	Offset    int    `json:"Offset" jsonschema:"description=Byte-pagination mode: byte offset to start reading from."`
+	Path      string `json:"Path" jsonschema:"description=Path to the file or directory to read."`
+	StartLine int    `json:"StartLine,omitempty" jsonschema:"description=Optional 1-based start line (inclusive). Negative values (e.g. -100) read the last N lines from EOF."`
+	EndLine   int    `json:"EndLine,omitempty" jsonschema:"description=Optional 1-based end line (inclusive). Defaults to reading until EOF or the inline budget."`
 }
 
 func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, error) {
@@ -83,853 +109,586 @@ func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, erro
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
-	if req.StartLine < 0 {
-		return nil, errors.New("`StartLine` must >= 0")
-	}
 	if req.EndLine < 0 {
 		return nil, errors.New("`EndLine` must >= 0")
 	}
-	if req.Bytes < 0 {
-		return nil, errors.New("`Bytes` must >= 0")
-	}
-	if req.Offset < 0 {
-		return nil, errors.New("`Offset` must >= 0")
-	}
-	lineModeRequested := req.StartLine > 0 || req.EndLine > 0
-	byteModeRequested := req.Offset > 0 || req.Bytes > 0
-	if lineModeRequested && byteModeRequested {
-		return nil, errors.New("cannot combine StartLine/EndLine with Offset/Bytes")
+	if req.StartLine < 0 && req.EndLine != 0 {
+		return nil, errors.New("`EndLine` cannot be set when reading from the tail (negative `StartLine`)")
 	}
 	if req.StartLine > 0 && req.EndLine > 0 && req.EndLine < req.StartLine {
-		return nil, errors.New("`EndLine` must >= `StartLine`")
+		return nil, errors.New("`EndLine` must be >= `StartLine`")
 	}
 
-	if byteModeRequested {
-		return readFileBytes(req)
-	}
-	return readFileLines(ctx, req)
-}
-
-func readFileBytes(req readFileRequest) (map[string]string, error) {
-	if req.Bytes == 0 {
-		req.Bytes = defaultByteReadWindow
-	}
-	fd, err := os.OpenFile(req.Path, os.O_RDONLY, 0644)
+	info, err := os.Stat(req.Path)
 	if err != nil {
 		return nil, err
 	}
-	defer fd.Close()
-	fi, err := fd.Stat()
-	if err != nil {
-		return nil, err
+	if info.IsDir() {
+		return readDirectory(ctx, req.Path, req.StartLine, req.EndLine)
 	}
-	total := fi.Size()
-	// Bytes 来自模型，设上限防止超大请求直接分配超大缓冲区；之后还会按序列化大小收缩。
-	window := req.Bytes
-	if window > modeltext.MaxInlineBytes {
-		window = modeltext.MaxInlineBytes
-	}
-	var content []byte
-	for {
-		// 错误必须检查：Offset 非法时指针会停在 0，静默读回文件开头；窗口收缩重读后也要重新 Seek。
-		if _, err := fd.Seek(int64(req.Offset), io.SeekStart); err != nil {
-			return nil, fmt.Errorf("failed to seek to offset %d: %w", req.Offset, err)
-		}
-		buf := make([]byte, window)
-		// Read 不保证填满缓冲区（short read 合法），文件被后台写入时会误判成 EOF；ReadFull 保证读满。EOF/ErrUnexpectedEOF 属正常。
-		n, err := io.ReadFull(fd, buf)
-		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-			return nil, err
-		}
-		// 按实际读取长度截取并对齐 rune 边界，去掉被窗口劈开的半个多字节字符；
-		// 被去掉的半个字符下次从 NextOffset 读取时会重新取回，不丢数据。
-		content = modeltext.TrimPartialRune(buf[:n])
-		// 整个窗口都是二进制时不能再 trim：trim 到空会卡在同一 Offset 无限重读，原样返回，进度优先。
-		if len(content) == 0 && n > 0 {
-			content = buf[:n]
-		}
-		// 一页的体量按 JSON 序列化后的大小设防（非法字符序列化后会成倍膨胀，见 modeltext）：
-		// 超限就窗口减半重读，NextOffset 分页语义不变；减到 1 字节时必不超限，循环必终止。
-		if window == 1 || modeltext.Size(string(content)) <= modeltext.MaxInlineBytes {
-			break
-		}
-		window /= 2
-	}
-	next := req.Offset + len(content)
-	return map[string]string{
-		"ReadPath":   req.Path,
-		"ReadLength": strconv.Itoa(len(content)),
-		"NextOffset": strconv.Itoa(next), //分页续读时直接把这个值传给 Offset，无需自己计算
-		"TotalSize":  strconv.Itoa(int(total)),
-		"EOF":        strconv.FormatBool(int64(next) >= total),
-		"Content":    string(content),
-	}, nil
-}
-
-// readBoundedLine 用固定大小缓冲读取单行：超 64KB 的长行只保留前 64KB 有效 UTF-8 前缀并丢弃同行的剩余字节，防止无换行巨型文件 OOM。
-func readBoundedLine(br *bufio.Reader) (line string, wasTruncated bool, hasLine bool, eof bool, err error) {
-	frag, err := br.ReadSlice('\n')
-	if err == bufio.ErrBufferFull {
-		first := append([]byte(nil), frag...)
-		for err == bufio.ErrBufferFull {
-			_, err = br.ReadSlice('\n')
-		}
-		if err != nil && err != io.EOF {
-			return "", false, false, false, err
-		}
-		trimmed := modeltext.TrimPartialRune(first)
-		if len(trimmed) == 0 {
-			trimmed = first
-		}
-		return string(trimmed), true, true, err == io.EOF, nil
-	}
-	if err != nil && err != io.EOF {
-		return "", false, false, false, err
-	}
-	if len(frag) == 0 && err == io.EOF {
-		return "", false, false, true, nil
-	}
-	clean := strings.TrimRight(string(frag), "\r\n")
-	return clean, false, true, err == io.EOF, nil
-}
-
-// countRemainingLines 用固定栈缓冲统计剩余换行数，零字符串分配。
-func countRemainingLines(ctx context.Context, r io.Reader) (int, error) {
-	buf := make([]byte, 64<<10)
-	lines := 0
-	var lastByte byte
-	hasBytes := false
-	for {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		n, err := r.Read(buf)
-		if n > 0 {
-			hasBytes = true
-			chunk := buf[:n]
-			lines += bytes.Count(chunk, []byte{'\n'})
-			lastByte = chunk[n-1]
-		}
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return 0, err
-		}
-	}
-	if hasBytes && lastByte != '\n' {
-		lines++
-	}
-	return lines, nil
-}
-
-func readFileLines(ctx context.Context, req readFileRequest) (map[string]string, error) {
-	fd, err := os.OpenFile(req.Path, os.O_RDONLY, 0644)
-	if err != nil {
-		return nil, err
-	}
-	defer fd.Close()
-
-	fi, err := fd.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if fi.IsDir() {
-		return nil, errors.New("path is a directory; use LS or Glob instead")
-	}
-	if !fi.Mode().IsRegular() {
+	if !info.Mode().IsRegular() {
 		return nil, errors.New("path is not a regular file")
 	}
 
-	startLine := req.StartLine
-	if startLine == 0 {
-		startLine = 1
+	fd, err := os.Open(req.Path)
+	if err != nil {
+		return nil, err
 	}
-	if fi.Size() == 0 {
+	defer fd.Close()
+
+	head := make([]byte, binaryProbeBytes)
+	n, err := io.ReadFull(fd, head)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	head = head[:n]
+	if n == 0 {
 		return map[string]string{
-			"ReadPath":   req.Path,
-			"StartLine":  strconv.Itoa(startLine),
+			"Content":    "",
+			"StartLine":  "0",
 			"EndLine":    "0",
 			"TotalLines": "0",
 			"EOF":        "true",
-			"Content":    "",
+			"Note":       "file is empty",
+		}, nil
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		if isImageExt(req.Path) {
+			return nil, errors.New("path is a binary image file; use `view` tool to inspect images")
+		}
+		return nil, errors.New("cannot read binary file")
+	}
+
+	br := bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), fd), 32<<10)
+	if req.StartLine < 0 {
+		tailCount := maxTailReadLines
+		if req.StartLine > -maxTailReadLines {
+			tailCount = -req.StartLine
+		}
+		return readFileTail(ctx, br, tailCount)
+	}
+	start := req.StartLine
+	if start == 0 {
+		start = 1
+	}
+	return readFileForward(ctx, br, start, req.EndLine)
+}
+
+func isImageExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func readDirectory(ctx context.Context, dirPath string, startLine, endLine int) (map[string]string, error) {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	total := len(entries)
+	if total == 0 {
+		return map[string]string{
+			"Entries":      "",
+			"TotalEntries": "0",
+			"EOF":          "true",
+			"Note":         "directory is empty",
 		}, nil
 	}
 
-	br := bufio.NewReaderSize(fd, modeltext.MaxInlineBytes)
-	head, peekErr := br.Peek(min(int(fi.Size()), binaryCheckBytes))
-	if peekErr != nil && peekErr != io.EOF && peekErr != bufio.ErrBufferFull {
-		return nil, peekErr
-	}
-	if bytes.IndexByte(head, 0) >= 0 {
-		return nil, errors.New("binary file detected; pass Offset/Bytes for byte-pagination mode or use view for images")
-	}
-
-	const overheadReserve = 512
-	limit := modeltext.MaxInlineBytes - overheadReserve
-
-	var collected []string
-	firstLineOverBuffer := false
-	totalLines := 0
-	estSerialized := 2 // 外层引号
-	budgetTruncated := false
-	totalLinesKnown := true
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		clean, lineTrunc, hasLine, eof, readErr := readBoundedLine(br)
-		if readErr != nil {
-			return nil, readErr
-		}
-		if !hasLine {
-			break
-		}
-		totalLines++
-
-		if totalLines >= startLine && (req.EndLine == 0 || totalLines <= req.EndLine) && !budgetTruncated {
-			// 按 JSON 转义后的真实体量 + 行号前缀/换行余量增量累计，杜绝短行或转义字符撑爆切片。
-			lineCost := (modeltext.Size(clean) - 2) + 14
-			if len(collected) > 0 && estSerialized+lineCost > limit {
-				budgetTruncated = true
-			} else {
-				if len(collected) == 0 && lineTrunc {
-					firstLineOverBuffer = true
-				}
-				collected = append(collected, clean)
-				estSerialized += lineCost
-				if lineTrunc {
-					budgetTruncated = true
-				}
+	names := make([]string, total)
+	for i, e := range entries {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 		}
+		name := e.Name()
+		isDir := e.IsDir()
+		if !isDir && e.Type()&fs.ModeSymlink != 0 {
+			if fi, statErr := os.Stat(filepath.Join(dirPath, name)); statErr == nil && fi.IsDir() {
+				isDir = true
+			}
+		}
+		if isDir {
+			name += "/"
+		}
+		names[i] = name
+	}
 
-		if eof {
+	startIdx := 0
+	if startLine < 0 {
+		startIdx = max(total+startLine, 0)
+	} else if startLine > 1 {
+		startIdx = startLine - 1
+	}
+	if startIdx >= total {
+		return map[string]string{
+			"Entries":      "",
+			"TotalEntries": strconv.Itoa(total),
+			"EOF":          "true",
+			"Note":         fmt.Sprintf("StartLine %d is past end of directory (%d entries).", startLine, total),
+		}, nil
+	}
+	endIdx := total
+	if endLine > 0 && endLine < endIdx {
+		endIdx = endLine
+	}
+
+	var out strings.Builder
+	used := 0
+	shown := 0
+	truncated := false
+	for i := startIdx; i < endIdx; i++ {
+		sepCost := 0
+		if shown > 0 {
+			sepCost = 2 // `\n`
+		}
+		cost := sepCost + modeltext.EscapedLen(names[i])
+		if shown > 0 && used+cost > inlineBudget {
+			truncated = true
+			endIdx = i
 			break
 		}
-		if (req.EndLine > 0 && totalLines >= req.EndLine) || budgetTruncated {
-			if fi.Size() <= maxLineCountScanBytes {
-				rem, err := countRemainingLines(ctx, br)
-				if err != nil {
-					return nil, err
-				}
-				totalLines += rem
-			} else {
-				totalLinesKnown = false
-			}
-			break
+		if shown > 0 {
+			out.WriteByte('\n')
 		}
+		out.WriteString(names[i])
+		used += cost
+		shown++
 	}
 
-	if totalLines == 0 || startLine > totalLines {
-		res := map[string]string{
-			"ReadPath":   req.Path,
-			"StartLine":  strconv.Itoa(startLine),
-			"EndLine":    "0",
-			"TotalLines": strconv.Itoa(totalLines),
-			"EOF":        "true",
-			"Content":    "",
-		}
-		if totalLines > 0 && startLine > totalLines {
-			res["Note"] = fmt.Sprintf("StartLine %d is beyond EOF (total %d lines).", startLine, totalLines)
-		}
-		return res, nil
-	}
-
-	formatCollected := func(lines []string) string {
-		if len(lines) == 0 {
-			return ""
-		}
-		endNum := startLine + len(lines) - 1
-		numW := len(strconv.Itoa(endNum))
-		var sb strings.Builder
-		for i, l := range lines {
-			if i > 0 {
-				sb.WriteByte('\n')
-			}
-			fmt.Fprintf(&sb, "%*d | %s", numW, startLine+i, l)
-		}
-		return sb.String()
-	}
-
-	singleLineTruncated := false
-	formatted := formatCollected(collected)
-	if len(collected) > 1 && modeltext.Size(formatted) > limit {
-		budgetTruncated = true
-		// 标准库二分查找满足 <= limit 的最大行数（O(log N)）。
-		overIdx := sort.Search(len(collected)-1, func(i int) bool {
-			return modeltext.Size(formatCollected(collected[:i+2])) > limit
-		})
-		collected = collected[:overIdx+1]
-		formatted = formatCollected(collected)
-	}
-	if len(collected) == 1 && (firstLineOverBuffer || modeltext.Size(formatted) > limit) {
-		singleLineTruncated = true
-		budgetTruncated = true
-		prefix := fmt.Sprintf("%d | ", startLine)
-		const truncSuffix = "… [line truncated]"
-		raw := []byte(collected[0])
-		overIdx := sort.Search(len(raw)+1, func(n int) bool {
-			trimmed := modeltext.TrimPartialRune(raw[:n])
-			return modeltext.Size(prefix+string(trimmed)+truncSuffix) > limit
-		})
-		keep := max(overIdx-1, 0)
-		trimmed := modeltext.TrimPartialRune(raw[:keep])
-		formatted = prefix + string(trimmed) + truncSuffix
-	}
-
-	actualEnd := startLine + len(collected) - 1
-	eof := totalLinesKnown && actualEnd >= totalLines && !singleLineTruncated
+	eof := endIdx >= total && !truncated
 	res := map[string]string{
-		"ReadPath":  req.Path,
-		"StartLine": strconv.Itoa(startLine),
-		"EndLine":   strconv.Itoa(actualEnd),
-		"EOF":       strconv.FormatBool(eof),
-		"Content":   formatted,
+		"Entries":      out.String(),
+		"TotalEntries": strconv.Itoa(total),
+		"EOF":          strconv.FormatBool(eof),
 	}
-	if totalLinesKnown {
-		res["TotalLines"] = strconv.Itoa(totalLines)
-	}
-	if !totalLinesKnown || actualEnd < totalLines {
-		res["NextLine"] = strconv.Itoa(actualEnd + 1)
-	}
-	if budgetTruncated {
-		if singleLineTruncated {
-			res["Note"] = fmt.Sprintf(
-				"Line %d exceeded the %d-byte inline budget and was truncated; use Offset/Bytes byte-pagination mode if you need raw bytes.",
-				startLine, modeltext.MaxInlineBytes)
-		} else if totalLinesKnown {
-			res["Note"] = fmt.Sprintf(
-				"Result capped at the %d-byte inline budget (lines %d-%d of %d); pass StartLine=%d to continue reading.",
-				modeltext.MaxInlineBytes, startLine, actualEnd, totalLines, actualEnd+1)
-		} else {
-			res["Note"] = fmt.Sprintf(
-				"Result capped at the %d-byte inline budget (lines %d-%d); pass StartLine=%d to continue reading.",
-				modeltext.MaxInlineBytes, startLine, actualEnd, actualEnd+1)
-		}
+	if !eof {
+		next := endIdx + 1
+		res["NextLine"] = strconv.Itoa(next)
+		res["Note"] = fmt.Sprintf("Showing entries %d-%d of %d; pass StartLine=%d to continue.", startIdx+1, endIdx, total, next)
 	}
 	return res, nil
 }
 
-// EditFile：编辑指定文件中的内容，支持替换指定的旧内容为新内容。默认仅允许唯一匹配时替换（多处匹配会报错），设置replace_all为true则全量替换。
-func EditFile(ctx context.Context, req struct {
+// readBoundedLine 从 br 读取一行（去掉行尾 \r/\n），保留至多 maxBytes 原始字节，
+// 同时消耗完超长行剩余字节以保持后续行号准确。仅在读到干净 EOF 且无字节时返回 ok=false。
+func readBoundedLine(br *bufio.Reader, maxBytes int) (raw []byte, clipped bool, ok bool, err error) {
+	capBytes := maxBytes + 2 // 预留 \r\n，避免换行恰好落在边界被误判为截断
+	for {
+		frag, sliceErr := br.ReadSlice('\n')
+		if len(frag) > 0 && len(raw) < capBytes {
+			take := min(len(frag), capBytes-len(raw))
+			raw = append(raw, frag[:take]...)
+			if take < len(frag) {
+				clipped = true
+			}
+		} else if len(frag) > 0 {
+			clipped = true
+		}
+
+		if sliceErr == nil {
+			break
+		}
+		if errors.Is(sliceErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(sliceErr, io.EOF) {
+			if len(raw) == 0 && !clipped {
+				return nil, false, false, nil
+			}
+			break
+		}
+		return nil, false, false, sliceErr
+	}
+
+	raw = bytes.TrimSuffix(raw, []byte{'\n'})
+	raw = bytes.TrimSuffix(raw, []byte{'\r'})
+	if len(raw) > maxBytes {
+		raw = raw[:maxBytes]
+		clipped = true
+	}
+	return raw, clipped, true, nil
+}
+
+func readTextLine(br *bufio.Reader) (line string, clipped bool, ok bool, err error) {
+	raw, clipped, ok, err := readBoundedLine(br, maxReadLineBytes)
+	if !ok || err != nil {
+		return "", false, ok, err
+	}
+	if clipped {
+		raw = modeltext.TrimPartialRune(raw)
+		return string(raw) + "... [line truncated]", true, true, nil
+	}
+	return string(raw), false, true, nil
+}
+
+func readFileForward(ctx context.Context, br *bufio.Reader, startLine, endLimit int) (map[string]string, error) {
+	var out strings.Builder
+	used := 0
+	lineNo := 0
+	firstLine := 0
+	lastLine := 0
+	hasMore := false
+	nextLine := 0
+	anyClipped := false
+
+	for {
+		if lineNo&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		text, clipped, ok, err := readTextLine(br)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		lineNo++
+		if lineNo < startLine {
+			continue
+		}
+		if endLimit > 0 && lineNo > endLimit {
+			hasMore = true
+			nextLine = lineNo
+			break
+		}
+
+		entry := fmt.Sprintf("%d | %s", lineNo, text)
+		sepCost := 0
+		if firstLine > 0 {
+			sepCost = 2 // `\n`
+		}
+		cost := sepCost + modeltext.EscapedLen(entry)
+		if firstLine > 0 && used+cost > inlineBudget {
+			hasMore = true
+			nextLine = lineNo
+			break
+		}
+
+		if firstLine == 0 {
+			firstLine = lineNo
+		} else {
+			out.WriteByte('\n')
+		}
+		out.WriteString(entry)
+		used += cost
+		lastLine = lineNo
+		if clipped {
+			anyClipped = true
+		}
+	}
+
+	if firstLine == 0 {
+		return map[string]string{
+			"Content":    "",
+			"StartLine":  strconv.Itoa(startLine),
+			"EndLine":    "0",
+			"TotalLines": strconv.Itoa(lineNo),
+			"EOF":        "true",
+			"Note":       fmt.Sprintf("StartLine %d is past EOF (file has %d lines).", startLine, lineNo),
+		}, nil
+	}
+
+	res := map[string]string{
+		"Content":   out.String(),
+		"StartLine": strconv.Itoa(firstLine),
+		"EndLine":   strconv.Itoa(lastLine),
+		"EOF":       strconv.FormatBool(!hasMore),
+	}
+	if !hasMore {
+		res["TotalLines"] = strconv.Itoa(lineNo)
+		if anyClipped {
+			res["Note"] = fmt.Sprintf("Lines exceeding %d bytes were truncated.", maxReadLineBytes)
+		}
+	} else {
+		res["NextLine"] = strconv.Itoa(nextLine)
+		note := fmt.Sprintf("Showing lines %d-%d (more lines remain); call ReadFile with StartLine=%d to continue.", firstLine, lastLine, nextLine)
+		if anyClipped {
+			note += fmt.Sprintf(" (Lines exceeding %d bytes were truncated.)", maxReadLineBytes)
+		}
+		res["Note"] = note
+	}
+	return res, nil
+}
+
+func readFileTail(ctx context.Context, br *bufio.Reader, tailCount int) (map[string]string, error) {
+	type indexedLine struct {
+		num     int
+		text    string
+		clipped bool
+	}
+	ring := make([]indexedLine, tailCount)
+	lineNo := 0
+
+	for {
+		if lineNo&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		text, clipped, ok, err := readTextLine(br)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		ring[lineNo%tailCount] = indexedLine{num: lineNo + 1, text: text, clipped: clipped}
+		lineNo++
+	}
+
+	kept := min(lineNo, tailCount)
+	ordered := make([]string, kept)
+	startIdx := 0
+	if lineNo > tailCount {
+		startIdx = lineNo % tailCount
+	}
+
+	// 从最后一行往前打包，保证最末尾行必定完整进入预算。
+	used := 0
+	firstOffset := kept
+	anyClipped := false
+	for off := kept - 1; off >= 0; off-- {
+		item := ring[(startIdx+off)%tailCount]
+		entry := fmt.Sprintf("%d | %s", item.num, item.text)
+		sepCost := 0
+		if off < kept-1 {
+			sepCost = 2 // `\n`
+		}
+		cost := sepCost + modeltext.EscapedLen(entry)
+		if off < kept-1 && used+cost > inlineBudget {
+			break
+		}
+		ordered[off] = entry
+		used += cost
+		firstOffset = off
+		if item.clipped {
+			anyClipped = true
+		}
+	}
+
+	firstLine := lineNo - (kept - firstOffset) + 1
+	res := map[string]string{
+		"Content":    strings.Join(ordered[firstOffset:], "\n"),
+		"StartLine":  strconv.Itoa(firstLine),
+		"EndLine":    strconv.Itoa(lineNo),
+		"TotalLines": strconv.Itoa(lineNo),
+		"EOF":        "true",
+	}
+	if firstOffset > 0 {
+		note := fmt.Sprintf("Tail truncated to the %dKB inline budget (showing lines %d-%d of %d).", modeltext.MaxInlineBytes>>10, firstLine, lineNo, lineNo)
+		if anyClipped {
+			note += fmt.Sprintf(" (Lines exceeding %d bytes were truncated.)", maxReadLineBytes)
+		}
+		res["Note"] = note
+	} else if anyClipped {
+		res["Note"] = fmt.Sprintf("Lines exceeding %d bytes were truncated.", maxReadLineBytes)
+	}
+	return res, nil
+}
+
+type editFileRequest struct {
 	Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
-	Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
-	New        string `json:"New" jsonschema:"description=The new content to replace it with."`
-	ReplaceAll bool   `json:"ReplaceAll" jsonschema:"description=Replace every match in the file. Defaults to false which only allows a unique match (multiple matches return an error); set true to replace all occurrences."`
-}) (map[string]string, error) {
+	Old        string `json:"Old" jsonschema:"description=The old text to replace. Must match uniquely unless ReplaceAll is true."`
+	New        string `json:"New" jsonschema:"description=The new text to replace it with."`
+	ReplaceAll bool   `json:"ReplaceAll,omitempty" jsonschema:"description=Replace every match in the file instead of requiring a unique match. Defaults to false."`
+}
+
+func EditFile(ctx context.Context, req editFileRequest) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
 	if req.Old == "" {
 		return nil, errors.New("`Old` cannot be empty")
 	}
-	oldBytes, err := os.ReadFile(req.Path)
-	if err != nil {
-		return nil, err
-	}
-	oldContent := string(oldBytes)
-
-	Indexes := []int{}
-	offset := 0
-	for {
-		idx := strings.Index(oldContent[offset:], req.Old)
-		if idx == -1 {
-			break
-		}
-		offset += idx
-		Indexes = append(Indexes, offset)
-		offset += len(req.Old)
-	}
-	if len(Indexes) == 0 {
-		return nil, errors.New("oldContent not found in file")
-	}
-	if !req.ReplaceAll && len(Indexes) > 1 {
-		return nil, errors.New("multiple matches found for oldContent, but replace_all is set to false")
+	if req.Old == req.New {
+		return nil, errors.New("`Old` and `New` must differ")
 	}
 
-	newContent := strings.ReplaceAll(oldContent, req.Old, req.New)
-	err = os.WriteFile(req.Path, []byte(newContent), 0644)
-	if err != nil {
-		return nil, err
-	}
-
-	// 生成 unified diff，方便 LLM 验证编辑结果
-	diff := difflib.UnifiedDiff{
-		A:        difflib.SplitLines(oldContent),
-		B:        difflib.SplitLines(newContent),
-		FromFile: req.Path,
-		ToFile:   req.Path,
-		Context:  3,
-	}
-	text, err := difflib.GetUnifiedDiffString(diff)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{
-		"Diff": text,
-	}, nil
-}
-
-const (
-	binaryCheckBytes   = 8192
-	maxGrepLineBytes   = 16384    // 防止压缩后的超长单行（如 minified JS）撑爆单条结果预算
-	maxGrepFileBytes   = 32 << 20 // 单文件 32MB 硬上限（与 view 工具对齐），防止大日志 OOM
-	maxGrepScanToken   = 1 << 20  // Scanner 单行最大 1MB 缓冲
-	maxGrepScanMatches = 10000    // 远超 64KB 预算可容纳条数后的全盘扫描安全止损上限
-)
-
-var errGrepScanCap = errors.New("grep scan cap reached")
-
-type matchInfo struct {
-	Path         string `json:"Path"`
-	StartlineNum int    `json:"StartLineNum"`
-	EndlineNum   int    `json:"EndLineNum"`
-	MatchContent string `json:"MatchContent"`
-}
-
-// searchInFileRequest 是 Grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
-type searchInFileRequest struct {
-	Path    string `json:"Path" jsonschema:"description=Path of the file or directory to search in."`
-	Regex   string `json:"Regex" jsonschema:"description=The regular expression to search for."`
-	Glob    string `json:"Glob" jsonschema:"description=Optional glob pattern to filter files when searching a directory (e.g. '*.go', 'src/**/*.ts')."`
-	Context int    `json:"Context" jsonschema:"description=Optional number of context lines to include before and after each match. Defaults to 0."`
-}
-
-func truncateGrepLine(l string) string {
-	if len(l) <= maxGrepLineBytes {
-		return l
-	}
-	trimmed := modeltext.TrimPartialRune([]byte(l[:maxGrepLineBytes]))
-	if len(trimmed) == 0 {
-		trimmed = []byte(l[:maxGrepLineBytes])
-	}
-	return string(trimmed) + "… [line truncated]"
-}
-
-// grepFileMatches 用标准库 bufio.Scanner 逐行流式匹配并在线合并重叠/紧邻上下文窗口，
-// 内存恒定 O(Context)，无需整文件读入内存或构建偏移索引。
-func grepFileMatches(ctx context.Context, filePath string, re *regexp.Regexp, ctxLines int, isDir bool) ([]matchInfo, error) {
+	defer lockFile(req.Path)()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	fd, err := os.Open(filePath)
-	if err != nil {
-		if isDir {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer fd.Close()
 
-	fi, err := fd.Stat()
-	if err != nil {
-		if isDir {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		if isDir {
-			return nil, nil
-		}
-		return nil, errors.New("path is not a regular file")
-	}
-	if fi.Size() == 0 {
-		return nil, nil
-	}
-	if fi.Size() > maxGrepFileBytes {
-		if isDir {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("file too large for Grep (%d bytes, max %d); use ReadFile with Offset/Bytes", fi.Size(), maxGrepFileBytes)
-	}
-
-	br := bufio.NewReaderSize(fd, binaryCheckBytes)
-	head, peekErr := br.Peek(min(int(fi.Size()), binaryCheckBytes))
-	if peekErr != nil && peekErr != io.EOF && peekErr != bufio.ErrBufferFull {
-		if isDir {
-			return nil, nil
-		}
-		return nil, peekErr
-	}
-	if bytes.IndexByte(head, 0) >= 0 {
-		return nil, nil
-	}
-
-	scanner := bufio.NewScanner(br)
-	scanner.Buffer(make([]byte, 0, 64<<10), maxGrepScanToken)
-
-	var res []matchInfo
-	lineNo := 0
-
-	if ctxLines == 0 {
-		for scanner.Scan() {
-			lineNo++
-			if re.Match(scanner.Bytes()) {
-				res = append(res, matchInfo{
-					Path:         filePath,
-					StartlineNum: lineNo,
-					EndlineNum:   lineNo,
-					MatchContent: truncateGrepLine(scanner.Text()),
-				})
-			}
-		}
-	} else {
-		before := make([]string, 0, ctxLines)
-		inWindow := false
-		winStart := 0
-		winEnd := 0
-		var winLines []string
-
-		flushWindow := func() {
-			res = append(res, matchInfo{
-				Path:         filePath,
-				StartlineNum: winStart,
-				EndlineNum:   winStart + len(winLines) - 1,
-				MatchContent: strings.Join(winLines, "\n"),
-			})
-			winLines = nil
-			inWindow = false
-		}
-
-		for scanner.Scan() {
-			lineNo++
-			matched := re.Match(scanner.Bytes())
-			text := truncateGrepLine(scanner.Text())
-
-			if matched {
-				if !inWindow {
-					winStart = lineNo - len(before)
-					winLines = append(winLines, before...)
-					before = before[:0]
-					inWindow = true
-				} else if len(before) > 0 {
-					winLines = append(winLines, before...)
-					before = before[:0]
-				}
-				winLines = append(winLines, text)
-				winEnd = lineNo + ctxLines
-				continue
-			}
-
-			if !inWindow {
-				if len(before) == ctxLines {
-					copy(before, before[1:])
-					before[ctxLines-1] = text
-				} else {
-					before = append(before, text)
-				}
-				continue
-			}
-
-			if lineNo <= winEnd {
-				winLines = append(winLines, text)
-				continue
-			}
-			// 已超出当前窗口后文：继续缓存至多 ctxLines 行以支持紧邻/重叠窗口合并；满额仍无命中则定稿输出。
-			if len(before) < ctxLines {
-				before = append(before, text)
-				continue
-			}
-			flushWindow()
-			copy(before, before[1:])
-			before[ctxLines-1] = text
-		}
-		if inWindow {
-			flushWindow()
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		if isDir && errors.Is(err, bufio.ErrTooLong) {
-			return res, nil
-		}
-		return nil, err
-	}
-	return res, nil
-}
-
-func SearchInFile(ctx context.Context, req searchInFileRequest) (map[string]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if req.Path == "" {
-		return nil, errors.New("`Path` cannot be empty")
-	}
-	if req.Regex == "" {
-		return nil, errors.New("`Regex` cannot be empty")
-	}
-	if req.Context < 0 {
-		return nil, errors.New("`Context` must >= 0")
-	}
-	re_p, err := regexp.Compile(req.Regex) //不用MustCompile：失败时Panic，Compile返回error
-	if err != nil {
-		return nil, errors.New("invalid regex pattern")
-	}
-	effGlob, err := normalizeGlobPattern(req.Glob)
-	if err != nil {
-		return nil, err
-	}
-
-	fi, err := os.Stat(req.Path)
-	if err != nil {
-		return nil, err
-	}
-
-	var allMatches []matchInfo
-	scanCapped := false
-
-	if !fi.IsDir() {
-		if effGlob != "" {
-			pat := effGlob
-			target := filepath.Base(req.Path)
-			if strings.Contains(effGlob, "/") {
-				if !strings.HasPrefix(pat, "**/") {
-					pat = "**/" + pat
-				}
-				target = strings.TrimPrefix(filepath.ToSlash(req.Path), "/")
-			}
-			matched, err := doublestar.Match(pat, target)
-			if err != nil {
-				return nil, fmt.Errorf("invalid glob pattern: %w", err)
-			}
-			if !matched {
-				return map[string]string{}, nil
-			}
-		}
-		allMatches, err = grepFileMatches(ctx, req.Path, re_p, req.Context, false)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		if effGlob != "" && !strings.Contains(effGlob, "/") && effGlob != "**" {
-			effGlob = "**/" + effGlob
-		}
-		var mu sync.Mutex
-		var scanned atomic.Int64
-
-		walkCfg := fastwalk.Config{Follow: false}
-		err = fastwalk.Walk(&walkCfg, req.Path, func(filePath string, d fs.DirEntry, walkErr error) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if walkErr != nil {
-				if filePath == req.Path {
-					return walkErr
-				}
-				if d != nil && d.IsDir() {
-					return fastwalk.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if filePath != req.Path && skipDirs[d.Name()] {
-					return fastwalk.SkipDir
-				}
-				return nil
-			}
-			if !d.Type().IsRegular() {
-				return nil
-			}
-			if effGlob != "" {
-				rel, relErr := filepath.Rel(req.Path, filePath)
-				if relErr != nil {
-					return nil
-				}
-				matched, matchErr := doublestar.Match(effGlob, filepath.ToSlash(rel))
-				if matchErr != nil {
-					return fmt.Errorf("invalid glob pattern: %w", matchErr)
-				}
-				if !matched {
-					return nil
-				}
-			}
-			if scanned.Load() >= maxGrepScanMatches {
-				return errGrepScanCap
-			}
-			fileMatches, grepErr := grepFileMatches(ctx, filePath, re_p, req.Context, true)
-			if grepErr != nil {
-				return grepErr
-			}
-			if len(fileMatches) == 0 {
-				return nil
-			}
-			mu.Lock()
-			allMatches = append(allMatches, fileMatches...)
-			totalNow := scanned.Add(int64(len(fileMatches)))
-			mu.Unlock()
-			if totalNow >= maxGrepScanMatches {
-				return errGrepScanCap
-			}
-			return nil
-		})
-		if errors.Is(err, errGrepScanCap) {
-			scanCapped = true
-		} else if err != nil {
-			return nil, err
-		}
-		// fastwalk 并发遍历目录，按文件路径做稳定排序以保证结果顺序确定性（同文件内行序保持不变）。
-		slices.SortStableFunc(allMatches, func(a, b matchInfo) int {
-			return cmp.Compare(a.Path, b.Path)
-		})
-	}
-
-	// 匹配列表按 inline 预算设防：防止宽松正则把大量文件（序列化后放大数倍）塞进模型上下文，超限即截断并告知总数。
-	m := map[string]string{}
-	index := 0
-	total := 0
-	truncated := scanCapped
-	const overheadReserve = 512
-
-	for _, info := range allMatches {
-		infoBytes, err := json.Marshal(info)
-		if err != nil {
-			return nil, err
-		}
-		cost := modeltext.Size(strconv.Itoa(index)) + 2 + modeltext.Size(string(infoBytes))
-		if total+cost > modeltext.MaxInlineBytes-overheadReserve {
-			truncated = true
-			break
-		}
-		m[strconv.Itoa(index)] = string(infoBytes)
-		total += cost
-		index++
-	}
-
-	if truncated {
-		m["Truncated"] = "true"
-		totalStr := strconv.Itoa(len(allMatches))
-		if scanCapped {
-			totalStr += "+"
-		}
-		m["TotalMatches"] = totalStr
-		m["Note"] = fmt.Sprintf(
-			"Result truncated at the %d-byte inline budget after %d matches (%s matches in total). "+
-				"Narrow the regex/Glob or read specific files with ReadFile instead.",
-			modeltext.MaxInlineBytes, index, totalStr)
-	}
-	return m, nil
-}
-
-func DeleteFile(ctx context.Context, req struct {
-	Path string `json:"Path" jsonschema:"description=Path of the file or directory to delete."`
-}) (map[string]string, error) {
-	if req.Path == "" {
-		return nil, errors.New("`Path` cannot be empty")
-	}
-	err := os.RemoveAll(req.Path)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{
-		"Deleted": req.Path,
-	}, nil
-}
-
-func FileInfo(ctx context.Context, req struct {
-	Path string `json:"Path" jsonschema:"description=Path of the file or directory to inspect."`
-}) (map[string]string, error) {
-	if req.Path == "" {
-		return nil, errors.New("`Path` cannot be empty")
-	}
 	info, err := os.Stat(req.Path)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"Name":     info.Name(),
-		"Size":     strconv.FormatInt(info.Size(), 10),
-		"IsDir":    strconv.FormatBool(info.IsDir()),
-		"Mode":     info.Mode().String(),
-		"ModeTime": info.ModTime().String(),
-	}, nil
-}
-
-func Diff(ctx context.Context, req struct {
-	PathA string `json:"PathA" jsonschema:"description=Path of the first file to compare."`
-	PathB string `json:"PathB" jsonschema:"description=Path of the second file to compare."`
-}) (map[string]string, error) {
-	if req.PathA == "" || req.PathB == "" {
-		return nil, errors.New("`PathA` and `PathB` cannot be empty")
+	if info.IsDir() {
+		return nil, errors.New("path is a directory")
 	}
-	if req.PathA == req.PathB {
-		return map[string]string{
-			"Message": "The two paths are the same, no differences.",
-		}, nil
-	}
-	fileA_bytes, err := os.ReadFile(req.PathA)
-	if err != nil {
-		return nil, err
-	}
-	fileB_bytes, err := os.ReadFile(req.PathB)
+	raw, err := os.ReadFile(req.Path)
 	if err != nil {
 		return nil, err
 	}
 
-	diff := difflib.UnifiedDiff{
-		A:        difflib.SplitLines(string(fileA_bytes)),
-		B:        difflib.SplitLines(string(fileB_bytes)),
-		FromFile: filepath.Base(req.PathA),
-		ToFile:   filepath.Base(req.PathB),
+	hasCRLF := bytes.Contains(raw, []byte("\r\n"))
+	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	oldStr := strings.ReplaceAll(req.Old, "\r\n", "\n")
+	newStr := strings.ReplaceAll(req.New, "\r\n", "\n")
+
+	updated, err := applyEdit(req.Path, content, oldStr, newStr, req.ReplaceAll)
+	if err != nil {
+		return nil, err
+	}
+
+	writeStr := updated
+	if hasCRLF {
+		writeStr = strings.ReplaceAll(updated, "\n", "\r\n")
+	}
+	if err := os.WriteFile(req.Path, []byte(writeStr), info.Mode().Perm()); err != nil {
+		return nil, err
+	}
+
+	diffText, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A:        difflib.SplitLines(content),
+		B:        difflib.SplitLines(updated),
+		FromFile: req.Path,
+		ToFile:   req.Path,
 		Context:  3,
-	}
-	text, err := difflib.GetUnifiedDiffString(diff)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"Diff": text,
-	}, nil
+
+	res := map[string]string{"Diff": diffText}
+	if modeltext.EscapedLen(diffText) > inlineBudget {
+		res["Diff"] = fmt.Sprintf("(edit applied; unified diff is %d bytes, exceeding inline budget)", len(diffText))
+	}
+	return res, nil
 }
 
-// 获取文件操作工具集合（WriteFile/ReadFile/EditFile/Grep/DeleteFile/FileStat/Diff）。
-const (
-	writeFileToolName  string = "WriteFile"
-	readFileToolName   string = "ReadFile"
-	editFileToolName   string = "EditFile"
-	grepToolName       string = "Grep"
-	deleteFileToolName string = "DeleteFile"
-	fileStatToolName   string = "FileStat"
-	diffToolName       string = "Diff"
-)
+func applyEdit(path, content, oldStr, newStr string, replaceAll bool) (string, error) {
+	matchLines := findExactMatchLines(content, oldStr)
+	if len(matchLines) > 1 && !replaceAll {
+		return "", fmt.Errorf("Old matched %d occurrences in %s (at lines %s); include more surrounding context or set ReplaceAll=true", len(matchLines), path, formatIntList(matchLines))
+	}
+	if len(matchLines) >= 1 {
+		return strings.ReplaceAll(content, oldStr, newStr), nil
+	}
 
-func GetFileOperationsTools() []tool.Tool {
-	wftool := function.NewFunctionTool(
-		WriteFile,
-		function.WithName(writeFileToolName),
-		function.WithDescription("Write content to the specified file. The file is created if it does not exist and overwritten if it does."),
-	)
-	rftool := function.NewFunctionTool(
-		ReadFile,
-		function.WithName(readFileToolName),
-		function.WithDescription("Read content from the specified file. Supports two modes: (1) line-range mode (default, or with 1-based inclusive StartLine/EndLine), returning line-numbered Content and NextLine; (2) byte-pagination mode (with Offset/Bytes, e.g. for reading large command output tails), returning raw Content and NextOffset. Both modes enforce the 64KB inline JSON budget."),
-	)
-	eftool := function.NewFunctionTool(
-		EditFile,
-		function.WithName(editFileToolName),
-		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set replace_all to true to replace every occurrence."),
-	)
-	sftool := function.NewFunctionTool(
-		SearchInFile,
-		function.WithName(grepToolName),
-		function.WithDescription("Search a file or recursively search a directory (skipping .git, node_modules, symlinks, and binary files) line by line with a regular expression, returning full matching lines and optional Context lines (overlapping windows merged). Supports optional Glob filtering (e.g. '*.go', 'src/**/*.ts'). Uses Go RE2 syntax (lookahead, lookbehind, and backreferences are not supported; `^` and `$` match line boundaries). The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
-	)
-	dftool := function.NewFunctionTool(
-		DeleteFile,
-		function.WithName(deleteFileToolName),
-		function.WithDescription("Delete the specified file or directory. Directories are removed recursively, so use this with caution."),
-	)
-	fitool := function.NewFunctionTool(
-		FileInfo,
-		function.WithName(fileStatToolName),
-		function.WithDescription("Get information about the specified file or directory, including name, size, whether it is a directory, permission mode and modification time."),
-	)
-	difftool := function.NewFunctionTool(
-		Diff,
-		function.WithName(diffToolName),
-		function.WithDescription("Compare two files and return the differences in unified diff format."),
-	)
-	return []tool.Tool{wftool, rftool, eftool, sftool, dftool, fitool, difftool}
+	// 行尾空白容错：模型经常漏掉或多出某行末尾的空格/tab
+	updated, fuzzyLines := replaceTrimmedLines(content, oldStr, newStr, replaceAll)
+	if len(fuzzyLines) > 1 && !replaceAll {
+		return "", fmt.Errorf("Old matched %d occurrences (ignoring trailing whitespace) in %s (at lines %s); include more context or set ReplaceAll=true", len(fuzzyLines), path, formatIntList(fuzzyLines))
+	}
+	if len(fuzzyLines) >= 1 {
+		return updated, nil
+	}
+
+	return "", editMissError(path, content, oldStr)
+}
+
+func findExactMatchLines(content, oldStr string) []int {
+	var lines []int
+	offset := 0
+	for {
+		idx := strings.Index(content[offset:], oldStr)
+		if idx < 0 {
+			return lines
+		}
+		pos := offset + idx
+		lines = append(lines, 1+strings.Count(content[:pos], "\n"))
+		offset = pos + len(oldStr)
+	}
+}
+
+func replaceTrimmedLines(content, oldStr, newStr string, replaceAll bool) (string, []int) {
+	hasTrailNL := strings.HasSuffix(oldStr, "\n") && (newStr == "" || strings.HasSuffix(newStr, "\n"))
+	oldTrim := oldStr
+	newTrim := newStr
+	if hasTrailNL {
+		oldTrim = strings.TrimSuffix(oldStr, "\n")
+		newTrim = strings.TrimSuffix(newStr, "\n")
+	}
+
+	cLines := strings.Split(content, "\n")
+	searchLines := cLines
+	if strings.HasSuffix(content, "\n") {
+		searchLines = cLines[:len(cLines)-1]
+	}
+	oLines := strings.Split(oldTrim, "\n")
+	if len(oLines) == 0 || len(oLines) > len(searchLines) {
+		return "", nil
+	}
+
+	var matchedStarts []int
+	for i := 0; i <= len(searchLines)-len(oLines); i++ {
+		ok := true
+		for j := range oLines {
+			if strings.TrimRight(searchLines[i+j], " \t") != strings.TrimRight(oLines[j], " \t") {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			matchedStarts = append(matchedStarts, i)
+			if !replaceAll && len(matchedStarts) > 1 {
+				break
+			}
+			i += len(oLines) - 1
+		}
+	}
+	if len(matchedStarts) == 0 || (!replaceAll && len(matchedStarts) > 1) {
+		lineNums := make([]int, len(matchedStarts))
+		for k, s := range matchedStarts {
+			lineNums[k] = s + 1
+		}
+		return "", lineNums
+	}
+
+	nLines := strings.Split(newTrim, "\n")
+	var out []string
+	cursor := 0
+	lineNums := make([]int, len(matchedStarts))
+	for k, start := range matchedStarts {
+		lineNums[k] = start + 1
+		out = append(out, cLines[cursor:start]...)
+		if newStr != "" || !hasTrailNL {
+			out = append(out, nLines...)
+		}
+		cursor = start + len(oLines)
+	}
+	out = append(out, cLines[cursor:]...)
+	return strings.Join(out, "\n"), lineNums
+}
+
+func editMissError(path, content, oldStr string) error {
+	fileLines := strings.Split(content, "\n")
+	bestIdx := -1
+	bestLen := 0
+	for _, ln := range strings.Split(oldStr, "\n") {
+		needle := strings.TrimSpace(ln)
+		if len(needle) <= bestLen {
+			continue
+		}
+		for i, fl := range fileLines {
+			if strings.TrimSpace(fl) == needle || (len(needle) >= 12 && strings.Contains(fl, needle)) {
+				bestIdx = i
+				bestLen = len(needle)
+				break
+			}
+		}
+	}
+	if bestIdx >= 0 {
+		return fmt.Errorf("Old not found in %s (%d lines); closest line near line %d: %q (re-read with ReadFile before retrying)", path, len(fileLines), bestIdx+1, strings.TrimSpace(fileLines[bestIdx]))
+	}
+	return fmt.Errorf("Old not found in %s (%d lines); verify exact text and indentation with ReadFile", path, len(fileLines))
+}
+
+func formatIntList(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
 }

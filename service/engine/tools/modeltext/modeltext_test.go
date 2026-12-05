@@ -28,6 +28,30 @@ func TestSize(t *testing.T) {
 	}
 }
 
+func TestEscapedLenMatchesSize(t *testing.T) {
+	samples := []string{
+		"",
+		"plain ascii 123",
+		"\"quotes\" and \\backslash\\ and \n\r\t",
+		"<script>&amp;</script>",
+		"中文🎉",
+		"\x00\x08\x0c\x1f",
+		"\xB4\xFF\xF0\x9F",
+		"sep:\u2028:\u2029:end",
+	}
+	for _, s := range samples {
+		if got, want := EscapedLen(s), Size(s)-2; got != want {
+			t.Errorf("EscapedLen(%q) = %d, want %d (Size-2)", s, got, want)
+		}
+	}
+	for b := 0; b < 256; b++ {
+		s := string([]byte{byte(b)})
+		if got, want := EscapedLen(s), Size(s)-2; got != want {
+			t.Errorf("byte 0x%02x: EscapedLen = %d, want %d", b, got, want)
+		}
+	}
+}
+
 // 窗口劈开的半个 rune 被去掉，完整的 rune（哪怕内容是非法字节）保留。
 func TestTrimPartialRune(t *testing.T) {
 	cases := []struct {

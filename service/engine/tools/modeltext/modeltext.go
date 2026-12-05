@@ -20,6 +20,34 @@ func Size(s string) int {
 	return len(b)
 }
 
+// EscapedLen 返回 s 经 JSON 字符串序列化后内容的字节数（不含两端引号），
+// 与 encoding/json 的默认转义规则逐字节一致，且不产生堆分配，适合流式累计预算。
+func EscapedLen(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			switch {
+			case b == '\\' || b == '"' || b == '\n' || b == '\r' || b == '\t' || b == '\b' || b == '\f':
+				n += 2
+			case b == '<' || b == '>' || b == '&' || b < 0x20:
+				n += 6
+			default:
+				n++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+			n += 6
+		} else {
+			n += size
+		}
+		i += size
+	}
+	return n
+}
+
 // TrimPartialRune 去掉末尾被字节窗口劈开的半个 UTF-8 字符。
 // 被去掉的部分由调用方在下次读取时重新取回，不丢数据。
 func TrimPartialRune(b []byte) []byte {

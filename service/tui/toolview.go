@@ -40,6 +40,12 @@ var codeResultFields = map[string]string{
 	"ReadFile":  "Content",
 }
 
+// blockFields 工具结果中的清单/列表类字段（即使只有单行也整块展示，不被 kvRow 按 80 字符截断）。
+var blockFields = map[string]bool{
+	"Matches": true,
+	"Entries": true,
+}
+
 // argPath 工具调用参数中的目标文件路径（选 lexer 用）。
 func argPath(obj map[string]any) string {
 	for _, k := range []string{"Path", "PathA", "File", "FilePath"} {
@@ -246,6 +252,10 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 			if expanded, ok := expandJSONList(str); ok {
 				// 值本身是 JSON 数组（ls/glob 的"JSON 套 JSON"形态）：展开成每元素一行
 				blocks = append(blocks, textBlock{text: expanded})
+				continue
+			}
+			if blockFields[k] && strings.TrimSpace(str) != "" {
+				blocks = append(blocks, textBlock{text: strings.TrimSuffix(str, "\n")})
 				continue
 			}
 			if isMultiline(str) {

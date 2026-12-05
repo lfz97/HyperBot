@@ -49,11 +49,7 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.builtinTools = append(
 		[]tool.Tool{},
-		functionTools.GetFileOperationsTools()...,
-	)
-	e.builtinTools = append(
-		e.builtinTools,
-		functionTools.GetFileSystemTools()...,
+		functionTools.GetFileTools()...,
 	)
 	return e
 }
@@ -93,12 +89,22 @@ func TestMainAndWorkerShareExecutionTools(t *testing.T) {
 	// 干活的能力：两者都有
 	for _, name := range []string{
 		"CommandRun", "CommandStatus", "CommandOutput", "CommandIntervene", "CommandKill",
+		"WriteFile", "ReadFile", "EditFile", "Grep", "Glob",
 	} {
 		if !mainTools[name] {
 			t.Errorf("main agent missing execution tool %q", name)
 		}
 		if !wkTools[name] {
 			t.Errorf("worker missing execution tool %q", name)
+		}
+	}
+
+	// 已精简删除的冗余文件工具不得再暴露
+	for _, removed := range []string{
+		"DeleteFile", "FileStat", "Diff", "LS", "Mkdir", "CP", "MV",
+	} {
+		if mainTools[removed] || wkTools[removed] {
+			t.Errorf("removed redundant tool %q should not be exposed", removed)
 		}
 	}
 

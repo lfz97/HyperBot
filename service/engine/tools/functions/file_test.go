@@ -1,7 +1,7 @@
 package functionTools
 
 // 模型侧体量预算的回归测试：结果经 JSON 序列化后会被放大，ReadFile 的窗口与
-// SearchInFile 的匹配列表都按 modeltext.Size 度量设防。
+// Grep 的匹配列表都按 modeltext.Size 度量设防。
 
 import (
 	"context"
@@ -229,7 +229,7 @@ func TestReadFileLineModeBudget(t *testing.T) {
 }
 
 // 匹配列表超预算时截断，并附 Truncated/TotalMatches/Note；单条返回完整行与超长行居中截断。
-func TestSearchInFileTruncatesToBudget(t *testing.T) {
+func TestGrepTruncatesToBudget(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "many.txt")
 	// 2000 行 "match"：每条匹配序列化后 ~60 字节，总量远超 64KB 预算；
@@ -241,9 +241,9 @@ func TestSearchInFileTruncatesToBudget(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := SearchInFile(context.Background(), searchInFileRequest{Path: path, Regex: "match"})
+	res, err := Grep(context.Background(), grepRequest{Path: path, Regex: "match"})
 	if err != nil {
-		t.Fatalf("SearchInFile: %v", err)
+		t.Fatalf("Grep: %v", err)
 	}
 	if size := inlineJSONSize(t, res); size > modeltext.MaxInlineBytes {
 		t.Fatalf("search result serialized to %d bytes, over budget %d", size, modeltext.MaxInlineBytes)
@@ -256,9 +256,9 @@ func TestSearchInFileTruncatesToBudget(t *testing.T) {
 	}
 
 	// 少量匹配不受影响：无 Truncated 标记，且返回完整行内容。
-	res2, err := SearchInFile(context.Background(), searchInFileRequest{Path: path, Regex: "unique"})
+	res2, err := Grep(context.Background(), grepRequest{Path: path, Regex: "unique"})
 	if err != nil {
-		t.Fatalf("SearchInFile: %v", err)
+		t.Fatalf("Grep: %v", err)
 	}
 	if _, ok := res2["Truncated"]; ok {
 		t.Fatal("small result should not be truncated")
@@ -272,7 +272,7 @@ func TestSearchInFileTruncatesToBudget(t *testing.T) {
 	}
 }
 
-func TestSearchInFileFullLineAndLongLineTruncation(t *testing.T) {
+func TestGrepFullLineAndLongLineTruncation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "long.txt")
 
@@ -289,9 +289,9 @@ func TestSearchInFileFullLineAndLongLineTruncation(t *testing.T) {
 	}
 
 	// 同行多次命中去重并返回完整行（剥掉 \r）
-	resDup, err := SearchInFile(context.Background(), searchInFileRequest{Path: path, Regex: "foo"})
+	resDup, err := Grep(context.Background(), grepRequest{Path: path, Regex: "foo"})
 	if err != nil {
-		t.Fatalf("SearchInFile foo: %v", err)
+		t.Fatalf("Grep foo: %v", err)
 	}
 	if _, extra := resDup["1"]; extra {
 		t.Fatalf("expected same-line matches deduplicated into 1 entry, got %#v", resDup)
@@ -305,9 +305,9 @@ func TestSearchInFileFullLineAndLongLineTruncation(t *testing.T) {
 	}
 
 	// 超长单行：向前后有界寻找 \n，超出 rune 界限按 rune 边界截断并带 '…'，匹配文本本身保留完整且合法 UTF-8
-	resLong, err := SearchInFile(context.Background(), searchInFileRequest{Path: path, Regex: "NEEDLE|FAR_HIT"})
+	resLong, err := Grep(context.Background(), grepRequest{Path: path, Regex: "NEEDLE|FAR_HIT"})
 	if err != nil {
-		t.Fatalf("SearchInFile long: %v", err)
+		t.Fatalf("Grep long: %v", err)
 	}
 	if _, ok := resLong["0"]; !ok {
 		t.Fatalf("missing match 0: %#v", resLong)
@@ -364,7 +364,7 @@ func TestRegisteredFunctionToolNamesSnakeCase(t *testing.T) {
 		"todo_write":  true,
 	}
 	got := map[string]bool{}
-	for _, tl := range append(append(append(GetFileOperationsTools(), GetFileSystemTools()...), GetViewTools()...), GetTodoTools()...) {
+	for _, tl := range append(append(append(GetFileOperationsTools(), GetFileSystemTools()...), GetViewImageTools()...), GetTodoTools()...) {
 		name := tl.Declaration().Name
 		if got[name] {
 			t.Fatalf("duplicate tool name %q", name)

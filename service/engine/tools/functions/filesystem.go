@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	lsToolName    string = "list_dir"
-	mkdirToolName string = "make_dir"
-	cpToolName    string = "copy_path"
-	mvToolName    string = "move_path"
-	globToolName  string = "glob"
+	listDirToolName  string = "list_dir"
+	makeDirToolName  string = "make_dir"
+	copyPathToolName string = "copy_path"
+	movePathToolName string = "move_path"
+	globToolName     string = "glob"
 )
 
 // fileInfo 是 list_dir 返回的单条目录项信息
@@ -32,8 +32,8 @@ type fileInfo struct {
 	ModeTime string      `json:"ModTime"`
 }
 
-// 列出指定目录下的文件和子目录
-func LS(ctx context.Context, req struct {
+// ListDir 列出指定目录下的文件和子目录
+func ListDir(ctx context.Context, req struct {
 	Path string `json:"Path" jsonschema:"description=Path of the directory to list. Defaults to the current directory."`
 }) (map[string]string, error) {
 	if req.Path == "" {
@@ -67,8 +67,8 @@ func LS(ctx context.Context, req struct {
 	}, nil
 }
 
-// 创建目录
-func Mkdir(ctx context.Context, req struct {
+// MakeDir 创建目录
+func MakeDir(ctx context.Context, req struct {
 	Path    string `json:"Path" jsonschema:"description=Path of the directory to create."`
 	Parents bool   `json:"Parents" jsonschema:"description=Create parent directories automatically. Defaults to false."`
 }) (map[string]string, error) {
@@ -91,8 +91,8 @@ func Mkdir(ctx context.Context, req struct {
 	}, nil
 }
 
-// 复制文件或目录
-func Copy(ctx context.Context, req struct {
+// CopyPath 复制文件或目录
+func CopyPath(ctx context.Context, req struct {
 	Src string `json:"Src" jsonschema:"description=Path of the source file or directory."`
 	Dst string `json:"Dst" jsonschema:"description=Path of the destination file or directory."`
 }) (map[string]string, error) {
@@ -116,8 +116,8 @@ func Copy(ctx context.Context, req struct {
 	}, nil
 }
 
-// 移动或重命名文件或目录
-func MV(ctx context.Context, req struct {
+// MovePath 移动或重命名文件或目录
+func MovePath(ctx context.Context, req struct {
 	OldPath string `json:"OldPath" jsonschema:"description=Original path of the file or directory to move or rename."`
 	NewPath string `json:"NewPath" jsonschema:"description=New path of the file or directory."`
 }) (map[string]string, error) {
@@ -207,24 +207,24 @@ func Glob(ctx context.Context, req struct {
 
 // 获取文件系统相关工具集合
 func GetFileSystemTools() []tool.Tool {
-	lstool := function.NewFunctionTool(
-		LS,
-		function.WithName(lsToolName),
+	listDirTool := function.NewFunctionTool(
+		ListDir,
+		function.WithName(listDirToolName),
 		function.WithDescription("List the files and subdirectories in the specified directory."),
 	)
-	mkdirTool := function.NewFunctionTool(
-		Mkdir,
-		function.WithName(mkdirToolName),
+	makeDirTool := function.NewFunctionTool(
+		MakeDir,
+		function.WithName(makeDirToolName),
 		function.WithDescription("Create a directory, optionally creating parent directories recursively."),
 	)
-	copyTool := function.NewFunctionTool(
-		Copy,
-		function.WithName(cpToolName),
+	copyPathTool := function.NewFunctionTool(
+		CopyPath,
+		function.WithName(copyPathToolName),
 		function.WithDescription("Copy a file or directory, including across devices."),
 	)
-	mvTool := function.NewFunctionTool(
-		MV,
-		function.WithName(mvToolName),
+	movePathTool := function.NewFunctionTool(
+		MovePath,
+		function.WithName(movePathToolName),
 		function.WithDescription("Move or rename a file or directory, including across devices."),
 	)
 	globTool := function.NewFunctionTool(
@@ -232,5 +232,5 @@ func GetFileSystemTools() []tool.Tool {
 		function.WithName(globToolName),
 		function.WithDescription("Search for file names by regular expression, with a configurable root directory and search depth."),
 	)
-	return []tool.Tool{lstool, mkdirTool, copyTool, mvTool, globTool}
+	return []tool.Tool{listDirTool, makeDirTool, copyPathTool, movePathTool, globTool}
 }

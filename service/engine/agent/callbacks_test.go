@@ -23,21 +23,21 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// callView 经框架入口调用真实的 view 工具，返回 AfterTool 回调会看到的结果。
-func callView(t *testing.T, path string) any {
+// callViewImage 经框架入口调用真实的 view_image 工具，返回 AfterTool 回调会看到的结果。
+func callViewImage(t *testing.T, path string) any {
 	t.Helper()
 	args, err := json.Marshal(map[string]any{"Path": path})
 	if err != nil {
 		t.Fatalf("marshal args: %v", err)
 	}
-	res, err := functionTools.GetViewTools()[0].(tool.CallableTool).Call(context.Background(), args)
+	res, err := functionTools.GetViewImageTools()[0].(tool.CallableTool).Call(context.Background(), args)
 	if err != nil {
-		t.Fatalf("view.Call: %v", err)
+		t.Fatalf("view_image.Call: %v", err)
 	}
 	return res
 }
 
-// realPNG 生成一张真实编码的小 PNG：view 现在会真解码，假魔数字节过不了。
+// realPNG 生成一张真实编码的小 PNG：view_image 现在会真解码，假魔数字节过不了。
 func realPNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -73,16 +73,16 @@ func imageParts(msg model.Message) []model.ContentPart {
 
 func tempFileOf(t *testing.T, result any) string {
 	t.Helper()
-	img, ok := functionTools.ParseViewResult(result)
+	img, ok := functionTools.ParseViewImageResult(result)
 	if !ok {
-		t.Fatalf("result is not a view result: %#v", result)
+		t.Fatalf("result is not a view_image result: %#v", result)
 	}
 	return img.File
 }
 
 func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 	path := writeImage(t, filepath.Join(t.TempDir(), "a.png"), realPNG(t))
-	result := callView(t, path)
+	result := callViewImage(t, path)
 	tmp := tempFileOf(t, result)
 	wantData, err := os.ReadFile(tmp)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 		delivered = append(delivered, msg)
 		return nil
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -137,9 +137,9 @@ func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 	cases := map[string]*tool.AfterToolArgs{
 		"nil args":        nil,
 		"another tool":    {ToolName: "read_file", Result: map[string]string{"Content": "x"}},
-		"tool error":      {ToolName: functionTools.ViewToolName, Result: nil, Error: errors.New("bad path")},
-		"undelivered":     {ToolName: functionTools.ViewToolName, Result: functionTools.ViewUndelivered(errors.New("x"))},
-		"non-view result": {ToolName: functionTools.ViewToolName, Result: "plain text"},
+		"tool error":      {ToolName: functionTools.ViewImageToolName, Result: nil, Error: errors.New("bad path")},
+		"undelivered":     {ToolName: functionTools.ViewImageToolName, Result: functionTools.ViewImageUndelivered(errors.New("x"))},
+		"non-view result": {ToolName: functionTools.ViewImageToolName, Result: "plain text"},
 	}
 	for name, args := range cases {
 		out, err := callback(context.Background(), args)
@@ -156,12 +156,12 @@ func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 }
 
 func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
-	result := callView(t, writeImage(t, filepath.Join(t.TempDir(), "a.png"), realPNG(t)))
+	result := callViewImage(t, writeImage(t, filepath.Join(t.TempDir(), "a.png"), realPNG(t)))
 	tmp := tempFileOf(t, result)
 	callback := viewSteerAfterTool(func(model.Message) error {
 		return errors.New("too many image deliveries in this turn")
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("delivery failure must not fail the tool: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("replacement type = %T, want map[string]string", out.CustomResult)
 	}
-	if _, ok := functionTools.ParseViewResult(replacement); ok {
+	if _, ok := functionTools.ParseViewImageResult(replacement); ok {
 		t.Fatalf("replacement must not be deliverable: %+v", replacement)
 	}
 	if !strings.Contains(replacement["Failed"], "not delivered") ||
@@ -184,7 +184,7 @@ func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 
 func TestViewSteerAfterToolReportsFileReadFailure(t *testing.T) {
 	// 工具产出之后、回调读文件之前，临时文件没了：必须替换结果，不能 panic。
-	result := callView(t, writeImage(t, filepath.Join(t.TempDir(), "gone.png"), realPNG(t)))
+	result := callViewImage(t, writeImage(t, filepath.Join(t.TempDir(), "gone.png"), realPNG(t)))
 	tmp := tempFileOf(t, result)
 	if err := os.Remove(tmp); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestViewSteerAfterToolReportsFileReadFailure(t *testing.T) {
 		called = true
 		return nil
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}

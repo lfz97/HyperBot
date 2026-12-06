@@ -57,7 +57,7 @@ func deliverSpilled(res map[string]string, data []byte, id string) error {
 func getTools(m *Manager) []tool.Tool {
 	toolSets := []tool.Tool{}
 
-	runTool := function.NewFunctionTool(
+	commandRunTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Process string   `json:"Process" jsonschema:"description=Name of the program to execute."`
 			Args    []string `json:"Args" jsonschema:"description=Arguments passed to the program."`
@@ -126,20 +126,20 @@ func getTools(m *Manager) []tool.Tool {
 				}
 			}
 		},
-		function.WithName(runToolName),
+		function.WithName(commandRunToolName),
 		function.WithDescription("Execute a command built from `Process` (program name) and `Args` (argument array). Pick the shell for the operating system: Windows only supports `powershell` or `cmd` (e.g. `Args=[\"-Command\",\"echo hello\"]`), while Unix/Linux/macOS use `bash`/`sh` (e.g. `Args=[\"-c\",\"echo hello\"]`). Blocks for at most 20 seconds: if the command finishes within that window it returns the status (`Status`), exit code (`ExitCode`) and output (`Output`) directly; if it is still running after 20 seconds it is switched to background execution and the command ID is returned, after which `command_status` checks its state, `command_output` fetches its output, `command_intervene` writes stdin or sends signals and `command_kill` terminates it forcefully. Output larger than the inline limit is saved to a file and only a head preview is returned inline; see `OutputFile` and `Note` in the result."),
 	)
 
-	statusTool := function.NewFunctionTool(
+	commandStatusTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
-			Id           string `json:"Id" jsonschema:"description=Optional: command ID. When omitted the status of every command is returned."`
-			Wait_seconds int    `json:"WaitSeconds" jsonschema:"description=Optional: wait up to n seconds for the command to finish before returning its status; polls once per second and returns early as soon as the command completes. Defaults to 0 which returns the current status immediately without waiting."`
+			Id          string `json:"Id" jsonschema:"description=Optional: command ID. When omitted the status of every command is returned."`
+			WaitSeconds int    `json:"WaitSeconds" jsonschema:"description=Optional: wait up to n seconds for the command to finish before returning its status; polls once per second and returns early as soon as the command completes. Defaults to 0 which returns the current status immediately without waiting."`
 		}) (map[string]string, error) {
-			if req.Wait_seconds < 0 {
+			if req.WaitSeconds < 0 {
 				return nil, errors.New("`WaitSeconds` must be >= 0")
 			}
-			if req.Id != "" && req.Wait_seconds > 0 {
-				deadline := time.After(time.Duration(req.Wait_seconds) * time.Second)
+			if req.Id != "" && req.WaitSeconds > 0 {
+				deadline := time.After(time.Duration(req.WaitSeconds) * time.Second)
 				ticker := time.NewTicker(time.Second)
 				defer ticker.Stop()
 				for {
@@ -185,11 +185,11 @@ func getTools(m *Manager) []tool.Tool {
 				"StatusAll": marshalJson(list),
 			}, nil
 		},
-		function.WithName(statusToolName),
+		function.WithName(commandStatusToolName),
 		function.WithDescription("Check command status; returns the status of every command when no ID is given. With WaitSeconds it blocks until the command completes (polling every second and returning as soon as it does), or returns the current status on timeout; suited to long-running async tasks and avoids repeated polling."),
 	)
 
-	outputTool := function.NewFunctionTool(
+	commandOutputTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id     string `json:"Id" jsonschema:"description=Command ID."`
 			Stream string `json:"Stream" jsonschema:"description=Optional: output stream; stdout or stderr. Defaults to stdout."`
@@ -210,11 +210,11 @@ func getTools(m *Manager) []tool.Tool {
 			}
 			return res, nil
 		},
-		function.WithName(outputToolName),
+		function.WithName(commandOutputToolName),
 		function.WithDescription("Fetch command output; choose stdout or stderr. Output larger than the inline limit is saved to a file and only a head preview is returned inline; see `OutputFile` and `Note` in the result."),
 	)
 
-	interveneTool := function.NewFunctionTool(
+	commandInterveneTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id     string `json:"Id" jsonschema:"description=Command ID."`
 			Input  string `json:"Input" jsonschema:"description=Optional: string written to stdin."`
@@ -237,11 +237,11 @@ func getTools(m *Manager) []tool.Tool {
 			}
 			return map[string]string{"Id": req.Id, "Msg": "no action taken; provide `Input` or `Signal`"}, nil
 		},
-		function.WithName(interveneToolName),
+		function.WithName(commandInterveneToolName),
 		function.WithDescription("Write to stdin or send a signal to a running command. Windows only supports stdin and forced termination, so use `command_kill` when you need to terminate a command."),
 	)
 
-	killTool := function.NewFunctionTool(
+	commandKillTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id string `json:"Id" jsonschema:"description=Command ID."`
 		}) (map[string]string, error) {
@@ -254,11 +254,11 @@ func getTools(m *Manager) []tool.Tool {
 			st := m.Status(req.Id)
 			return map[string]string{"Id": req.Id, "Status": st.Status}, nil
 		},
-		function.WithName(killToolName),
+		function.WithName(commandKillToolName),
 		function.WithDescription("Forcefully terminate a running command."),
 	)
 
-	toolSets = append(toolSets, runTool, statusTool, outputTool, interveneTool, killTool)
+	toolSets = append(toolSets, commandRunTool, commandStatusTool, commandOutputTool, commandInterveneTool, commandKillTool)
 	return toolSets
 }
 

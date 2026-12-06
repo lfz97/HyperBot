@@ -210,7 +210,7 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 
 	var view tool.Tool
 	for _, tl := range main.Tools() {
-		if d := tl.Declaration(); d != nil && d.Name == functionTools.ViewToolName {
+		if d := tl.Declaration(); d != nil && d.Name == functionTools.ViewImageToolName {
 			view = tl
 		}
 	}
@@ -224,7 +224,7 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 	// 错误必须来自工具自己的参数校验，而不是框架的类型拒绝。
 	if _, err := callable.Call(context.Background(), []byte(`{"Path":""}`)); err == nil ||
 		!strings.Contains(err.Error(), "`Path` cannot be empty") {
-		t.Fatalf("Call must reach View's own validation, got err=%v", err)
+		t.Fatalf("Call must reach ViewImage's own validation, got err=%v", err)
 	}
 }
 

@@ -357,8 +357,8 @@ type matchInfo struct {
 	MatchContent string `json:"MatchContent"`
 }
 
-// searchInFileRequest 是 grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
-type searchInFileRequest struct {
+// grepRequest 是 grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
+type grepRequest struct {
 	Path  string `json:"Path" jsonschema:"description=Path of the file to search in."`
 	Regex string `json:"Regex" jsonschema:"description=The regular expression to search for."`
 }
@@ -449,7 +449,7 @@ func expandMatchWindow(content []byte, startOff, endOff int) grepWindow {
 	}
 }
 
-func SearchInFile(ctx context.Context, req searchInFileRequest) (map[string]string, error) {
+func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
@@ -551,7 +551,7 @@ func DeleteFile(ctx context.Context, req struct {
 	}, nil
 }
 
-func FileInfo(ctx context.Context, req struct {
+func FileStat(ctx context.Context, req struct {
 	Path string `json:"Path" jsonschema:"description=Path of the file or directory to inspect."`
 }) (map[string]string, error) {
 	if req.Path == "" {
@@ -570,7 +570,7 @@ func FileInfo(ctx context.Context, req struct {
 	}, nil
 }
 
-func Diff(ctx context.Context, req struct {
+func DiffFiles(ctx context.Context, req struct {
 	PathA string `json:"PathA" jsonschema:"description=Path of the first file to compare."`
 	PathB string `json:"PathB" jsonschema:"description=Path of the second file to compare."`
 }) (map[string]string, error) {
@@ -615,44 +615,44 @@ const (
 	grepToolName       string = "grep"
 	deleteFileToolName string = "delete_file"
 	fileStatToolName   string = "file_stat"
-	diffToolName       string = "diff_files"
+	diffFilesToolName  string = "diff_files"
 )
 
 func GetFileOperationsTools() []tool.Tool {
-	wftool := function.NewFunctionTool(
+	writeFileTool := function.NewFunctionTool(
 		WriteFile,
 		function.WithName(writeFileToolName),
 		function.WithDescription("Write content to the specified file. The file is created if it does not exist and overwritten if it does."),
 	)
-	rftool := function.NewFunctionTool(
+	readFileTool := function.NewFunctionTool(
 		ReadFile,
 		function.WithName(readFileToolName),
 		function.WithDescription("Read content from the specified file. Supports two modes: (1) line-range mode (default, or with 1-based StartLine and optional Limit), returning line-numbered Content and NextLine; (2) byte-pagination mode (with Offset/Bytes, e.g. for reading large command output tails), returning raw Content and NextOffset. Both modes enforce the 64KB inline JSON budget."),
 	)
-	eftool := function.NewFunctionTool(
+	editFileTool := function.NewFunctionTool(
 		EditFile,
 		function.WithName(editFileToolName),
 		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set `ReplaceAll` to true to replace every occurrence."),
 	)
-	sftool := function.NewFunctionTool(
-		SearchInFile,
+	grepTool := function.NewFunctionTool(
+		Grep,
 		function.WithName(grepToolName),
 		function.WithDescription("Search the specified file with a regular expression and return the line numbers and full matching lines (overly long lines are truncated around the match with '…'). Uses Go RE2 syntax: lookahead, lookbehind and backreference are not supported. `.` does not match newlines by default; use `(?s)` to match across lines. `^` and `$` match the start and end of the whole text by default; use `(?m)` to match line starts and ends. The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
 	)
-	dftool := function.NewFunctionTool(
+	deleteFileTool := function.NewFunctionTool(
 		DeleteFile,
 		function.WithName(deleteFileToolName),
 		function.WithDescription("Delete the specified file or directory. Directories are removed recursively, so use this with caution."),
 	)
-	fitool := function.NewFunctionTool(
-		FileInfo,
+	fileStatTool := function.NewFunctionTool(
+		FileStat,
 		function.WithName(fileStatToolName),
 		function.WithDescription("Get information about the specified file or directory, including name, size, whether it is a directory, permission mode and modification time."),
 	)
-	difftool := function.NewFunctionTool(
-		Diff,
-		function.WithName(diffToolName),
+	diffFilesTool := function.NewFunctionTool(
+		DiffFiles,
+		function.WithName(diffFilesToolName),
 		function.WithDescription("Compare two files and return the differences in unified diff format."),
 	)
-	return []tool.Tool{wftool, rftool, eftool, sftool, dftool, fitool, difftool}
+	return []tool.Tool{writeFileTool, readFileTool, editFileTool, grepTool, deleteFileTool, fileStatTool, diffFilesTool}
 }

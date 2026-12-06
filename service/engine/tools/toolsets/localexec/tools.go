@@ -110,6 +110,8 @@ func getTools(m *Manager) []tool.Tool {
 			defer ticker.Stop()
 			for {
 				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
 				case <-deadline:
 					st := m.Status(id)
 					return map[string]string{
@@ -142,6 +144,8 @@ func getTools(m *Manager) []tool.Tool {
 				defer ticker.Stop()
 				for {
 					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
 					case <-deadline:
 						st := m.Status(req.Id)
 						return map[string]string{

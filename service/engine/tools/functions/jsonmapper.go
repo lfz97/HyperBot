@@ -6,7 +6,7 @@ type Mappers interface {
 
 func InjectMapper(m Mappers) {
 	m.AddMapping(writeFileToolName, []string{"Path"}, []string{"BytesWritten"})
-	m.AddMapping(readFileToolName, []string{"Path"}, []string{"ReadLength"})
+	m.AddMapping(readFileToolName, []string{"Path", "StartLine", "Limit", "Offset", "Bytes"}, []string{"StartLine", "EndLine", "TotalLines", "ReadLength", "EOF", "Note"})
 	m.AddMapping(editFileToolName, []string{"Path"}, []string{"Diff"})
 	// search_in_file 的结果是数字键（"0"~"N" 的逐条匹配），无法逐字段登记，
 	// Out 传 nil 走兜底：数字键自然排序、每条匹配一行

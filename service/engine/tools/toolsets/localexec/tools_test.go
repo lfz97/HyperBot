@@ -4,10 +4,16 @@ package localexec
 // 6 倍放大，所以 deliver 的内联判定必须基于序列化后的大小。
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // inlineJSONSize 返回 deliver 结果经 JSON 序列化后的大小，即模型实际收到的字节数。
@@ -100,4 +106,85 @@ func TestDeliverOverRawLimitSpills(t *testing.T) {
 	if res["OutputFile"] == "" {
 		t.Fatal("expected spill for output over the raw byte limit")
 	}
+}
+
+func TestCommandRunAndStatusRespectCtxCancel(t *testing.T) {
+	helperArgs := []string{"-test.run=^TestLocalexecHelperProcess$", "--", "localexec-helper"}
+
+	t.Run("CommandRun", func(t *testing.T) {
+		m := &Manager{jobs: map[string]*Job{}}
+		t.Cleanup(func() {
+			m.mu.Lock()
+			ids := make([]string, 0, len(m.jobs))
+			for id := range m.jobs {
+				ids = append(ids, id)
+			}
+			m.mu.Unlock()
+			for _, id := range ids {
+				_ = m.Kill(id)
+			}
+		})
+
+		runTool := getTools(m)[0].(tool.CallableTool)
+		args, err := json.Marshal(map[string]any{
+			"Process": os.Args[0],
+			"Args":    helperArgs,
+		})
+		if err != nil {
+			t.Fatalf("marshal args: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(50*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+
+		start := time.Now()
+		_, err = runTool.Call(ctx, args)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v (elapsed %v)", err, elapsed)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("CommandRun did not abort promptly on cancel: %v", elapsed)
+		}
+	})
+
+	t.Run("CommandStatus", func(t *testing.T) {
+		m := &Manager{jobs: map[string]*Job{}}
+		id := m.Submit(SubmitOptions{
+			Command: os.Args[0],
+			Args:    helperArgs,
+		})
+		if err := m.Start(id); err != nil {
+			t.Fatalf("start helper: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(id) })
+
+		statusTool := getTools(m)[1].(tool.CallableTool)
+		args, err := json.Marshal(map[string]any{
+			"Id":          id,
+			"WaitSeconds": 10,
+		})
+		if err != nil {
+			t.Fatalf("marshal args: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(50*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+
+		start := time.Now()
+		_, err = statusTool.Call(ctx, args)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v (elapsed %v)", err, elapsed)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("CommandStatus did not abort promptly on cancel: %v", elapsed)
+		}
+	})
 }

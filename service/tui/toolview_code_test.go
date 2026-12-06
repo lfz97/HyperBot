@@ -73,7 +73,7 @@ func TestHighlightCodeConcurrent(t *testing.T) {
 
 func TestCodeBlockLines(t *testing.T) {
 	content := strings.Repeat("line\n", 45) // 45 行 > blockMaxLines(40)
-	lines := codeBlockLines("x.go", content, 120)
+	lines := codeBlockLines("x.go", content, 1, 120)
 	if len(lines) != 41 { // 40 行 + 尾注
 		t.Fatalf("want 41 lines, got %d", len(lines))
 	}
@@ -86,7 +86,7 @@ func TestCodeBlockLines(t *testing.T) {
 		t.Errorf("truncation note wrong: %q", last)
 	}
 	// 不足 40 行全显：无尾注
-	short := codeBlockLines("x.go", strings.Repeat("l\n", 5), 120)
+	short := codeBlockLines("x.go", strings.Repeat("l\n", 5), 1, 120)
 	if len(short) != 5 {
 		t.Fatalf("short content should show all lines, got %d", len(short))
 	}
@@ -94,25 +94,42 @@ func TestCodeBlockLines(t *testing.T) {
 	if lines[0] == ansi.Strip(lines[0]) {
 		t.Errorf("no syntax highlighting applied")
 	}
+	// 自定义起始行号：跨 2 位→3 位数右对齐
+	shifted := codeBlockLines("x.go", "a\nb\nc\n", 99, 120)
+	if len(shifted) != 3 {
+		t.Fatalf("want 3 lines, got %d", len(shifted))
+	}
+	if !strings.HasPrefix(ansi.Strip(shifted[0]), " 99  ") {
+		t.Errorf("line 99 alignment wrong: %q", ansi.Strip(shifted[0]))
+	}
+	if !strings.HasPrefix(ansi.Strip(shifted[2]), "101  ") {
+		t.Errorf("line 101 alignment wrong: %q", ansi.Strip(shifted[2]))
+	}
 }
 
-func TestToolViewWriteFileArgsContentSuppressed(t *testing.T) {
+func TestToolViewWriteFileArgsContentHighlighted(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
 		"WriteFile": {Name: "WriteFile", In: []string{"Path", "Content"}, Out: []string{"BytesWritten"}},
 	})
-	// 响应无 content（如出错路径）：参数 Content 行仍摘除（避免与响应
-	// content 代码块重复），参数侧不再渲染兜底块——响应为准
+	// WriteFile 响应不再回显 content：参数侧 Content 渲染为语法高亮代码块，
+	// 但不作为标量 kvRow 重复出现。
 	args := []byte(`{"Path":"x.go","Content":"func main() {\n\treturn 42\n}\n"}`)
-	out := toolView("WriteFile", args, `{"BytesWritten":44}`, 120)
+	out := toolView("WriteFile", args, `{"BytesWritten":"44"}`, 120)
 	flat := ansi.Strip(out)
-	if strings.Contains(flat, "func main()") {
-		t.Errorf("args-side content fallback should be gone:\n%s", flat)
+	if !strings.Contains(flat, "func main()") || !strings.Contains(flat, "return 42") {
+		t.Errorf("args-side content should be rendered as code block:\n%s", flat)
+	}
+	if strings.Count(flat, "func main()") != 1 {
+		t.Errorf("content duplicated:\n%s", flat)
 	}
 	if strings.Contains(flat, "Content") {
-		t.Errorf("Content value row should be suppressed:\n%s", flat)
+		t.Errorf("scalar Content row should be suppressed:\n%s", flat)
 	}
 	if !strings.Contains(flat, "Path") || !strings.Contains(flat, "BytesWritten") {
 		t.Errorf("Path/BytesWritten rows missing:\n%s", flat)
+	}
+	if !strings.Contains(out, "\x1b[38;2;") {
+		t.Errorf("expected syntax highlighting ANSI codes in WriteFile output")
 	}
 }
 
@@ -282,5 +299,25 @@ func TestToolViewReadFileContent(t *testing.T) {
 	}
 	if strings.Count(flat, "func main()") != 1 {
 		t.Errorf("content duplicated (%d)", strings.Count(flat, "func main()"))
+	}
+}
+
+func TestToolViewReadFileLineModeStartLine(t *testing.T) {
+	withMappers(t, map[string]*tools.ParamMapper{
+		"ReadFile": {Name: "ReadFile", In: []string{"Path", "StartLine", "Limit"}, Out: []string{"StartLine", "EndLine", "TotalLines"}},
+	})
+	result := `{"ReadPath":"x.go","StartLine":10,"EndLine":12,"TotalLines":50,"Content":"10 | package main\n11 | \n12 | func main() {}\n"}`
+	out := toolView("ReadFile", []byte(`{"Path":"x.go","StartLine":10,"Limit":3}`), result, 120)
+	if !strings.Contains(out, "\x1b[38;2;") {
+		t.Errorf("expected ANSI syntax highlighting in ReadFile output:\n%q", out)
+	}
+	flat := ansi.Strip(out)
+	if strings.Contains(flat, "10 | ") {
+		t.Errorf("embedded line-number prefix was not stripped:\n%s", flat)
+	}
+	for _, want := range []string{"10  package main", "11  ", "12  func main() {}"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("missing expected highlighted line %q in:\n%s", want, flat)
+		}
 	}
 }

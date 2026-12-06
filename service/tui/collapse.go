@@ -177,7 +177,7 @@ func toolArgSummary(name string, args []byte, budget int) string {
 	if p := argPath(obj); p != "" {
 		return ansi.Truncate(compactLine(p), budget, "…")
 	}
-	skip := codeArgFields[name] // 代码内容字段不进摘要（展开态也不展示）
+	skip := lookupField(codeArgFields, name) // 代码内容字段不进摘要（展开态也不展示）
 	for _, r := range argRows(name, args) {
 		if r.key != skip {
 			return ansi.Truncate(compactLine(r.val), budget, "…")

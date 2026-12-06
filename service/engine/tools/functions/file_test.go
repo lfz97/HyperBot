@@ -329,3 +329,54 @@ func TestSearchInFileFullLineAndLongLineTruncation(t *testing.T) {
 		t.Fatalf("unexpected FAR_HIT snippet: %q", m1.MatchContent)
 	}
 }
+
+func TestEditFileErrorMatchesSchemaFields(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dup.txt")
+	if err := os.WriteFile(path, []byte("alpha\nalpha\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EditFile(context.Background(), struct {
+		Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
+		Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
+		New        string `json:"New" jsonschema:"description=The new content to replace it with."`
+		ReplaceAll bool   `json:"ReplaceAll" jsonschema:"description=Replace every match in the file. Defaults to false which only allows a unique match (multiple matches return an error); set true to replace all occurrences."`
+	}{Path: path, Old: "alpha", New: "beta"}); err == nil || !strings.Contains(err.Error(), "`ReplaceAll`") {
+		t.Fatalf("expected error referencing `ReplaceAll`, got %v", err)
+	}
+}
+
+func TestRegisteredFunctionToolNamesSnakeCase(t *testing.T) {
+	want := map[string]bool{
+		"write_file":  true,
+		"read_file":   true,
+		"edit_file":   true,
+		"grep":        true,
+		"delete_file": true,
+		"file_stat":   true,
+		"diff_files":  true,
+		"list_dir":    true,
+		"make_dir":    true,
+		"copy_path":   true,
+		"move_path":   true,
+		"glob":        true,
+		"view_image":  true,
+		"todo_write":  true,
+	}
+	got := map[string]bool{}
+	for _, tl := range append(append(append(GetFileOperationsTools(), GetFileSystemTools()...), GetViewTools()...), GetTodoTools()...) {
+		name := tl.Declaration().Name
+		if got[name] {
+			t.Fatalf("duplicate tool name %q", name)
+		}
+		got[name] = true
+	}
+	if len(got) != len(want) {
+		t.Fatalf("tool count = %d, want %d; got=%v", len(got), len(want), got)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Fatalf("missing expected tool %q (got=%v)", k, got)
+		}
+	}
+}

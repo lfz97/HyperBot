@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -92,7 +93,9 @@ func TestMainAndWorkerShareExecutionTools(t *testing.T) {
 
 	// 干活的能力：两者都有
 	for _, name := range []string{
-		"CommandRun", "CommandStatus", "CommandOutput", "CommandIntervene", "CommandKill",
+		"write_file", "read_file", "edit_file", "grep", "delete_file", "file_stat", "diff_files",
+		"list_dir", "make_dir", "copy_path", "move_path", "glob",
+		"command_run", "command_status", "command_output", "command_intervene", "command_kill",
 	} {
 		if !mainTools[name] {
 			t.Errorf("main agent missing execution tool %q", name)
@@ -126,7 +129,7 @@ func TestMainAndWorkerShareExecutionTools(t *testing.T) {
 func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	// 默认关闭：主 agent 与 Worker 都看不到 view 工具。
+	// 默认关闭：主 agent 与 Worker 都看不到 view_image 工具。
 	main, err := e.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
@@ -135,14 +138,14 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
-	if toolNameSet(main.Tools())["view"] {
-		t.Fatal("view must stay hidden while model.vision is off")
+	if toolNameSet(main.Tools())["view_image"] {
+		t.Fatal("view_image must stay hidden while model.vision is off")
 	}
-	if toolNameSet(worker.Tools())["view"] {
-		t.Fatal("worker must never see the view tool")
+	if toolNameSet(worker.Tools())["view_image"] {
+		t.Fatal("worker must never see the view_image tool")
 	}
 
-	// 打开 vision：只有主 agent 注册 view，Worker 仍然没有——它没有可延续的
+	// 打开 vision：只有主 agent 注册 view_image，Worker 仍然没有——它没有可延续的
 	// 用户对话，图片消息对它没有归宿。
 	e.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
@@ -159,15 +162,36 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initWorker (vision): %v", err)
 	}
-	if !toolNameSet(main.Tools())["view"] {
-		t.Fatal("main agent must expose view when model.vision is on")
+	if !toolNameSet(main.Tools())["view_image"] {
+		t.Fatal("main agent must expose view_image when model.vision is on")
 	}
-	if toolNameSet(worker.Tools())["view"] {
-		t.Fatal("worker must not expose view even with model.vision on")
+	if toolNameSet(worker.Tools())["view_image"] {
+		t.Fatal("worker must not expose view_image even with model.vision on")
 	}
 }
 
-// view 必须是框架可执行的 CallableTool。曾用嵌入 tool.Tool 接口的包装层挂
+func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
+	e := newAgentTopologyEngine(t)
+	e.config.replace(&config.Config{Model: config.Model{
+		APIType:       "openai",
+		Model:         "test-model",
+		MaxTokens:     1024,
+		ContextWindow: 8192,
+		Vision:        true,
+	}})
+	main, err := e.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent: %v", err)
+	}
+	snakeRe := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	for name := range toolNameSet(main.Tools()) {
+		if !snakeRe.MatchString(name) {
+			t.Errorf("tool %q does not follow lowercase snake_case convention", name)
+		}
+	}
+}
+
+// view_image 必须是框架可执行的 CallableTool。曾用嵌入 tool.Tool 接口的包装层挂
 // ResultFormatter：接口嵌入不提升 Call 方法，工具在运行时被框架拒绝（unsupported
 // tool type），而声明与拓扑断言全部正常——只有真正经框架接口调一次才暴露。
 func TestViewToolIsCallableThroughFramework(t *testing.T) {
@@ -191,11 +215,11 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 		}
 	}
 	if view == nil {
-		t.Fatal("main agent must expose view when model.vision is on")
+		t.Fatal("main agent must expose view_image when model.vision is on")
 	}
 	callable, ok := view.(tool.CallableTool)
 	if !ok {
-		t.Fatalf("view is %T, which is not tool.CallableTool", view)
+		t.Fatalf("view_image is %T, which is not tool.CallableTool", view)
 	}
 	// 错误必须来自工具自己的参数校验，而不是框架的类型拒绝。
 	if _, err := callable.Call(context.Background(), []byte(`{"Path":""}`)); err == nil ||

@@ -13,7 +13,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-// view 工具：让多模态模型按路径读取本地图片，一次调用一张。
+// view_image 工具：让多模态模型按路径读取本地图片，一次调用一张。
 //
 // 图片不能随 tool 消息返回——Chat Completions 的 tool 结果只能是字符串，图片
 // ContentParts 会被适配器丢弃。所以工具只做校验+压缩，把压缩版的临时路径回给
@@ -21,16 +21,16 @@ import (
 // 它读临时文件、组装成一条 user 消息排进当前 run，读完即删。
 
 // ViewToolName 是模型可见的工具名。
-const ViewToolName string = "view"
+const ViewToolName string = "view_image"
 
 const viewDescription = `Load a local image file so you can see its contents.
 One path per call; to view several images, call this tool once per image.
 The image is delivered to you in a follow-up user message after this tool result.
 Large images are automatically downscaled and re-encoded to fit; the Note field tells you what changed, so small text may be less legible than in the original.
 The original file may be at most 32 MB. Files are identified by their content, not by extension; supported: png, jpeg, webp, gif (first frame).
-Use this only for images. For text or code files use ReadFile instead.`
+Use this only for images. For text or code files use read_file instead.`
 
-// view 工具结果里的键。
+// view_image 工具结果里的键。
 const (
 	viewPathKey   = "Path"   // 模型传入的原始路径
 	viewFormatKey = "Format" // 压缩输出的格式（png/jpeg）
@@ -39,12 +39,12 @@ const (
 	viewFailedKey = "Failed" // 图片没能送进模型时的原因
 )
 
-// viewRequest 是 view 的入参；字段说明直接成为给模型看的 schema。
+// viewRequest 是 view_image 的入参；字段说明直接成为给模型看的 schema。
 type viewRequest struct {
 	Path string `json:"Path" jsonschema:"description=Local image file path, absolute or relative to the current working directory."`
 }
 
-// ViewImage 是 view 校验并压缩后的一张图片：Path 是原始路径，File 是压缩版
+// ViewImage 是 view_image 校验并压缩后的一张图片：Path 是原始路径，File 是压缩版
 // 临时文件（回调读它），Format 是压缩输出格式。
 type ViewImage struct {
 	Path   string
@@ -131,7 +131,7 @@ func checkImage(path string) (string, error) {
 	return format, nil
 }
 
-// ParseViewResult 从 view 的工具结果里取出压缩版临时文件与格式。不是 view 的
+// ParseViewResult 从 view_image 的工具结果里取出压缩版临时文件与格式。不是 view_image 的
 // 结果、或没有可投递的文件时 ok=false，调用方不应投递。
 func ParseViewResult(result any) (ViewImage, bool) {
 	m, ok := result.(map[string]string)
@@ -149,7 +149,7 @@ func ViewUndelivered(err error) map[string]string {
 	}
 }
 
-// GetViewTools 返回 view 工具。只有开启 model.vision 时才注册给主 Agent。
+// GetViewTools 返回 view_image 工具。只有开启 model.vision 时才注册给主 Agent。
 func GetViewTools() []tool.Tool {
 	return []tool.Tool{function.NewFunctionTool(
 		View,

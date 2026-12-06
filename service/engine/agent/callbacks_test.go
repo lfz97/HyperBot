@@ -136,7 +136,7 @@ func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 	})
 	cases := map[string]*tool.AfterToolArgs{
 		"nil args":        nil,
-		"another tool":    {ToolName: "ReadFile", Result: map[string]string{"Content": "x"}},
+		"another tool":    {ToolName: "read_file", Result: map[string]string{"Content": "x"}},
 		"tool error":      {ToolName: functionTools.ViewToolName, Result: nil, Error: errors.New("bad path")},
 		"undelivered":     {ToolName: functionTools.ViewToolName, Result: functionTools.ViewUndelivered(errors.New("x"))},
 		"non-view result": {ToolName: functionTools.ViewToolName, Result: "plain text"},

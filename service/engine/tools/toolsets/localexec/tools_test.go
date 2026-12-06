@@ -188,3 +188,32 @@ func TestCommandRunAndStatusRespectCtxCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestLocalExecToolNamesAndParamErrors(t *testing.T) {
+	m := &Manager{jobs: map[string]*Job{}}
+	tls := getTools(m)
+	want := []string{
+		"command_run",
+		"command_status",
+		"command_output",
+		"command_intervene",
+		"command_kill",
+	}
+	if len(tls) != len(want) {
+		t.Fatalf("getTools count = %d, want %d", len(tls), len(want))
+	}
+	for i, w := range want {
+		if got := tls[i].Declaration().Name; got != w {
+			t.Fatalf("tool[%d].Name = %q, want %q", i, got, w)
+		}
+	}
+
+	statusTool := tls[1].(tool.CallableTool)
+	if _, err := statusTool.Call(context.Background(), []byte(`{"WaitSeconds":-1}`)); err == nil || !strings.Contains(err.Error(), "`WaitSeconds`") {
+		t.Fatalf("expected `WaitSeconds` error, got %v", err)
+	}
+	outputTool := tls[2].(tool.CallableTool)
+	if _, err := outputTool.Call(context.Background(), []byte(`{"Id":""}`)); err == nil || !strings.Contains(err.Error(), "`Id`") {
+		t.Fatalf("expected `Id` error, got %v", err)
+	}
+}

@@ -16,14 +16,14 @@ import (
 )
 
 const (
-	lsToolName    string = "LS"
-	mkdirToolName string = "Mkdir"
-	cpToolName    string = "CP"
-	mvToolName    string = "MV"
-	globToolName  string = "Glob"
+	lsToolName    string = "list_dir"
+	mkdirToolName string = "make_dir"
+	cpToolName    string = "copy_path"
+	mvToolName    string = "move_path"
+	globToolName  string = "glob"
 )
 
-// fileInfo 是 LS 返回的单条目录项信息
+// fileInfo 是 list_dir 返回的单条目录项信息
 type fileInfo struct {
 	Name     string      `json:"Name"`
 	Size     int64       `json:"Size"`
@@ -73,7 +73,7 @@ func Mkdir(ctx context.Context, req struct {
 	Parents bool   `json:"Parents" jsonschema:"description=Create parent directories automatically. Defaults to false."`
 }) (map[string]string, error) {
 	if req.Path == "" {
-		return nil, errors.New("`path` can't be empty!")
+		return nil, errors.New("`Path` can't be empty!")
 	}
 	if req.Parents {
 		err := os.MkdirAll(req.Path, 0755)
@@ -97,10 +97,10 @@ func Copy(ctx context.Context, req struct {
 	Dst string `json:"Dst" jsonschema:"description=Path of the destination file or directory."`
 }) (map[string]string, error) {
 	if req.Src == "" || req.Dst == "" {
-		return nil, errors.New("`src` and `dst` can't be empty!")
+		return nil, errors.New("`Src` and `Dst` can't be empty!")
 	}
 	if req.Src == req.Dst {
-		return nil, errors.New("`src` and `dst` can't be the same!")
+		return nil, errors.New("`Src` and `Dst` can't be the same!")
 	}
 	if _, err := os.Stat(req.Src); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -122,10 +122,10 @@ func MV(ctx context.Context, req struct {
 	NewPath string `json:"NewPath" jsonschema:"description=New path of the file or directory."`
 }) (map[string]string, error) {
 	if req.OldPath == "" || req.NewPath == "" {
-		return nil, errors.New("`oldPath` and `newPath` can't be empty!")
+		return nil, errors.New("`OldPath` and `NewPath` can't be empty!")
 	}
 	if req.OldPath == req.NewPath {
-		return nil, errors.New("`oldPath` and `newPath` can't be the same!")
+		return nil, errors.New("`OldPath` and `NewPath` can't be the same!")
 	}
 	// 同设备直接重命名
 	if err := os.Rename(req.OldPath, req.NewPath); err == nil {
@@ -157,7 +157,7 @@ func Glob(ctx context.Context, req struct {
 	Depth int    `json:"Depth" jsonschema:"description=Search depth. Defaults to 0 which only covers the same directory; pass -1 for unlimited depth."`
 }) (map[string]string, error) {
 	if req.Depth < -1 {
-		return nil, errors.New("`depth` must be -1 (for unlimited) or a non-negative integer")
+		return nil, errors.New("`Depth` must be -1 (for unlimited) or a non-negative integer")
 	}
 	if req.Root == "" {
 		req.Root = "."

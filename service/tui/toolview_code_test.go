@@ -109,12 +109,12 @@ func TestCodeBlockLines(t *testing.T) {
 
 func TestToolViewWriteFileArgsContentHighlighted(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"WriteFile": {Name: "WriteFile", In: []string{"Path", "Content"}, Out: []string{"BytesWritten"}},
+		"write_file": {Name: "write_file", In: []string{"Path", "Content"}, Out: []string{"BytesWritten"}},
 	})
-	// WriteFile 响应不再回显 content：参数侧 Content 渲染为语法高亮代码块，
+	// write_file 响应不再回显 content：参数侧 Content 渲染为语法高亮代码块，
 	// 但不作为标量 kvRow 重复出现。
 	args := []byte(`{"Path":"x.go","Content":"func main() {\n\treturn 42\n}\n"}`)
-	out := toolView("WriteFile", args, `{"BytesWritten":"44"}`, 120)
+	out := toolView("write_file", args, `{"BytesWritten":"44"}`, 120)
 	flat := ansi.Strip(out)
 	if !strings.Contains(flat, "func main()") || !strings.Contains(flat, "return 42") {
 		t.Errorf("args-side content should be rendered as code block:\n%s", flat)
@@ -129,7 +129,7 @@ func TestToolViewWriteFileArgsContentHighlighted(t *testing.T) {
 		t.Errorf("Path/BytesWritten rows missing:\n%s", flat)
 	}
 	if !strings.Contains(out, "\x1b[38;2;") {
-		t.Errorf("expected syntax highlighting ANSI codes in WriteFile output")
+		t.Errorf("expected syntax highlighting ANSI codes in write_file output")
 	}
 }
 
@@ -236,13 +236,13 @@ func TestRenderDiffBlockTruncationCountsContent(t *testing.T) {
 
 func TestToolViewWriteFileResultContent(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"WriteFile": {Name: "WriteFile", In: []string{"Path", "Content"}, Out: []string{"BytesWritten"}},
+		"write_file": {Name: "write_file", In: []string{"Path", "Content"}, Out: []string{"BytesWritten"}},
 	})
-	// 响应携带 content（用户改造后的 WriteFile）：渲染为代码块，
+	// 响应携带 content（历史会话兼容）：渲染为代码块，
 	// 结果行不重复展示 content 截断值
 	args := []byte(`{"Path":"x.py","Content":"print(1)\nprint(2)\n"}`)
 	result := `{"BytesWritten":20,"content":"print(1)\nprint(2)\n"}`
-	out := toolView("WriteFile", args, result, 120)
+	out := toolView("write_file", args, result, 120)
 	flat := ansi.Strip(out)
 	if !strings.Contains(flat, "print(1)") || !strings.Contains(flat, "print(2)") {
 		t.Errorf("result content not rendered as code block:\n%s", flat)
@@ -258,9 +258,9 @@ func TestToolViewWriteFileResultContent(t *testing.T) {
 
 func TestToolViewBodySectionLines(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"LS": {Name: "LS", In: []string{"Path"}, Out: []string{"Files"}},
+		"list_dir": {Name: "list_dir", In: []string{"Path"}, Out: []string{"Files"}},
 	})
-	out := toolView("LS", []byte(`{"Path":"/tmp"}`), `{"Files":"/home/x"}`, 120)
+	out := toolView("list_dir", []byte(`{"Path":"/tmp"}`), `{"Files":"/home/x"}`, 120)
 	lines := strings.Split(out, "\n")
 	// 头部行无竖线
 	if strings.HasPrefix(ansi.Strip(lines[0]), "│") {
@@ -285,11 +285,11 @@ func TestToolViewBodySectionLines(t *testing.T) {
 
 func TestToolViewReadFileContent(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"ReadFile": {Name: "ReadFile", In: []string{"Path"}, Out: []string{"ReadLength"}},
+		"read_file": {Name: "read_file", In: []string{"Path"}, Out: []string{"ReadLength"}},
 	})
-	// ReadFile 响应的 Content（实际读出的内容）渲染为高亮代码块
+	// read_file 响应的 Content（实际读出的内容）渲染为高亮代码块
 	result := `{"ReadPath":"x.go","ReadLength":28,"Content":"func main() {\n\treturn 42\n}\n"}`
-	out := toolView("ReadFile", []byte(`{"Path":"x.go","Bytes":1024}`), result, 120)
+	out := toolView("read_file", []byte(`{"Path":"x.go","Bytes":1024}`), result, 120)
 	flat := ansi.Strip(out)
 	if !strings.Contains(flat, "func main()") || !strings.Contains(flat, "return 42") {
 		t.Errorf("read content not rendered as code block:\n%s", flat)
@@ -304,20 +304,22 @@ func TestToolViewReadFileContent(t *testing.T) {
 
 func TestToolViewReadFileLineModeStartLine(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"ReadFile": {Name: "ReadFile", In: []string{"Path", "StartLine", "Limit"}, Out: []string{"StartLine", "EndLine", "TotalLines"}},
+		"read_file": {Name: "read_file", In: []string{"Path", "StartLine", "Limit"}, Out: []string{"StartLine", "EndLine", "TotalLines"}},
 	})
 	result := `{"ReadPath":"x.go","StartLine":10,"EndLine":12,"TotalLines":50,"Content":"10 | package main\n11 | \n12 | func main() {}\n"}`
-	out := toolView("ReadFile", []byte(`{"Path":"x.go","StartLine":10,"Limit":3}`), result, 120)
-	if !strings.Contains(out, "\x1b[38;2;") {
-		t.Errorf("expected ANSI syntax highlighting in ReadFile output:\n%q", out)
-	}
-	flat := ansi.Strip(out)
-	if strings.Contains(flat, "10 | ") {
-		t.Errorf("embedded line-number prefix was not stripped:\n%s", flat)
-	}
-	for _, want := range []string{"10  package main", "11  ", "12  func main() {}"} {
-		if !strings.Contains(flat, want) {
-			t.Errorf("missing expected highlighted line %q in:\n%s", want, flat)
+	for _, toolName := range []string{"read_file", "ReadFile"} {
+		out := toolView(toolName, []byte(`{"Path":"x.go","StartLine":10,"Limit":3}`), result, 120)
+		if !strings.Contains(out, "\x1b[38;2;") {
+			t.Errorf("%s: expected ANSI syntax highlighting:\n%q", toolName, out)
+		}
+		flat := ansi.Strip(out)
+		if strings.Contains(flat, "10 | ") {
+			t.Errorf("%s: embedded line-number prefix was not stripped:\n%s", toolName, flat)
+		}
+		for _, want := range []string{"10  package main", "11  ", "12  func main() {}"} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s: missing expected highlighted line %q in:\n%s", toolName, want, flat)
+			}
 		}
 	}
 }

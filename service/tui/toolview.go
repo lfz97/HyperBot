@@ -28,16 +28,67 @@ const (
 )
 
 // codeArgFields 工具参数中的"代码内容"字段：从参数值行摘除，并在响应未携带
-// 代码块时（如 WriteFile 去掉了响应 content 回显）渲染参数侧高亮代码块。
+// 代码块时（如 write_file 去掉了响应 content 回显）渲染参数侧高亮代码块。
 var codeArgFields = map[string]string{
-	"WriteFile": "Content",
+	"write_file": "Content",
 }
 
 // codeResultFields 工具结果中的"代码内容"字段：渲染为高亮代码块——
-// ReadFile 携带 Content；WriteFile 保留小写 content 兼容历史会话记录。
+// read_file 携带 Content；write_file 保留小写 content 兼容历史会话记录。
 var codeResultFields = map[string]string{
-	"WriteFile": "content",
-	"ReadFile":  "Content",
+	"write_file": "content",
+	"read_file":  "Content",
+}
+
+// legacyToolAliases 把历史会话（/resume）中的旧工具名映射到统一后的 snake_case 规范名，
+// 使参数排序、代码块高亮与 diff 块头兼容旧记录。
+var legacyToolAliases = map[string]string{
+	"WriteFile":        "write_file",
+	"ReadFile":         "read_file",
+	"EditFile":         "edit_file",
+	"Grep":             "grep",
+	"SearchInFile":     "grep",
+	"DeleteFile":       "delete_file",
+	"FileStat":         "file_stat",
+	"Diff":             "diff_files",
+	"LS":               "list_dir",
+	"Mkdir":            "make_dir",
+	"CP":               "copy_path",
+	"MV":               "move_path",
+	"Glob":             "glob",
+	"view":             "view_image",
+	"CommandRun":       "command_run",
+	"CommandStatus":    "command_status",
+	"CommandOutput":    "command_output",
+	"CommandIntervene": "command_intervene",
+	"CommandKill":      "command_kill",
+}
+
+func canonicalToolName(name string) string {
+	if canon, ok := legacyToolAliases[name]; ok {
+		return canon
+	}
+	return name
+}
+
+func lookupField(fields map[string]string, name string) string {
+	if v := fields[name]; v != "" {
+		return v
+	}
+	if canon := canonicalToolName(name); canon != name {
+		return fields[canon]
+	}
+	return ""
+}
+
+func lookupParamMapper(name string) *tools.ParamMapper {
+	if m := paramMappers[name]; m != nil {
+		return m
+	}
+	if canon := canonicalToolName(name); canon != name {
+		return paramMappers[canon]
+	}
+	return nil
 }
 
 // argPath 工具调用参数中的目标文件路径（选 lexer 用）。
@@ -118,11 +169,11 @@ func rowsFromKeys(obj map[string]any, keys []string) []kvRow {
 }
 
 // orderedKeys 键序：有 mapper 登记按登记顺序（登记为空切片则无行），
-// 无登记（MCP/未知工具）字典序兜底；纯数字键（search_in_file 的 "0"~"N"）
+// 无登记（MCP/未知工具）字典序兜底；纯数字键（grep 的 "0"~"N"）
 // 按数值排序——字典序会把 "10" 排在 "2" 前面。
 func orderedKeys(name string, obj map[string]any, in bool) []string {
 	var registered []string
-	if m := paramMappers[name]; m != nil {
+	if m := lookupParamMapper(name); m != nil {
 		if in {
 			registered = m.In
 		} else {
@@ -235,7 +286,7 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 		return nil, nil
 	}
 	if obj, ok := decodeJSONObject([]byte(s)); ok {
-		skip := codeResultFields[name] // 代码内容字段由 toolView 渲染为代码块，不重复
+		skip := lookupField(codeResultFields, name) // 代码内容字段由 toolView 渲染为代码块，不重复
 		var rows []kvRow
 		var blocks []textBlock
 		for _, k := range orderedKeys(name, obj, false) {
@@ -248,7 +299,7 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 			}
 			str := stringValue(v)
 			if expanded, ok := expandJSONList(str); ok {
-				// 值本身是 JSON 数组（ls/glob 的"JSON 套 JSON"形态）：展开成每元素一行
+				// 值本身是 JSON 数组（list_dir/glob 的"JSON 套 JSON"形态）：展开成每元素一行
 				blocks = append(blocks, textBlock{text: expanded})
 				continue
 			}
@@ -346,8 +397,8 @@ func lineWrap(line string, c color.Color) string {
 // diffHeaderVerbs 有 diff 结果的工具的块头动词（"← Edit <path>" 形式），
 // 块头承载路径后 Path 参数行被摘除。
 var diffHeaderVerbs = map[string]string{
-	"EditFile": "Edit",
-	"Diff":     "Diff",
+	"edit_file":  "Edit",
+	"diff_files": "Diff",
 }
 
 // toolView 工具块总装：头部行（▾ name）→ 参数行（most-subtle）→ 空行分段
@@ -365,10 +416,10 @@ func toolView(name string, args []byte, result string, w int) string {
 	argRowList := argRows(name, args)
 	resRows, blocks := resultParts(name, result)
 
-	// 代码内容：优先取响应侧（如 ReadFile 的 Content 或历史记录里 WriteFile 的 content）；
-	// WriteFile 现已去掉响应侧 content 回显，回退到参数侧 Content 渲染高亮代码块并摘除同名参数行。
+	// 代码内容：优先取响应侧（如 read_file 的 Content 或历史记录里 write_file 的 content）；
+	// write_file 现已去掉响应侧 content 回显，回退到参数侧 Content 渲染高亮代码块并摘除同名参数行。
 	var resCodeLines, argCodeLines []string
-	if resCode := codeResultFields[name]; resCode != "" {
+	if resCode := lookupField(codeResultFields, name); resCode != "" {
 		if obj := resultObjectOf(result); obj != nil {
 			if s, ok := obj[resCode].(string); ok && strings.TrimSpace(s) != "" {
 				startLine := 1
@@ -380,7 +431,7 @@ func toolView(name string, args []byte, result string, w int) string {
 			}
 		}
 	}
-	if codeArg := codeArgFields[name]; codeArg != "" {
+	if codeArg := lookupField(codeArgFields, name); codeArg != "" {
 		rows := argRowList[:0]
 		for _, r := range argRowList {
 			if r.key != codeArg {
@@ -411,7 +462,7 @@ func toolView(name string, args []byte, result string, w int) string {
 
 	// diff 块头（← Edit <path>）与参数区 Path 行重复，一并摘除
 	diffHeader := ""
-	if verb := diffHeaderVerbs[name]; verb != "" && path != "" {
+	if verb := lookupField(diffHeaderVerbs, name); verb != "" && path != "" {
 		for _, b := range blocks {
 			if b.isDiff {
 				diffHeader = colorText(cInfo, "← "+verb) + " " + colorText(cFgSubtle, path)
@@ -428,7 +479,7 @@ func toolView(name string, args []byte, result string, w int) string {
 	}
 
 	// 体区：参数区行（暗灰竖线）→ 空行 → 结果区行（淡绿竖线）；
-	// 参数侧代码块（WriteFile）归属参数区，响应侧代码块（ReadFile）归属结果区。
+	// 参数侧代码块（write_file）归属参数区，响应侧代码块（read_file）归属结果区。
 	var inLines, outLines []string
 	for _, r := range argRowList {
 		inLines = append(inLines, kvRowLines(r, kw, avail, cFgMostSubtle)...)
@@ -460,7 +511,7 @@ func toolView(name string, args []byte, result string, w int) string {
 	return strings.Join(lines, "\n")
 }
 
-// intField 从 JSON 对象提取整数（兼容数字与字符串形态，如 ReadFile 结果的 "StartLine":"10"）。
+// intField 从 JSON 对象提取整数（兼容数字与字符串形态，如 read_file 结果的 "StartLine":"10"）。
 func intField(obj map[string]any, key string) (int, bool) {
 	v, ok := obj[key]
 	if !ok || v == nil {
@@ -480,7 +531,7 @@ func intField(obj map[string]any, key string) (int, bool) {
 	}
 }
 
-// stripLineNumberPrefix 剥离 ReadFile 行模式输出的 "<num> | " 行号前缀，
+// stripLineNumberPrefix 剥离 read_file 行模式输出的 "<num> | " 行号前缀，
 // 避免高亮器把行号当成代码词法、且防止 codeBlockLines 重复画两列行号。
 func stripLineNumberPrefix(content string, startLine int) string {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")

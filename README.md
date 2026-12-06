@@ -7,7 +7,7 @@
 - **多模型**：兼容 OpenAI 接口（GPT、DeepSeek 等）与 Anthropic Claude，改一行配置即可切换，DeepSeek 自动适配
 - **MCP 工具接入**：支持 SSE / Streamable HTTP / stdin 三种传输方式，通过 YAML 列表配置任意数量的工具集
 - **本地命令执行**：内置命令生命周期工具（提交 → 状态 → 输出 → 干预 → 终止），基于 PTY 支持 `ssh`、`sudo` 等交互式命令，Agent 可自主完成"写代码 → 编译 → 运行 → 调试"闭环
-- **多模态读图**：开启 `model.vision` 后提供 `view` 工具，模型按路径读取本地图片（魔数识别格式、自动压缩到预算内），图片经 steer 队列作为 user 消息送回同一轮对话，不新起回合
+- **多模态读图**：开启 `model.vision` 后提供 `view_image` 工具，模型按路径读取本地图片（魔数识别格式、自动压缩到预算内），图片经 steer 队列作为 user 消息送回同一轮对话，不新起回合
 - **上下文管理**：会话自动摘要 + 工具结果压缩 + 按需检索，长对话不会撑爆模型上下文窗口
 - **长期记忆**：每轮对话自动提取关键信息存入 SQLite，下次对话自动检索注入
 - **状态栏附加**：模型调用前把 `[STATUS]` / `[TODO]` / `[MEMORY]` / `[IN-FLIGHT]` / `[GOAL]` 追加到请求尾部，时间、目录、内存、计划、记忆、后台任务与当前目标随轮更新，且不进会话历史
@@ -143,7 +143,7 @@ model:
   httptimeout: 3600                # HTTP 请求超时（秒）
   show_reasoning: true             # 显示推理内容
   reasoning_effort: max            # 思考强度 low/medium/high/max，留空不下发
-  vision: false                    # 多模态读图：仅多模态模型开启，注册 view 工具（原始 ≤32MB，自动压缩到 base64 ≤2MB）
+  vision: false                    # 多模态读图：仅多模态模型开启，注册 view_image 工具（原始 ≤32MB，自动压缩到 base64 ≤2MB）
 http_mcp:                          # 可选，不配就删掉这段
   - enabled: true
     name: "my-tools"               # 全局唯一，决定工具前缀 {name}_{toolName}

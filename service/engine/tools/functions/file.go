@@ -284,7 +284,7 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 	return res, nil
 }
 
-// EditFile：编辑指定文件中的内容，支持替换指定的旧内容为新内容。默认仅允许唯一匹配时替换（多处匹配会报错），设置replace_all为true则全量替换。
+// EditFile：编辑指定文件中的内容，支持替换指定的旧内容为新内容。默认仅允许唯一匹配时替换（多处匹配会报错），设置 ReplaceAll 为 true 则全量替换。
 func EditFile(ctx context.Context, req struct {
 	Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
 	Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
@@ -315,10 +315,10 @@ func EditFile(ctx context.Context, req struct {
 		offset += len(req.Old)
 	}
 	if len(Indexes) == 0 {
-		return nil, errors.New("oldContent not found in file")
+		return nil, errors.New("`Old` content not found in file")
 	}
 	if !req.ReplaceAll && len(Indexes) > 1 {
-		return nil, errors.New("multiple matches found for oldContent, but replace_all is set to false")
+		return nil, errors.New("multiple matches found for `Old`, but `ReplaceAll` is false")
 	}
 
 	newContent := strings.ReplaceAll(oldContent, req.Old, req.New)
@@ -357,7 +357,7 @@ type matchInfo struct {
 	MatchContent string `json:"MatchContent"`
 }
 
-// searchInFileRequest 是 Grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
+// searchInFileRequest 是 grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
 type searchInFileRequest struct {
 	Path  string `json:"Path" jsonschema:"description=Path of the file to search in."`
 	Regex string `json:"Regex" jsonschema:"description=The regular expression to search for."`
@@ -530,7 +530,7 @@ func SearchInFile(ctx context.Context, req searchInFileRequest) (map[string]stri
 		m["TotalMatches"] = strconv.Itoa(len(windows))
 		m["Note"] = fmt.Sprintf(
 			"Result truncated at the %d-byte inline budget after %d matches; %d matches in total. "+
-				"Narrow the regex or read the file with ReadFile instead.",
+				"Narrow the regex or read the file with read_file instead.",
 			modeltext.MaxInlineBytes, index, len(windows))
 	}
 	return m, nil
@@ -607,15 +607,15 @@ func Diff(ctx context.Context, req struct {
 	}, nil
 }
 
-// 获取文件操作工具集合（WriteFile/ReadFile/EditFile/Grep/DeleteFile/FileStat/Diff）。
+// 获取文件操作工具集合（write_file/read_file/edit_file/grep/delete_file/file_stat/diff_files）。
 const (
-	writeFileToolName  string = "WriteFile"
-	readFileToolName   string = "ReadFile"
-	editFileToolName   string = "EditFile"
-	grepToolName       string = "Grep"
-	deleteFileToolName string = "DeleteFile"
-	fileStatToolName   string = "FileStat"
-	diffToolName       string = "Diff"
+	writeFileToolName  string = "write_file"
+	readFileToolName   string = "read_file"
+	editFileToolName   string = "edit_file"
+	grepToolName       string = "grep"
+	deleteFileToolName string = "delete_file"
+	fileStatToolName   string = "file_stat"
+	diffToolName       string = "diff_files"
 )
 
 func GetFileOperationsTools() []tool.Tool {
@@ -632,7 +632,7 @@ func GetFileOperationsTools() []tool.Tool {
 	eftool := function.NewFunctionTool(
 		EditFile,
 		function.WithName(editFileToolName),
-		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set replace_all to true to replace every occurrence."),
+		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set `ReplaceAll` to true to replace every occurrence."),
 	)
 	sftool := function.NewFunctionTool(
 		SearchInFile,

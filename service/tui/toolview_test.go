@@ -199,16 +199,16 @@ func TestCleanBlock(t *testing.T) {
 
 func TestToolViewAssembly(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"EditFile": {Name: "EditFile", In: []string{"Path"}, Out: []string{"Diff"}},
+		"edit_file": {Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}},
 	})
 	args := []byte(`{"Path":"service/tui/render.go"}`)
-	out := toolView("EditFile", args, `{"Diff":"--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-old\n+new"}`, 120)
+	out := toolView("edit_file", args, `{"Diff":"--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-old\n+new"}`, 120)
 	lines := strings.Split(out, "\n")
 	// header + ←Edit 块头（Path 行摘除）+ 空行 + 2 行内容（diff 头行不渲染）
 	if len(lines) != 5 {
 		t.Fatalf("want 5 lines, got %d:\n%s", len(lines), out)
 	}
-	if !strings.Contains(lines[0], "EditFile") {
+	if !strings.Contains(lines[0], "edit_file") {
 		t.Errorf("header missing tool name: %q", lines[0])
 	}
 	// ← Edit 块头携带路径；Path 参数行被摘除（去重）
@@ -371,9 +371,9 @@ func TestToolViewRowWrapNarrowWidth(t *testing.T) {
 
 func TestToolViewEmptyArgsResult(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{})
-	out := toolView("LS", nil, "", 120)
+	out := toolView("list_dir", nil, "", 120)
 	lines := strings.Split(out, "\n")
-	if len(lines) != 1 || !strings.Contains(lines[0], "LS") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "list_dir") {
 		t.Fatalf("want header only, got:\n%s", out)
 	}
 }
@@ -427,9 +427,9 @@ func TestResultPartsListExpansion(t *testing.T) {
 
 func TestArgRowsSkipEmptyValues(t *testing.T) {
 	withMappers(t, map[string]*tools.ParamMapper{
-		"status": {Name: "status", In: []string{"Id", "WaitSeconds"}, Out: nil},
+		"command_status": {Name: "command_status", In: []string{"Id", "WaitSeconds"}, Out: nil},
 	})
-	rows := argRows("status", []byte(`{"Id":"","WaitSeconds":0}`))
+	rows := argRows("command_status", []byte(`{"Id":"","WaitSeconds":0}`))
 	if len(rows) != 1 || rows[0].key != "WaitSeconds" {
 		t.Fatalf("want empty-string value skipped, got %#v", rows)
 	}
@@ -439,13 +439,13 @@ func TestArgRowsSkipEmptyValues(t *testing.T) {
 	}
 }
 
-func TestToolViewSearchInFileFallback(t *testing.T) {
-	// search_in_file 形态：Out 无登记（nil）→ 数字键自然排序，每条匹配一行
+func TestToolViewGrepFallback(t *testing.T) {
+	// grep 形态：Out 无登记（nil）→ 数字键自然排序，每条匹配一行
 	withMappers(t, map[string]*tools.ParamMapper{
-		"search_in_file": {Name: "search_in_file", In: []string{"Path", "Regex"}, Out: nil},
+		"grep": {Name: "grep", In: []string{"Path", "Regex"}, Out: nil},
 	})
 	res := `{"10":"m10","2":"m2","0":"m0"}`
-	out := toolView("search_in_file", []byte(`{"Path":"x.go","Regex":"foo"}`), res, 120)
+	out := toolView("grep", []byte(`{"Path":"x.go","Regex":"foo"}`), res, 120)
 	lines := strings.Split(out, "\n")
 	// header + 2 参数行 + 空行 + 3 结果行
 	if len(lines) != 7 {
@@ -456,6 +456,26 @@ func TestToolViewSearchInFileFallback(t *testing.T) {
 	}
 	if !strings.Contains(lines[4], "m0") {
 		t.Errorf("numeric order broken, first result row: %q", lines[4])
+	}
+}
+
+func TestLegacyToolAliasesForResume(t *testing.T) {
+	// 使用默认 snake_case paramMappers 时，/resume 加载的历史会话里的旧工具名仍可渲染。
+	outEdit := toolView("EditFile", []byte(`{"Path":"a.go","Old":"x","New":"y"}`), `{"Diff":"--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-x\n+y"}`, 120)
+	flatEdit := ansi.Strip(outEdit)
+	if !strings.Contains(flatEdit, "← Edit a.go") || strings.Contains(flatEdit, "Old") {
+		t.Fatalf("legacy EditFile did not use edit_file mapper/diff header:\n%s", flatEdit)
+	}
+
+	outWrite := toolView("WriteFile", []byte(`{"Path":"b.go","Content":"package main\n"}`), `{"BytesWritten":"13"}`, 120)
+	flatWrite := ansi.Strip(outWrite)
+	if !strings.Contains(flatWrite, "package main") || strings.Contains(flatWrite, "Content") {
+		t.Fatalf("legacy WriteFile did not suppress scalar Content or render code block:\n%s", flatWrite)
+	}
+
+	collapsed := ansi.Strip(toolArgSummary("WriteFile", []byte(`{"Content":"secret"}`), 40))
+	if collapsed != "" {
+		t.Fatalf("legacy WriteFile collapsed summary leaked Content: %q", collapsed)
 	}
 }
 
@@ -478,7 +498,7 @@ func TestStringValueNoHTMLEscape(t *testing.T) {
 // 端到端：超长 && 命令行参数经截断后不得出现转义序列残片。
 func TestToolViewTruncationNotMidEscape(t *testing.T) {
 	args := []byte(`{"Process":"bash","Args":["-c","echo 'Hello from HyperBot!' && date && whoami && hostname"]}`)
-	out := toolView("exec", args, `{"Status":"done"}`, 120)
+	out := toolView("command_run", args, `{"Status":"done"}`, 120)
 	flat := ansi.Strip(out)
 	if strings.Contains(flat, `\u00`) {
 		t.Errorf("escape fragment in truncated display:\n%s", flat)

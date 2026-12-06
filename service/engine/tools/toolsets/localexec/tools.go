@@ -29,7 +29,7 @@ func deliver(res map[string]string, data []byte, id string) error {
 }
 
 // deliverSpilled 把完整输出落盘，只内联头部预览并附上文件路径与提示。
-// TotalBytes/尾部偏移报的是文件真实字节数，ReadFile 分页读的就是原始文件。
+// TotalBytes/尾部偏移报的是文件真实字节数，read_file 分页读的就是原始文件。
 func deliverSpilled(res map[string]string, data []byte, id string) error {
 	path, err := spill(id, data)
 	if err != nil {
@@ -47,8 +47,8 @@ func deliverSpilled(res map[string]string, data []byte, id string) error {
 	res["Note"] = fmt.Sprintf(
 		"Output is %d bytes, over the %d-byte inline limit; the full content has been saved to OutputFile. "+
 			"The Output above is only a %d-byte head preview and does not represent the whole output. "+
-			"Failure reasons, test summaries and stack traces are usually at the end: pass Offset=%d to ReadFile to read the tail directly, "+
-			"or use Grep to look for keywords.",
+			"Failure reasons, test summaries and stack traces are usually at the end: pass Offset=%d to read_file to read the tail directly, "+
+			"or use grep to look for keywords.",
 		len(data), inlineMaxBytes, len(head), tailOffset,
 	)
 	return nil
@@ -57,7 +57,7 @@ func deliverSpilled(res map[string]string, data []byte, id string) error {
 func getTools(m *Manager) []tool.Tool {
 	toolSets := []tool.Tool{}
 
-	runTool := function.NewFunctionTool(
+	commandRunTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Process string   `json:"Process" jsonschema:"description=Name of the program to execute."`
 			Args    []string `json:"Args" jsonschema:"description=Arguments passed to the program."`
@@ -110,12 +110,14 @@ func getTools(m *Manager) []tool.Tool {
 			defer ticker.Stop()
 			for {
 				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
 				case <-deadline:
 					st := m.Status(id)
 					return map[string]string{
 						"Id":      id,
 						"Status":  st.Status,
-						"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `status` to check its running status and `output` to retrieve its output",
+						"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `command_status` to check its running status and `command_output` to retrieve its output",
 					}, nil
 				case <-ticker.C:
 					if st := m.Status(id); isFinished(st) {
@@ -124,24 +126,26 @@ func getTools(m *Manager) []tool.Tool {
 				}
 			}
 		},
-		function.WithName(runToolName),
-		function.WithDescription("Execute a command built from `Process` (program name) and `Args` (argument array). Pick the shell for the operating system: Windows only supports `powershell` or `cmd` (e.g. `Args=[\"-Command\",\"echo hello\"]`), while Unix/Linux/macOS use `bash`/`sh` (e.g. `Args=[\"-c\",\"echo hello\"]`). Blocks for at most 20 seconds: if the command finishes within that window it returns the status (`Status`), exit code (`ExitCode`) and output (`Output`) directly; if it is still running after 20 seconds it is switched to background execution and the command ID is returned, after which `CommandStatus` checks its state, `CommandOutput` fetches its output, `CommandIntervene` writes stdin or sends signals and `CommandKill` terminates it forcefully. Output larger than the inline limit is saved to a file and only a head preview is returned inline; see `OutputFile` and `Note` in the result."),
+		function.WithName(commandRunToolName),
+		function.WithDescription("Execute a command built from `Process` (program name) and `Args` (argument array). Pick the shell for the operating system: Windows only supports `powershell` or `cmd` (e.g. `Args=[\"-Command\",\"echo hello\"]`), while Unix/Linux/macOS use `bash`/`sh` (e.g. `Args=[\"-c\",\"echo hello\"]`). Blocks for at most 20 seconds: if the command finishes within that window it returns the status (`Status`), exit code (`ExitCode`) and output (`Output`) directly; if it is still running after 20 seconds it is switched to background execution and the command ID is returned, after which `command_status` checks its state, `command_output` fetches its output, `command_intervene` writes stdin or sends signals and `command_kill` terminates it forcefully. Output larger than the inline limit is saved to a file and only a head preview is returned inline; see `OutputFile` and `Note` in the result."),
 	)
 
-	statusTool := function.NewFunctionTool(
+	commandStatusTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
-			Id           string `json:"Id" jsonschema:"description=Optional: command ID. When omitted the status of every command is returned."`
-			Wait_seconds int    `json:"WaitSeconds" jsonschema:"description=Optional: wait up to n seconds for the command to finish before returning its status; polls once per second and returns early as soon as the command completes. Defaults to 0 which returns the current status immediately without waiting."`
+			Id          string `json:"Id" jsonschema:"description=Optional: command ID. When omitted the status of every command is returned."`
+			WaitSeconds int    `json:"WaitSeconds" jsonschema:"description=Optional: wait up to n seconds for the command to finish before returning its status; polls once per second and returns early as soon as the command completes. Defaults to 0 which returns the current status immediately without waiting."`
 		}) (map[string]string, error) {
-			if req.Wait_seconds < 0 {
-				return nil, errors.New("`wait_seconds` must be >= 0")
+			if req.WaitSeconds < 0 {
+				return nil, errors.New("`WaitSeconds` must be >= 0")
 			}
-			if req.Id != "" && req.Wait_seconds > 0 {
-				deadline := time.After(time.Duration(req.Wait_seconds) * time.Second)
+			if req.Id != "" && req.WaitSeconds > 0 {
+				deadline := time.After(time.Duration(req.WaitSeconds) * time.Second)
 				ticker := time.NewTicker(time.Second)
 				defer ticker.Stop()
 				for {
 					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
 					case <-deadline:
 						st := m.Status(req.Id)
 						return map[string]string{
@@ -181,17 +185,17 @@ func getTools(m *Manager) []tool.Tool {
 				"StatusAll": marshalJson(list),
 			}, nil
 		},
-		function.WithName(statusToolName),
+		function.WithName(commandStatusToolName),
 		function.WithDescription("Check command status; returns the status of every command when no ID is given. With WaitSeconds it blocks until the command completes (polling every second and returning as soon as it does), or returns the current status on timeout; suited to long-running async tasks and avoids repeated polling."),
 	)
 
-	outputTool := function.NewFunctionTool(
+	commandOutputTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id     string `json:"Id" jsonschema:"description=Command ID."`
 			Stream string `json:"Stream" jsonschema:"description=Optional: output stream; stdout or stderr. Defaults to stdout."`
 		}) (map[string]string, error) {
 			if req.Id == "" {
-				return nil, errors.New("`id` cannot be empty")
+				return nil, errors.New("`Id` cannot be empty")
 			}
 			if req.Stream == "" {
 				req.Stream = "stdout"
@@ -206,18 +210,18 @@ func getTools(m *Manager) []tool.Tool {
 			}
 			return res, nil
 		},
-		function.WithName(outputToolName),
+		function.WithName(commandOutputToolName),
 		function.WithDescription("Fetch command output; choose stdout or stderr. Output larger than the inline limit is saved to a file and only a head preview is returned inline; see `OutputFile` and `Note` in the result."),
 	)
 
-	interveneTool := function.NewFunctionTool(
+	commandInterveneTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id     string `json:"Id" jsonschema:"description=Command ID."`
 			Input  string `json:"Input" jsonschema:"description=Optional: string written to stdin."`
 			Signal string `json:"Signal" jsonschema:"description=Optional: signal type such as SIGINT/SIGTERM/SIGKILL (support varies across platforms)."`
 		}) (map[string]string, error) {
 			if req.Id == "" {
-				return nil, errors.New("`id` cannot be empty")
+				return nil, errors.New("`Id` cannot be empty")
 			}
 			if req.Input != "" {
 				if err := m.WriteStdin(req.Id, []byte(req.Input)); err != nil {
@@ -231,18 +235,18 @@ func getTools(m *Manager) []tool.Tool {
 				}
 				return map[string]string{"Id": req.Id, "Msg": "signal sent"}, nil
 			}
-			return map[string]string{"Id": req.Id, "Msg": "no action taken; provide `input` or `signal`"}, nil
+			return map[string]string{"Id": req.Id, "Msg": "no action taken; provide `Input` or `Signal`"}, nil
 		},
-		function.WithName(interveneToolName),
-		function.WithDescription("Write to stdin or send a signal to a running command. Windows only supports stdin and forced termination, so use `kill` when you need to terminate a command."),
+		function.WithName(commandInterveneToolName),
+		function.WithDescription("Write to stdin or send a signal to a running command. Windows only supports stdin and forced termination, so use `command_kill` when you need to terminate a command."),
 	)
 
-	killTool := function.NewFunctionTool(
+	commandKillTool := function.NewFunctionTool(
 		func(ctx context.Context, req struct {
 			Id string `json:"Id" jsonschema:"description=Command ID."`
 		}) (map[string]string, error) {
 			if req.Id == "" {
-				return nil, errors.New("`id` cannot be empty")
+				return nil, errors.New("`Id` cannot be empty")
 			}
 			if err := m.Kill(req.Id); err != nil {
 				return nil, err
@@ -250,11 +254,11 @@ func getTools(m *Manager) []tool.Tool {
 			st := m.Status(req.Id)
 			return map[string]string{"Id": req.Id, "Status": st.Status}, nil
 		},
-		function.WithName(killToolName),
+		function.WithName(commandKillToolName),
 		function.WithDescription("Forcefully terminate a running command."),
 	)
 
-	toolSets = append(toolSets, runTool, statusTool, outputTool, interveneTool, killTool)
+	toolSets = append(toolSets, commandRunTool, commandStatusTool, commandOutputTool, commandInterveneTool, commandKillTool)
 	return toolSets
 }
 

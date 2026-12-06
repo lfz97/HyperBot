@@ -124,11 +124,11 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	if (*e).taskTools != nil {
 		extra = append(extra, (*e).taskTools.All()...) // start/list/get/wait/cancel/read_task_run_transcript
 	}
-	// view 只给主 agent：图片作为当前对话的排队输入送回同一轮，Worker 没有可
+	// view_image 只给主 agent：图片作为当前对话的排队输入送回同一轮，Worker 没有可
 	// 延续的用户对话，送进去的图片消息没有归宿。
 	var enqueueView func(model.Message) error
 	if modelConfig.Vision {
-		extra = append(extra, functionTools.GetViewTools()...)
+		extra = append(extra, functionTools.GetViewImageTools()...)
 		enqueueView = e.enqueueViewImage
 	}
 

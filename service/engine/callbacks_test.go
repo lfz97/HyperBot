@@ -1,4 +1,4 @@
-package agent
+package engine
 
 // callbacks.go 里 view AfterTool 回调的单元测试：从工具结果里取压缩版临时文件、
 // 读文件、组装成一条排队 user 消息、读完即删；投递失败时替换结果。工具结果用

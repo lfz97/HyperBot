@@ -36,7 +36,6 @@ type fakeView struct {
 func (f *fakeView) Version() uint64                  { return 1 }
 func (f *fakeView) Records() []string                { return f.records }
 func (f *fakeView) RunStateJSON() string             { return `{"running":false}` }
-func (f *fakeView) TodoText() string                 { return "" }
 func (f *fakeView) NoticeJSON() string               { return `{"kind":"none"}` }
 func (f *fakeView) StartupInfo() ([]string, bool)    { return nil, false }
 func (f *fakeView) SkillItemsJSON() string           { return "[]" }

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 
-	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
 
@@ -37,7 +36,7 @@ type agentRole struct {
 	withGoal bool
 
 	// callbacks 是这个 agent 的全部框架回调（状态栏、max_tokens 钳制、view 图片
-	// 投递），由 agent.MainCallbacks / agent.WorkerCallbacks 一次装齐：WithModelCallbacks
+	// 投递），由 (*Engine).mainCallbacks / workerCallbacks 一次装齐：WithModelCallbacks
 	// 与 WithToolCallbacks 都是整体覆盖语义，不在别处零散追加。
 	callbacks []llmagent.Option
 }
@@ -102,7 +101,7 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		))
 	}
 	opts = append(opts, role.callbacks...)
-	return agent.ConfigBaseAgent(
+	return configBaseAgent(
 		role.name,
 		modelConfig,
 		opts,
@@ -122,17 +121,13 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 	}
 	// view_image 只给主 agent：图片作为当前对话的排队输入送回同一轮，Worker 没有可
 	// 延续的用户对话，送进去的图片消息没有归宿。
-	var enqueueView func(model.Message) error
 	if modelConfig.Vision {
 		extra = append(extra, functionTools.GetViewImageTools()...)
-		enqueueView = e.enqueueViewImage
 	}
 
-	// 状态栏 + 动态max_tokens钳制（公式见 agent/maxtokens.go）。
-	// display 与 flight 都是 e：Engine 同时实现 SetTodoText（engineState.go）与
-	// AppendFlightStatus（flight.go），flight 非 nil 才注入在途任务摘要。
+	// 状态栏 + 动态max_tokens钳制（公式见 maxtokens.go）。
 	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &agent.TokenClampConfig{
+	clamp := &TokenClampConfig{
 		Counter:       counter,
 		ContextWindow: modelConfig.ContextWindow,
 		CfgMaxTokens:  modelConfig.MaxTokens,
@@ -143,7 +138,7 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
 		withGoal:    true,
-		callbacks:   agent.MainCallbacks(e, e, clamp, enqueueView),
+		callbacks:   e.mainCallbacks(clamp, modelConfig.Vision),
 	}, modelConfig)
 }
 
@@ -154,7 +149,7 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 	// Worker 只注入基础状态栏（时间/工作目录/内存）+ max_tokens 钳制：
 	// 不读主对话的 todo、不查记忆、不关心在途的兄弟任务。
 	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &agent.TokenClampConfig{
+	clamp := &TokenClampConfig{
 		Counter:       counter,
 		ContextWindow: modelConfig.ContextWindow,
 		CfgMaxTokens:  modelConfig.MaxTokens,
@@ -163,7 +158,7 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
-		callbacks:   agent.WorkerCallbacks(clamp),
+		callbacks:   workerCallbacks(clamp),
 	}, modelConfig)
 }
 

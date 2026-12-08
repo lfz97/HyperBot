@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/engine/agent"
 	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -74,7 +73,7 @@ func wireMsg(typ string, m model.Message) string {
 // user 块，恢复会话时还会再冒一条。emitChoice（实时事件）与 replayEvent
 // （会话重放）是仅有的两条记录入口，统一经此判定，不要各写一份条件。
 func isHiddenUserRecord(msg model.Message) bool {
-	return msg.Role == model.RoleUser && agent.IsViewMarker(msg.Content)
+	return msg.Role == model.RoleUser && IsViewMarker(msg.Content)
 }
 
 // emitChoice 把框架 Response choice 透传序列化进消息日志，增量/完整靠 type 字段区分，
@@ -121,14 +120,6 @@ func (e *Engine) setRunning(running bool) {
 func (e *Engine) setFatal(style, text string, waitKey bool) {
 	e.mu.Lock()
 	e.runState.Fatal = &Fatal{Text: text, Style: style, WaitKey: waitKey}
-	e.mu.Unlock()
-}
-
-// SetTodoText 更新清单文本（满足 agent.Display 消费方小接口）。
-// ⚠️ 空串也必须写入：清单全部完成后框架会返回 ""，消费端靠空串把清单栏塌回 0 行。
-func (e *Engine) SetTodoText(text string) {
-	e.mu.Lock()
-	e.todoText = text
 	e.mu.Unlock()
 }
 

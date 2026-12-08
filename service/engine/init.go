@@ -84,7 +84,6 @@ type Engine struct {
 	records   []string
 	version   uint64
 	runState  RunState
-	todoText  string
 	notice    notice
 	startup   []string
 	startupOK bool

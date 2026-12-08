@@ -3,7 +3,7 @@ package engine
 // view.go view 工具的引擎侧投递路径。
 //
 // 三个部分的分工：工具本体在 tools/functions/view.go（只校验、把可用路径回给
-// 模型），AfterTool 回调在 agent/callbacks.go（读文件、包成一条 role=user 消息），
+// 模型），AfterTool 回调在 callbacks.go（读文件、包成一条 role=user 消息），
 // 本文件负责把它排进当前 run 并记名额。
 //
 // 图片不能随 tool 消息返回：Chat Completions 的 tool 结果只能是字符串，图片

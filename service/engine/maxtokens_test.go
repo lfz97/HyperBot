@@ -1,4 +1,4 @@
-package agent
+package engine
 
 // clampMaxTokens 的图片 token 估算测试：框架计数器只数文本，图片必须按尺寸补估，
 // 否则钳制偏松（输入+max_tokens 超窗被 provider 拒）。

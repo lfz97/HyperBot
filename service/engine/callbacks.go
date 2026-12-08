@@ -1,9 +1,9 @@
-package agent
+package engine
 
 // callbacks.go 一个 agent 的全部框架回调注册点（model 与 tool 两组）。
 //
 // WithModelCallbacks 与 WithToolCallbacks 都是整体覆盖语义：同一个 agent 上分散
-// 注册会互相顶掉，所以两类回调必须在这里一次装齐；装配点（engine/members.go）
+// 注册会互相顶掉，所以两类回调必须在这里一次装齐；装配点（members.go）
 // 只负责把返回的 Option 追加进 opts，不自己拼回调。
 
 import (
@@ -18,20 +18,18 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// MainCallbacks 装配主 agent 的全部回调：状态栏 + max_tokens 钳制（BeforeModel），
-// 以及 view 的图片投递（AfterTool）。enqueueView 为 nil（未开启 model.vision）时
+// mainCallbacks 装配主 agent 的全部回调：状态栏 + max_tokens 钳制（BeforeModel），
+// 以及 view 的图片投递（AfterTool）。withView 为 false（未开启 model.vision）时
 // 不注册工具回调。
-func MainCallbacks(display Display, flight FlightReporter, clamp *TokenClampConfig, enqueueView func(model.Message) error) []llmagent.Option {
+func (e *Engine) mainCallbacks(clamp *TokenClampConfig, withView bool) []llmagent.Option {
 	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
 				var status string
 				injectBaseStatus(ctx, &status)
-				injectTodoStatus(ctx, display, &status)
+				injectTodoStatus(ctx, &status)
 				injectMemoryStatus(ctx, args.Request.Messages, &status)
-				if flight != nil {
-					flight.AppendFlightStatus(ctx, &status)
-				}
+				e.AppendFlightStatus(ctx, &status)
 				injectGoalStatus(ctx, &status)
 
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
@@ -40,18 +38,18 @@ func MainCallbacks(display Display, flight FlightReporter, clamp *TokenClampConf
 			},
 		)),
 	}
-	if enqueueView != nil {
+	if withView {
 		opts = append(opts, llmagent.WithToolCallbacks(
-			tool.NewCallbacks().RegisterAfterTool(viewSteerAfterTool(enqueueView)),
+			tool.NewCallbacks().RegisterAfterTool(viewSteerAfterTool(e.enqueueViewImage)),
 		))
 	}
 	return opts
 }
 
-// WorkerCallbacks 装配 Worker 的全部回调：只注入基础状态栏（时间/工作目录/内存）+
+// workerCallbacks 装配 Worker 的全部回调：只注入基础状态栏（时间/工作目录/内存）+
 // max_tokens 钳制。Worker 是无记忆的一次性执行者：不读主对话的 todo 清单、不做
 // 记忆检索、不关心在途的兄弟任务；它也没有 view，图片消息对它没有归宿。
-func WorkerCallbacks(clamp *TokenClampConfig) []llmagent.Option {
+func workerCallbacks(clamp *TokenClampConfig) []llmagent.Option {
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {

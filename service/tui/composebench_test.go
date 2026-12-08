@@ -87,12 +87,12 @@ func buildSession() []string {
 			ToolCalls: []model.ToolCall{
 				{ID: fmt.Sprintf("t%d-a", turn), Function: model.FunctionDefinitionParam{Name: "edit_file", Arguments: []byte(fmt.Sprintf(`{"Path":"/home/lfz/hyperbot/service/main.go","Old":"x%d","New":"y%d"}`, turn, turn))}},
 				{ID: fmt.Sprintf("t%d-b", turn), Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(fmt.Sprintf(`{"Path":"/tmp/x%d.go","Content":%s}`, turn, strconv.Quote(code)))}},
-				{ID: fmt.Sprintf("t%d-c", turn), Function: model.FunctionDefinitionParam{Name: "command_run", Arguments: []byte(fmt.Sprintf(`{"process":"bash","args":["-c","tail -n 50 log%d.log"]}`, turn))}},
+				{ID: fmt.Sprintf("t%d-c", turn), Function: model.FunctionDefinitionParam{Name: "command_run", Arguments: []byte(fmt.Sprintf(`{"Process":"bash","Args":["-c","tail -n 50 log%d.log"]}`, turn))}},
 			},
 		}))
 		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-a", turn), Content: `{"Diff":` + strconv.Quote(diff) + `}`}))
 		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-b", turn), Content: fmt.Sprintf(`{"BytesWritten":%d}`, len(code))}))
-		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-c", turn), Content: fmt.Sprintf(`{"status":"done","exitCode":0,"id":"p%d","output":%s}`, turn, strconv.Quote(output))}))
+		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-c", turn), Content: fmt.Sprintf(`{"Status":"done","ExitCode":0,"Id":"p%d","Output":%s}`, turn, strconv.Quote(output))}))
 		recs = append(recs, wire("message", model.Message{Role: "assistant", Content: "# 自检报告\n\n" + table.String() + "\n结论：全部正常。" + strings.Repeat(" 详细说明段落，包含中英文混合内容与 markdown 强调。", 20)}))
 	}
 	return recs

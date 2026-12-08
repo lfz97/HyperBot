@@ -91,7 +91,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 
 	notice := t.fetchNotice(rs.Running, w)
 
-	// 引擎装配与 TUI 并发启动，需轮询至离开 booting 态后再停止。
+	// 启动后轮询首次启动状态，离开 booting 态即停止；config 态由 bootField 触发配置页。
 	var bootField map[string]string
 	if !st.bootDone {
 		if fs, ok := t.fetchFirstStartup(); ok && fs.State != "booting" {

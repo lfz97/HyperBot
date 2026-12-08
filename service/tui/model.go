@@ -4,11 +4,9 @@ import (
 	"encoding/json"
 )
 
-// wireFatal 描述引擎终态提示与退出交互方式。
+// wireFatal 描述引擎终态错误。
 type wireFatal struct {
-	Text    string `json:"text"`
-	Style   string `json:"style"` // plain | error | success | exit
-	WaitKey bool   `json:"waitKey"`
+	Text string `json:"text"`
 }
 
 // wireRunState 对应引擎侧运行状态快照。

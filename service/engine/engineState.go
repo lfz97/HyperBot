@@ -40,9 +40,6 @@ func (e *Engine) appendTyped(typ, text string) {
 // AppendSummary 追加一条上下文摘要记录。
 func (e *Engine) AppendSummary(text string) { e.appendTyped(RecSummary, text) }
 
-// AppendRecordJSON 追加一条已序列化的 JSON 日志记录。
-func (e *Engine) AppendRecordJSON(raw string) { e.appendRecord(raw) }
-
 // wireRecord 定义消息日志的通用 JSON 结构。
 type wireRecord struct {
 	Type string         `json:"type"`
@@ -74,7 +71,7 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 			d.ReasoningContent = ""
 		}
 		if d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) != 0 || d.Role == "tool" {
-			e.AppendRecordJSON(wireMsg("delta", d))
+			e.appendRecord(wireMsg(RecDelta, d))
 		}
 	}
 	if !isPartial {
@@ -83,21 +80,15 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 			m.ReasoningContent = ""
 		}
 		if strings.TrimSpace(m.Content) != "" || len(m.ToolCalls) != 0 || m.Role == "tool" {
-			e.AppendRecordJSON(wireMsg("message", m))
+			e.appendRecord(wireMsg(RecMessage, m))
 		}
 	}
 }
 
-func (e *Engine) setRunning(running bool) {
-	e.mu.Lock()
-	e.runState.Running = running
-	e.mu.Unlock()
-}
-
 // setFatal 设置进程致命终态以通知 UI 渲染退出界面。
-func (e *Engine) setFatal(style, text string, waitKey bool) {
+func (e *Engine) setFatal(text string) {
 	e.mu.Lock()
-	e.runState.Fatal = &Fatal{Text: text, Style: style, WaitKey: waitKey}
+	e.runState.Fatal = &Fatal{Text: text}
 	e.mu.Unlock()
 }
 

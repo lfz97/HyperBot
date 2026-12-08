@@ -19,13 +19,6 @@ const (
 )
 
 const (
-	FatalPlain   = "plain"
-	FatalError   = "error"
-	FatalSuccess = "success"
-	FatalExit    = "exit"
-)
-
-const (
 	BootBooting      = "booting"
 	BootConfigNeeded = "config"
 	BootReady        = "ready"
@@ -40,18 +33,15 @@ const (
 	NoticeClear           = "cleared"
 )
 
-// Fatal 描述触发退出的进程终态信息。
+// Fatal 描述触发退出的进程终态错误。
 type Fatal struct {
-	Text    string `json:"text"`
-	Style   string `json:"style"`
-	WaitKey bool   `json:"waitKey"` // true 表示渲染后等待按键再退出
+	Text string `json:"text"`
 }
 
 // RunState 描述暴露给 UI 的引擎运行状态快照。
 type RunState struct {
-	Running  bool   `json:"running"`
-	Retrying bool   `json:"retrying"`
-	Fatal    *Fatal `json:"fatal"` // 非 nil 表示进程应退出
+	Running bool   `json:"running"`
+	Fatal   *Fatal `json:"fatal"` // 非 nil 表示进程应退出
 }
 
 // SkillItem 描述技能命令与说明。
@@ -85,9 +75,8 @@ func (e *Engine) Records() []string {
 func (e *Engine) RunStateJSON() string {
 	e.mu.Lock()
 	rs := RunState{
-		Running:  e.runState.Running,
-		Retrying: e.retry.retrying,
-		Fatal:    e.runState.Fatal,
+		Running: e.runState.Running,
+		Fatal:   e.runState.Fatal,
 	}
 	e.mu.Unlock()
 	b, err := json.Marshal(rs)

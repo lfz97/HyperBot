@@ -145,7 +145,8 @@ func MovePath(ctx context.Context, req struct {
 		return nil, fmt.Errorf("source was moved but could not be removed: %w", err)
 	}
 	return map[string]string{
-		"Moved": fmt.Sprintf("%s → %s", req.OldPath, req.NewPath),
+		"OldPath": req.OldPath,
+		"NewPath": req.NewPath,
 	}, nil
 }
 

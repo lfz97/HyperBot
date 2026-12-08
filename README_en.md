@@ -7,9 +7,9 @@ A terminal-native AI Agent assistant: multi-model (OpenAI / Anthropic), MCP tool
 - **Multi-model**: OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude. Switch models with one config line; DeepSeek variants are auto-detected
 - **MCP integration**: SSE / Streamable HTTP / stdin transports, any number of toolsets configured via a YAML list
 - **Local command execution**: built-in command lifecycle tools (submit → status → output → intervene → kill). PTY-based, so interactive tools like `ssh` and `sudo` work. The agent can autonomously complete the "write code → compile → run → debug" loop
-- **Multimodal image reading**: enable `model.vision` to give the agent a `view` tool — local images are content-sniffed, auto-compressed to fit provider limits, and delivered back into the same turn via the steer queue
+- **Multimodal image reading**: enable `model.vision` to give the agent a `view_image` tool — local images are content-sniffed, auto-compressed to fit provider limits, and delivered back into the same turn via the steer queue
 - **Context management**: automatic session summarization + window-scaled tool result compaction — preserves prefix KV cache stability while keeping long conversations within context limits
-- **Long-term memory**: key information is auto-extracted to SQLite after each turn and retrieved into context in later conversations
+- **Long-term memory**: persistent SQLite memory that the agent writes through memory tools; relevant entries are recalled into the request tail every turn
 - **Skill system**: drop a `SKILL.md` into `.hyperbot/skills/` to inject domain knowledge
 - **Real-time streaming**: reasoning and tool calls visible as they happen
 
@@ -65,13 +65,13 @@ model:
   baseurl: "https://api.deepseek.com"
   apikey: "your-api-key"
   apitype: "openai"               # openai or anthropic
-  contextwindow: 64000            # Context window; must be ≤ the model's actual limit
+  contextwindow: 1000000          # Context window; must be ≤ the model's actual limit
   anthropicAuthHeaderTransfer: false  # true=Authorization Bearer, false=X-Api-Key
   stream: true                    # Streaming output
-  vision: false                   # Multimodal image reading via the view tool (multimodal models only)
+  vision: false                   # Multimodal image reading via the view_image tool (multimodal models only)
 ```
 
-MCP services are configured via the `mcp` (HTTP) and `stdin_mcp` (subprocess) lists. Other options are documented as comments in the generated config file.
+MCP services are configured via the `http_mcp` (HTTP) and `stdin_mcp` (subprocess) lists. Other options are documented as comments in the generated config file.
 
 ## License
 

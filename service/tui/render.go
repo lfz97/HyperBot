@@ -23,7 +23,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	if st.bannerDone {
 		blocks = append(blocks, viewBlock{text: strings.Trim(st.banner, "\n")})
 	}
-	w := textWidth(st.width)
+	w := st.width
 
 	tailReasoning := &strings.Builder{} // 流式尾段：末尾连续 delta 累积的思考/正文
 	tailContent := &strings.Builder{}

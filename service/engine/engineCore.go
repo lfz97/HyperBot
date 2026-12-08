@@ -103,6 +103,7 @@ func (e *Engine) flush() error {
 		return err
 	}
 	e.loadSkills()
+	e.refreshMCPFromConfig()
 	return e.newRunner()
 }
 
@@ -122,6 +123,10 @@ func (e *Engine) releaseRuntime() {
 		(*e.AgentRunner_p).Runner.Close()
 		e.AgentRunner_p = nil
 	}
+	for _, ts := range e.mcpToolsets {
+		ts.Close()
+	}
+	e.mcpToolsets = nil
 	for _, ts := range e.builtinToolsets {
 		ts.Close()
 	}
@@ -156,8 +161,8 @@ func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 		return err
 	}
 	e.newSessionID()
-	e.setBootState(BootReady, nil) // 成对写：清空预填值 + 推进状态，同一临界区（裸写 firstStartupFields 是数据竞争）
 	e.setStartupInfo(e.startupInfoLines())
+	e.setBootState(BootReady, nil) // 成对写：清空预填值 + 推进状态，同一临界区（裸写 firstStartupFields 是数据竞争）
 	return nil
 }
 

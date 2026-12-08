@@ -76,13 +76,9 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		llmagent.WithAddSessionSummary(true),                                           //启用上下文压缩注入
 		llmagent.WithSessionSummaryInjectionMode(llmagent.SessionSummaryInjectionUser), //摘要注入到user message，不与system prompt中的SOP规则竞争优先级
 		llmagent.WithSyncSummaryIntraRun(true),                                         //在同一次对话中同步更新摘要
-		llmagent.WithEnableContextCompaction(true),                                     // 启用 tool result 压缩（Pass 1+2）
-		llmagent.WithContextCompactionToolResultMaxTokens(8192),                        // Pass 1 预算：历史 tool result >8K 才换 placeholder（默认1024过激：实测真实结果 p50=191/p99=3.7K，8192 覆盖99.7%；与 Pass 2 对齐成一条规则：≤8K 原文，>8K 首尾截断）
-		llmagent.WithContextCompactionOversizedToolResultMaxTokens(8192),               // Pass 2: 超大 tool result 首尾保留截断
-		llmagent.WithEnableOnDemandSession(true),                                       // 按需加载被压缩的原始数据（session_load）
-		llmagent.WithContextCompactionTokenCounter(counter),                            //裁剪阈值判定用精确计数：默认 rune/4 对中文低估 3~4 倍，会漏裁
 		llmagent.WithEnableParallelTools(true),                                         //启用并行工具调用，提升工具调用效率
 	}
+	opts = append(opts, contextCompactionOptions(modelConfig.ContextWindow, counter)...)
 	if (*e).SkillRepo != nil {
 		// SkillRepo 为 nil 时必须跳过（loadSkills 忽略了 NewFSRepository 的错误）：
 		// WithSkills(nil) 仍会挂载 skill 工具，其 Declaration 在 nil repo 上直接 panic。
@@ -169,4 +165,42 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
 		callbacks:   agent.WorkerCallbacks(clamp),
 	}, modelConfig)
+}
+
+const (
+	// contextCompactionThresholdRatio 触发 pre-LLM 同步摘要保护（maybeCompactContextBeforeLLM）
+	// 的窗口比例；设为 0.75，略高于摘要器阈值 0.70 作为第二道同步兜底线。
+	contextCompactionThresholdRatio = 0.75
+)
+
+// compactionTokenThresholds 按模型 ContextWindow 缩放 Pass 1 / Pass 2 工具结果预算：
+//   - ≥500K（1M 档）：Pass 1=32768, Pass 2=24576——常规 <64KB 代码/日志（约 10K–22K tokens）
+//     零 Pass 1 KV 前缀缓存击穿，仅极端高密度大文本触发 Pass 2 首尾截断。
+//   - 128K–500K 档：Pass 1=24576, Pass 2=16384——放行常用 8K–16K 文件同时控住单轮突发风险。
+//   - ≤64K / 未知窗口：回落 8192/8192 安全基线。
+func compactionTokenThresholds(contextWindow int) (pass1MaxTokens, pass2MaxTokens int) {
+	switch {
+	case contextWindow >= 500000:
+		return 32768, 24576
+	case contextWindow >= 128000:
+		return 24576, 16384
+	default:
+		return 8192, 8192
+	}
+}
+
+func contextCompactionOptions(contextWindow int, counter model.TokenCounter) []llmagent.Option {
+	pass1MaxTokens, pass2MaxTokens := compactionTokenThresholds(contextWindow)
+	return []llmagent.Option{
+		// 保留 EnableContextCompaction(true)：除 Pass 2 首尾保护外，llmflow 依赖该开关开启
+		// pre-LLM 同步摘要兜底（maybeCompactContextBeforeLLM），关闭它会导致大任务先破窗再摘要。
+		llmagent.WithEnableContextCompaction(true),
+		llmagent.WithContextCompactionThresholdRatio(contextCompactionThresholdRatio),
+		llmagent.WithContextCompactionToolResultMaxTokens(pass1MaxTokens),
+		llmagent.WithContextCompactionOversizedToolResultMaxTokens(pass2MaxTokens),
+		// 关闭按需召回工具（session_load / session_search）：消融实验显示工程任务常规 0 调用，
+		// 而在单轮突发触发 Pass 2 时，recovery 提示反而诱发重复 session_load 放大环路。
+		llmagent.WithEnableOnDemandSession(false),
+		llmagent.WithContextCompactionTokenCounter(counter),
+	}
 }

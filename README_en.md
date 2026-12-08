@@ -8,7 +8,7 @@ A terminal-native AI Agent assistant: multi-model (OpenAI / Anthropic), MCP tool
 - **MCP integration**: SSE / Streamable HTTP / stdin transports, any number of toolsets configured via a YAML list
 - **Local command execution**: built-in command lifecycle tools (submit → status → output → intervene → kill). PTY-based, so interactive tools like `ssh` and `sudo` work. The agent can autonomously complete the "write code → compile → run → debug" loop
 - **Multimodal image reading**: enable `model.vision` to give the agent a `view` tool — local images are content-sniffed, auto-compressed to fit provider limits, and delivered back into the same turn via the steer queue
-- **Context management**: automatic session summarization + tool result compaction + on-demand retrieval — long conversations never overflow the model's context window
+- **Context management**: automatic session summarization + window-scaled tool result compaction — preserves prefix KV cache stability while keeping long conversations within context limits
 - **Long-term memory**: key information is auto-extracted to SQLite after each turn and retrieved into context in later conversations
 - **Skill system**: drop a `SKILL.md` into `.hyperbot/skills/` to inject domain knowledge
 - **Real-time streaming**: reasoning and tool calls visible as they happen

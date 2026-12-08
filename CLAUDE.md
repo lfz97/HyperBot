@@ -253,11 +253,11 @@ Persistent long-term memory using SQLite, with background LLM-based extraction a
 
 HyperBot uses three complementary mechanisms to prevent context overflow:
 
-### 1. Session Summarization (`service/engine/session/summarizer.go` + `service/engine/init.go`)
+### 1. Session Summarization (`service/engine/session/summarizer.go` + `service/engine/members.go`)
 - `WithAddSessionSummary(true)` on the LLM agent enables async summary injection
-- Summarizer triggers at `CheckTokenThreshold(0.6 * contextwindow)` OR `CheckTimeThreshold(10min)` via `WithChecksAny`
-- `WithSkipRecent` preserves the last complete interaction cycle (from last user message to tail) from being summarized — keeps current turn intact in prompt
-- `WithToolResultFormatter` truncates tool results to 1000 runes (head 500 + tail 500) before entering summary model input — reduces noise, improves summary quality. Only affects summary input; original events remain intact in session for `session_search`/`session_load`
+- Summarizer triggers at `CheckTokenThreshold(0.70 * contextwindow)` via `WithContextThreshold`
+- `WithSkipRecentContext` preserves the last complete interaction cycle (from last user message to tail) from being summarized — keeps current turn intact in prompt
+- `WithToolResultFormatter` truncates tool results to 1000 runes (head 500 + tail 500) before entering summary model input — reduces noise, improves summary quality
 - `WithSyncSummaryIntraRun(true)` enables synchronous summary refresh between LLM loop iterations in the same run — ensures compressed state is visible to next LLM call in long ReAct chains
 - `WithSessionSummaryInjectionMode(SessionSummaryInjectionUser)` injects summary into user message instead of system message — keeps system prompt clean (SOP rules only), summary participates in normal window management
 - Token counting uses `model/tiktoken` (BPE), configured via `summary.SetTokenCounter(counter)`
@@ -266,18 +266,20 @@ HyperBot uses three complementary mechanisms to prevent context overflow:
 - Post-summary hook strips `<think>...</think>` tags from summary text
 - `WithToolResultFormatter` affects summary input AND threshold token counting — the formatter truncates content before token estimation, so the effective threshold is based on truncated content, not original. This is intentional: summary model sees cleaner input and produces better state recovery
 - `extractTokenThresholdMessage` includes `ReasoningContent` in calculation (previously dropped silently, causing delayed summarization for DeepSeek reasoning models)
-### 2. Context Compaction (`service/engine/init.go` — agent factory in `newRunner()`)
-- `WithEnableContextCompaction(true)` enables deterministic tool result compression before each LLM call
-- **Pass 1**: Historical tool results > 1024 tokens → replaced with placeholder (`event_id`/`tool_call_id` preserved for `session_load` recovery)
-  - Protects current invocation + `KeepRecentRequests` (default 1) most recent completed invocations
-- **Pass 2**: Any tool result > 8192 tokens → head+tail truncation with `[...N chars truncated...]` marker
-  - Applies to ALL invocations including current; gated on `OversizedToolResultMaxTokens > 0`
-- Triggers at 70% context window (`ContextCompactionThresholdRatio`, default 0.7)
+
+### 2. Context Compaction (`service/engine/members.go` — `contextCompactionOptions`)
+- `WithEnableContextCompaction(true)` enables deterministic tool result compression and the pre-LLM synchronous summary fallback (`maybeCompactContextBeforeLLM`) before each LLM call
+- Pass 1 / Pass 2 thresholds scale by `modelConfig.ContextWindow` via `compactionTokenThresholds` so standard `<64KB` files stay intact in large windows without breaking prefix KV cache:
+  - `≥500K` (e.g. `1M`): **Pass 1 = `32,768`**, **Pass 2 = `24,576`**
+  - `128K–500K`: **Pass 1 = `24,576`**, **Pass 2 = `16,384`**
+  - `≤64K` / fallback: **Pass 1 = `8,192`**, **Pass 2 = `8,192`**
+- **Pass 1**: Historical tool results exceeding the Pass 1 budget (beyond current + `KeepRecentRequests` = 1) → replaced with `[elided]` placeholder
+- **Pass 2**: Any tool result (including current request) exceeding the Pass 2 budget → head+tail truncation with `[...N chars truncated...]` marker
+- Triggers pre-LLM sync fallback at 75% context window (`WithContextCompactionThresholdRatio(0.75)`)
 - If still over threshold after compaction → sync `CreateSessionSummary` runs as fallback → request rebuilt
 
-### 3. On-Demand Session (`service/engine/agent/base.go`)
-- `WithEnableOnDemandSession(true)` gives agent `session_load`/`session_search` tools
-- Compacted/truncated tool results can be retrieved by `event_id` with `content_offset`/`content_limit` for sliced loading
+### 3. On-Demand Session (`service/engine/members.go`)
+- `WithEnableOnDemandSession(false)` disables `session_load`/`session_search` injection by default (in ablation benchmarks, coding agents preferred `grep`/`read_file` with 0 `session_load` calls across standard multi-turn tasks, while Pass 2 recovery hints could trigger duplicate `session_load` amplification loops in single-turn bursts)
 
 ### Troubleshooting Context Overflow
 - **Symptom**: API error "requested X tokens exceeds maximum Y" (X >> Y)
@@ -285,7 +287,7 @@ HyperBot uses three complementary mechanisms to prevent context overflow:
 - **Verify**: `contextwindow` in config MUST be ≤ actual model limit (not larger, or threshold triggers too late)
 - **Note**: tiktoken `cl100k_base` vs DeepSeek API token count differs ~4-7% (empirically verified) — not enough to explain large discrepancies
 - **Root cause pattern**: first summary attempt fails → delta grows unbounded → all subsequent attempts also fail (cascade failure)
-- **Fix**: enable Context Compaction + lower `CheckTokenThresholdPercent` if needed
+- **Fix**: keep Context Compaction enabled + lower `CheckTokenThresholdPercent` if needed
 
 ## Documentation Style
 

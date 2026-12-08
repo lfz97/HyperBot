@@ -125,7 +125,7 @@ func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 	}
 	if err := e.flush(); err != nil {
 		// 装配失败后置为致命终态并立即返回，避免阻塞 TUI 事件循环
-		e.setFatal(FatalError, err.Error(), true)
+		e.setFatal(err.Error())
 		return err
 	}
 	e.newSessionID()
@@ -194,12 +194,13 @@ func (e *Engine) Shutdown() {
 	}
 }
 
-// NewConversation 在空闲时重置会话 ID 并记录 /new 命令。
+// NewConversation 在空闲时清空消息记录、重置会话 ID，并留下 /new 记录与通知。
 func (e *Engine) NewConversation() bool {
 	if e.isRunning() {
 		e.setNotice(NoticeWarning, "agent is running, try /new later")
 		return false
 	}
+	e.clearRecords()
 	(*e).appendTyped(RecSlash, "/new")
 	e.newSessionID()
 	(*e).setNotice(NoticeNewConversation, "")
@@ -239,7 +240,7 @@ func (e *Engine) StartGoal(objective string) error {
 // ClearRecords 在空闲时清空消息记录并触发界面清屏通知。
 func (e *Engine) ClearRecords() bool {
 	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try /clear later")
+		e.setNotice(NoticeWarning, "agent is running, try again later")
 		return false
 	}
 	e.clearRecords()

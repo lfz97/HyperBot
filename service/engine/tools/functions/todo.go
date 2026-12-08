@@ -58,7 +58,7 @@ func TodoStatusBar(ctx context.Context) string {
 	return renderTodoStatusBar(items)
 }
 
-// renderTodoStatusBar 将 todo 条目列表渲染为多行紧凑摘要（同时供状态栏与 TUI TodoBar 复用）。
+// renderTodoStatusBar 将 todo 条目列表渲染为多行紧凑摘要（供状态栏注入使用）。
 func renderTodoStatusBar(items []todo.Item) string {
 	var inProgressText string
 	var pendingTexts []string

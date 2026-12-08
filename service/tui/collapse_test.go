@@ -419,7 +419,7 @@ func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 		t.Fatalf("rejected /new must not touch anchor/forceCompose")
 	}
 	if fake.newCalls != 1 || fake.clearCalls != 0 {
-		t.Fatalf("rejected /new must not call ClearRecords: new=%d clear=%d", fake.newCalls, fake.clearCalls)
+		t.Fatalf("rejected /new must not clear the screen: new=%d clear=%d", fake.newCalls, fake.clearCalls)
 	}
 
 	fake.denyNew = false
@@ -430,27 +430,8 @@ func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 	if tu.anchor != nil || !tu.forceCompose.Load() {
 		t.Fatalf("successful /new must clear anchor and force recompose")
 	}
-	if fake.newCalls != 2 || fake.clearCalls != 1 {
-		t.Fatalf("successful /new must call NewConversation then ClearRecords: new=%d clear=%d", fake.newCalls, fake.clearCalls)
-	}
-}
-
-func TestNewKeepsExpandWhenClearRejected(t *testing.T) {
-	fake := &fakeView{denyClear: true}
-	tu := NewTui(fake)
-	tu.expand.toggle("think:0")
-	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
-	tu.forceCompose.Store(false)
-
-	tu.dispatchSlash("/new")
-	if !tu.expand.expanded("think:0") {
-		t.Fatalf("rejected /clear must not reset expand state")
-	}
-	if tu.anchor == nil || tu.forceCompose.Load() {
-		t.Fatalf("rejected /clear must not touch anchor/forceCompose")
-	}
-	if fake.newCalls != 1 || fake.clearCalls != 1 {
-		t.Fatalf("/new must still attempt ClearRecords: new=%d clear=%d", fake.newCalls, fake.clearCalls)
+	if fake.newCalls != 2 || fake.clearCalls != 0 {
+		t.Fatalf("NewConversation owns clearing; TUI must not call ClearRecords: new=%d clear=%d", fake.newCalls, fake.clearCalls)
 	}
 }
 

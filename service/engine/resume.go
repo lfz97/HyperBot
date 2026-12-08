@@ -154,7 +154,7 @@ func (e *Engine) replayEvent(ev *event.Event) {
 		if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && m.Role != "tool" {
 			continue
 		}
-		e.AppendRecordJSON(wireMsg(RecMessage, m))
+		e.appendRecord(wireMsg(RecMessage, m))
 	}
 }
 

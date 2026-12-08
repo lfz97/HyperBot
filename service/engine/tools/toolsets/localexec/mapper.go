@@ -16,9 +16,9 @@ type Mappers interface {
 
 // InjectMapper 注册 localexec 各工具的渲染字段映射。
 func InjectMapper(m Mappers) {
-	m.AddMapping(commandRunToolName, []string{"Process", "Args"}, []string{"Status", "ExitCode", "Id", "Output"})
-	m.AddMapping(commandStatusToolName, []string{"Id"}, []string{"Status", "ExitCode", "Id", "Pid", "StatusAll"})
-	m.AddMapping(commandOutputToolName, []string{"Id", "Stream"}, []string{"Id", "Output", "Note", "OutputFile"})
-	m.AddMapping(commandInterveneToolName, []string{"Id", "Signal"}, []string{"Msg"})
+	m.AddMapping(commandRunToolName, []string{"Process", "Args"}, []string{"Status", "ExitCode", "Id", "Output", "Message", "Error", "OutputFile", "TotalBytes", "Note"})
+	m.AddMapping(commandStatusToolName, []string{"Id", "WaitSeconds"}, []string{"Status", "ExitCode", "Id", "Pid", "Error", "Msg", "StatusAll"})
+	m.AddMapping(commandOutputToolName, []string{"Id", "Stream"}, []string{"Id", "Output", "OutputFile", "TotalBytes", "Note"})
+	m.AddMapping(commandInterveneToolName, []string{"Id", "Input", "Signal"}, []string{"Id", "Msg"})
 	m.AddMapping(commandKillToolName, []string{"Id"}, []string{"Status"})
 }

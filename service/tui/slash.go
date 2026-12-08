@@ -25,10 +25,9 @@ type slashCmd struct {
 // slashRegistry 注册全部内置斜杠命令，顺序即补全浮层展示顺序。
 var slashRegistry = []slashCmd{
 	{"/new", "start a new conversation (clears screen)", false, func(t *TUI, _ string) slashResult {
+		// 引擎侧原子完成清屏、/new 记录与会话重置，避免记录和通知被后续清屏覆盖
 		if t.engine.NewConversation() {
-			if t.engine.ClearRecords() { // running 时历史未清，不可重置展开态
-				t.resetExpand()
-			}
+			t.resetExpand()
 		}
 		return slashResult{handled: true}
 	}},

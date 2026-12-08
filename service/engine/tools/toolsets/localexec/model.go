@@ -36,7 +36,6 @@ type StatusInfo struct {
 	ExitCode  int       `json:"ExitCode"`
 	Error     string    `json:"Error,omitempty"`
 	Command   string    `json:"Command"`
-	Shell     string    `json:"Shell"`
 	CreatedAt time.Time `json:"CreatedAt"`
 	StartedAt time.Time `json:"StartedAt,omitempty"`
 	EndedAt   time.Time `json:"EndedAt,omitempty"`

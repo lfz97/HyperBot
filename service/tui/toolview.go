@@ -1,8 +1,5 @@
 package tui
 
-// 工具块渲染。纯函数模块：composeView 每帧全量重放，无状态、无副作用。
-// 数据流：args/result JSON → ParamMapper 提取（无登记走兜底）→ 参数行 / 结果按内容类型路由。
-
 import (
 	"bytes"
 	"encoding/json"
@@ -19,79 +16,24 @@ import (
 )
 
 const (
-	argValueMaxRunes = 120 // 参数/标量值单行截断
-	blockMaxLines    = 40  // diff/长文本/代码块默认显示行数（用户指定：概览多看一点）
+	argValueMaxRunes = 120
+	blockMaxLines    = 40
 
-	// tab 展开宽度：ANSI 宽度测量把 \t 计 0 列而终端展开 8 列制表位，
-	// 不展开则含 tab 的行"测量达标、实际越界"。
+	// 展开 tab 为 4 空格，避免宽度测量计为 0 列而终端按制表位展开导致超宽。
 	tabSpaces = "    "
 )
 
-// codeArgFields 工具参数中的"代码内容"字段：从参数值行摘除，并在响应未携带
-// 代码块时（如 write_file 去掉了响应 content 回显）渲染参数侧高亮代码块。
+// codeArgFields 指定从参数行摘除并按代码块高亮的参数字段。
 var codeArgFields = map[string]string{
 	"write_file": "Content",
 }
 
-// codeResultFields 工具结果中的"代码内容"字段：渲染为高亮代码块——
-// read_file 携带 Content；write_file 保留小写 content 兼容历史会话记录。
+// codeResultFields 指定需要渲染为高亮代码块的结果字段。
 var codeResultFields = map[string]string{
-	"write_file": "content",
-	"read_file":  "Content",
+	"read_file": "Content",
 }
 
-// legacyToolAliases 把历史会话（/resume）中的旧工具名映射到统一后的 snake_case 规范名，
-// 使参数排序、代码块高亮与 diff 块头兼容旧记录。
-var legacyToolAliases = map[string]string{
-	"WriteFile":        "write_file",
-	"ReadFile":         "read_file",
-	"EditFile":         "edit_file",
-	"Grep":             "grep",
-	"SearchInFile":     "grep",
-	"DeleteFile":       "delete_file",
-	"FileStat":         "file_stat",
-	"Diff":             "diff_files",
-	"LS":               "list_dir",
-	"Mkdir":            "make_dir",
-	"CP":               "copy_path",
-	"MV":               "move_path",
-	"Glob":             "glob",
-	"view":             "view_image",
-	"CommandRun":       "command_run",
-	"CommandStatus":    "command_status",
-	"CommandOutput":    "command_output",
-	"CommandIntervene": "command_intervene",
-	"CommandKill":      "command_kill",
-}
-
-func canonicalToolName(name string) string {
-	if canon, ok := legacyToolAliases[name]; ok {
-		return canon
-	}
-	return name
-}
-
-func lookupField(fields map[string]string, name string) string {
-	if v := fields[name]; v != "" {
-		return v
-	}
-	if canon := canonicalToolName(name); canon != name {
-		return fields[canon]
-	}
-	return ""
-}
-
-func lookupParamMapper(name string) *tools.ParamMapper {
-	if m := paramMappers[name]; m != nil {
-		return m
-	}
-	if canon := canonicalToolName(name); canon != name {
-		return paramMappers[canon]
-	}
-	return nil
-}
-
-// argPath 工具调用参数中的目标文件路径（选 lexer 用）。
+// argPath 从工具参数中提取目标文件路径以选择语法高亮 lexer。
 func argPath(obj map[string]any) string {
 	for _, k := range []string{"Path", "PathA", "File", "FilePath"} {
 		if s, ok := obj[k].(string); ok && s != "" {
@@ -101,16 +43,14 @@ func argPath(obj map[string]any) string {
 	return ""
 }
 
-// resultObjectOf 结果对象解析，非对象返回 nil。
 func resultObjectOf(result string) map[string]any {
 	obj, _ := decodeJSONObject([]byte(strings.TrimSpace(result)))
 	return obj
 }
 
-// paramMappers 工具名 → 字段登记索引；测试可整体替换后恢复。
+// paramMappers 缓存按工具名索引的参数映射表（测试可临时替换）。
 var paramMappers = indexMappers(tools.GetParamMapper())
 
-// indexMappers 线性登记表建按名索引。
 func indexMappers(ms *tools.Mappers) map[string]*tools.ParamMapper {
 	idx := make(map[string]*tools.ParamMapper, len(*ms))
 	for _, m := range *ms {
@@ -119,19 +59,14 @@ func indexMappers(ms *tools.Mappers) map[string]*tools.ParamMapper {
 	return idx
 }
 
-// kvRow 工具块内的一行键值（参数字段或结果标量字段）。
 type kvRow struct{ key, val string }
 
-// textBlock 结果里的多行内容块（diff 或长文本）。
 type textBlock struct {
 	text   string
 	isDiff bool
 }
 
-// ── 参数行 ──────────────────────────────────────────────
-
-// argRows 参数字段行：按 mapper.In 登记顺序提取；无登记遍历顶层键（字典序）；
-// JSON 数组显示项数（todo_write 的整份清单）；非法 JSON 退化为原文单行截断。
+// argRows 按参数映射顺序提取工具入参键值对，无映射时回落键排序或原文兜底。
 func argRows(name string, args []byte) []kvRow {
 	if len(args) == 0 {
 		return nil
@@ -142,7 +77,6 @@ func argRows(name string, args []byte) []kvRow {
 	if n, isArray := decodeJSONArray(args); isArray {
 		return []kvRow{{key: "args", val: fmt.Sprintf("%d items", n)}}
 	}
-	// 非法 JSON：截断原文兜底，宁可朴素不可消失
 	s := truncateRunes(compactLine(string(args)), argValueMaxRunes)
 	if s == "" || s == "{}" || s == "()" {
 		return nil
@@ -150,8 +84,7 @@ func argRows(name string, args []byte) []kvRow {
 	return []kvRow{{key: "args", val: s}}
 }
 
-// rowsFromKeys 从 JSON 对象按键序提取键值行（值折叠多行、截断；空字符串值
-// 跳过——传了但为空的字段（如 Id:""）显示成空尾巴是噪音）。
+// rowsFromKeys 按给定键序提取非空参数键值对并单行截断。
 func rowsFromKeys(obj map[string]any, keys []string) []kvRow {
 	var rows []kvRow
 	for _, k := range keys {
@@ -168,19 +101,17 @@ func rowsFromKeys(obj map[string]any, keys []string) []kvRow {
 	return rows
 }
 
-// orderedKeys 键序：有 mapper 登记按登记顺序（登记为空切片则无行），
-// 无登记（MCP/未知工具）字典序兜底；纯数字键（grep 的 "0"~"N"）
-// 按数值排序——字典序会把 "10" 排在 "2" 前面。
+// orderedKeys 按映射定义、数字键序或字典序返回字段提取顺序。
 func orderedKeys(name string, obj map[string]any, in bool) []string {
 	var registered []string
-	if m := lookupParamMapper(name); m != nil {
+	if m := paramMappers[name]; m != nil {
 		if in {
 			registered = m.In
 		} else {
 			registered = m.Out
 		}
 	}
-	if registered != nil {
+	if registered != nil { // 空切片表示有意不展示任何字段，仅 nil 走兜底排序
 		return registered
 	}
 	keys := make([]string, 0, len(obj))
@@ -188,7 +119,7 @@ func orderedKeys(name string, obj map[string]any, in bool) []string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if allDigits(keys) {
+	if allDigits(keys) { // 纯数字键（如 grep）按数值而非字典序排列
 		sort.Slice(keys, func(i, j int) bool {
 			a, _ := strconv.Atoi(keys[i])
 			b, _ := strconv.Atoi(keys[j])
@@ -198,7 +129,6 @@ func orderedKeys(name string, obj map[string]any, in bool) []string {
 	return keys
 }
 
-// allDigits 全部键均为纯数字（≥1 个）。
 func allDigits(keys []string) bool {
 	if len(keys) == 0 {
 		return false
@@ -211,22 +141,18 @@ func allDigits(keys []string) bool {
 	return true
 }
 
-// ── 值与 JSON 工具函数 ───────────────────────────────────
-
-// marshalCompact 值 → 紧凑 JSON（显示用）。必须 SetEscapeHTML(false)：
-// 默认转义把 & < > 变 \u0026 等，argValueMaxRunes 截断切在转义序列
-// 中间时显示成 "\u002" 这样的乱码。
+// marshalCompact 序列化紧凑单行 JSON，禁用 HTML 转义以防截断切碎转义序列。
 func marshalCompact(v any) (string, bool) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
+	enc.SetEscapeHTML(false) // 防止把 &/< /> 转为 \u00xx 后在截断处产生乱码
 	if err := enc.Encode(v); err != nil {
 		return "", false
 	}
 	return strings.TrimRight(buf.String(), "\n"), true
 }
 
-// stringValue 标量值转显示文本：字符串原样，其余紧凑 JSON。
+// stringValue 将标量或复杂值转为紧凑显示文本。
 func stringValue(v any) string {
 	if s, ok := v.(string); ok {
 		return s
@@ -237,7 +163,6 @@ func stringValue(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// decodeJSONObject 严格解析 JSON 对象（空输入/非对象/非法返回 false）。
 func decodeJSONObject(data []byte) (map[string]any, bool) {
 	if len(data) == 0 {
 		return nil, false
@@ -249,7 +174,6 @@ func decodeJSONObject(data []byte) (map[string]any, bool) {
 	return obj, true
 }
 
-// decodeJSONArray 解析 JSON 数组，返回元素数与是否为数组。
 func decodeJSONArray(data []byte) (int, bool) {
 	var arr []any
 	if err := json.Unmarshal(data, &arr); err != nil {
@@ -258,7 +182,6 @@ func decodeJSONArray(data []byte) (int, bool) {
 	return len(arr), true
 }
 
-// truncateRunes 按 rune 截断（多字节安全），截断时追加省略号。
 func truncateRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
@@ -267,7 +190,6 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// padRight rune 宽度右填充（key 列对齐）。
 func padRight(s string, w int) string {
 	if gap := w - len([]rune(s)); gap > 0 {
 		return s + strings.Repeat(" ", gap)
@@ -275,18 +197,14 @@ func padRight(s string, w int) string {
 	return s
 }
 
-// ── 结果路由 ────────────────────────────────────────────
-
-// resultParts 结果解析：JSON 对象按 mapper.Out 顺序提取字段——标量成行、
-// 多行内容成块；非对象结果（JSON 字符串或原文）整体按内容类型路由。
-// 空/()/{} 无输出。
+// resultParts 将工具结果拆分为标量键值行与多行内容块。
 func resultParts(name string, result string) ([]kvRow, []textBlock) {
 	s := strings.TrimSpace(result)
 	if s == "" || s == "{}" || s == "()" {
 		return nil, nil
 	}
 	if obj, ok := decodeJSONObject([]byte(s)); ok {
-		skip := lookupField(codeResultFields, name) // 代码内容字段由 toolView 渲染为代码块，不重复
+		skip := codeResultFields[name] // 代码字段由代码块单独渲染，不重复出行
 		var rows []kvRow
 		var blocks []textBlock
 		for _, k := range orderedKeys(name, obj, false) {
@@ -299,7 +217,6 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 			}
 			str := stringValue(v)
 			if expanded, ok := expandJSONList(str); ok {
-				// 值本身是 JSON 数组（list_dir/glob 的"JSON 套 JSON"形态）：展开成每元素一行
 				blocks = append(blocks, textBlock{text: expanded})
 				continue
 			}
@@ -307,14 +224,13 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 				blocks = append(blocks, textBlock{text: str, isDiff: isDiff(str)})
 			} else {
 				s := truncateRunes(compactLine(str), argValueMaxRunes)
-				if s != "" { // 空字符串值（如 Error:""）不出行
+				if s != "" {
 					rows = append(rows, kvRow{key: k, val: s})
 				}
 			}
 		}
 		return rows, blocks
 	}
-	// 非对象：JSON 字符串解开引号，否则当原文
 	var str string
 	if err := json.Unmarshal([]byte(s), &str); err != nil {
 		str = s
@@ -325,12 +241,10 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 	return []kvRow{{key: "result", val: truncateRunes(compactLine(str), argValueMaxRunes)}}, nil
 }
 
-// isMultiline 清洗后含真实换行（≥2 行）即多行内容。
 func isMultiline(s string) bool {
 	return strings.Contains(strings.TrimSpace(s), "\n")
 }
 
-// isDiff 统一 diff 识别：首行 --- / diff --git / @@ 起头。
 func isDiff(s string) bool {
 	t := strings.TrimSpace(s)
 	return strings.HasPrefix(t, "--- ") ||
@@ -338,9 +252,7 @@ func isDiff(s string) bool {
 		strings.HasPrefix(t, "@@ ")
 }
 
-// expandJSONList 结果值本身是 JSON 数组字符串（ls 的 Files、glob 的 Matches——
-// 工具返回 map[string]string 装序列化好的列表）时展开成每元素一行：
-// 标量元素取裸值，其余紧凑序列化。非数组/空数组/解析失败返回 false。
+// expandJSONList 将序列化在字符串中的非空 JSON 数组展开为逐行文本。
 func expandJSONList(s string) (string, bool) {
 	t := strings.TrimSpace(s)
 	if len(t) < 2 || t[0] != '[' {
@@ -363,7 +275,7 @@ func expandJSONList(s string) (string, bool) {
 	return strings.Join(parts, "\n"), true
 }
 
-// diffLineKind diff 行分类：add(+)/del(-)/ctx(其余，含 --- +++ @@ 与上下文)。
+// diffLineKind 将 diff 单行归类为 add、del 或 ctx。
 func diffLineKind(l string) string {
 	switch {
 	case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
@@ -375,36 +287,28 @@ func diffLineKind(l string) string {
 	}
 }
 
-// cleanBlock 多行内容清洗：剥 ANSI 色码（PTY 输出防串色）、\r\n 归一、tab
-// 展开 4 空格、去首尾空白。与 compactLine 的区别：保留换行结构。
-// tab 必须展开：宽度测量把 \t 计 0 列而终端展开 8 列，不展开会超宽硬换行。
+// cleanBlock 剥除 ANSI、统一换行并展开 tab，保留多行结构。
 func cleanBlock(s string) string {
 	s = ansi.Strip(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\t", tabSpaces)
+	s = strings.ReplaceAll(s, "\t", tabSpaces) // 展开 tab 以防终端制表位导致实宽越界
 	return strings.TrimSpace(s)
 }
 
-// ── 组装与块渲染 ────────────────────────────────────────
-
-// lineWrap 体区行加左侧竖线前缀（与思考块/用户消息同款视觉语言），
-// 参数区/结果区竖线异色区分段。
 func lineWrap(line string, c color.Color) string {
 	return colorText(c, "│ ") + line
 }
 
-// diffHeaderVerbs 有 diff 结果的工具的块头动词（"← Edit <path>" 形式），
-// 块头承载路径后 Path 参数行被摘除。
+// diffHeaderVerbs 定义带 diff 输出工具的块头动作词。
 var diffHeaderVerbs = map[string]string{
 	"edit_file":  "Edit",
 	"diff_files": "Diff",
 }
 
-// toolView 工具块总装：头部行（▾ name）→ 参数行（most-subtle）→ 空行分段
-// → 结果行与内容块（muted）。参数与结果同列对齐，w 为块可用总宽（缩进已扣）。
+// toolView 组装展开态工具块的头部、参数区与结果区。
 func toolView(name string, args []byte, result string, w int) string {
-	avail := w - msgIndentW - 4 // 扣 msgIndent(2) 与块内容 4 空格缩进
+	avail := w - msgIndentW - 4
 	if avail < 10 {
 		avail = 10
 	}
@@ -416,10 +320,9 @@ func toolView(name string, args []byte, result string, w int) string {
 	argRowList := argRows(name, args)
 	resRows, blocks := resultParts(name, result)
 
-	// 代码内容：优先取响应侧（如 read_file 的 Content 或历史记录里 write_file 的 content）；
-	// write_file 现已去掉响应侧 content 回显，回退到参数侧 Content 渲染高亮代码块并摘除同名参数行。
+	// 优先渲染响应侧代码，无回显时（如 write_file）回退到参数侧代码。
 	var resCodeLines, argCodeLines []string
-	if resCode := lookupField(codeResultFields, name); resCode != "" {
+	if resCode := codeResultFields[name]; resCode != "" {
 		if obj := resultObjectOf(result); obj != nil {
 			if s, ok := obj[resCode].(string); ok && strings.TrimSpace(s) != "" {
 				startLine := 1
@@ -431,7 +334,7 @@ func toolView(name string, args []byte, result string, w int) string {
 			}
 		}
 	}
-	if codeArg := lookupField(codeArgFields, name); codeArg != "" {
+	if codeArg := codeArgFields[name]; codeArg != "" {
 		rows := argRowList[:0]
 		for _, r := range argRowList {
 			if r.key != codeArg {
@@ -460,9 +363,9 @@ func toolView(name string, args []byte, result string, w int) string {
 		}
 	}
 
-	// diff 块头（← Edit <path>）与参数区 Path 行重复，一并摘除
+	// diff 块头已含路径，摘除重复的 Path 参数行。
 	diffHeader := ""
-	if verb := lookupField(diffHeaderVerbs, name); verb != "" && path != "" {
+	if verb := diffHeaderVerbs[name]; verb != "" && path != "" {
 		for _, b := range blocks {
 			if b.isDiff {
 				diffHeader = colorText(cInfo, "← "+verb) + " " + colorText(cFgSubtle, path)
@@ -478,8 +381,6 @@ func toolView(name string, args []byte, result string, w int) string {
 		}
 	}
 
-	// 体区：参数区行（暗灰竖线）→ 空行 → 结果区行（淡绿竖线）；
-	// 参数侧代码块（write_file）归属参数区，响应侧代码块（read_file）归属结果区。
 	var inLines, outLines []string
 	for _, r := range argRowList {
 		inLines = append(inLines, kvRowLines(r, kw, avail, cFgMostSubtle)...)
@@ -501,7 +402,7 @@ func toolView(name string, args []byte, result string, w int) string {
 	for _, l := range inLines {
 		lines = append(lines, lineWrap(l, cToolLineIn))
 	}
-	// 段间空行不带竖线（两段竖线在此断开）；段内空行仍带竖线保持连续
+	// 段间空行不带竖线，使参数区与结果区竖线断开。
 	if len(inLines) > 0 && len(outLines) > 0 {
 		lines = append(lines, "")
 	}
@@ -511,7 +412,7 @@ func toolView(name string, args []byte, result string, w int) string {
 	return strings.Join(lines, "\n")
 }
 
-// intField 从 JSON 对象提取整数（兼容数字与字符串形态，如 read_file 结果的 "StartLine":"10"）。
+// intField 从 JSON 对象提取兼容数字或字符串格式的整数值。
 func intField(obj map[string]any, key string) (int, bool) {
 	v, ok := obj[key]
 	if !ok || v == nil {
@@ -531,8 +432,7 @@ func intField(obj map[string]any, key string) (int, bool) {
 	}
 }
 
-// stripLineNumberPrefix 剥离 read_file 行模式输出的 "<num> | " 行号前缀，
-// 避免高亮器把行号当成代码词法、且防止 codeBlockLines 重复画两列行号。
+// stripLineNumberPrefix 剥除 read_file 自带的行号前缀，避免高亮与双列行号重复。
 func stripLineNumberPrefix(content string, startLine int) string {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "")
@@ -553,11 +453,10 @@ func stripLineNumberPrefix(content string, startLine int) string {
 	return strings.Join(stripped, "\n")
 }
 
-// kvRowLines 键值行：值超宽按列硬折行（续行对齐 value 起始列，不越过
-// padding），整行统一配色。值无 ANSI（已截断的纯文本），Hardwrap 安全。
+// kvRowLines 按可用宽度折行并着色对齐单条键值对。
 func kvRowLines(r kvRow, kw, avail int, c color.Color) []string {
 	prefix := "  " + padRight(r.key, kw) + "  "
-	limit := avail - len(prefix) // prefix 全为窄字符，字节数即显示列数
+	limit := avail - len(prefix)
 	if limit < 4 {
 		limit = 4
 	}
@@ -573,8 +472,7 @@ func kvRowLines(r kvRow, kw, avail int, c color.Color) []string {
 	return lines
 }
 
-// renderBlock 多行内容块：4 空格缩进 muted 色；diff 块分流 renderDiffBlock；
-// 超 blockMaxLines 截断并加尾注。path 为 diff 块选 lexer 用（空则不高亮）。
+// renderBlock 渲染普通多行文本或分流渲染 diff 内容块。
 func renderBlock(b textBlock, avail int, path string) []string {
 	if b.isDiff {
 		return renderDiffBlock(b, path, avail)
@@ -602,24 +500,18 @@ func renderBlock(b textBlock, avail int, path string) []string {
 	return out
 }
 
-// diffHunkHeader 匹配 unified diff hunk 头，提取 old/new 起始行号。
 var diffHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
-// renderDiffBlock unified diff 块：单列行号（@@ 头解析推进，add/del 各占
-// 一侧）+ 行内语法高亮（lexer 取自 path）+ +/- 染色。add/del 行整行铺底色
-// 条纹（行号列深一档、底色进每个语法 token），ctx 行透明；内容承载 chroma
-// 语法色、条纹与标记承载 kind 色。原始头行（---/+++/@@）不渲染；多 hunk
-// 间以弱化 … 行示意行号跳变；截断只计内容行。
+// renderDiffBlock 渲染带单列行号、语法高亮与条纹底色的 unified diff 块。
 func renderDiffBlock(b textBlock, path string, avail int) []string {
 	if avail < 10 {
 		avail = 10
 	}
 	all := strings.Split(cleanBlock(b.text), "\n")
 
-	// 第一遍：解析为内容条目。头行只推进行号计数不产出。
 	type diffEntry struct {
-		num     int    // 单列行号：上下文/新增取新文件行号，删除取旧文件行号
-		kind    string // add | del | ctx | gap
+		num     int // ctx/add 取新文件行号，del 取旧文件行号
+		kind    string
 		content string
 	}
 	var entries []diffEntry
@@ -651,7 +543,7 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 		}
 	}
 
-	// 截断：只计内容行（gap 不计），保留前 blockMaxLines 个内容行及其伴随 gap
+	// 截断只计内容行，保留随附 hunk 间隔行。
 	contentTotal := 0
 	for _, e := range entries {
 		if e.kind != "gap" {
@@ -673,7 +565,6 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 		shown = kept
 	}
 
-	// 单列行号宽 + 标记列（num + " " + marker + " "，合计 numCol）
 	maxNum := 1
 	for _, e := range shown {
 		if e.num > maxNum {
@@ -695,7 +586,6 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 		}
 		return fmt.Sprintf("%*d", numW, n)
 	}
-	// 标记列承载 diff kind 色（+ 淡绿 / - 红 / 上下空白）
 	markerChar := func(kind string) string {
 		switch kind {
 		case "add":
@@ -728,8 +618,6 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 			out = append(out, blankCol+colorText(cFgMostSubtle, "…"))
 			continue
 		}
-		// add/del 行整行铺条纹：底色进每个语法 token（有 path）或整格承载
-		// （无 path），行尾补齐铺满 limit；ctx 行无底色。
 		gutBg, conBg := diffKindBg(e.kind)
 		kindColor := diffKindColor(e.kind)
 		bgSeq := ""
@@ -739,10 +627,8 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 
 		var chunks []string
 		if path == "" {
-			// 无文件上下文（如 Diff 工具的裸 diff）：kind 色贯穿折行后的每个 chunk
 			chunks = hardWrapIf(e.content, limit)
 		} else {
-			// 有文件路径：语法色打底、底色随 formatter 进每个 token
 			chunks = hardWrapIf(highlightCode(e.content, path, conBg), limit)
 		}
 		for i, chunk := range chunks {
@@ -762,7 +648,7 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 			case path == "":
 				line += diffCell(kindColor, conBg, chunk)
 			case i > 0:
-				// Hardwrap 不跨行重发活跃 SGR：续行手动补发底色
+				// ansi.Hardwrap 不跨行重发活跃 SGR，续行须手动前置底色序列。
 				line += bgSeq + chunk
 			default:
 				line += chunk
@@ -784,7 +670,6 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 	return out
 }
 
-// diffKindColor diff 行分类配色。
 func diffKindColor(kind string) color.Color {
 	switch kind {
 	case "add":
@@ -796,7 +681,7 @@ func diffKindColor(kind string) color.Color {
 	}
 }
 
-// hardWrapIf 超宽才按列硬折行（ANSI 感知、保显示列对齐），否则原样单行。
+// hardWrapIf 仅在显示宽度超限时按列硬折行。
 func hardWrapIf(s string, limit int) []string {
 	if limit < 1 || ansi.StringWidth(s) <= limit {
 		return []string{s}

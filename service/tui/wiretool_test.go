@@ -1,8 +1,5 @@
 package tui
 
-// wire 集成回归测试：engine 侧 wireRecord 的记录形状必须在 TUI 侧完整解析
-// 并渲染出工具块。历史上字段类型不匹配曾导致解析失败被静默跳过——工具块全部消失。
-
 import (
 	"encoding/json"
 	"strings"
@@ -15,7 +12,7 @@ import (
 	tools "HyperBot/service/engine/tools"
 )
 
-// engineWireToolRecord 构造与 engine.wireMsg 同形的记录 JSON。
+// engineWireToolRecord 构造与引擎侧同形的记录 JSON。
 func engineWireToolRecord(t *testing.T, typ string, m model.Message) string {
 	t.Helper()
 	b, err := json.Marshal(struct {
@@ -33,8 +30,6 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 		"write_file": {Name: "write_file", In: []string{"Path"}, Out: []string{"BytesWritten"}},
 	})
 
-	// 1) assistant 消息携带工具调用（delta 分片形态，两个片段参数按字节续接）+
-	//    2) 工具结果记录：与 engine.wireMsg 同形的 wire JSON 原样进假引擎。
 	args := `{"Path":"x.go"}`
 	callRec1 := engineWireToolRecord(t, "delta", model.Message{
 		Role: "assistant",
@@ -56,8 +51,6 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 		Content: `{"BytesWritten":44}`,
 	})
 
-	// 3) composeView 全链路：记录进假引擎 → 默认折叠只出头部行 →
-	//    展开（点开）后完整内容（Path/x.go/BytesWritten 值）可见。
 	fake := &fakeView{records: []string{callRec1, callRec2, resultRec}}
 	ft := NewTui(fake)
 	ft.pull.width = 120

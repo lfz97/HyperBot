@@ -25,7 +25,7 @@ func TestPullOnceComposesSameFatalOnlyOnce(t *testing.T) {
 	tu := NewTui(engine)
 	const width = 80
 
-	// 排除版本与宽度变化，首次重组只能由 fatal 触发。
+	// 预设版本与宽度，确保首次重组仅由 fatal 触发。
 	tu.pull.seenVersion = engine.Version()
 	tu.pull.composedWidth = width
 
@@ -40,7 +40,7 @@ func TestPullOnceComposesSameFatalOnlyOnce(t *testing.T) {
 		t.Fatalf("first fatal missing from composed view: %q", first.view)
 	}
 
-	// 直接让节流窗口过期，避免 sleep；若相同 fatal 被误判为新值，下一帧必重组。
+	// 清零上次重组时间使节流窗口立即过期，验证相同 fatal 不再重组。
 	tu.pull.lastCompose = time.Time{}
 	if _, ok := tu.pullOnce(width); !ok {
 		t.Fatal("second pull failed")

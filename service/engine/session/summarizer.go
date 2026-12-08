@@ -21,14 +21,12 @@ var promptFiles embed.FS
 var reThink = regexp.MustCompile(`<think>[\s\S]*?<\/think>`)
 
 const (
-	// CheckTokenThresholdPercent 自动摘要触发水位：从 0.6 提至 0.70 减少长任务中频繁耗时摘要；
-	// 不再进一步上浮至 0.80 是因为 WithSkipRecentContext 会跳过当轮对话且 system+tools 占固定开销，
-	// 0.70 配合 pre-LLM 0.75 同步压缩护栏留出约 25%~30% 单轮爆发余量。
+	// CheckTokenThresholdPercent 自动摘要触发水位，配合跳过当轮对话与 0.75 同步护栏预留单轮爆发余量。
 	CheckTokenThresholdPercent float64 = 0.70
 	maxSummaryWords            int     = 5000
 )
 
-// mustReadPrompt 读取编译期嵌入的提示词；路径错误属于构建错误，启动即失败。
+// mustReadPrompt 读取编译期嵌入的提示词，路径缺失属于构建错误直接 panic。
 func mustReadPrompt(name string) string {
 	b, err := promptFiles.ReadFile(name)
 	if err != nil {
@@ -37,7 +35,7 @@ func mustReadPrompt(name string) string {
 	return string(b)
 }
 
-// summarySink 摘要生成后投一条摘要记录；消费方小接口，session 包不依赖任何 TUI 类型。
+// summarySink 接收生成的摘要文本，解耦 session 与 TUI。
 type summarySink interface {
 	AppendSummary(text string)
 }
@@ -46,9 +44,9 @@ func NewSummarizer(m config.Model, sink summarySink) summary.SessionSummarizer {
 	return NewSummarizerWithThreshold(m, sink, CheckTokenThresholdPercent)
 }
 
-// NewSummarizerWithThreshold 用调用方给定的阈值百分比替代默认值（供 cmd/ctxbench 评测复用生产路径）。
+// NewSummarizerWithThreshold 使用指定上下文阈值百分比创建会话摘要器。
 func NewSummarizerWithThreshold(m config.Model, sink summarySink, thresholdPercent float64) summary.SessionSummarizer {
-	//设置tiktoken计算方式，默认的方式太不准确了
+	// 使用 tiktoken 替代精度较差的默认计数器
 	counter, _ := tiktoken.New(m.Model)
 	summary.SetTokenCounter(counter)
 
@@ -71,15 +69,14 @@ func newSummarizerModel(m config.Model) model.Model {
 
 func summarizerOptions(sink summarySink, thresholdPercent float64) []summary.Option {
 	opts := []summary.Option{
-		// 请求占用超过窗口 thresholdPercent 时触发压缩。勿与其他 threshold 机制混用：
-		// s.checks 是 AND 短路求值，叠加会变成"两者都过才触发"。
+		// 勿与其他 threshold 选项混用：框架 checks 为 AND 短路求值，叠加会导致触发条件过严
 		summary.WithContextThreshold(
 			summary.WithContextThresholdRatio(thresholdPercent),
 		),
-		summary.WithMaxSummaryWords(maxSummaryWords), // 单位为词
+		summary.WithMaxSummaryWords(maxSummaryWords), // 单位为词（非 token）
 		summary.WithSystemPrompt(mustReadPrompt("prompt/system.md")),
 		summary.WithPrompt(mustReadPrompt("prompt/user.md")),
-		summary.WithSkipRecentContext(func(_ context.Context, events []event.Event) int { // 保留最后一轮完整对话，压缩后最新语境仍在
+		summary.WithSkipRecentContext(func(_ context.Context, events []event.Event) int { // 跳过当轮对话，保留最新语境
 			skip := 0
 			for i := len(events) - 1; i >= 0; i-- {
 				skip++
@@ -89,7 +86,7 @@ func summarizerOptions(sink summarySink, thresholdPercent float64) []summary.Opt
 			}
 			return 0
 		}),
-		summary.WithToolResultFormatter(func(msg model.Message) string { // 过长的 tool result 会让摘要质量下降
+		summary.WithToolResultFormatter(func(msg model.Message) string {
 			content := strings.TrimSpace(msg.Content)
 			runes := []rune(content)
 			if len(runes) > 1000 {
@@ -102,7 +99,7 @@ func summarizerOptions(sink summarySink, thresholdPercent float64) []summary.Opt
 	}
 	if sink != nil {
 		opts = append(opts, summary.WithPostSummaryHook(func(s *summary.PostSummaryHookContext) error {
-			sink.AppendSummary(reThink.ReplaceAllString(s.Summary, "")) // 去掉  thinking...
+			sink.AppendSummary(reThink.ReplaceAllString(s.Summary, ""))
 			return nil
 		}))
 	}

@@ -1,9 +1,3 @@
-// 实验4：RunStatus 原语的语义验证——拒绝策略（busy 时打回提交）的依赖。
-// 验证点：
-//  1) 无 run / 已结束 → RunStatus(id) 返回 false
-//  2) run 进行中 → 返回 true，且带 SessionKey 等信息
-//  3) false 的翻转时机：事件流抽干后（即 run 完全收尾、session 落盘后）
-//  4) 只能按 requestID 查，没有按 session 查的口子
 package experiment
 
 import (
@@ -23,7 +17,6 @@ func TestRunStatusLifecycle(t *testing.T) {
 	r := runner.NewRunner("status-app", ag)
 	defer r.Close()
 
-	// NewRunner 返回的是基础 Runner 接口，RunStatus 在 ManagedRunner 上——需要类型断言。
 	mr, ok := r.(runner.ManagedRunner)
 	if !ok {
 		t.Fatal("runner 未实现 ManagedRunner（RunStatus/Cancel 不可用）")
@@ -37,13 +30,11 @@ func TestRunStatusLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// ① 还没有任何 run：未知 requestID → false
 	if _, exists := mr.RunStatus(reqID); exists {
 		t.Fatal("① 无 run 时 RunStatus 应返回 false")
 	}
 	t.Log("① 无 run: RunStatus=false ✓（拒绝判定的初始态）")
 
-	// ② 发起 Run#1（带自铸 requestID），模型挂起 → in-flight
 	ch1, err := r.Run(ctx, userID, sid,
 		model.NewUserMessage("Q1"), agent.WithRequestID(reqID))
 	if err != nil {
@@ -59,7 +50,6 @@ func TestRunStatusLifecycle(t *testing.T) {
 		st.SessionKey.AppName, st.SessionKey.UserID, st.SessionKey.SessionID,
 		st.StartedAt.Format("15:04:05"), st.EventCount)
 
-	// ③ 完成后：事件流抽干 → RunStatus 翻转为 false
 	gm.release(0)
 	for ev := range ch1 {
 		_ = ev
@@ -69,7 +59,6 @@ func TestRunStatusLifecycle(t *testing.T) {
 	}
 	t.Log("③ 事件流抽干后: RunStatus=false ✓（翻转会发生在 unregisterRun，紧挨着 channel close）")
 
-	// ④ 拒绝策略的闭环演示：busy 判定 + 决定不打第二次 Run
 	ch2, err := r.Run(ctx, userID, sid,
 		model.NewUserMessage("Q2"), agent.WithRequestID("exp-status-2"))
 	if err != nil {

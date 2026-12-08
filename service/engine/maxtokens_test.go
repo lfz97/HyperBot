@@ -1,8 +1,5 @@
 package engine
 
-// clampMaxTokens 的图片 token 估算测试：框架计数器只数文本，图片必须按尺寸补估，
-// 否则钳制偏松（输入+max_tokens 超窗被 provider 拒）。
-
 import (
 	"bytes"
 	"context"
@@ -14,7 +11,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// fixedCounter 每条消息固定 token 数的桩计数器，隔离文本计数、只观察图片增量。
+// fixedCounter 为每条消息返回固定 token 数的测试计数器。
 type fixedCounter struct{ perMessage int }
 
 func (c fixedCounter) CountTokens(_ context.Context, _ model.Message) (int, error) {

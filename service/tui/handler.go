@@ -6,24 +6,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// keyMsgHandler 按键分发，优先级从高到低：
-//  1. 终态等键模式（fatal.waitKey）——任意键退出
-//  2. 模态层接管（各浮层自持 xxxKeyHandler，按键不漏进主输入框）：
-//     首次启动配置页 / 斜杠命令浮层 / /resume 弹框
-//  3. 主路径 mainKeyHandler：ctrl+c 退出、enter 提交、esc 中断（仅运行态），
-//     其余转发给 textarea，再按输入框内容重算浮层
-//
-// 浮层无独立打开快捷键：斜杠浮层由输入框内容派生（输入 "/" 起前缀匹配），
-// 配置页由引擎帧一次性建页，resume 由 /resume 命令打开。
+// keyMsgHandler 按终态等待、模态浮层、主输入框的优先级分发按键事件。
 func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
-	// 终态等任意键退出，必须最先判，不再让按键进输入框。
 	if t.waitingKey {
 		return t, tea.Quit
 	}
 
-	// 模态层：各浮层自持按键语义（isVisible 均可安全调用）。
 	if t.cfgPage.isVisible() {
 		return t.configPageKeyHandler(m)
 	}
@@ -36,26 +26,21 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return t.mainKeyHandler(m, input)
 }
 
-// mainKeyHandler 主路径：ctrl+c 退出、enter 提交、esc 中断（仅运行态），
-// 其余转发给 textarea，再按输入框内容重算浮层。
+// mainKeyHandler 处理主输入态的退出、提交、中断及文本输入事件。
 func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cmd) {
 	switch input {
 	case "ctrl+c":
 		return t, tea.Quit
 
 	case "enter":
-		//斜杠命令在前端分发；未知命令按普通输入发给引擎兜底。
-		//引擎忙时提交失败、保留输入框内容，用户输入不丢失。
 		text := strings.TrimSpace(t.ta.Value())
 		if text == "" {
 			return t, nil
 		}
 
-		//处理斜杠指令
 		res := t.dispatchSlash(text)
 		if res.handled {
-			// 命令可以带一段要提交的 prompt（/goal <objective>）。提交失败时
-			// 保留 objective 而不是丢掉；命令本身已经执行成功。
+			// 命令附带待提交 prompt（如 /goal）提交失败时保留该 prompt 以便重试。
 			if res.prompt != "" {
 				if !t.submitInput(res.prompt) {
 					t.ta.SetValue(res.prompt)
@@ -77,7 +62,6 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 		return t, nil
 
 	case "esc":
-		// 浮层已在上面处理；运行期 → 中断 agent，非运行期 no-op。
 		if t.running {
 			t.interrupt()
 		}
@@ -92,8 +76,7 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 	}
 }
 
-// slashToken 返回输入框里正在输入的半截斜杠命令；含空白说明已在写参数
-// （或就是普通消息），此时补全没有意义，ok=false。
+// slashToken 提取正在输入的斜杠命令前缀，含空白则返回 false。
 func slashToken(text string) (string, bool) {
 	if !strings.HasPrefix(text, "/") || strings.ContainsAny(text, " \t\n") {
 		return "", false
@@ -101,10 +84,7 @@ func slashToken(text string) (string, bool) {
 	return text, true
 }
 
-// refilterSlashItems 按输入框当前内容重算斜杠命令浮层：有前缀匹配才显示，
-// 否则收起。必须在按键已交给 textarea 之后调用——用旧值匹配会永远差一个字符。
-// 每次按键都走一遍 fetchSlashItems（含引擎侧加锁 + JSON 往返），slashToken
-// 的前置判断同时充当短路：普通聊天输入不触发拉取。
+// refilterSlashItems 根据当前输入框内容重新过滤斜杠命令并更新浮层显隐。
 func (t *TUI) refilterSlashItems() {
 	tok, ok := slashToken(t.ta.Value())
 	if !ok {
@@ -122,6 +102,6 @@ func (t *TUI) refilterSlashItems() {
 		t.slashPopup.switchVisibility(false)
 		return
 	}
-	t.slashPopup.setItems(matched) //内部重置 index=0，新清单从首项开始选中
+	t.slashPopup.setItems(matched)
 	t.slashPopup.switchVisibility(true)
 }

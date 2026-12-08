@@ -1,10 +1,5 @@
 package engine
 
-// engineState.go 可观察状态的内部写侧 + turn 生命周期状态机 + retry 引擎级锁入口。
-// 读侧 UI 契约（wire schema / pull getter / SubmitInput / Interrupt）在 uistate.go；
-// 本文件是它们的成对写侧与引擎内部状态机，全部读写经 e.mu 守护。
-// 消息日志每条一行 JSON，schema 见 uistate.go；引擎只透传原始 message，渲染归 UI。
-
 import (
 	"encoding/json"
 	"strings"
@@ -14,10 +9,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// ── 消息日志写入侧 ─────────────────────────────────────────
-
-// 清空记录。必须递增 version：TUI 按 version != seenVersion 决定是否重组视图，
-// 只清 records 不 bump，聊天区不会刷新。
+// clearRecords 清空消息日志并递增版本号以触发 UI 刷新。
 func (e *Engine) clearRecords() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -25,7 +17,7 @@ func (e *Engine) clearRecords() {
 	e.version++
 }
 
-// appendRecord 追加一条已序列化的 JSON 记录（引擎内部写入口）。
+// appendRecord 追加已序列化的日志记录并递增版本号。
 func (e *Engine) appendRecord(rawJSON string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -33,25 +25,25 @@ func (e *Engine) appendRecord(rawJSON string) {
 	e.version++
 }
 
-// appendTyped 追加一条 {"type":typ,"text":...} 形状的记录（引擎内部文本事件用）。
+// appendTyped 序列化并追加文本类型的日志记录。
 func (e *Engine) appendTyped(typ, text string) {
 	b, err := json.Marshal(struct {
 		Type string `json:"type"`
 		Text string `json:"text,omitempty"`
 	}{typ, text})
 	if err != nil {
-		return // 纯 string 字段不会失败，防御性兜底
+		return
 	}
 	e.appendRecord(string(b))
 }
 
-// AppendSummary 追加一条摘要提示（session.summarySink 消费方小接口的实现）。
+// AppendSummary 追加一条上下文摘要记录。
 func (e *Engine) AppendSummary(text string) { e.appendTyped(RecSummary, text) }
 
-// AppendRecordJSON 追加一条已序列化的 JSON 记录（emitChoice 的透传序列化产物走这里）。
+// AppendRecordJSON 追加一条已序列化的 JSON 日志记录。
 func (e *Engine) AppendRecordJSON(raw string) { e.appendRecord(raw) }
 
-// wireRecord 消息记录的 JSON 形状：type 承载消息类型，msg 为框架 message 原样。
+// wireRecord 定义消息日志的通用 JSON 结构。
 type wireRecord struct {
 	Type string         `json:"type"`
 	Msg  *model.Message `json:"msg,omitempty"`
@@ -60,24 +52,17 @@ type wireRecord struct {
 func wireMsg(typ string, m model.Message) string {
 	b, err := json.Marshal(wireRecord{Type: typ, Msg: &m})
 	if err != nil {
-		return "" // 纯 string/json 字段的 message 不会 marshal 失败，防御性兜底
+		return ""
 	}
 	return string(b)
 }
 
-// isHiddenUserRecord 判断一条 user 消息是否应排除出 UI 记录。
-//
-// 引擎会往同一轮 run 里插入自己构造的 user 消息（目前是 view 的图片消息：
-// 正文是标记文本，ContentParts 是图片字节）。它们不是用户说的话，模型侧照常
-// 收到完整消息，但 UI 侧不能当作用户输入画出来——否则 TUI 会凭空多出一个
-// user 块，恢复会话时还会再冒一条。emitChoice（实时事件）与 replayEvent
-// （会话重放）是仅有的两条记录入口，统一经此判定，不要各写一份条件。
+// isHiddenUserRecord 判断 user 消息是否为内部注入的图片标记，应向 UI 隐藏。
 func isHiddenUserRecord(msg model.Message) bool {
 	return msg.Role == model.RoleUser && IsViewMarker(msg.Content)
 }
 
-// emitChoice 把框架 Response choice 透传序列化进消息日志，增量/完整靠 type 字段区分，
-// 怎么渲染是 UI 的事。ShowReasoning=false 时剥掉 reasoning_content；空增量/空定稿不入日志。
+// emitChoice 将模型响应 choice 按流式或定稿形式写入消息日志。
 func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 	if isHiddenUserRecord(choice.Message) {
 		return
@@ -103,38 +88,26 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 	}
 }
 
-// ── 可观察槽位写入侧 ─────────────────────────────────────
-
-// setRunning 标记 agent 是否在运行（指示器/提示条/Esc 行为的依据）。
-// 生产路径的置位/复位走 tryClaimRunning/endTurn（单临界区成对操作），
-// 本方法保留给测试直接模拟忙碌态。
 func (e *Engine) setRunning(running bool) {
 	e.mu.Lock()
 	e.runState.Running = running
 	e.mu.Unlock()
 }
 
-// setFatal 设置进程终态（TUI 轮询 runState.Fatal 渲染终态屏，waitKey 决定
-// 是否等待按键后退出）。当前唯一运行期调用点是 ApplyFirstStartupConfig
-// 的 flush 失败（启动链路的错误走返回值，不进此状态）。
+// setFatal 设置进程致命终态以通知 UI 渲染退出界面。
 func (e *Engine) setFatal(style, text string, waitKey bool) {
 	e.mu.Lock()
 	e.runState.Fatal = &Fatal{Text: text, Style: style, WaitKey: waitKey}
 	e.mu.Unlock()
 }
 
-// setNotice 写入通知栏槽位（瞬时通知；文案原样存储，配色由消费端按 kind 决定）。
 func (e *Engine) setNotice(kind, text string) {
 	e.mu.Lock()
 	e.notice = notice{Kind: kind, Text: text, SetAt: time.Now()}
 	e.mu.Unlock()
 }
 
-// setBootState 推进启动状态，并成对写入配置页预填值快照（nil = 清除）。
-// bootState 与 firstStartupFields 是同一可观察状态的两个字段，FirstStartupJSON
-// （TUI pull goroutine，逐帧）在同一个临界区里成对读取——写入也必须在同一
-// 临界区成对完成，否则读取方会看到"状态已切换而快照未就绪/未清除"的中间态。
-// 所有对这两个字段的写都走这里；在别处裸写即数据竞争。
+// setBootState 在同一临界区内成对更新启动状态与配置页预填值快照。
 func (e *Engine) setBootState(state string, fields map[string]string) {
 	e.mu.Lock()
 	e.firstStartupFields = fields
@@ -142,10 +115,7 @@ func (e *Engine) setBootState(state string, fields map[string]string) {
 	e.mu.Unlock()
 }
 
-// templateModelFields 快照模板 model 块为配置页预填值（纯函数）。
-// 在进入 config 态前调用并经 setBootState 定格；键集与 engineCore.go 的
-// modelFormKeys（提交侧白名单）成对，增删字段需两处同步。
-// 配置通过 configStore 发布快照，调用方按值接收 model 配置。
+// templateModelFields 提取模型配置的预填字段映射（键集需与 modelFormKeys 一致）。
 func templateModelFields(m config.Model) map[string]string {
 	return map[string]string{
 		"model":   m.Model,
@@ -155,10 +125,7 @@ func templateModelFields(m config.Model) map[string]string {
 	}
 }
 
-// bootStateSnapshot 已删除：唯一调用方是原 agentLoop/Run 的横幅 gate，
-// 横幅改由 Init 就绪尾段直接组装（先于 BootReady 写入），gate 不复存在。
-
-// setStartupInfo 就绪启动横幅信息行（引擎 init 完成后的第一轮调用）。
+// setStartupInfo 写入启动横幅内容并标记横幅已就绪。
 func (e *Engine) setStartupInfo(lines []string) {
 	e.mu.Lock()
 	e.startup = lines
@@ -166,18 +133,13 @@ func (e *Engine) setStartupInfo(lines []string) {
 	e.mu.Unlock()
 }
 
-// setSkillHelpItems 整体替换技能帮助项（loadSkills 每次刷新都重建）。
 func (e *Engine) setSkillItems(items []SkillItem) {
 	e.mu.Lock()
 	e.skills = append([]SkillItem(nil), items...)
 	e.mu.Unlock()
 }
 
-// ── turn 生命周期状态机（curRequestID / pendingCancel / running 的唯一入口）──
-
-// tryClaimRunning 原子地"查忙+占坑"：check-then-set 收在同一临界区，
-// SubmitInput 的提交门因此无竞态（调用方仅 TUI 单事件循环，这里仍收敛成
-// 原子操作——防御未来出现第二调用方）。
+// tryClaimRunning 原子检查并占用运行态槽位。
 func (e *Engine) tryClaimRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -188,9 +150,7 @@ func (e *Engine) tryClaimRunning() bool {
 	return true
 }
 
-// endTurn 收尾 turn：清 retry 瞬态（防 idle 期残留 retrying 的错误显示）并复位
-// running，同一临界区。跨轮泄漏已由 SubmitInput 的每轮重铸根除，这里的同临界区
-// 是防御深度（重铸前若有任何直写路径残留，收尾清场兜底）。
+// endTurn 在同一临界区内复位重试瞬态并释放运行态占用。
 func (e *Engine) endTurn() {
 	e.mu.Lock()
 	e.retry.resetTransient()
@@ -198,8 +158,7 @@ func (e *Engine) endTurn() {
 	e.mu.Unlock()
 }
 
-// consumeCancelRequested 读取并清除取消意图（退避 tick、Run 边界、turn
-// 成功收尾三个消费点共用；读即清）。
+// consumeCancelRequested 读取并清除本轮的取消请求标记。
 func (e *Engine) consumeCancelRequested() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -208,10 +167,7 @@ func (e *Engine) consumeCancelRequested() bool {
 	return requested
 }
 
-// ── retry 状态的引擎级锁入口（结构体方法不自带锁，理由见 retry_controller.go）──
-
-// newTurnRetry 重铸本轮重试控制器：策略取默认值，一切状态归零。
-// 调用点仅 SubmitInput（占坑后同步执行，理由见其注释）。
+// newTurnRetry 重置当前轮次的重试控制器。
 func (e *Engine) newTurnRetry() {
 	e.mu.Lock()
 	e.retry = newRetryController(defaultErrorMaxTimes, defaultErrorSleepGap)
@@ -242,22 +198,18 @@ func (e *Engine) retryLimit() int {
 	return e.retry.limit()
 }
 
-// setCurRequestID 记账当前 Run 的 requestID（turn 逐次尝试时更新）。
 func (e *Engine) setCurRequestID(id string) {
 	e.mu.Lock()
 	e.curRequestID = id
 	e.mu.Unlock()
 }
 
-// curRequestIDSnapshot 读取当前 turn 的 requestID。steer 投递需要它作为
-// runner.EnqueueUserMessage 的目标 run；没有活跃 run 时返回空串。
 func (e *Engine) curRequestIDSnapshot() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.curRequestID
 }
 
-// isRunning 是否有对话在跑（turn 内/重试中）。命令类接口据此拒绝并发操作。
 func (e *Engine) isRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

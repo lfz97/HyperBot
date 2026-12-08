@@ -4,7 +4,7 @@ import (
 	"strings"
 )
 
-// bottom 底部单行栏：spinner + gap + notice（notice 是已渲染的最终形态文本）。
+// bottom 渲染底部单行状态栏（spinner + 间距 + notice）。
 type bottom struct {
 	spinner *spinner
 	gap     int
@@ -15,18 +15,15 @@ func (b *bottom) UpdateGap(gap int) {
 	b.gap = gap
 }
 
-// SetNotice 更新通知文本（调用方保证只在事件循环上）。
 func (b *bottom) SetNotice(notice string) {
 	b.notice = notice
 }
 
-// spinnerView 暴露 spinner 视图给宽度计算。
 func (b *bottom) spinnerView() string {
 	return b.spinner.View()
 }
 
 func (b *bottom) View() string {
-	// 终端过窄或启动早期 gap 可能为负，strings.Repeat 负数会 panic
-	gap := max(0, b.gap)
+	gap := max(0, b.gap) // 防止窄终端下负 gap 触发 strings.Repeat panic
 	return b.spinner.View() + strings.Repeat(" ", gap) + b.notice
 }

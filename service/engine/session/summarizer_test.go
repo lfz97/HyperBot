@@ -55,7 +55,7 @@ func TestNewSummarizerThresholdDecision(t *testing.T) {
 		}
 	}
 
-	// Each block ~3,200 tokens under cl100k_base.
+	// cl100k_base 下每块约 3200 tokens
 	chunk := strings.Repeat("alpha beta gamma delta ", 800)
 	chunkToks, err := counter.CountTokens(context.Background(), model.NewUserMessage(chunk))
 	if err != nil || chunkToks < 3000 || chunkToks > 3500 {
@@ -67,7 +67,7 @@ func TestNewSummarizerThresholdDecision(t *testing.T) {
 		for i := 0; i < priorTurns; i++ {
 			sess.Events = append(sess.Events, makeTurn(i, chunk)...)
 		}
-		// Active current turn (~3,200 tokens) MUST be skipped by WithSkipRecentContext.
+		// 当轮对话（约 3200 tokens）应被 WithSkipRecentContext 跳过
 		sess.Events = append(sess.Events, makeTurn(priorTurns, chunk)...)
 		return sess
 	}
@@ -85,19 +85,19 @@ func TestNewSummarizerThresholdDecision(t *testing.T) {
 		Model: &fixedWindowModel{window: 10000},
 	})
 
-	// 2 prior turns (~6,400 tokens = 64% < 70%) + 1 active turn skipped -> must NOT trigger at 0.70.
+	// 2 轮历史（约 64% < 70%）+ 当轮跳过，0.70 阈值不应触发
 	if prodSum.ShouldSummarizeWithContext(invCtx, buildSess(2)) {
 		t.Fatal("0.70 threshold should not trigger when prior history is ~64% and active turn is skipped")
 	}
 
-	// 2.3x? Use 3 chunks? 3*3200 = 9600 (>80%). Use smaller half-chunk so 3 turns ~7,200 tokens (between 70% and 80%).
+	// 4 轮半块历史落在 70%~80% 区间（当轮跳过），验证 0.70 触发而 0.80 不触发
 	halfChunk := strings.Repeat("alpha beta gamma delta ", 450)
 	halfToks, _ := counter.CountTokens(context.Background(), model.NewUserMessage(halfChunk))
 	sess72 := session.NewSession("HyperBot", "u", "s-72")
 	for i := 0; i < 4; i++ {
 		sess72.Events = append(sess72.Events, makeTurn(i, halfChunk)...)
 	}
-	sess72.Events = append(sess72.Events, makeTurn(99, chunk)...) // active turn skipped
+	sess72.Events = append(sess72.Events, makeTurn(99, chunk)...)
 	priorEst := 4 * halfToks
 	if priorEst <= 7000 || priorEst >= 8000 {
 		t.Fatalf("expected prior tokens between 7000 and 8000, got %d", priorEst)

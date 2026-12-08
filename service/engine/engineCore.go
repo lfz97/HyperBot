@@ -16,30 +16,16 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/session"
 )
 
-// GetEngineService 创建引擎实例（轻量：只装配字段，不触盘）。
-// 启动入口是 Init（boot.go 以 goroutine 异步调用）：成功返回即完全就绪。
+// GetEngineService 创建尚未初始化的引擎实例。
 func GetEngineService(name string) *Engine {
 	return &Engine{
 		Agentname: name,
 		notice:    notice{Kind: NoticeNone},
 		bootState: BootBooting,
-		// retry 不在此构造：每轮 turn 由 SubmitInput 重铸（跨轮零残留），
-		// 见 engineState.go newTurnRetry。
 	}
 }
 
-// Init 完成环境检查（bootstrap）与运行时装配。**成功返回即引擎完全就绪**：
-// 会话 ID、启动横幅、boot 态一步到位，调用方无需 post-Init 收尾。
-// 检查与装配的分工见 bootstrap.go / assemble.go。
-// 首次启动（Check 创建了默认配置）不再驻留退出：引擎照常装配模板配置，
-// 置 bootState=config，由 TUI 弹配置页收集模型配置后 ApplyFirstStartupConfig
-// 收尾（会话 ID 与横幅由它以真实配置生成——config 态在此不生成，配置页是
-// 模态的、无对话）。
-// 错误处理分两类路径，不混用机制：启动路径由调用方（boot.go）同步处理——
-// 错误直接上抛，main 打印退出（此时 TUI 未启动、终端未进 raw mode，
-// 无需 fatal 态渲染，故此处不再 setFatal）；TUI 运行期的致命路径只剩
-// ApplyFirstStartupConfig 的 flush 失败——setFatal 由 TUI 渲染终态；
-// 热重载失败（refresh/loadConfig）是软失败，告警降级不置终态。
+// Init 执行环境检查、配置加载与运行时装配，成功后置引擎为可配置或就绪状态。
 func (e *Engine) Init() error {
 	env, err := Check()
 	if err != nil {
@@ -56,38 +42,26 @@ func (e *Engine) Init() error {
 		if ob == nil {
 			e.setNotice(NoticeWarning, fmt.Sprintf("observability service %q is not supported, tracing disabled", obs.Service))
 		} else if err := ob.Start(); err != nil {
-			// 软失败：观测后端不可用不阻断聊天（对比启动/重装配的硬失败 error 链路）。
-			// 配置层错误（host/key 缺失等）在这里零反馈会让人以为 tracing 开着。
+			// 观测后端启动失败仅告警降级，不阻断主流程
 			e.setNotice(NoticeWarning, fmt.Sprintf("observability start failed (%v): tracing disabled", err))
 		} else {
-			// 成功才发布 e.ob——Shutdown 的 nil 判定因此语义准确。
-			// 注意 langfuse.Start 成功 ≠ 后端可达（启动路径无网络 I/O），
-			// 首批导出失败只会进 hyperbot.log（见 observability/langfuse.go
-			// 的 otel.SetErrorHandler）。
+			// 仅启动成功后赋值 e.ob，避免 Shutdown 对未启动实例调用 Stop
 			(*e).ob = ob
 			e.setNotice(NoticeSuccess, "langfuse tracing enabled")
 		}
 	}
 	if env.ConfigCreated {
-		// 快照模板 model 块为配置页预填值并进入 config 态（成对写入见 setBootState）。
 		e.setBootState(BootConfigNeeded, templateModelFields(cfg.Model))
 		return nil
 	}
-	// 挪自原 Run 尾段：就绪路径的会话 ID 与启动横幅在此一次完成。
-	// 横幅先于 BootReady 写入——保证"观察到 Ready ⇒ 横幅已就绪"（TUI 的
-	// startupOK gate 依赖此序，否则 ready 态可能空帧一轮）。
 	e.newSessionID()
+	// 必须在置为 BootReady 前写入启动横幅，保证 TUI 看到就绪态时横幅已可用
 	e.setStartupInfo((*e).startupInfoLines())
 	e.setBootState(BootReady, nil)
 	return nil
 }
 
-// flush 释放上一轮装配的运行时资产后重跑 ⑥–⑪ + newRunner。
-// 幂等：不改变语义状态，重复调用只是把资产按当前配置再重建一遍，结果收敛。
-// 首次启动配置提交后整条装配路径重跑。session service 的摘要模型配置
-// 由动态摘要器在每次摘要时现取（见 assemble.go），热重载不依赖本函数重建。
-// 仅可在无回合进行中时调用
-// （首次启动的配置页是模态的，天然满足；装配错误由调用方决定呈现方式）。
+// flush 释放现有运行时资源并按当前配置重新装配引擎。
 func (e *Engine) flush() error {
 	e.releaseRuntime()
 	if err := e.assembleConfig(); err != nil {
@@ -107,12 +81,9 @@ func (e *Engine) flush() error {
 	return e.newRunner()
 }
 
-// releaseRuntime 关闭当前运行时资产（nil 安全：首次调用无事可放）。
-// 顺序同 Shutdown：先停 taskService（取消并等待在跑的 Worker，它们还在使用
-// MCP 工具集与 localexec 作业表），再放 runner 与工具集；worker 原子指针一并
-// 清空，防止 flush 间隙的 spawn 拿到引用旧一代资产的实例。
-// session service 接口自带 Close（内存/SQLite 实现均满足）。
+// releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产。
 func (e *Engine) releaseRuntime() {
+	// 先停 taskService 等待 Worker 退出，再关闭 runner 与工具集
 	if e.taskService != nil {
 		e.taskService.Close()
 		e.taskService = nil
@@ -133,14 +104,12 @@ func (e *Engine) releaseRuntime() {
 	e.builtinToolsets = nil
 	e.builtinTools = nil
 	if e.SessionService_p != nil {
-		_ = e.SessionService_p.Close() //session.Service 接口自带 Close（内存/SQLite 实现均满足）
+		_ = e.SessionService_p.Close()
 		e.SessionService_p = nil
 	}
 }
 
-// ApplyFirstStartupConfig 接收 TUI 配置页提交的模型配置（yaml 字段名 → 值）：
-// 校验 → UpdateModelFields 读-改-写 hyperbot.yaml → flush 整体重跑装配。仅 config 态可调用；
-// 成功后引擎进入 ready，TUI 侧横幅与本页关闭由返回值驱动。
+// ApplyFirstStartupConfig 校验并写入首次启动的模型配置，重装引擎后进入就绪态。
 func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 	e.mu.Lock()
 	state := e.bootState
@@ -155,21 +124,20 @@ func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 	if err := e.flush(); err != nil {
-		// 写回成功但装配失败：引擎已不可用，置终态交给 TUI 任意键退出。
-		// 只 setFatal 不驻留：本方法在 TUI 事件循环 goroutine 上调用，驻留会冻死渲染。
+		// 装配失败后置为致命终态并立即返回，避免阻塞 TUI 事件循环
 		e.setFatal(FatalError, err.Error(), true)
 		return err
 	}
 	e.newSessionID()
 	e.setStartupInfo(e.startupInfoLines())
-	e.setBootState(BootReady, nil) // 成对写：清空预填值 + 推进状态，同一临界区（裸写 firstStartupFields 是数据竞争）
+	e.setBootState(BootReady, nil)
 	return nil
 }
 
-// modelFormKeys 配置页可提交的字段白名单（yaml 字段名）。
+// modelFormKeys 定义首次启动配置页提交的模型字段白名单。
 var modelFormKeys = []string{"model", "baseurl", "apikey", "apitype"}
 
-// validateModelForm 必填与枚举校验；白名单外的键忽略（前向兼容）。
+// validateModelForm 校验模型配置必填项与 apitype 枚举值。
 func validateModelForm(vals map[string]string) error {
 	for _, k := range modelFormKeys {
 		if strings.TrimSpace(vals[k]) == "" {
@@ -184,7 +152,7 @@ func validateModelForm(vals map[string]string) error {
 	return nil
 }
 
-// normalizeModelForm 裁剪空白并统一 apitype 小写。
+// normalizeModelForm 清理配置字段空白并规范化 apitype。
 func normalizeModelForm(vals map[string]string) map[string]string {
 	out := make(map[string]string, len(vals))
 	for _, k := range modelFormKeys {
@@ -194,11 +162,7 @@ func normalizeModelForm(vals map[string]string) map[string]string {
 	return out
 }
 
-// Run 已删除：原职责全部并入 Init（就绪尾段 + fatal 幂等兜底，见其注释）。
-// 启动入口收敛为 boot.go 的 go e.Init()——Init 成功返回即完全就绪。
-
-// absorb 把 bootstrap 检查产物（路径、日志句柄）拷入引擎字段，
-// 并上屏启动期收集的非致命提示。运行时对象的装配在 Init 后续步骤完成。
+// absorb 接收启动检查产出的路径、日志句柄与提示。
 func (e *Engine) absorb(env *BootEnv) {
 	e.CWD = env.CWD
 	e.ExeDir = env.ExeDir
@@ -211,24 +175,9 @@ func (e *Engine) absorb(env *BootEnv) {
 	}
 }
 
-// parkWithFatal 已删除：唯一调用点 loadConfig 改为软失败（沿用上一代配置+
-// 告警，见 init.go）。goroutine 永久驻留会让 turn 永不结束、输入永久拒绝——
-// 对话以整个进程退出收场，比"本轮降级跑在旧配置上"代价大一个量级。
-// TUI 运行期的致命路径只剩 ApplyFirstStartupConfig 的 flush 失败：
-// setFatal + return（不驻留，TUI 渲染终态），无需 park 形态。
-
-// agentLoop 已删除：输入消费从"常驻循环读 channel"改为"SubmitInput 直通"。
-// 它的串行化职责由 SubmitInput 的同步占坑（tryClaimRunning）承接，其余遗留
-// 职责各自归位：retry 充值与用户记录在 SubmitInput，会话 ID 与横幅在 Run。
-
-// ── 斜杠命令的后端能力接口（前端注册表见 service/tui/handler.go）──────
-
-// Shutdown /exit 的引擎侧收尾：释放 runner 与 MCP 连接。置终态与退出由前端接管（tea.Quit）。
-// taskService 最先关：它会取消并等待在跑的 Worker 退出，之后才能安全关闭
-// 它们正在使用的 MCP 工具集与 localexec 作业表。
-// ob 最后停：在跑 Worker 的 span 要先 End，尾批 flush 才完整（Stop 自带
-// 5s 超时，Langfuse 不可达不会挂住 /exit；失败仅日志）。
+// Shutdown 按依赖逆序释放后台任务、Runner、MCP 连接与观测服务。
 func (e *Engine) Shutdown() {
+	// 先停 taskService 等待 Worker 退出，最后停 ob 以完整刷出尾批 span
 	if (*e).taskService != nil {
 		(*e).taskService.Close()
 	}
@@ -245,8 +194,7 @@ func (e *Engine) Shutdown() {
 	}
 }
 
-// NewConversation /new：重置 SessionID 开新对话。running 时拒绝：
-// SessionId 读写无锁，turn 进行中重置是 data race，这里显式兜底。
+// NewConversation 在空闲时重置会话 ID 并记录 /new 命令。
 func (e *Engine) NewConversation() bool {
 	if e.isRunning() {
 		e.setNotice(NoticeWarning, "agent is running, try /new later")
@@ -258,9 +206,7 @@ func (e *Engine) NewConversation() bool {
 	return true
 }
 
-// StartGoal /goal <objective>：把 objective 写入当前 session 的 active goal。
-// 必须在 Runner.Run 之前调用；running 时拒绝，避免 goal.Start 与在途 invocation
-// 各自持有不同 session 快照。objective 为空时由引擎给出 usage notice。
+// StartGoal 在空闲时为当前会话设置活动目标。
 func (e *Engine) StartGoal(objective string) error {
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
@@ -290,7 +236,7 @@ func (e *Engine) StartGoal(objective string) error {
 	return nil
 }
 
-// ClearRecords /clear：丢弃全部消息记录（连命令本身也不留痕）。running 拒绝同 NewConversation。
+// ClearRecords 在空闲时清空消息记录并触发界面清屏通知。
 func (e *Engine) ClearRecords() bool {
 	if e.isRunning() {
 		e.setNotice(NoticeWarning, "agent is running, try /clear later")
@@ -306,9 +252,7 @@ func (e *Engine) newSessionID() {
 
 }
 
-// startupInfoLines 拼出启动横幅的信息行（label 补齐到 13 列），宽度截断交给 TUI。
-// 调用时机在 Init 就绪尾段（newSessionID 之后、BootReady 写入之前），
-// 此时 bootstrap/newRunner/newSessionID 均已完成。
+// startupInfoLines 生成启动横幅展示的环境与会话摘要行。
 func (e *Engine) startupInfoLines() []string {
 	cfg := e.config.snapshot().Model
 	cwd := (*e).CWD
@@ -319,7 +263,6 @@ func (e *Engine) startupInfoLines() []string {
 	if len(sid) > 8 {
 		sid = sid[:8]
 	}
-	// SkillRepo 可能为 nil（loadSkills 忽略了错误），不判空会 panic
 	skills := 0
 	if (*e).SkillRepo != nil {
 		skills = len((*e).SkillRepo.Summaries())

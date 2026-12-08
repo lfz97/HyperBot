@@ -43,44 +43,37 @@ func (s *configStore) snapshot() *config.Config {
 
 type Engine struct {
 	config              configStore
-	Agentname           string                        //Agent名称
-	CWD                 string                        //当前工作目录（os.Getwd()）
-	ExeDir              string                        //可执行文件所在目录，资产锚点
-	ConfigFolderPath    string                        //配置文件夹路径
-	HyperBotConfigPath  string                        //配置文件路径
-	SkillFolderPath     string                        //技能文件夹路径
-	SkillRepo           *skill.FSRepository           //技能仓库
-	AgentRunner_p       *Agentrunner                  //Runner，全局唯一
-	SessionService_p    session.Service               //会话服务，包含自动摘要功能
-	FrameworkLogFile_p  *os.File                      // 保存日志文件句柄，防止被 GC 回收
-	SqliteMemoryService memory.Service                // sqlite记忆服务
-	ob                  observability.ObserverService //可观测服务
-	Systemprompt        string                        //agent的系统提示词
-	WorkerPrompt        string                        //Worker（后台任务 agent）的系统提示词
-	mcpToolsets         []tool.ToolSet                //agent挂载的工具集，每轮自动更新
-	builtinTools        []tool.Tool                   //内置function清单，启动时确定，不自动刷新
-	builtinToolsets     []tool.ToolSet                //内置工具集，启动时确定，不自动刷新
+	Agentname           string
+	CWD                 string
+	ExeDir              string // 资产根目录（可执行文件所在目录）
+	ConfigFolderPath    string
+	HyperBotConfigPath  string
+	SkillFolderPath     string
+	SkillRepo           *skill.FSRepository
+	AgentRunner_p       *Agentrunner
+	SessionService_p    session.Service
+	FrameworkLogFile_p  *os.File // 持有日志文件句柄以防被 GC 回收
+	SqliteMemoryService memory.Service
+	ob                  observability.ObserverService
+	Systemprompt        string
+	WorkerPrompt        string
+	mcpToolsets         []tool.ToolSet // 按轮增量更新的 MCP 工具集
+	builtinTools        []tool.Tool
+	builtinToolsets     []tool.ToolSet
 
-	// taskrun 后台任务面：主 agent 经 taskTools 派 Worker，每个 Worker 跑在
-	// 独立 child session 里。worker 是原子发布的当代实例——工厂只做原子读，
-	// 构造永远发生在 refresh（主 goroutine）上，并发 spawn 不会重复 reload。
+	// taskrun 后台任务组件：worker 由 refresh 原子发布，避免并发 spawn 重复初始化
 	taskService *inprocess.Service
 	taskTools   *taskruntask.Tools
 	worker      atomic.Pointer[llmagent.LLMAgent]
 
-	// retry：重试控制器。构造期不注入——每轮 turn 由 SubmitInput 重铸
-	// （跨轮零残留），状态流转见 retry_controller.go
+	// retry 由每轮 SubmitInput 重置，受 e.mu 保护
 	retry retryController
 
-	// 启动状态（BootXxx 常量，经 FirstStartupJSON 暴露给 TUI）：
-	// booting → （首次启动）config → ready，或 booting → ready。
-	// firstStartupFields 是 config 态下配置页的预填值快照。
-	// 两个字的写入只经 setBootState（同一临界区成对写），别处裸写即数据竞争。
+	// bootState 与 firstStartupFields 须通过 setBootState 在同一临界区内成对读写
 	bootState          string
 	firstStartupFields map[string]string
 
-	// ── 对上层 UI 暴露的可观察状态（pull 契约，方法见 uistate.go）──
-	mu        sync.Mutex // 串行化引擎各 goroutine 的写入与 UI goroutine 的读取
+	mu        sync.Mutex // 保护可观察状态与 turn 状态机字段
 	records   []string
 	version   uint64
 	runState  RunState
@@ -89,30 +82,19 @@ type Engine struct {
 	startupOK bool
 	skills    []SkillItem
 
-	// ── turn 生命周期记账（e.mu 守护，成对读写在 engineState.go 的 helper）──
-	// curRequestID 是当前 turn 的 requestID（请求粒度）：由 SubmitInput 铸造、
-	// 错误重试沿用同一个。Interrupt 据此调 runner.Cancel 精确终止在途 run。
-	// 取消意图与重试观察态在 retry（retry_controller.go），不在此处。
-	curRequestID string
+	curRequestID string // 当前 turn 的请求 ID，用于取消与 steer 定位
 
-	// view 是 view 工具的图片投递记账（steer 队列的名额与去重，见 view.go）。
-	// 自带互斥锁，不复用 e.mu：AfterTool 回调在工具并发执行路径上被调用。
+	// 自带互斥锁以避免在工具并发回调中与 e.mu 产生锁竞争
 	view viewSteer
 }
 
 type Agentrunner struct {
-	// ManagedRunner 而非基础 Runner：engine 的中断链路（Interrupt → Cancel）
-	// 需要 requestID 级控制原语。runner 由 newRunner 自构造（具体类型必然
-	// 实现全部能力接口），无需逗号断言与降级路径（对比 openclaw gateway 的
-	// 外部注入场景）。
-	Runner    runner.ManagedRunner
+	Runner    runner.ManagedRunner // 需支持按 requestID 取消与状态查询
 	Stream    bool
 	SessionId string
 }
 
-// newRunner 构造 runner（双具名 agent）与 taskrun 后台任务面。返回 error 由
-// 调用方按语境处理：Init 直接上抛（boot 同步链路），ApplyFirstStartupConfig
-// setFatal 后返回（TUI 渲染终态——不能驻留 TUI 事件循环 goroutine）。
+// newRunner 创建包含主 agent 与 Worker 的 Runner 及后台任务服务。
 func (e *Engine) newRunner() error {
 	Runner := runner.NewRunnerWithAgentFactory(
 		(*e).Agentname,
@@ -123,9 +105,7 @@ func (e *Engine) newRunner() error {
 			}
 			return e.initMainAgent()
 		},
-		// Worker 用独立工厂，且不 refresh：它返回 refresh 已经构造好的那一代实例。
-		// 这样 worker 的构造永远发生在 refresh 的同一 goroutine 上，spawn 只做一次原子读，
-		// 不会出现 N 个并发 spawn 各自重载配置/刷新 MCP。
+		// 复用 refresh 发布的 Worker 实例，避免并发 spawn 重复刷新配置
 		runner.WithAgentFactory(workerAgentName, func(ctx context.Context, ro ag.RunOptions) (ag.Agent, error) {
 			worker := (*e).worker.Load()
 			if worker == nil {
@@ -136,8 +116,6 @@ func (e *Engine) newRunner() error {
 		runner.WithSessionService((*e).SessionService_p),
 		runner.WithMemoryService((*e).SqliteMemoryService),
 	)
-	// 自构造的 runner 必然实现 ManagedRunner；逗号断言失败=框架契约回归，
-	// 走 error 而非 panic（TUI 侧有装配错误的呈现路径）。
 	mr, ok := Runner.(runner.ManagedRunner)
 	if !ok {
 		return errors.New("runner does not implement ManagedRunner (framework contract regression)")
@@ -147,26 +125,24 @@ func (e *Engine) newRunner() error {
 		Stream: e.config.snapshot().Model.Stream,
 	}
 
-	// agent 级后台任务：主 agent 用它派 Worker，每个 Worker 跑在自己的 child session 里。
-	// 必须在 runner 之后构造——Service 直接持有 runner。
+	// 必须在 runner 初始化之后创建，Service 持有该 runner
 	service, err := inprocess.NewService(Runner)
 	if err != nil {
 		return fmt.Errorf("failed to initialize task run service: %w", err)
 	}
-	// 不能挂 turn 的 ctx：turn 结束不该杀掉还在跑的 run。
+	// 使用 Background ctx，避免单轮 turn 结束时终止仍在运行的后台任务
 	service.Start(context.Background())
 	tools := taskruntask.NewTools(
 		service,
 		taskruntask.WithDefaultAgentName(workerAgentName),
-		taskruntask.WithSessionService((*e).SessionService_p), // 打开 read_task_run_transcript
+		taskruntask.WithSessionService((*e).SessionService_p), // 传入 SessionService 以启用 read_task_run_transcript
 	)
 	(*e).taskService = service
 	(*e).taskTools = &tools
 	return nil
 }
 
-// 刷新配置文件，MCP工具集，SKILL仓库，并重建当代 Worker（原子发布）。
-// 返回 error 时由调用方（agent 工厂）转发给 runner，按错误预算重试/交还用户。
+// refresh 刷新配置、MCP 工具集与技能仓库，并原子更新 Worker 实例。
 func (e *Engine) refresh() error {
 	e.loadConfig()
 	e.refreshMCPFromConfig()
@@ -179,11 +155,7 @@ func (e *Engine) refresh() error {
 	return nil
 }
 
-// loadConfig 热重载配置：软失败——加载失败保留上一代配置并告警，不打断本轮。
-// 理由：配置损坏通常是"改了一半/写坏"，按观测后端同款软失败处理（对比启动/
-// 重装配路径的 assembleConfig 硬失败 error 链路，见 Init/ApplyFirstStartupConfig）
-// ——本轮沿用上一代配置继续跑，用户看到告警；修好后下一轮 refresh 自动生效。
-// 零反馈不可接受：静默沿用旧配置会让人以为改动已生效。
+// loadConfig 热重载配置文件，失败时保留旧配置并发送警告通知。
 func (e *Engine) loadConfig() {
 	c, err := config.LoadConfig((*e).HyperBotConfigPath)
 	if err != nil {
@@ -200,7 +172,7 @@ func (e *Engine) loadMCPFromConfig() []tool.ToolSet {
 	if len(cfg.HttpMcp) != 0 {
 		for _, mcpConfig := range cfg.HttpMcp {
 			if mcpConfig.Enabled == true {
-				if mcpConfig.Name == "" { //未配置名称时分配默认名，避免工具前缀冲突
+				if mcpConfig.Name == "" { // 缺省名称按序号补全，避免工具前缀冲突
 					mcpConfig.Name = fmt.Sprintf("mcp_%d", idx)
 				}
 				mcpToolSet := toolsets.HttpMCP(mcpConfig)
@@ -225,9 +197,7 @@ func (e *Engine) loadMCPFromConfig() []tool.ToolSet {
 	return latestmcps
 }
 
-// diffMCPtoolsets 增量对齐 MCP 工具集：同名复用（stdio 子进程/HTTP 连接不重启）、
-// 新增启用、消失关闭。不比较配置内容——同 name 改 endpoint/args 不生效，
-// 需改名或先禁用再启用触发重启（行为契约由 mcp_test.go 锁定）。
+// diffMCPtoolsets 按名称增量同步 MCP 工具集，同名复用，移除或改名时关闭旧实例。
 func (e *Engine) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 
 	common := []tool.ToolSet{}
@@ -240,8 +210,7 @@ func (e *Engine) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 		}
 	}
 
-	//无共同清单：当前的全关闭，直接以新清单为准。
-	//if/else 互斥不能省：common 为空时 else 分支的循环一次都匹配不上，Close 永不发生（泄漏）。
+	// 无交集时必须显式关闭旧实例，否则下方循环无法匹配到差异项导致泄漏
 	if len(common) == 0 {
 		for _, ts := range (*e).mcpToolsets {
 			ts.Close()
@@ -249,7 +218,6 @@ func (e *Engine) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 		(*e).mcpToolsets = latestmcps
 
 	} else {
-		//遍历完共同清单都没匹配上 → 当前清单独有，关闭
 		for _, running := range (*e).mcpToolsets {
 			for i := 0; i < len(common); i++ {
 				if common[i].Name() == running.Name() {
@@ -260,7 +228,6 @@ func (e *Engine) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 				}
 			}
 		}
-		//遍历完共同清单都没匹配上 → 新增，追加到 new
 		for _, latest := range latestmcps {
 			for i := 0; i < len(common); i++ {
 				if common[i].Name() == latest.Name() {
@@ -278,18 +245,17 @@ func (e *Engine) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 }
 
 func (e *Engine) refreshMCPFromConfig() {
-	//loadMCPFromConfig 新造的实例全是惰性的（未连接），diff 中未被启用的
-	//直接丢弃即可，无需 Close；Close 只发生在旧实例离开的分支。
+	// loadMCPFromConfig 构造的实例为惰性未连接状态，未入选的新实例无需 Close
 	e.diffMCPtoolsets(e.loadMCPFromConfig())
 }
 
-// loadSkills 重建技能仓库并发布技能清单（refresh 每回合调用）。
+// loadSkills 重新加载技能目录并更新技能列表。
 func (e *Engine) loadSkills() {
 	(*e).SkillRepo, _ = skill.NewFSRepository((*e).SkillFolderPath)
 	e.publishSkillItems()
 }
 
-// publishSkillItems 把技能仓库摘要发布到可观察状态。
+// publishSkillItems 提取技能摘要并发布到 UI 可观察状态。
 func (e *Engine) publishSkillItems() {
 	if (*e).SkillRepo == nil {
 		return

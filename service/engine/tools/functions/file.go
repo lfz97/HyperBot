@@ -105,32 +105,30 @@ func readFileBytes(req readFileRequest) (map[string]string, error) {
 		return nil, err
 	}
 	total := fi.Size()
-	// Bytes 来自模型，设上限防止超大请求直接分配超大缓冲区；之后还会按序列化大小收缩。
+	// 限制单次缓冲上限防止模型传入过大 Bytes 导致 OOM，后续再按序列化预算收缩
 	window := req.Bytes
 	if window > modeltext.MaxInlineBytes {
 		window = modeltext.MaxInlineBytes
 	}
 	var content []byte
 	for {
-		// 错误必须检查：Offset 非法时指针会停在 0，静默读回文件开头；窗口收缩重读后也要重新 Seek。
+		// 每次重读前重设偏移并检查 Seek 错误，避免 Offset 越界时静默从 0 读起
 		if _, err := fd.Seek(int64(req.Offset), io.SeekStart); err != nil {
 			return nil, fmt.Errorf("failed to seek to offset %d: %w", req.Offset, err)
 		}
 		buf := make([]byte, window)
-		// Read 不保证填满缓冲区（short read 合法），文件被后台写入时会误判成 EOF；ReadFull 保证读满。EOF/ErrUnexpectedEOF 属正常。
+		// 用 ReadFull 避免 short read 提前终止；EOF/ErrUnexpectedEOF 属正常读完
 		n, err := io.ReadFull(fd, buf)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return nil, err
 		}
-		// 按实际读取长度截取并对齐 rune 边界，去掉被窗口劈开的半个多字节字符；
-		// 被去掉的半个字符下次从 NextOffset 读取时会重新取回，不丢数据。
+		// 对齐 UTF-8 边界，截掉的半个字符留待下次从 NextOffset 重读
 		content = modeltext.TrimPartialRune(buf[:n])
-		// 整个窗口都是二进制时不能再 trim：trim 到空会卡在同一 Offset 无限重读，原样返回，进度优先。
+		// 纯二进制导致 trim 为空时原样保留，防止卡在同一 Offset 死循环
 		if len(content) == 0 && n > 0 {
 			content = buf[:n]
 		}
-		// 一页的体量按 JSON 序列化后的大小设防（非法字符序列化后会成倍膨胀，见 modeltext）：
-		// 超限就窗口减半重读，NextOffset 分页语义不变；减到 1 字节时必不超限，循环必终止。
+		// 按 JSON 序列化后大小限流，超预算则窗口折半重读（降至 1 字节必终止）
 		if window == 1 || modeltext.Size(string(content)) <= modeltext.MaxInlineBytes {
 			break
 		}
@@ -140,7 +138,7 @@ func readFileBytes(req readFileRequest) (map[string]string, error) {
 	return map[string]string{
 		"ReadPath":   req.Path,
 		"ReadLength": strconv.Itoa(len(content)),
-		"NextOffset": strconv.Itoa(next), //分页续读时直接把这个值传给 Offset，无需自己计算
+		"NextOffset": strconv.Itoa(next),
 		"TotalSize":  strconv.Itoa(int(total)),
 		"EOF":        strconv.FormatBool(int64(next) >= total),
 		"Content":    string(content),
@@ -172,7 +170,7 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 			withinLimit := req.Limit == 0 || len(collected) < req.Limit
 			if totalLines >= startLine && withinLimit && !budgetTruncated {
 				clean := strings.TrimRight(string(line), "\r\n")
-				// 快速预估：行号前缀最多 ~10 字节，避免对超长大文件无谓收集过多行。
+				// 预估行号前缀（~12B）提前止损，避免大文件收集过多行
 				if len(collected) > 0 && rawBudget+len(clean)+12 > modeltext.MaxInlineBytes {
 					budgetTruncated = true
 				} else {
@@ -220,7 +218,7 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 		return sb.String()
 	}
 
-	// 留出外层 map 键名和元字段余量，确保整体序列化严格在 64KB 预算内。
+	// 预留外层 JSON 键名与元字段开销，保证整体响应不超 64KB
 	const overheadReserve = 512
 	limitBudget := modeltext.MaxInlineBytes - overheadReserve
 	singleLineTruncated := false
@@ -235,7 +233,6 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 			budgetTruncated = true
 			continue
 		}
-		// 单行自身超预算：按 rune 边界收缩到预算内
 		singleLineTruncated = true
 		budgetTruncated = true
 		prefix := fmt.Sprintf("%d | ", startLine)
@@ -284,7 +281,7 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 	return res, nil
 }
 
-// EditFile：编辑指定文件中的内容，支持替换指定的旧内容为新内容。默认仅允许唯一匹配时替换（多处匹配会报错），设置 ReplaceAll 为 true 则全量替换。
+// EditFile 替换文件中的指定内容，默认仅允许唯一匹配，ReplaceAll 为 true 时全量替换。
 func EditFile(ctx context.Context, req struct {
 	Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
 	Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
@@ -327,7 +324,6 @@ func EditFile(ctx context.Context, req struct {
 		return nil, err
 	}
 
-	// 生成 unified diff，方便 LLM 验证编辑结果
 	diff := difflib.UnifiedDiff{
 		A:        difflib.SplitLines(oldContent),
 		B:        difflib.SplitLines(newContent),
@@ -357,7 +353,6 @@ type matchInfo struct {
 	MatchContent string `json:"MatchContent"`
 }
 
-// grepRequest 是 grep 工具的请求；正则约束（RE2 语法等）见工具的 WithDescription。
 type grepRequest struct {
 	Path  string `json:"Path" jsonschema:"description=Path of the file to search in."`
 	Regex string `json:"Regex" jsonschema:"description=The regular expression to search for."`
@@ -372,8 +367,7 @@ type grepWindow struct {
 	truncRight bool
 }
 
-// expandMatchWindow 从匹配区间 [startOff, endOff) 向前后有界寻找 '\n' 扩展为完整行；
-// 若 '\n' 超出 maxGrepSideRunes/maxGrepSideBytes 则在 rune 边界截断并标记。
+// expandMatchWindow 将匹配区间向前后扩展至完整行边界，超限则在 UTF-8 边界截断。
 func expandMatchWindow(content []byte, startOff, endOff int) grepWindow {
 	endAnchor := endOff
 	if endOff > startOff && content[endOff-1] == '\n' {
@@ -456,7 +450,7 @@ func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 	if req.Regex == "" {
 		return nil, errors.New("`Regex` cannot be empty")
 	}
-	re_p, err := regexp.Compile(req.Regex) //不用MustCompile：失败时Panic，Compile返回error
+	re_p, err := regexp.Compile(req.Regex)
 	if err != nil {
 		return nil, errors.New("invalid regex pattern")
 	}
@@ -491,7 +485,7 @@ func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 		windows = append(windows, w)
 	}
 
-	// 匹配列表按 inline 预算设防：防止宽松正则把整个文件（序列化后放大数倍）塞进模型上下文，超限即截断并告知总数。
+	// 按 JSON 序列化后开销累计预算，防止宽松正则把整文件塞进上下文
 	const overheadReserve = 512
 	m := map[string]string{}
 	index := 0
@@ -515,7 +509,7 @@ func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		// 条目开销按最终序列化形式度量（值 + `"N":` 键 + 逗号），预算按完整开销累计，保证结果不超限。
+		// 按序列化条目完整开销（键 + 冒号引号 + 值）计入预算
 		cost := modeltext.Size(strconv.Itoa(index)) + 2 + modeltext.Size(string(infoBytes))
 		if total+cost > modeltext.MaxInlineBytes-overheadReserve {
 			truncated = true
@@ -607,7 +601,6 @@ func DiffFiles(ctx context.Context, req struct {
 	}, nil
 }
 
-// 获取文件操作工具集合（write_file/read_file/edit_file/grep/delete_file/file_stat/diff_files）。
 const (
 	writeFileToolName  string = "write_file"
 	readFileToolName   string = "read_file"
@@ -618,6 +611,7 @@ const (
 	diffFilesToolName  string = "diff_files"
 )
 
+// GetFileOperationsTools 返回文件操作工具列表。
 func GetFileOperationsTools() []tool.Tool {
 	writeFileTool := function.NewFunctionTool(
 		WriteFile,

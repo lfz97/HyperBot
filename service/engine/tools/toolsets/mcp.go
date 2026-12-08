@@ -11,12 +11,9 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/mcp"
 )
 
-// defaultMCPTimeout 单次 MCP 工具调用超时的默认值。旧值 10s 对任何做实际工作的
-// server 都太苛刻（长分析型调用必然 context deadline exceeded），提到 2 分钟；
-// 个别 server 用 yaml 的 timeout 字段覆盖（单位/秒，<=0 落到这里）。
+// defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在 yaml 中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
 
-// mcpTimeout 把 yaml 里的秒数换算成 Duration，<=0 视为未配置。
 func mcpTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return defaultMCPTimeout
@@ -24,12 +21,7 @@ func mcpTimeout(seconds int) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-// HttpMCP / StdinMCP 返回包了一层超时错误改写的 ToolSet：框架把工具错误的
-// err.Error() 原文回给模型，「context deadline exceeded」既没说等多久也没说
-// 该怎么办，模型拿到后只会无意义重试（超时按次调用算，重试必然再超时）。
-// 改写成带时长与出路的文本，止住无效重试循环。ESC 打断不受影响：那是父 ctx
-// 的 cancel（context.Canceled），与本包装处理的 DeadlineExceeded 是两条路。
-
+// HttpMCP 创建 HTTP/SSE 类型 MCP 工具集，并包装超时错误提示。
 func HttpMCP(config config.HttpMCP) tool.ToolSet {
 	timeout := mcpTimeout(config.Timeout)
 	inner := mcp.NewMCPToolSet(
@@ -40,12 +32,13 @@ func HttpMCP(config config.HttpMCP) tool.ToolSet {
 			Headers:     config.Headers,
 			Description: config.Description,
 		},
-		mcp.WithName(config.Name), //决定工具前缀 {Name}_{toolName}，多server必须唯一
+		mcp.WithName(config.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
 		mcp.WithSessionReconnect(3),
 	)
 	return &friendlyToolSet{inner: inner, timeout: timeout}
 }
 
+// StdinMCP 创建 stdio 类型 MCP 工具集，并包装超时错误提示。
 func StdinMCP(config config.StdinMCP) tool.ToolSet {
 	timeout := mcpTimeout(config.Timeout)
 	inner := mcp.NewMCPToolSet(
@@ -56,15 +49,13 @@ func StdinMCP(config config.StdinMCP) tool.ToolSet {
 			Timeout:     timeout,
 			Description: config.Description,
 		},
-		mcp.WithName(config.Name), //决定工具前缀 {Name}_{toolName}，多server必须唯一
+		mcp.WithName(config.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
 		mcp.WithSessionReconnect(3),
 	)
 	return &friendlyToolSet{inner: inner, timeout: timeout}
 }
 
-// ── 超时错误改写装饰器 ─────────────────────────────────────
-
-// friendlyToolSet 转发 ToolSet 三件套，Tools() 逐个包上 friendlyTool。
+// friendlyToolSet 包装 ToolSet，为其中的可调用工具注入超时错误提示改写。
 type friendlyToolSet struct {
 	inner   tool.ToolSet
 	timeout time.Duration
@@ -74,7 +65,7 @@ func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
 	var wrapped []tool.Tool
 	for _, tl := range t.inner.Tools(ctx) {
 		if _, ok := tl.(tool.CallableTool); !ok {
-			wrapped = append(wrapped, tl) // 不可调用的声明型工具原样放行
+			wrapped = append(wrapped, tl)
 			continue
 		}
 		wrapped = append(wrapped, &friendlyTool{inner: tl, timeout: t.timeout})
@@ -85,9 +76,7 @@ func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
 func (t *friendlyToolSet) Close() error { return t.inner.Close() }
 func (t *friendlyToolSet) Name() string { return t.inner.Name() }
 
-// friendlyTool 只包装 Call 的错误路径；ToolMetadata 必须转发——mcpTool 实现了
-// MetadataProvider，不转发会让框架的断言拿到零值元数据（并发安全位等）。
-// StreamableCall 不转发：mcpTool 没有流式形态，本装饰器只用于 MCP 工具集。
+// friendlyTool 包装 MCP 工具调用以改写超时错误，并转发 ToolMetadata 保留并发安全等元数据（mcpTool 无流式调用）。
 type friendlyTool struct {
 	inner   tool.Tool
 	timeout time.Duration
@@ -99,8 +88,7 @@ func (t *friendlyTool) ToolMetadata() tool.ToolMetadata { return tool.MetadataOf
 
 func (t *friendlyTool) Call(ctx context.Context, jsonArgs []byte) (any, error) {
 	res, err := t.inner.(tool.CallableTool).Call(ctx, jsonArgs)
-	// 框架用 %w 包装超时（failed to call tool X: context deadline exceeded），
-	// errors.Is 沿链可判；用户 ESC 产生的是 context.Canceled，不会误伤。
+	// 仅改写 DeadlineExceeded 止住模型盲目重试；ESC 中断产生 context.Canceled，不受影响
 	if errors.Is(err, context.DeadlineExceeded) {
 		return res, fmt.Errorf(
 			"MCP server call timed out after %s (context deadline exceeded); the operation did not complete. "+

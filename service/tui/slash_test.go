@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// recordingView 在 fakeView 之上记录斜杠命令实际调用的引擎能力。
+// recordingView 记录斜杠命令触发的引擎提交与 goal 参数。
 type recordingView struct {
 	fakeView
 	submitted     string
@@ -32,8 +32,7 @@ func (r *recordingView) StartGoal(objective string) error {
 	return nil
 }
 
-// newSlashTestTUI 组一个够跑按键路径的最小 TUI：width/height 留 0，
-// recalcComponentSize 会早退，因此不需要 bottom 等组件。
+// newSlashTestTUI 构造用于按键与斜杠命令测试的最小 TUI。
 func newSlashTestTUI() (*TUI, *recordingView) {
 	e := &recordingView{}
 	ta, _ := NewPrettyTextArea(0, 1, 0)
@@ -60,7 +59,6 @@ func TestDispatchSlashGoal(t *testing.T) {
 		t.Fatalf("StartGoal objective=%q, want %q", e.goalObjective, "investigate 10.0.0.1")
 	}
 
-	// 空 objective 仍算命令，但不提交 prompt，并保留输入便于补全。
 	res = tt.dispatchSlash("/goal")
 	if !res.handled || res.prompt != "" || !res.keepInput {
 		t.Fatalf("/goal(empty) handled=%v prompt=%q keep=%v, want true/empty/true",

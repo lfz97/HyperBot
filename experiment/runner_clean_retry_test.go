@@ -1,6 +1,3 @@
-// 实验6：terminal error 后的"干净重试"可行性——同 prompt 重跑时：
-//  1) 第二次模型调用看到的上下文（Q 是否重复？失败痕迹是否可见？）
-//  2) 与 RunWithMessages 种子路径对比（seedSessionHistory 只对空 session 生效的推论验证）
 package experiment
 
 import (
@@ -55,7 +52,7 @@ func (m *failOnceModel) GenerateContent(
 }
 
 func TestCleanRetrySamePrompt(t *testing.T) {
-	gm := newGatedModel("unused-fail-slot", "A1-RETRY") // 2 个闸：调用#1 失败（failOnceModel 覆写），调用#2 成功
+	gm := newGatedModel("unused-fail-slot", "A1-RETRY")
 	fm := &failOnceModel{gatedModel: gm}
 	ag := llmagent.New("retry-agent", llmagent.WithModel(fm))
 	r := runner.NewRunner("retry-app", ag)
@@ -64,7 +61,6 @@ func TestCleanRetrySamePrompt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// 第一次：terminal error（零 assistant 输出）
 	ch1, err := r.Run(ctx, "u", "s", model.NewUserMessage("Q1"))
 	if err != nil {
 		t.Fatalf("Run#1: %v", err)
@@ -81,7 +77,6 @@ func TestCleanRetrySamePrompt(t *testing.T) {
 		t.Fatal("Run#1 未产生 terminal error（实验前提不成立）")
 	}
 
-	// 重试方式 A：同 prompt 直接再 Run（engine turn 重试的现状形态——纠正 prompt 换成原 prompt）
 	ch2, err := r.Run(ctx, "u", "s", model.NewUserMessage("Q1"))
 	if err != nil {
 		t.Fatalf("Run#2: %v", err)
@@ -91,11 +86,9 @@ func TestCleanRetrySamePrompt(t *testing.T) {
 	for range ch2 {
 	}
 
-	// dump：第二次模型调用看到的上下文
 	t.Log("===== 同 prompt 重跑后，重试调用的模型视图 =====")
 	dumpModelView(t, fm, 1)
 
-	// 重试方式 B：RunWithMessages 种子（session 非空——验证 seedSessionHistory 是否失效）
 	gmB := newGatedModel("B1", "B2")
 	agB := llmagent.New("seed-agent", llmagent.WithModel(gmB))
 	rB := runner.NewRunner("seed-app", agB)
@@ -108,7 +101,6 @@ func TestCleanRetrySamePrompt(t *testing.T) {
 	gmB.release(0)
 	for range chB1 {
 	}
-	// 带"完整历史"种子再跑：若 seed 只对空 session 生效，Q1 仍会被再追加一次
 	chB2, err := runner.RunWithMessages(ctx, rB, "u", "s", []model.Message{
 		model.NewUserMessage("Q1"),
 	})
@@ -138,7 +130,6 @@ func dumpModelView(t *testing.T, m modelModel, call int) {
 	}
 }
 
-// modelModel 让 dumpModelView 兼容不同的模型测试类型。
 type modelModel interface {
 	snapshotRequests() []*model.Request
 }

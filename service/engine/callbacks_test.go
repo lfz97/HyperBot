@@ -1,9 +1,5 @@
 package engine
 
-// callbacks.go 里 view AfterTool 回调的单元测试：从工具结果里取压缩版临时文件、
-// 读文件、组装成一条排队 user 消息、读完即删；投递失败时替换结果。工具结果用
-// 真实工具调出来，保证回调解析的形状与工具实际返回的一致。
-
 import (
 	"bytes"
 	"context"
@@ -23,7 +19,6 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// callViewImage 经框架入口调用真实的 view_image 工具，返回 AfterTool 回调会看到的结果。
 func callViewImage(t *testing.T, path string) any {
 	t.Helper()
 	args, err := json.Marshal(map[string]any{"Path": path})
@@ -37,7 +32,7 @@ func callViewImage(t *testing.T, path string) any {
 	return res
 }
 
-// realPNG 生成一张真实编码的小 PNG：view_image 现在会真解码，假魔数字节过不了。
+// realPNG 生成合法 PNG 字节以通过 view_image 的真实图像解码校验。
 func realPNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
@@ -98,7 +93,6 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
-	// 成功不替换结果：工具结果原样保留。
 	if out != nil && out.CustomResult != nil {
 		t.Fatalf("success must keep the tool result, got replacement %#v", out.CustomResult)
 	}
@@ -119,7 +113,6 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 	if parts[0].Image.Detail != "auto" {
 		t.Fatalf("detail = %q, want auto", parts[0].Image.Detail)
 	}
-	// 临时文件读完即删；原文件不动。
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 		t.Fatalf("temp file must be removed after the callback, stat err = %v", err)
 	}
@@ -176,14 +169,12 @@ func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 		!strings.Contains(replacement["Failed"], "too many image deliveries") {
 		t.Fatalf("replacement must explain the delivery failure: %+v", replacement)
 	}
-	// 投递失败也要清掉临时文件。
 	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
 		t.Fatalf("temp file must be removed even on delivery failure, stat err = %v", err)
 	}
 }
 
 func TestViewSteerAfterToolReportsFileReadFailure(t *testing.T) {
-	// 工具产出之后、回调读文件之前，临时文件没了：必须替换结果，不能 panic。
 	result := callViewImage(t, writeImage(t, filepath.Join(t.TempDir(), "gone.png"), realPNG(t)))
 	tmp := tempFileOf(t, result)
 	if err := os.Remove(tmp); err != nil {

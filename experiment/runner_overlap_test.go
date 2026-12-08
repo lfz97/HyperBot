@@ -1,6 +1,3 @@
-// Package experiment 验证一个问题：runner.Run 在上一轮还没结束时再次调用，
-// 框架层会发生什么（错误？排队？交错写 session？）。
-// 这是在评估"去掉 engine 层 agentLoop、让每次用户输入直接调 Run"的可行性。
 package experiment
 
 import (
@@ -18,18 +15,17 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
 
-// gatedModel 每次调用先登记 request、广播"已进入模型"，然后阻塞等待对应的
-// release 通道，放行后返回固定文本。这样能精确控制每个 run 何时结束。
+// gatedModel 通过显式放行闸门控制每次模型调用的结束时机。
 type gatedModel struct {
 	name string
 
 	mu       sync.Mutex
 	requests []*model.Request
-	started  []chan struct{} // 第 n 次调用已进入（带缓冲，广播一次）
+	started  []chan struct{}
 	callSeq  int
 
-	releases []chan struct{} // 预置 3 个放行闸
-	answers  []string        // 每次调用的固定回答
+	releases []chan struct{}
+	answers  []string
 }
 
 func newGatedModel(answers ...string) *gatedModel {
@@ -69,9 +65,9 @@ func (m *gatedModel) GenerateContent(
 	started := make(chan struct{})
 	m.started = append(m.started, started)
 	m.mu.Unlock()
-	close(started) // 广播：本次模型调用已进入
+	close(started)
 
-	<-m.releases[n] // 阻塞直到实验方放行
+	<-m.releases[n]
 
 	ch := make(chan *model.Response, 1)
 	ch <- &model.Response{
@@ -136,12 +132,11 @@ func drainRun(name string, ch <-chan *event.Event) []string {
 	return summary
 }
 
-// TestRunOverlap 是主实验：Run#1 未结束时发起 Run#2（同一 user+session）。
 func TestRunOverlap(t *testing.T) {
 	gm := newGatedModel(
-		"answer-ONE",  // run#1 的模型回答
-		"answer-TWO",  // run#2 的模型回答
-		"answer-THREE", // run#3 复查最终 session 顺序
+		"answer-ONE",
+		"answer-TWO",
+		"answer-THREE",
 	)
 
 	ag := llmagent.New("overlap-agent", llmagent.WithModel(gm))
@@ -156,7 +151,6 @@ func TestRunOverlap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// ---- Run #1 ----
 	t.Log(">> 发起 Run#1 (Q1)")
 	ch1, err := r.Run(ctx, userID, sessionID, model.NewUserMessage("Q1"))
 	if err != nil {
@@ -165,9 +159,8 @@ func TestRunOverlap(t *testing.T) {
 	var ev1 []string
 	go func() { ev1 = drainRun("run1", ch1) }()
 
-	<-gm.callStarted(0) // 等模型调用#1进入（run#1 处于 in-flight）
+	<-gm.callStarted(0)
 
-	// ---- Run #2：在 run#1 未结束时发起 ----
 	t.Log(">> Run#1 仍在进行中，发起 Run#2 (Q2)")
 	ch2, err := r.Run(ctx, userID, sessionID, model.NewUserMessage("Q2"))
 	if err != nil {
@@ -185,17 +178,15 @@ func TestRunOverlap(t *testing.T) {
 		t.Fatal("Run#2 的模型调用 5s 内未出现：Run#2 被阻塞在某处（可能排队等锁）")
 	}
 
-	// ---- 放行 Run#1 ----
 	t.Log(">> 放行 Run#1 的模型 → Run#1 完成")
 	gm.release(0)
-	time.Sleep(500 * time.Millisecond) // 给 run#1 事件循环时间落盘 assistant-1
+	// 等待事件循环落盘 assistant 响应
+	time.Sleep(500 * time.Millisecond)
 
-	// ---- 放行 Run#2 ----
 	t.Log(">> 放行 Run#2 的模型 → Run#2 完成")
 	gm.release(1)
 	time.Sleep(500 * time.Millisecond)
 
-	// ---- Run #3：dump 最终 session 状态 ----
 	t.Log(">> 发起 Run#3 复查最终 session 内容")
 	ch3, err := r.Run(ctx, userID, sessionID, model.NewUserMessage("Q3"))
 	if err != nil {
@@ -206,7 +197,6 @@ func TestRunOverlap(t *testing.T) {
 	for range ch3 {
 	}
 
-	// ---- 汇报 ----
 	t.Log("\n========== 实验结果 ==========")
 	t.Log("1) 各模型调用看到的上下文（关键证据：Run#2 是否看到 assistant-1）：")
 	for _, d := range gm.dumpRequests() {
@@ -222,8 +212,7 @@ func TestRunOverlap(t *testing.T) {
 	}
 }
 
-// TestSameRequestIDConcurrent 辅助实验：同一 RequestID 并发 Run 才是框架唯一的
-// 并发拒绝点（registerRun 按 requestID 去重；默认每次 Run 自动生成新 uuid）。
+// TestSameRequestIDConcurrent 验证同一 RequestID 并发 Run 会被框架去重拒绝。
 func TestSameRequestIDConcurrent(t *testing.T) {
 	gm := newGatedModel("a", "b")
 	ag := llmagent.New("dup-agent", llmagent.WithModel(gm))

@@ -14,12 +14,9 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-// deliver 把工具输出写进结果 map：不超过内联上限就原样返回；超过则完整落盘，
-// 只内联头部预览并附文件路径。落盘走正常返回值而非 error——这是一次成功交付，
-// 用 error 返回会让上层丢掉整个结果。
+// deliver 将命令输出写入结果：未超内联预算则原样返回，超限则落盘并返回头部预览与路径（走正常返回而非 error）。
 func deliver(res map[string]string, data []byte, id string) error {
-	// 按序列化后大小判定而非原始字节数：JSON 序列化对非法 UTF-8/控制字符有
-	// 最高 6 倍的放大（见 modeltext）。内容原样返回不转换。
+	// 按 JSON 序列化后大小判断（非法 UTF-8/控制字符会放大至 6 倍）
 	text := string(data)
 	if modeltext.Size(text) <= inlineMaxBytes {
 		res["Output"] = text
@@ -28,15 +25,13 @@ func deliver(res map[string]string, data []byte, id string) error {
 	return deliverSpilled(res, data, id)
 }
 
-// deliverSpilled 把完整输出落盘，只内联头部预览并附上文件路径与提示。
-// TotalBytes/尾部偏移报的是文件真实字节数，read_file 分页读的就是原始文件。
+// deliverSpilled 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
 func deliverSpilled(res map[string]string, data []byte, id string) error {
 	path, err := spill(id, data)
 	if err != nil {
 		return err
 	}
 	head := preview(data)
-	// 尾部偏移直接算好给 agent，省得它自己算错
 	tailOffset := len(data) - 4096
 	if tailOffset < 0 {
 		tailOffset = 0
@@ -72,8 +67,7 @@ func getTools(m *Manager) []tool.Tool {
 			isFinished := func(st StatusInfo) bool {
 				return st.Status == StatusDone || st.Status == StatusFailed || st.Status == StatusKilled
 			}
-			// 失败时合并 stdout+stderr（PTY 下 stderr 合流进 stdout，只有
-			// Windows pipe 模式才有独立 stderr）
+			// 失败时合并 stderr（仅 Windows pipe 模式与 stdout 分离）
 			buildResult := func(st StatusInfo, id string) (map[string]string, error) {
 				out, err := m.Output(id, OutputOptions{Stream: "stdout"})
 				if err != nil {
@@ -90,8 +84,7 @@ func getTools(m *Manager) []tool.Tool {
 					if err != nil {
 						return nil, err
 					}
-					// 合并后再做落盘判断，否则两条流各落一个文件；
-					// out 是 Output() 的副本，append 不会写坏 job 的 buffer
+					// out 为独立副本可安全追加；合并后统一做单次落盘判定
 					out = append(out, errOut...)
 				}
 				if err := deliver(res, out, id); err != nil {
@@ -100,7 +93,7 @@ func getTools(m *Manager) []tool.Tool {
 				return res, nil
 			}
 
-			// 先立即检查一次，避免瞬间完成的命令还要等满首个 tick
+			// 立即检查一次，避免短命令白等首个轮询 tick
 			if st := m.Status(id); isFinished(st) {
 				return buildResult(st, id)
 			}

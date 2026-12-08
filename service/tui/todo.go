@@ -1,9 +1,5 @@
 package tui
 
-// TodoBar 状态提取与渲染：从消息记录（records）顺路读取最近一次成功的 todo_write 调用，
-// 免除引擎侧 Display 推送通道与字符串 diff 匹配盲区。已完成条目保留删除线标记，
-// 全部完成后持续显示到用户手动提交下一条 prompt 或 /new 时收起。
-
 import (
 	"encoding/json"
 	"fmt"
@@ -15,7 +11,7 @@ import (
 
 const (
 	todoWriteToolName = "todo_write"
-	todoBarMaxVisible = 8 // 与引擎 TodoStatusBar 保留上限一致，防长清单挤扁视口
+	todoBarMaxVisible = 8 // 限制最多显示 8 条，避免长清单压缩消息视口
 )
 
 const (
@@ -30,7 +26,7 @@ type todoItem struct {
 	Status     string `json:"status"`
 }
 
-// todoTracker 在 composeView 全量扫描 records 期间追踪当前有效清单。
+// todoTracker 在全量扫描日志期间追踪当前有效待办清单。
 type todoTracker struct {
 	items []todoItem
 }
@@ -41,17 +37,16 @@ func (tr *todoTracker) onSlash(text string) {
 	}
 }
 
-// onUser 在用户手动发送一条新 prompt 时触发：若上一轮清单已全部 completed，自动收起；
-// 若仍有待办/进行中条目，说明同一计划跨轮延续，保留展示与后端 session state 对齐。
+// onUser 在用户提交新消息时清除已全部完成的旧清单。
 func (tr *todoTracker) onUser() {
 	if len(tr.items) > 0 && allTodosCompleted(tr.items) {
 		tr.items = nil
 	}
 }
 
-// onToolResult 在 todo_write 工具结果落地时更新清单；校验失败/报错的调用直接跳过。
+// onToolResult 在 todo_write 执行成功时更新当前清单。
 func (tr *todoTracker) onToolResult(name, args, result string) {
-	if canonicalToolName(name) != todoWriteToolName {
+	if name != todoWriteToolName {
 		return
 	}
 	if !isTodoWriteSuccess(result) {
@@ -80,10 +75,9 @@ func isTodoWriteSuccess(result string) bool {
 	return ok && strings.TrimSpace(msg) != ""
 }
 
-// parseTodoWriteArgs 解码 todo_write 工具入参 JSON。
-// Stream 模式下 bufferToolCalls 可能将增量分片与定稿 ToolCalls 连续拼接（{...}{...}），
-// 因此循环读取流中全部 JSON 对象并取最后一个合法对象。
+// parseTodoWriteArgs 从参数 JSON 流中解码并返回最后一个合法待办清单。
 func parseTodoWriteArgs(raw string) ([]todoItem, bool) {
+	// stream 模式下增量与定稿参数可能被拼接成连续 JSON 对象，须循环解码取末尾合法项。
 	dec := json.NewDecoder(strings.NewReader(raw))
 	var latest []todoItem
 	found := false
@@ -135,7 +129,7 @@ func allTodosCompleted(items []todoItem) bool {
 	return true
 }
 
-// renderTodoBar 把结构化清单渲染成 TodoBar 多行样式文本（w<=0 不裁剪宽度）。
+// renderTodoBar 将待办清单渲染为限高、限宽的多行样式文本。
 func renderTodoBar(items []todoItem, w int) string {
 	if len(items) == 0 {
 		return ""
@@ -178,8 +172,7 @@ func renderTodoBar(items []todoItem, w int) string {
 	return strings.Join(lines, "\n")
 }
 
-// selectTodoIndices 在总条数超出 todoBarMaxVisible 时优先保住进行中项、最近完成的
-// 划线项与即将执行的待办项，并按原始清单顺序输出。
+// selectTodoIndices 在超出可见上限时优先保留进行中、近期完成及靠前待办项的索引掩码。
 func selectTodoIndices(items []todoItem) (selected []bool, hiddenPending, totalCompleted int) {
 	n := len(items)
 	selected = make([]bool, n)

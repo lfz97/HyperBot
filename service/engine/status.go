@@ -22,21 +22,10 @@ import (
 
 const (
 	memoryQuerySentences = 5
-	memoryChannelResults = 5 // 每路 5 条，双路合计最多 10 条
+	memoryChannelResults = 5
 )
 
-// 状态栏：在消息末尾追加当前状态（时间、工作目录、内存、todo、相关记忆、在途任务）。
-// 追加在末尾而非头部：状态栏每次变化，放头部会破坏自动前缀缓存（实测尾部99%命中 vs 头部0）；
-// 因此必须关闭框架的 system 前置重排（openai.WithOptimizeForCache，见 openai.go）。
-// 状态栏不进 session（仅存在于当次请求副本），不污染摘要/上下文压缩。
-// 注入动作分散在各 inject* 函数里，注册点统一在 callbacks.go（mainCallbacks /
-// workerCallbacks）；clamp 非 nil 时在注入后做动态 max_tokens 钳制。
-
-// Worker 只注入基础状态栏（时间、工作目录、内存）+ max_tokens 钳制，不读主对话
-// 的 todo 清单、不做记忆检索、不关心在途的兄弟任务——那些是主 agent 的全局视野，
-// 混进 Worker 的请求只会稀释它对单一任务的注意力（装配见 workerCallbacks）。
-
-// 基础状态栏：时间、工作目录、内存。
+// injectBaseStatus 向状态栏追加当前时间、工作目录与内存占用。
 func injectBaseStatus(_ context.Context, status *string) {
 	datenow := time.Now().Format("2006-01-02 15:04:05")
 	cwd, err := os.Getwd()
@@ -56,8 +45,7 @@ func injectBaseStatus(_ context.Context, status *string) {
 	*status += fmt.Sprintf(`[STATUS] TIMENOW: %s , CWD: %s , MEMORY USAGE: %s/%s MB`, datenow, cwd, memNowStr, memTotalStr)
 }
 
-// 追加当前 agent 的 todo 清单到 prompt [STATUS] 尾部（无清单时为空串不追加）。
-// 清单变化只在尾部，不破坏前缀缓存；TUI 的 TodoBar 直接从消息记录中提取最近一次有效 todo_write 调用，不经回调推送。
+// injectTodoStatus 向状态栏追加当前待办清单。
 func injectTodoStatus(ctx context.Context, status *string) {
 	todoStatus := functionTools.TodoStatusBar(ctx)
 	if todoStatus != "" {
@@ -68,9 +56,7 @@ func injectTodoStatus(ctx context.Context, status *string) {
 	}
 }
 
-// injectGoalStatus 把当前 active goal 追加到尾部状态栏。Goal 扩展的静态
-// guidance 已关闭（避免破坏前缀缓存），因此 objective 由这里每次模型调用注入；
-// terminal goal 不再追加，避免已经结束的目标继续干扰当前回合。
+// injectGoalStatus 向状态栏追加当前活动目标（仅限 active 状态）。
 func injectGoalStatus(ctx context.Context, status *string) {
 	inv, ok := agent.InvocationFromContext(ctx)
 	if !ok || inv == nil || inv.Session == nil {
@@ -83,8 +69,7 @@ func injectGoalStatus(ctx context.Context, status *string) {
 	appendStatusBlock(status, fmt.Sprintf("[GOAL] STATUS: %s | OBJECTIVE: %s", g.Status, g.Objective))
 }
 
-// 每次模型调用独立检索：用户完整输入召回相似任务，当前轮所有 reasoning 的尾部
-// 五句召回执行现场经验。reasoning 不存在时只查用户输入，不使用 content 兜底。
+// injectMemoryStatus 基于用户输入与本轮推理尾部检索相关记忆并追加到状态栏。
 func injectMemoryStatus(ctx context.Context, messages []model.Message, status *string) {
 	inv, ok := agent.InvocationFromContext(ctx)
 	if !ok || inv == nil || inv.MemoryService == nil || inv.Session == nil {
@@ -124,7 +109,7 @@ func injectMemoryStatus(ctx context.Context, messages []model.Message, status *s
 	appendStatusBlock(status, block)
 }
 
-// buildMemoryQueries 收集当前轮所有 assistant 的 reasoning，遇到最近 user 即停。
+// buildMemoryQueries 提取最近一条真实用户输入及本轮助手推理文本作为记忆检索查询。
 func buildMemoryQueries(messages []model.Message) (string, string) {
 	var reasoningParts []string
 	for i := len(messages) - 1; i >= 0; i-- {
@@ -135,8 +120,7 @@ func buildMemoryQueries(messages []model.Message) (string, string) {
 			if content == "" {
 				continue
 			}
-			// view 工具插入的图片消息是引擎生成的标记文本，不是用户表达；
-			// 用它做召回查询只会把 "[view] attached ..." 送进检索。
+			// 跳过引擎注入的图片标记消息，避免以其作为记忆召回查询
 			if IsViewMarker(content) {
 				continue
 			}
@@ -175,7 +159,7 @@ func tailSentences(s string, maxSentences int) string {
 	return strings.Join(sentences, " ")
 }
 
-// renderMemoryEntries 分渠道展示并按渠道内最高分归一化；不同 query 的原始分不直接比较。
+// renderMemoryEntries 去重并按各自渠道最高分归一化渲染双路记忆检索结果。
 func renderMemoryEntries(userEntries, reasoningEntries []*agentmemory.Entry, includeReasoning bool) (string, string) {
 	seen := make(map[string]bool)
 	userEntries = prepareMemoryEntries(userEntries, seen)

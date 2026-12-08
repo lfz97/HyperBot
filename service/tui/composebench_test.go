@@ -1,13 +1,5 @@
 package tui
 
-// 全量重放性能基准：真实规模会话（20 轮×重内容）测量 composeView 成本。
-// ms 级差异人不可感知，缓存已全部删除；本基准的真正用途是诊断规模化悬崖
-// （全量重放随会话长度线性增长）——数百轮重会话感到卡顿时先跑这里拿基线。
-//
-// 运行：go test ./service/tui/ -run XXX -bench BenchmarkCompose -benchtime 5x -count 3
-// 帧预算参考：单次 compose 冷成本 < 30ms 流畅；> 100ms 可感知卡顿
-//（composeInterval=100ms、pullInterval=30ms）。
-
 import (
 	"encoding/json"
 	"fmt"
@@ -24,11 +16,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// fakeView 固定返回预置记录集的假引擎（只实现基准需要的部分）。
+// fakeView 提供单测与基准使用的假引擎实现。
 type fakeView struct {
 	records    []string
-	denyNew    bool // NewConversation 模拟 running 拒绝
-	denyClear  bool // ClearRecords 模拟 running 拒绝
+	denyNew    bool
+	denyClear  bool
 	newCalls   int
 	clearCalls int
 }
@@ -52,7 +44,7 @@ func (f *fakeView) ApplyFirstStartupConfig(vals map[string]string) error {
 	return nil
 }
 
-// buildSession 构造真实规模的会话：20 轮 ×（用户输入 + 思考 + 表格正文 + 工具调用与结果）。
+// buildSession 构造用于基准测试的模拟多轮对话记录。
 func buildSession() []string {
 	var recs []string
 	wire := func(typ string, m model.Message) string {
@@ -80,7 +72,7 @@ func buildSession() []string {
 	}
 
 	diff := "--- a/x.go\n+++ b/x.go\n@@ -10,4 +10,6 @@\n ctx line here\n-old code one\n-old code two\n+new code one\n+new code two\n+new code three\n ctx line tail\n"
-	code := strings.Repeat("func handler(n int) error {\n\tif n == 0 {\n\t\treturn nil\n\t}\n\treturn handler(n - 1)\n}\n\n", 12) // ~120 行
+	code := strings.Repeat("func handler(n int) error {\n\tif n == 0 {\n\t\treturn nil\n\t}\n\treturn handler(n - 1)\n}\n\n", 12)
 	output := ""
 	for i := 0; i < 60; i++ {
 		output += fmt.Sprintf("2026-10-13T12:21:%02d+08:00    DEBUG    processor/functioncall.go:2748    Executing tool write_file with args: {\"Path\": \"/home/lfz/hyperbot/x.go\"}\n", i%60)
@@ -93,13 +85,13 @@ func buildSession() []string {
 			Role:             "assistant",
 			ReasoningContent: thinking,
 			ToolCalls: []model.ToolCall{
-				{ID: fmt.Sprintf("t%d-a", turn), Function: model.FunctionDefinitionParam{Name: "edit_file", Arguments: []byte(fmt.Sprintf(`{"Path":"/home/lfz/hyperbot/service/main.go","old":"x%d","new":"y%d"}`, turn, turn))}},
+				{ID: fmt.Sprintf("t%d-a", turn), Function: model.FunctionDefinitionParam{Name: "edit_file", Arguments: []byte(fmt.Sprintf(`{"Path":"/home/lfz/hyperbot/service/main.go","Old":"x%d","New":"y%d"}`, turn, turn))}},
 				{ID: fmt.Sprintf("t%d-b", turn), Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(fmt.Sprintf(`{"Path":"/tmp/x%d.go","Content":%s}`, turn, strconv.Quote(code)))}},
 				{ID: fmt.Sprintf("t%d-c", turn), Function: model.FunctionDefinitionParam{Name: "command_run", Arguments: []byte(fmt.Sprintf(`{"process":"bash","args":["-c","tail -n 50 log%d.log"]}`, turn))}},
 			},
 		}))
 		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-a", turn), Content: `{"Diff":` + strconv.Quote(diff) + `}`}))
-		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-b", turn), Content: fmt.Sprintf(`{"wrote":%d,"content":%s}`, len(code), strconv.Quote(code))}))
+		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-b", turn), Content: fmt.Sprintf(`{"BytesWritten":%d}`, len(code))}))
 		recs = append(recs, wire("message", model.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-c", turn), Content: fmt.Sprintf(`{"status":"done","exitCode":0,"id":"p%d","output":%s}`, turn, strconv.Quote(output))}))
 		recs = append(recs, wire("message", model.Message{Role: "assistant", Content: "# 自检报告\n\n" + table.String() + "\n结论：全部正常。" + strings.Repeat(" 详细说明段落，包含中英文混合内容与 markdown 强调。", 20)}))
 	}
@@ -113,21 +105,19 @@ func newBenchTUI() *TUI {
 	return t
 }
 
-// BenchmarkComposeWarm 稳态：缓存全命中的每帧全量重放（当前架构的持续成本）。
+// BenchmarkComposeWarm 测量稳定状态下 composeView 的全量重放耗时。
 func BenchmarkComposeWarm(b *testing.B) {
 	t := newBenchTUI()
 	st := newPullState()
 	st.width = 120
-	_, _ = t.composeView(st) // 预热缓存
+	_, _ = t.composeView(st)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, _ = t.composeView(st)
 	}
 }
 
-// ── 消融微基准：把全量重放的成本分解到组件，逐项判定缓存/机制的去留 ──
-
-// BenchmarkGlamourRendererBuild glamour 渲染器单次构建成本（若改为 per-message 直建的边际成本）。
+// BenchmarkGlamourRendererBuild 测量单次构建 glamour 渲染器的开销。
 func BenchmarkGlamourRendererBuild(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		r, err := glamour.NewTermRenderer(
@@ -141,7 +131,7 @@ func BenchmarkGlamourRendererBuild(b *testing.B) {
 	}
 }
 
-// BenchmarkChromaLexerCreate lexer 匹配/分析成本（lexCache 若删的边际成本）。
+// BenchmarkChromaLexerCreate 测量 chroma lexer 匹配与分析开销。
 func BenchmarkChromaLexerCreate(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		l := lexers.Match("x.go")
@@ -152,7 +142,7 @@ func BenchmarkChromaLexerCreate(b *testing.B) {
 	}
 }
 
-// BenchmarkChromaHighlightCold 缓存 miss 的单块高亮边际成本（lexerFor + Tokenise + Format）。
+// BenchmarkChromaHighlightCold 测量单代码块冷高亮开销。
 func BenchmarkChromaHighlightCold(b *testing.B) {
 	code := strings.Repeat("func handler(n int) error {\n\tif n == 0 {\n\t\treturn nil\n\t}\n\treturn handler(n - 1)\n}\n\n", 6)
 	b.ResetTimer()
@@ -170,7 +160,7 @@ func BenchmarkChromaHighlightCold(b *testing.B) {
 	}
 }
 
-// BenchmarkGlamourRenderBody 单条典型正文的 glamour 排版成本——全量重放的成本大头。
+// BenchmarkGlamourRenderBody 测量单条典型正文的 glamour 渲染开销。
 func BenchmarkGlamourRenderBody(b *testing.B) {
 	var body strings.Builder
 	body.WriteString("# 自检报告\n\n| 检查项 | 状态 | 结果 |\n|---|---|---|\n")

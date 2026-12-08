@@ -1,28 +1,20 @@
 package tui
 
-// 斜杠命令注册表：命令语义与维护都在前端，后端只暴露能力接口（引擎侧
-// 明确不处理斜杠）。命令、浮层文案、执行体绑在同一条记录里——分成两份
-// 清单会出现「浮层能选但派发不认识」的静默错配。
-
 import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 )
 
-// slashResult 一条命令的执行结果。
-// handled 表示输入已被识别为命令，不能再当普通 prompt 提交；prompt 非空时
-// 由调用方在命令执行成功后把它作为本轮用户输入提交（例如 /goal 的 objective）。
+// slashResult 表示斜杠命令的执行结果与后续输入处理方式。
 type slashResult struct {
 	cmd       tea.Cmd
 	handled   bool
 	prompt    string
-	keepInput bool // 命令失败时保留输入框内容，便于用户补全或重试
+	keepInput bool
 }
 
-// slashCmd 注册表的一条记录。takesArgs=false 的命令仍然只做精确匹配，避免
-// "/new foo" 这类未定义输入被误当成命令吞掉；takesArgs=true 时接受
-// "<cmd> <args>" 形式。
+// slashCmd 定义内置斜杠命令及其参数模式与执行回调。
 type slashCmd struct {
 	cmd       string
 	desc      string
@@ -30,21 +22,18 @@ type slashCmd struct {
 	run       func(t *TUI, args string) slashResult
 }
 
-// slashRegistry 内置斜杠命令，顺序即浮层展示顺序。
-// NewConversation/ClearRecords 在 running 时拒绝并自行 setNotice；返回值
-// 决定是否清空展开状态——拒绝时历史与展开态都必须保持原样。
+// slashRegistry 注册全部内置斜杠命令，顺序即补全浮层展示顺序。
 var slashRegistry = []slashCmd{
 	{"/new", "start a new conversation (clears screen)", false, func(t *TUI, _ string) slashResult {
-		// 引擎只做原子换 session；清屏与展开态重置由 TUI 编排。
 		if t.engine.NewConversation() {
-			if t.engine.ClearRecords() { // running 时拒绝：历史没清，展开态也不能清
+			if t.engine.ClearRecords() { // running 时历史未清，不可重置展开态
 				t.resetExpand()
 			}
 		}
 		return slashResult{handled: true}
 	}},
 	{"/clear", "clear the screen", false, func(t *TUI, _ string) slashResult {
-		if t.engine.ClearRecords() { // running 时引擎拒绝：历史没清，展开态也不能清
+		if t.engine.ClearRecords() { // running 时历史未清，不可重置展开态
 			t.resetExpand()
 		}
 		return slashResult{handled: true}
@@ -55,12 +44,10 @@ var slashRegistry = []slashCmd{
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.engine.StartGoal(args); err != nil {
-			// 引擎已 setNotice；命令仍然 handled，避免 /goal 文本泄漏成普通输入。
-			// 保留输入，缺 objective 或 running 拒绝时用户可直接补全/重试。
+			// 已识别命令须返回 handled=true 并保留输入，防止命令原文被当成普通对话提交。
 			return slashResult{handled: true, keepInput: true}
 		}
-		// goal.Start 必须在 Runner.Run 之前完成；这里把 objective 交给调用方，
-		// 由它走正常的 submitInput 路径，和普通用户输入共用同一套 busy 守卫。
+		// StartGoal 须早于 submitInput 调用，以便与普通输入共用 busy 守卫。
 		return slashResult{handled: true, prompt: args}
 	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
@@ -69,12 +56,7 @@ var slashRegistry = []slashCmd{
 	}},
 }
 
-// dispatchSlash 分发一条斜杠命令（调用方已 TrimSpace）。
-//
-// 已识别的命令一律 handled=true，绝不与能力接口的返回值（执行成功与否）合并成一个
-// 布尔：running 时 NewConversation/ClearRecords 返回 false，若把它当 handled=false
-// 就会让命令文本泄漏进 submitInput 当普通 prompt 提交。拒绝语义由引擎侧 setNotice
-// 表达，前端只管"这条输入是命令、不是对话"。
+// dispatchSlash 匹配并执行内置斜杠命令，已识别命令无论成败均返回 handled=true。
 func (t *TUI) dispatchSlash(input string) slashResult {
 	for _, sc := range slashRegistry {
 		if input == sc.cmd {
@@ -92,7 +74,7 @@ func (t *TUI) dispatchSlash(input string) slashResult {
 	return slashResult{}
 }
 
-// builtinSlashItems 注册表在浮层里的投影（每次新建切片，调用方可安全 append）。
+// builtinSlashItems 将内置命令注册表转换为浮层条目切片。
 func builtinSlashItems() []slashItem {
 	items := make([]slashItem, 0, len(slashRegistry))
 	for _, sc := range slashRegistry {
@@ -101,8 +83,7 @@ func builtinSlashItems() []slashItem {
 	return items
 }
 
-// fetchSlashItems 浮层候选全量：内置命令在前，引擎技能目录在后（拉取式
-// 天然拿到最新版）。跨界拉取只在 engine.go，这里只负责合并。
+// fetchSlashItems 返回内置命令与引擎技能目录合并后的完整候选列表。
 func (t *TUI) fetchSlashItems() []slashItem {
 	return append(builtinSlashItems(), t.fetchSkillItems()...)
 }

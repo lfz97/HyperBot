@@ -40,7 +40,7 @@ func TestCheckFirstRunCreatesSkills(t *testing.T) {
 		return
 	}
 
-	// 复制测试二进制到临时目录后重跑本用例，使 os.Executable 锚定隔离的首启环境。
+	// 复制测试二进制到临时目录运行子进程，使 os.Executable 指向隔离目录
 	exePath, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -60,9 +60,6 @@ func TestCheckFirstRunCreatesSkills(t *testing.T) {
 	}
 }
 
-// 日志文件打不开（只读目录 / ENOTDIR）时必须降级为黑洞而非静默放弃：
-// 静默放弃会让框架日志回落到 stdout/stderr，污染 TUI 终端
-// （复现：exe 放在 C:\Program Files (x86) 下，OpenFile 拒绝访问）。
 func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 	oldDefault, oldContext, oldStd := log.Default, log.ContextDefault, stdlog.Writer()
 	defer func() {
@@ -70,8 +67,7 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 		stdlog.SetOutput(oldStd)
 	}()
 
-	// 父路径是普通文件 → OpenFile 必失败（ENOTDIR）。
-	// 不用"只读目录"构造：root 下权限拒绝不可复现，ENOTDIR 必现。
+	// 用普通文件作父路径以触发 ENOTDIR，避免 root 下只读目录权限测试失效
 	tmp := t.TempDir()
 	parent := filepath.Join(tmp, "notadir")
 	if err := os.WriteFile(parent, []byte("x"), 0o644); err != nil {
@@ -87,7 +83,6 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 	if len(env.Notices) != 1 || env.Notices[0].Kind != NoticeWarning {
 		t.Fatalf("打开失败应推送 1 条 warning notice，got %+v", env.Notices)
 	}
-	// 标准库 log 的默认输出口是 os.Stderr：仍是它 = 走了旧的静默 return 路径
 	if stdlog.Writer() == os.Stderr {
 		t.Fatal("标准库 log 未被重定向（仍指向 os.Stderr）：静默放弃路径复活了")
 	}

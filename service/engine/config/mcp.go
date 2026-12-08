@@ -9,19 +9,18 @@ const (
 
 type HttpMCP struct {
 	Enabled     bool
-	Name        string // 决定工具前缀 {Name}_{toolName}，多个 MCP server 间必须唯一
+	Name        string // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
 	Type        MCPtype
 	Endpoint    string
 	Headers     map[string]string
 	Description string
-	// Timeout 单次工具调用的超时，单位/秒（沿用 model.httptimeout 惯例）。
-	// 长分析型 server（如逆向工具）务必调大；<=0 用默认值 defaultMCPTimeout。
+	// Timeout 单次工具调用超时（秒），<=0 时使用默认值 defaultMCPTimeout。
 	Timeout int
 }
 
 type StdinMCP struct {
 	Enabled     bool
-	Name        string // 决定工具前缀 {Name}_{toolName}，多个 MCP server 间必须唯一
+	Name        string // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
 	Command     string
 	Args        []string
 	Description string

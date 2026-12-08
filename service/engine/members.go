@@ -36,7 +36,7 @@ type agentRole struct {
 	withGoal bool
 
 	// callbacks 是这个 agent 的全部框架回调（状态栏、max_tokens 钳制、view 图片
-	// 投递），由 (*Engine).mainCallbacks / workerCallbacks 一次装齐：WithModelCallbacks
+	// 投递），由 (*Engine).mainCallbacks / (*Engine).workerCallbacks 一次装齐：WithModelCallbacks
 	// 与 WithToolCallbacks 都是整体覆盖语义，不在别处零散追加。
 	callbacks []llmagent.Option
 }
@@ -125,20 +125,13 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		extra = append(extra, functionTools.GetViewImageTools()...)
 	}
 
-	// 状态栏 + 动态max_tokens钳制（公式见 maxtokens.go）。
-	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &TokenClampConfig{
-		Counter:       counter,
-		ContextWindow: modelConfig.ContextWindow,
-		CfgMaxTokens:  modelConfig.MaxTokens,
-	}
 	return e.buildAgent(agentRole{
 		name:        (*e).Agentname,
 		prompt:      (*e).Systemprompt,
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
 		extraTools:  extra,
 		withGoal:    true,
-		callbacks:   e.mainCallbacks(clamp, modelConfig.Vision),
+		callbacks:   e.mainCallbacks(),
 	}, modelConfig)
 }
 
@@ -148,17 +141,11 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 	modelConfig := e.config.snapshot().Model
 	// Worker 只注入基础状态栏（时间/工作目录/内存）+ max_tokens 钳制：
 	// 不读主对话的 todo、不查记忆、不关心在途的兄弟任务。
-	counter, _ := tiktoken.New(modelConfig.Model)
-	clamp := &TokenClampConfig{
-		Counter:       counter,
-		ContextWindow: modelConfig.ContextWindow,
-		CfgMaxTokens:  modelConfig.MaxTokens,
-	}
 	return e.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
-		callbacks:   workerCallbacks(clamp),
+		callbacks:   e.workerCallbacks(),
 	}, modelConfig)
 }
 

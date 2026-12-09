@@ -42,6 +42,7 @@ func (e *Engine) mainCallbacks() []llmagent.Option {
 
 				// 追加到消息末尾以维持前缀缓存，依赖禁用 system 前置重排
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
+				trimViewImages(args.Request.Messages, e.viewImageLimit())
 				clampMaxTokens(ctx, args.Request, clamp)
 				return nil, nil
 			},
@@ -65,6 +66,7 @@ func (e *Engine) workerCallbacks() []llmagent.Option {
 				injectBaseStatus(ctx, &status)
 
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
+				trimViewImages(args.Request.Messages, e.viewImageLimit())
 				clampMaxTokens(ctx, args.Request, clamp)
 				return nil, nil
 			},

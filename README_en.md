@@ -69,6 +69,7 @@ model:
   anthropicAuthHeaderTransfer: false  # true=Authorization Bearer, false=X-Api-Key
   stream: true                    # Streaming output
   vision: false                   # Multimodal image reading via the view_image tool (multimodal models only)
+  max_view_images: 100            # Max images kept in the request view (oldest dropped); also caps per-turn deliveries; 0 = unlimited
 ```
 
 MCP services are configured via the `http_mcp` (HTTP) and `stdin_mcp` (subprocess) lists. Other options are documented as comments in the generated config file.

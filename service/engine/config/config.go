@@ -31,6 +31,10 @@ func LoadConfig(path string) (*Config, error) {
 	if YamlConfig.Model.MaxTokens == 0 {
 		YamlConfig.Model.MaxTokens = 25600
 	}
+	if YamlConfig.Model.MaxViewImages == nil {
+		limit := DefaultMaxViewImages
+		YamlConfig.Model.MaxViewImages = &limit
+	}
 	return &YamlConfig, nil
 }
 

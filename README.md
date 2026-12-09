@@ -144,6 +144,7 @@ model:
   show_reasoning: true             # 显示推理内容
   reasoning_effort: max            # 思考强度 low/medium/high/max，留空不下发
   vision: false                    # 多模态读图：仅多模态模型开启，注册 view_image 工具（原始 ≤32MB，自动压缩到 base64 ≤2MB）
+  max_view_images: 100             # 请求视图最多保留的图片数（超出丢最旧），单轮投递也以此为上限；0 表示不限制
 http_mcp:                          # 可选，不配就删掉这段
   - enabled: true
     name: "my-tools"               # 全局唯一，决定工具前缀 {name}_{toolName}

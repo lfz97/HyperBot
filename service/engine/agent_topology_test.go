@@ -35,11 +35,15 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	}
 	e.SkillRepo = repo
 	// 注入 SessionService 以暴露 read_task_run_transcript，与生产装配保持一致
-	e.tasks = taskrun.NewWithController(
+	tasks, err := taskrun.NewWithController(
 		nil,
 		workerAgentName,
 		hyperbotsession.NewMemorySessionService(hyperbotsession.NewSummarizer(m, nil)),
 	)
+	if err != nil {
+		t.Fatalf("NewWithController: %v", err)
+	}
+	e.tasks = tasks
 	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.builtinTools = append(

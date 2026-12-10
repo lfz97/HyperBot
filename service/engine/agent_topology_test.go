@@ -8,11 +8,11 @@ import (
 
 	"HyperBot/service/engine/config"
 	hyperbotsession "HyperBot/service/engine/session"
+	"HyperBot/service/engine/taskrun"
 	functionTools "HyperBot/service/engine/tools/functions"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
-	"trpc.group/trpc-go/trpc-agent-go/tool/taskrun"
 )
 
 func newAgentTopologyEngine(t *testing.T) *Engine {
@@ -35,12 +35,11 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	}
 	e.SkillRepo = repo
 	// 注入 SessionService 以暴露 read_task_run_transcript，与生产装配保持一致
-	taskTools := taskrun.NewTools(
+	e.tasks = taskrun.NewWithController(
 		nil,
-		taskrun.WithDefaultAgentName(workerAgentName),
-		taskrun.WithSessionService(hyperbotsession.NewMemorySessionService(hyperbotsession.NewSummarizer(m, nil))),
+		workerAgentName,
+		hyperbotsession.NewMemorySessionService(hyperbotsession.NewSummarizer(m, nil)),
 	)
-	e.taskTools = &taskTools
 	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.builtinTools = append(

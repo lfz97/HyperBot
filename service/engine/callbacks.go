@@ -31,22 +31,7 @@ func (e *Engine) newTokenClamp() *TokenClampConfig {
 func (e *Engine) mainCallbacks() []llmagent.Option {
 	clamp := e.newTokenClamp()
 	opts := []llmagent.Option{
-		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
-			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
-				var status string
-				injectBaseStatus(ctx, &status)
-				injectTodoStatus(ctx, &status)
-				injectMemoryStatus(ctx, args.Request.Messages, &status)
-				e.AppendFlightStatus(ctx, &status)
-				injectGoalStatus(ctx, &status)
-
-				// 追加到消息末尾以维持前缀缓存，依赖禁用 system 前置重排
-				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
-				trimViewImages(args.Request.Messages, e.viewImageLimit())
-				clampMaxTokens(ctx, args.Request, clamp)
-				return nil, nil
-			},
-		)),
+		llmagent.WithModelCallbacks(e.mainModelCallbacks(clamp)),
 	}
 	if cfg := e.config.snapshot(); cfg != nil && cfg.Model.Vision {
 		opts = append(opts, llmagent.WithToolCallbacks(
@@ -54,6 +39,34 @@ func (e *Engine) mainCallbacks() []llmagent.Option {
 		))
 	}
 	return opts
+}
+
+func (e *Engine) mainModelCallbacks(clamp *TokenClampConfig) *model.Callbacks {
+	return model.NewCallbacks().RegisterBeforeModel(
+		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
+			if err := e.beforeTaskRunWait(ctx); err != nil {
+				return nil, err
+			}
+
+			var status string
+			injectBaseStatus(ctx, &status)
+			injectTodoStatus(ctx, &status)
+			injectMemoryStatus(ctx, args.Request.Messages, &status)
+			e.AppendFlightStatus(ctx, &status)
+			injectGoalStatus(ctx, &status)
+
+			// 追加到消息末尾以维持前缀缓存，依赖禁用 system 前置重排
+			args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
+			e.appendTaskRunNudge(ctx, args.Request)
+			trimViewImages(args.Request.Messages, e.viewImageLimit())
+			clampMaxTokens(ctx, args.Request, clamp)
+			return nil, nil
+		},
+	).RegisterAfterModel(
+		func(ctx context.Context, args *model.AfterModelArgs) (*model.AfterModelResult, error) {
+			return e.afterTaskRunGuard(ctx, args)
+		},
+	)
 }
 
 // workerCallbacks 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。

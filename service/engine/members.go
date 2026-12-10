@@ -22,6 +22,7 @@ type agentRole struct {
 	prompt      string
 	description string
 	extraTools  []tool.Tool
+	toolsets    []tool.ToolSet
 	withGoal    bool
 	// 须通过 mainCallbacks/workerCallbacks 整体装配，避免回调相互覆盖
 	callbacks []llmagent.Option
@@ -39,8 +40,9 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 	tools = append(tools, (*e).builtinTools...)
 	tools = append(tools, role.extraTools...)
 
-	toolsets := make([]tool.ToolSet, 0, 1+len((*e).mcpToolsets))
+	toolsets := make([]tool.ToolSet, 0, 1+len((*e).mcpToolsets)+len(role.toolsets))
 	toolsets = append(toolsets, (*e).builtinToolsets...)
+	toolsets = append(toolsets, role.toolsets...)
 	toolsets = append(toolsets, (*e).mcpToolsets...)
 
 	counter, _ := tiktoken.New(modelConfig.Model)
@@ -122,7 +124,8 @@ func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
 	return e.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      (*e).WorkerPrompt,
-		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the shared tools and returns a final report. No memory, no delegation, no follow-up questions.",
+		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
+		toolsets:    (*e).workerToolsets,
 		callbacks:   e.workerCallbacks(),
 	}, modelConfig)
 }

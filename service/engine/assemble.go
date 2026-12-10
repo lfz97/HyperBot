@@ -79,12 +79,14 @@ func (e *Engine) buildMemoryService() error {
 	return nil
 }
 
-// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具与工具集。
+// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具；localexec 各自持有独立作业表。
 func (e *Engine) buildBuiltinAssets() error {
 	var tools []tool.Tool
 	var sets []tool.ToolSet
 
 	sets = append(sets, localexec.LocalExec())
+	// Worker 使用独立实例：两边 command_* 的作业表互不可见
+	workerSets := []tool.ToolSet{localexec.LocalExec()}
 
 	fileopsTools := functionTools.GetFileOperationsTools()
 	fileSystemTools := functionTools.GetFileSystemTools()
@@ -93,6 +95,7 @@ func (e *Engine) buildBuiltinAssets() error {
 
 	e.builtinTools = tools
 	e.builtinToolsets = sets
+	e.workerToolsets = workerSets
 	return nil
 }
 
@@ -110,6 +113,10 @@ func (e *Engine) buildWorkerPrompt() {
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。
 func (e *Engine) applyPromptPlaceholders(prompt string) string {
+	// 主/Worker 共用的执行环境块先展开，其内部占位符由下方统一替换
+	env, _ := fs.ReadFile("prompt/environment.md")
+	prompt = strings.ReplaceAll(prompt, "{{ENVIRONMENT}}", strings.TrimRight(string(env), "\n"))
+
 	prompt = strings.ReplaceAll(prompt, "{{NAME}}", e.Agentname)
 	// {{DATE}} 与 {{CWD}} 由 BeforeModel 状态栏动态注入，此处不静态替换
 	zone, _ := time.Now().Zone()

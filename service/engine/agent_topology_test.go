@@ -42,6 +42,7 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	)
 	e.taskTools = &taskTools
 	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
+	e.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.builtinTools = append(
 		[]tool.Tool{},
 		functionTools.GetFileOperationsTools()...,
@@ -63,7 +64,7 @@ func toolNameSet(tools []tool.Tool) map[string]bool {
 	return names
 }
 
-func TestMainAndWorkerShareExecutionTools(t *testing.T) {
+func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
 	main, err := e.initMainAgent()
@@ -114,6 +115,20 @@ func TestMainAndWorkerShareExecutionTools(t *testing.T) {
 		if !mainTools[name] {
 			t.Errorf("worker has tool %q that main agent does not", name)
 		}
+	}
+}
+
+// TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见。
+func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
+	e := newAgentTopologyEngine(t)
+	if err := e.buildBuiltinAssets(); err != nil {
+		t.Fatalf("buildBuiltinAssets: %v", err)
+	}
+	if len(e.builtinToolsets) != 1 || len(e.workerToolsets) != 1 {
+		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.builtinToolsets), len(e.workerToolsets))
+	}
+	if e.builtinToolsets[0] == e.workerToolsets[0] {
+		t.Fatal("main and worker must not share a localexec toolset instance")
 	}
 }
 

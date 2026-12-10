@@ -102,6 +102,10 @@ func (e *Engine) releaseRuntime() {
 		ts.Close()
 	}
 	e.builtinToolsets = nil
+	for _, ts := range e.workerToolsets {
+		ts.Close()
+	}
+	e.workerToolsets = nil
 	e.builtinTools = nil
 	if e.SessionService_p != nil {
 		_ = e.SessionService_p.Close()

@@ -60,6 +60,7 @@ type Engine struct {
 	mcpToolsets         []tool.ToolSet // 按轮增量更新的 MCP 工具集
 	builtinTools        []tool.Tool
 	builtinToolsets     []tool.ToolSet
+	workerToolsets      []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
 
 	// taskrun 后台任务组件：worker 由 refresh 原子发布，避免并发 spawn 重复初始化
 	taskService *inprocess.Service

@@ -44,6 +44,7 @@ func (e *Engine) mainCallbacks() []llmagent.Option {
 func (e *Engine) mainModelCallbacks(clamp *TokenClampConfig) *model.Callbacks {
 	return model.NewCallbacks().RegisterBeforeModel(
 		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
+			// 若上一轮终态回复被 AfterModelGuard 拦截，先在此阻塞到至少一个 Worker 结束再重建状态栏
 			if err := e.beforeTaskRunWait(ctx); err != nil {
 				return nil, err
 			}
@@ -57,11 +58,13 @@ func (e *Engine) mainModelCallbacks(clamp *TokenClampConfig) *model.Callbacks {
 
 			// 追加到消息末尾以维持前缀缓存，依赖禁用 system 前置重排
 			args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
+			// 唤醒引导放在状态栏之后，保证前文的 injectMemoryStatus 仍基于真实用户输入检索
 			e.appendTaskRunNudge(ctx, args.Request)
 			trimViewImages(args.Request.Messages, e.viewImageLimit())
 			clampMaxTokens(ctx, args.Request, clamp)
 			return nil, nil
 		},
+	// 在仍有在途 Worker 时拦截模型早产终态并保活循环，交由下一轮 BeforeModel 阻塞等待结果
 	).RegisterAfterModel(
 		func(ctx context.Context, args *model.AfterModelArgs) (*model.AfterModelResult, error) {
 			return e.afterTaskRunGuard(ctx, args)

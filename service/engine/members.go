@@ -100,8 +100,8 @@ func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
 		extra = append(extra, (*e).SqliteMemoryService.Tools()...)
 	}
 	extra = append(extra, functionTools.GetTodoTools()...)
-	if (*e).taskTools != nil {
-		extra = append(extra, (*e).taskTools.All()...)
+	if (*e).tasks != nil {
+		extra = append(extra, (*e).tasks.Tools()...)
 	}
 	// 仅主 agent 注册 view_image，Worker 无可延续的用户对话流接收图片
 	if modelConfig.Vision {

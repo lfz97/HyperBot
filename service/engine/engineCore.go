@@ -83,12 +83,11 @@ func (e *Engine) flush() error {
 
 // releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产。
 func (e *Engine) releaseRuntime() {
-	// 先停 taskService 等待 Worker 退出，再关闭 runner 与工具集
-	if e.taskService != nil {
-		e.taskService.Close()
-		e.taskService = nil
+	// 先停 tasks 等待 Worker 退出，再关闭 runner 与工具集
+	if e.tasks != nil {
+		e.tasks.Close()
+		e.tasks = nil
 	}
-	e.taskTools = nil
 	e.worker.Store(nil)
 	if e.AgentRunner_p != nil {
 		(*e.AgentRunner_p).Runner.Close()
@@ -181,9 +180,9 @@ func (e *Engine) absorb(env *BootEnv) {
 
 // Shutdown 按依赖逆序释放后台任务、Runner、MCP 连接与观测服务。
 func (e *Engine) Shutdown() {
-	// 先停 taskService 等待 Worker 退出，最后停 ob 以完整刷出尾批 span
-	if (*e).taskService != nil {
-		(*e).taskService.Close()
+	// 先停 tasks 等待 Worker 退出，最后停 ob 以完整刷出尾批 span
+	if (*e).tasks != nil {
+		(*e).tasks.Close()
 	}
 	if (*e).AgentRunner_p != nil {
 		(*(*e).AgentRunner_p).Runner.Close()

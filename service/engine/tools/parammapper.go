@@ -34,6 +34,6 @@ func injectTaskRunMapper(m *Mappers) {
 	m.AddMapping("list_task_runs", []string{}, []string{"runs"})
 	m.AddMapping("get_task_run", []string{"id"}, []string{"id", "status", "summary", "result"})
 	m.AddMapping("cancel_task_run", []string{"id"}, []string{"id", "status"})
-	m.AddMapping("wait_task_run", []string{"id", "timeout_seconds"}, []string{"id", "status", "summary"})
+	m.AddMapping("wait_task_run", []string{"id", "timeout_seconds"}, []string{"id", "status", "elapsed", "note", "summary"})
 	m.AddMapping("read_task_run_transcript", []string{"id", "limit"}, []string{"id", "status", "child_session_id"})
 }

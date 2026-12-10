@@ -12,15 +12,14 @@ import (
 	"sync/atomic"
 
 	"HyperBot/service/engine/observability"
+	"HyperBot/service/engine/taskrun"
 	ag "trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
-	"trpc.group/trpc-go/trpc-agent-go/agent/taskrun/inprocess"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
-	taskruntask "trpc.group/trpc-go/trpc-agent-go/tool/taskrun"
 )
 
 type configStore struct {
@@ -63,9 +62,8 @@ type Engine struct {
 	workerToolsets      []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
 
 	// taskrun 后台任务组件：worker 由 refresh 原子发布，避免并发 spawn 重复初始化
-	taskService *inprocess.Service
-	taskTools   *taskruntask.Tools
-	worker      atomic.Pointer[llmagent.LLMAgent]
+	tasks  *taskrun.Manager
+	worker atomic.Pointer[llmagent.LLMAgent]
 
 	// retry 由每轮 SubmitInput 重置，受 e.mu 保护
 	retry retryController
@@ -126,20 +124,12 @@ func (e *Engine) newRunner() error {
 		Stream: e.config.snapshot().Model.Stream,
 	}
 
-	// 必须在 runner 初始化之后创建，Service 持有该 runner
-	service, err := inprocess.NewService(Runner)
+	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner
+	tasks, err := taskrun.New(Runner, workerAgentName, (*e).SessionService_p)
 	if err != nil {
-		return fmt.Errorf("failed to initialize task run service: %w", err)
+		return fmt.Errorf("failed to initialize task run manager: %w", err)
 	}
-	// 使用 Background ctx，避免单轮 turn 结束时终止仍在运行的后台任务
-	service.Start(context.Background())
-	tools := taskruntask.NewTools(
-		service,
-		taskruntask.WithDefaultAgentName(workerAgentName),
-		taskruntask.WithSessionService((*e).SessionService_p), // 传入 SessionService 以启用 read_task_run_transcript
-	)
-	(*e).taskService = service
-	(*e).taskTools = &tools
+	(*e).tasks = tasks
 	return nil
 }
 

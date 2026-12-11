@@ -37,3 +37,6 @@ var paramMappers = []ToolMapper{
 	{Name: "wait_task_run", In: []string{"id", "timeout_seconds"}, Out: []string{"id", "status", "elapsed", "note", "summary"}},
 	{Name: "read_task_run_transcript", In: []string{"id", "limit"}, Out: []string{"id", "status", "child_session_id"}},
 }
+
+// ParamMappers 返回展示字段映射的副本，供契约测试校验字段与真实工具声明一致。
+func ParamMappers() []ToolMapper { return append([]ToolMapper(nil), paramMappers...) }

@@ -1,0 +1,66 @@
+package tui
+
+// wire 契约（消费侧）：用引擎 testdata/wire 下的固定样本反序列化 TUI 自己的
+// wire 结构，任何一侧改字段名都会在这里暴露。
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func readWireFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "engine", "testdata", "wire", name))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return raw
+}
+
+func TestWireRunStateFixture(t *testing.T) {
+	var rs wireRunState
+	if err := json.Unmarshal(readWireFixture(t, "runstate.json"), &rs); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !rs.Running || rs.Fatal == nil || rs.Fatal.Text != "boom" {
+		t.Fatalf("runstate=%+v, want running with fatal text", rs)
+	}
+}
+
+func TestWireNoticeFixture(t *testing.T) {
+	var n wireNotice
+	if err := json.Unmarshal(readWireFixture(t, "notice.json"), &n); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if n.Kind != "warning" || n.Code != "busy_new" || n.SetAt == "" {
+		t.Fatalf("notice=%+v, want kind/code/setAt parsed", n)
+	}
+	if got := noticeText(n.Code, n.Params); got == "" {
+		t.Fatalf("notice code %q has no TUI text", n.Code)
+	}
+}
+
+func TestWireStartupFixture(t *testing.T) {
+	var info wireStartupInfo
+	if err := json.Unmarshal(readWireFixture(t, "startup.json"), &info); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if info.Model == "" || info.ContextWindow != 128000 || info.Session != "abcd1234" || info.MCP != 1 {
+		t.Fatalf("startup=%+v, want all fields parsed", info)
+	}
+	if lines := newBanner(info).infoLines(); len(lines) != 5 {
+		t.Fatalf("banner lines=%d, want 5", len(lines))
+	}
+}
+
+func TestWireResumeItemFixture(t *testing.T) {
+	var item wireResumeItem
+	if err := json.Unmarshal(readWireFixture(t, "resumeitem.json"), &item); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if item.ID != "s-1" || item.Title != "hello" || !item.Current || item.UpdatedAt == "" {
+		t.Fatalf("resume item=%+v, want all fields parsed", item)
+	}
+}

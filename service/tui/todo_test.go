@@ -21,12 +21,12 @@ func todoUserRecord(t *testing.T, text string) string {
 	return string(b)
 }
 
-func todoSlashRecord(t *testing.T, text string) string {
+func todoSlashRecord(t *testing.T, cmd string) string {
 	t.Helper()
 	b, err := json.Marshal(struct {
 		Type string `json:"type"`
-		Text string `json:"text"`
-	}{"slash", text})
+		Cmd  string `json:"cmd"`
+	}{"slash", cmd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,81 +53,62 @@ func todoToolResultRecord(t *testing.T, callID, content string) string {
 	})
 }
 
-func TestComposeViewTracksTodoWithStrikethroughAndCollapsesOnUserPrompt(t *testing.T) {
-	okRes := `{"message":"Todos have been modified successfully."}`
-	errRes := `Error: callable tool execution failed: at most one item may be in_progress`
-
-	recs := []string{
-		todoUserRecord(t, "帮我整理 todo"),
-		todoToolCallRecord(t, "message", "c1", `{"todos":[{"content":"读取配置","activeForm":"正在读取配置","status":"in_progress"},{"content":"修复渲染","activeForm":"正在修复渲染","status":"pending"}]}`),
-		todoToolResultRecord(t, "c1", okRes),
-		todoToolCallRecord(t, "delta", "c2", `{"todos":[{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},`),
-		todoToolCallRecord(t, "delta", "c2", `{"content":"修复渲染","activeForm":"正在修复渲染","status":"in_progress"}]}`),
-		todoToolCallRecord(t, "message", "c2", `{"todos":[{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},{"content":"修复渲染","activeForm":"正在修复渲染","status":"in_progress"}]}`),
-		todoToolResultRecord(t, "c2", okRes),
-		todoToolCallRecord(t, "message", "c3", `{"todos":[{"content":"坏数据","activeForm":"坏数据","status":"in_progress"}]}`),
-		todoToolResultRecord(t, "c3", errRes),
-	}
-
-	eng := &fakeView{records: recs}
+func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
+	// TUI 不再解析 records，只渲染引擎给出的待办快照。
+	eng := &fakeView{todoJSON: `[
+		{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},
+		{"content":"修复渲染","activeForm":"正在修复渲染","status":"in_progress"}]`}
 	tu := NewTui(eng)
-	frame, ok := tu.pullOnce(80)
-	if !ok {
-		t.Fatal("pullOnce failed")
+	tu.pull.width = 80
+	_, _ = tu.composeView(tu.pull)
+
+	if !strings.Contains(tu.pull.todo, "\x1b[") || !strings.Contains(tu.pull.todo, "9m") {
+		t.Fatalf("expected SGR strikethrough sequence for completed item, got %q", tu.pull.todo)
 	}
-	if !strings.Contains(frame.todo, "\x1b[") || !strings.Contains(frame.todo, "9m") {
-		t.Fatalf("expected SGR strikethrough sequence for completed item, got %q", frame.todo)
-	}
-	plain := ansi.Strip(frame.todo)
+	plain := ansi.Strip(tu.pull.todo)
 	for _, want := range []string{"│ Tasks", "1/2", "│ ✓ 读取配置", "│ ◉ 正在修复渲染"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %q in todo bar:\n%s", want, plain)
 		}
 	}
-	if strings.Contains(plain, "坏数据") {
-		t.Fatalf("failed todo_write call leaked into todo bar:\n%s", plain)
-	}
 
-	eng.records = append(eng.records,
-		todoToolCallRecord(t, "message", "c4", `{"todos":[{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},{"content":"修复渲染","activeForm":"正在修复渲染","status":"completed"}]}`),
-		todoToolResultRecord(t, "c4", okRes),
-	)
-	tu.pull.width = 80
+	// 全部完成：快照仍然渲染（是否隐藏由引擎的 TodoJSON 决定）。
+	eng.todoJSON = `[
+		{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},
+		{"content":"修复渲染","activeForm":"正在修复渲染","status":"completed"}]`
 	_, _ = tu.composeView(tu.pull)
 	plainDone := ansi.Strip(tu.pull.todo)
-	for _, want := range []string{"│ ✓ Tasks", "2/2", "│ ✓ 读取配置", "│ ✓ 修复渲染"} {
+	for _, want := range []string{"│ ✓ Tasks", "2/2"} {
 		if !strings.Contains(plainDone, want) {
-			t.Fatalf("all-done todo should stay visible until user prompt, missing %q:\n%s", want, plainDone)
+			t.Fatalf("all-done snapshot missing %q:\n%s", want, plainDone)
 		}
 	}
 
-	eng.records = append(eng.records, todoUserRecord(t, "继续下一件事"))
+	// 引擎返回空快照（例如用户已提交下一条输入）时整栏收起。
+	eng.todoJSON = "[]"
 	_, _ = tu.composeView(tu.pull)
 	if tu.pull.todo != "" {
-		t.Fatalf("all-done todo bar should collapse after manual user prompt, got %q", ansi.Strip(tu.pull.todo))
+		t.Fatalf("empty snapshot should collapse todo bar, got %q", ansi.Strip(tu.pull.todo))
 	}
 }
 
-func TestComposeViewKeepsIncompleteTodoAcrossFollowUpUserPromptAndClearsOnNew(t *testing.T) {
-	okRes := `{"message":"ok"}`
-	eng := &fakeView{records: []string{
-		todoUserRecord(t, "第一句"),
-		todoToolCallRecord(t, "message", "c1", `{"todos":[{"content":"已完成A","activeForm":"A","status":"completed"},{"content":"未完成B","activeForm":"正在B","status":"in_progress"}]}`),
-		todoToolResultRecord(t, "c1", okRes),
-		todoUserRecord(t, "补充一句"),
-	}}
+func TestComposeViewRendersIncompleteTodoUntilEngineClearsIt(t *testing.T) {
+	eng := &fakeView{todoJSON: `[
+		{"content":"已完成A","activeForm":"A","status":"completed"},
+		{"content":"未完成B","activeForm":"正在B","status":"in_progress"}]`}
 	tu := NewTui(eng)
 	tu.pull.width = 80
 	_, _ = tu.composeView(tu.pull)
 	plain := ansi.Strip(tu.pull.todo)
 	if !strings.Contains(plain, "│ ✓ 已完成A") || !strings.Contains(plain, "│ ◉ 正在B") {
-		t.Fatalf("unfinished todo list should remain visible across follow-up prompt:\n%s", plain)
+		t.Fatalf("incomplete todo should render from engine snapshot:\n%s", plain)
 	}
 
-	eng.records = append(eng.records, todoSlashRecord(t, "/new"))
+	// /new 等引擎侧状态变化通过快照体现，TUI 不做自行清理。
+	eng.todoJSON = "[]"
 	_, _ = tu.composeView(tu.pull)
 	if tu.pull.todo != "" {
-		t.Fatalf("/new must reset todo bar, got %q", ansi.Strip(tu.pull.todo))
+		t.Fatalf("engine-cleared todo must collapse, got %q", ansi.Strip(tu.pull.todo))
 	}
 }
 

@@ -26,14 +26,14 @@ func (e *Engine) turn(prompt string, reqID string) {
 
 	for {
 		if e.consumeCancelRequested() {
-			(*e).setNotice(NoticeCancelled, "")
+			(*e).setNotice(NoticeCancelled, "", nil)
 			return
 		}
 		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销
 		if e.agentRunOnce(ctx, prompt, reqID) {
 			// 取消后完成事件可能被已取消的 ctx 截断，需在此兜底消费取消标志
 			if e.consumeCancelRequested() {
-				(*e).setNotice(NoticeCancelled, "")
+				(*e).setNotice(NoticeCancelled, "", nil)
 			}
 			return
 		}
@@ -45,7 +45,7 @@ func (e *Engine) turn(prompt string, reqID string) {
 		// 退避等待前写入提示，避免等待期间界面无反馈
 		(*e).appendTyped(RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", (*e).retryBackoff()/time.Second, n, (*e).retryLimit()))
 		if !e.retrySleep((*e).retryBackoff()) {
-			(*e).setNotice(NoticeCancelled, "")
+			(*e).setNotice(NoticeCancelled, "", nil)
 			return
 		}
 		// 原 prompt 已在首次失败时入库，重试传空串以保持模型视图干净
@@ -125,7 +125,7 @@ func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID stri
 		if event.IsRunnerCompletion() {
 			// RunOutcome 非空表示 run 被显式取消或超时
 			if event.RunOutcome != nil {
-				(*e).setNotice(NoticeCancelled, "")
+				(*e).setNotice(NoticeCancelled, "", nil)
 			}
 			break
 		}

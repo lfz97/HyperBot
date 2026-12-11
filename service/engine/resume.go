@@ -20,7 +20,7 @@ func (e *Engine) ListResumeItems() string {
 		return "[]"
 	}
 	if len(items) == 0 {
-		(*e).setNotice(NoticeWarning, "no previous sessions in this directory")
+		(*e).setNotice(NoticeWarning, "resume_empty", nil)
 		return "[]"
 	}
 	b, err := json.Marshal(items)
@@ -33,14 +33,14 @@ func (e *Engine) ListResumeItems() string {
 // CheckoutSession 在空闲时切换到指定会话并重放历史记录。
 func (e *Engine) CheckoutSession(id string) error {
 	if e.isRunning() {
-		(*e).setNotice(NoticeWarning, "agent is running, try /resume later")
+		(*e).setNotice(NoticeWarning, "busy_resume", nil)
 		return fmt.Errorf("conversation in progress")
 	}
 	if err := e.switchSession(id); err != nil {
 		(*e).appendTyped(RecError, "failed to restore session: "+err.Error())
 		return err
 	}
-	(*e).setNotice(NoticeSuccess, "resumed session "+shortID(id))
+	(*e).setNotice(NoticeSuccess, "resumed", map[string]string{"id": shortID(id)})
 	return nil
 }
 

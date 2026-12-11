@@ -45,6 +45,16 @@ func (e *Engine) AppendSummary(text string) { e.appendTyped(RecSummary, text) }
 type wireRecord struct {
 	Type string         `json:"type"`
 	Msg  *model.Message `json:"msg,omitempty"`
+	Cmd  string         `json:"cmd,omitempty"`
+}
+
+// appendSlash 追加一条结构化 slash 记录：引擎只发布命令名，"/" 前缀与文案归 TUI。
+func (e *Engine) appendSlash(cmd string) {
+	b, err := json.Marshal(wireRecord{Type: RecSlash, Cmd: cmd})
+	if err != nil {
+		return
+	}
+	e.appendRecord(string(b))
 }
 
 func wireMsg(typ string, m model.Message) string {
@@ -65,25 +75,19 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 	if isHiddenUserRecord(choice.Message) {
 		return
 	}
-	var showReasoning, stream bool
+	// reasoning 一律输出，不做展示过滤：实时与 /resume 重放共用同一条路径。
+	var stream bool
 	if cfg := e.config.snapshot(); cfg != nil {
-		showReasoning = cfg.Model.ShowReasoning
 		stream = cfg.Model.Stream
 	}
 	if stream {
 		d := choice.Delta
-		if !showReasoning {
-			d.ReasoningContent = ""
-		}
 		if d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) != 0 || d.Role == "tool" {
 			e.appendRecord(wireMsg(RecDelta, d))
 		}
 	}
 	if !isPartial {
 		m := choice.Message
-		if !showReasoning {
-			m.ReasoningContent = ""
-		}
 		if strings.TrimSpace(m.Content) != "" || len(m.ToolCalls) != 0 || m.Role == "tool" {
 			e.appendRecord(wireMsg(RecMessage, m))
 		}
@@ -118,13 +122,13 @@ func (e *Engine) setFatal(text string) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) setNotice(kind, text string) {
-	e.setNoticeWithSource(kind, "", text)
+func (e *Engine) setNotice(kind, code string, params map[string]string) {
+	e.setNoticeWithSource(kind, "", code, params)
 }
 
-func (e *Engine) setNoticeWithSource(kind, source, text string) {
+func (e *Engine) setNoticeWithSource(kind, source, code string, params map[string]string) {
 	e.mu.Lock()
-	e.notice = notice{Kind: kind, Source: source, Text: text, SetAt: time.Now()}
+	e.notice = notice{Kind: kind, Source: source, Code: code, Params: params, SetAt: time.Now()}
 	e.mu.Unlock()
 }
 
@@ -155,9 +159,9 @@ func templateModelFields(m config.Model) map[string]string {
 }
 
 // setStartupInfo 写入启动横幅内容并标记横幅已就绪。
-func (e *Engine) setStartupInfo(lines []string) {
+func (e *Engine) setStartupInfo(info StartupInfo) {
 	e.mu.Lock()
-	e.startup = lines
+	e.startup = info
 	e.startupOK = true
 	e.mu.Unlock()
 }

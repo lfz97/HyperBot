@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 const (
@@ -52,12 +55,14 @@ type SkillItem struct {
 	Desc string `json:"desc"`
 }
 
-// notice 表示瞬时通知槽位，SetAt 供消费端计算展示 TTL。
+// notice 表示瞬时通知槽位。Code/Params 是结构化原因，展示文案由 TUI 拼装；
+// SetAt 供消费端计算展示 TTL。
 type notice struct {
-	Kind   string    `json:"kind"`
-	Source string    `json:"source,omitempty"`
-	Text   string    `json:"text"`
-	SetAt  time.Time `json:"setAt"`
+	Kind   string            `json:"kind"`
+	Code   string            `json:"code,omitempty"`
+	Params map[string]string `json:"params,omitempty"`
+	Source string            `json:"source,omitempty"`
+	SetAt  time.Time         `json:"setAt"`
 }
 
 // Version 返回消息日志的单调递增版本号。
@@ -114,11 +119,118 @@ func (e *Engine) FirstStartupJSON() string {
 	return string(b)
 }
 
-// StartupInfo 返回启动横幅信息行及其就绪标记。
-func (e *Engine) StartupInfo() ([]string, bool) {
+// StartupInfo 描述启动横幅展示的环境与会话摘要（排版由 TUI 决定）。
+type StartupInfo struct {
+	Model         string `json:"model"`
+	ContextWindow int    `json:"contextWindow"`
+	Endpoint      string `json:"endpoint"`
+	CWD           string `json:"cwd"`
+	Tools         int    `json:"tools"`
+	Skills        int    `json:"skills"`
+	MCP           int    `json:"mcp"`
+	Session       string `json:"session"`
+}
+
+// StartupInfoJSON 返回启动横幅数据的 JSON 与就绪标记。
+func (e *Engine) StartupInfoJSON() (string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.startup, e.startupOK
+	if !e.startupOK {
+		return "", false
+	}
+	b, err := json.Marshal(e.startup)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// TodoJSON 返回当前待办清单快照（来源：session state 的 todo_write 状态）。
+// 全部完成的清单在用户提交下一条输入后隐藏，由引擎统一决定可见性。
+func (e *Engine) TodoJSON() string {
+	v := e.Version()
+	e.mu.Lock()
+	if e.todoCacheVersion == v {
+		js := e.todoCacheJSON
+		e.mu.Unlock()
+		return js
+	}
+	e.mu.Unlock()
+
+	items := e.readTodos()
+	var dismissed string
+	e.mu.Lock()
+	if e.todoDismissWanted {
+		e.todoDismissWanted = false
+		if len(items) > 0 && allTodosCompleted(items) {
+			if b, err := json.Marshal(items); err == nil {
+				e.todoDismissed = string(b)
+			}
+		}
+	}
+	dismissed = e.todoDismissed
+	e.mu.Unlock()
+
+	js := "[]"
+	snapshot := ""
+	if len(items) > 0 {
+		if b, err := json.Marshal(items); err == nil {
+			snapshot = string(b)
+			js = snapshot
+		}
+	}
+	if snapshot != "" && dismissed == snapshot && allTodosCompleted(items) {
+		js = "[]"
+	}
+
+	e.mu.Lock()
+	e.todoCacheVersion = v
+	e.todoCacheJSON = js
+	e.mu.Unlock()
+	return js
+}
+
+// readTodos 从会话状态读取当前待办清单；运行期外也能读到最近一次写入。
+func (e *Engine) readTodos() []todo.Item {
+	cfg := e.config.snapshot()
+	if cfg == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
+		return nil
+	}
+	key := session.Key{
+		AppName:   (*e).Agentname,
+		UserID:    cfg.User.UserID,
+		SessionID: (*(*e).AgentRunner_p).SessionId,
+	}
+	sess, err := (*e).SessionService_p.GetSession(context.Background(), key)
+	if err != nil || sess == nil {
+		return nil
+	}
+	items, err := todo.GetTodos(sess, "")
+	if err != nil {
+		return nil
+	}
+	return items
+}
+
+// requestTodoDismiss 在用户提交新输入时置位"已完成的清单应隐藏"请求。
+// 真正的快照在 TodoJSON（pull goroutine）里生成，避免在 UI 线程读会话库。
+// 只影响展示、不改 session：模型侧看到的清单状态不受展示策略影响。
+func (e *Engine) requestTodoDismiss() {
+	e.mu.Lock()
+	e.todoDismissWanted = true
+	e.mu.Unlock()
+}
+
+func allTodosCompleted(items []todo.Item) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, it := range items {
+		if it.Status != todo.StatusCompleted {
+			return false
+		}
+	}
+	return true
 }
 
 // SkillItemsJSON 返回技能帮助项列表的 JSON 字符串。
@@ -143,9 +255,16 @@ func (e *Engine) SubmitInput(line string) bool {
 	if !e.beginTurn() {
 		return false
 	}
+	e.startTurn(line)
+	return true
+}
+
+// startTurn 在已占坑的前提下启动一轮 turn（记录输入、重建重试控制器、派发 goroutine）。
+func (e *Engine) startTurn(line string) {
 	// 必须在占坑后、启动 turn goroutine 前同步重建重试控制器，防止间隙内 Esc 写入旧控制器
 	e.newTurnRetry()
 	(*e).appendTyped(RecUser, line)
+	e.requestTodoDismiss()
 	// 同步分配并记录 requestID，确保提交后可立即响应 Interrupt
 	reqID := uuid.NewString()
 	(*e).setCurRequestID(reqID)
@@ -153,7 +272,6 @@ func (e *Engine) SubmitInput(line string) bool {
 		defer e.turnWG.Done()
 		e.turn(line, reqID)
 	}()
-	return true
 }
 
 // Interrupt 在运行期记录取消意图并尝试取消当前活跃 run，空闲时返回 false。

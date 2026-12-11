@@ -28,16 +28,27 @@ var bannerLogo = []string{
 	"▀█████████████████▀",
 }
 
-// banner 持有启动横幅字标与系统信息行。
+// banner 持有启动横幅字标与结构化系统信息。
 type banner struct {
 	logo []string
-	info []string
+	info wireStartupInfo
 }
 
-func newBanner(infoLines []string) *banner {
+func newBanner(info wireStartupInfo) *banner {
 	return &banner{
 		logo: bannerLogo,
-		info: infoLines,
+		info: info,
+	}
+}
+
+// infoLines 把结构化数据排版为"label  value"信息行（排版归 TUI）。
+func (b *banner) infoLines() []string {
+	return []string{
+		fmt.Sprintf("model        %s %d", b.info.Model, b.info.ContextWindow),
+		fmt.Sprintf("endpoint     %s", b.info.Endpoint),
+		fmt.Sprintf("cwd          %s", b.info.CWD),
+		fmt.Sprintf("tools        %d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP),
+		fmt.Sprintf("session      %s", b.info.Session),
 	}
 }
 
@@ -60,8 +71,9 @@ func (b *banner) composeTwoCol(width int) string {
 	left = append(left, centerStyled(bannerTitle+" "+bannerVersion, bannerLogoW, brandText))
 	left = append(left, b.coloredLogo()...)
 
-	stats := make([]string, 0, len(b.info))
-	for _, line := range b.info {
+	lines := b.infoLines()
+	stats := make([]string, 0, len(lines))
+	for _, line := range lines {
 		if strings.TrimSpace(line) != "" {
 			stats = append(stats, styleInfoLine(line))
 		}
@@ -113,29 +125,16 @@ func (b *banner) composeCompact(width int) string {
 	return s.String()
 }
 
-// headlines 从信息行提取紧凑模式所需的摘要行。
+// headlines 直接从结构化数据生成紧凑模式摘要行。
 func (b *banner) headlines() []string {
-	m := make(map[string]string, len(b.info))
-	for _, line := range b.info {
-		if label, value := infoParts(line); label != "" {
-			m[label] = value
-		}
-	}
-	line2 := m["model"]
-	if v := m["tools"]; v != "" {
-		// 纯数字摘要前补回 tools 前缀以免丢失主语。
-		if v[0] >= '0' && v[0] <= '9' {
-			v = "tools " + v
-		}
-		if line2 != "" {
-			line2 += " · "
-		}
-		line2 += v
+	line2 := fmt.Sprintf("%s %d", b.info.Model, b.info.ContextWindow)
+	if line2 != "" {
+		line2 += fmt.Sprintf(" · tools %d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP)
 	}
 	return []string{
 		brandText(bannerTitle + " " + bannerVersion),
 		subText(line2),
-		subText(m["cwd"]),
+		subText(b.info.CWD),
 	}
 }
 
@@ -168,15 +167,6 @@ func centerStyled(plain string, w int, styleFn func(string) string) string {
 	padL := (w - pw) / 2
 	padR := w - pw - padL
 	return strings.Repeat(" ", padL) + styleFn(plain) + strings.Repeat(" ", padR)
-}
-
-// infoParts 按首个连续双空格拆分 "label  value" 信息行。
-func infoParts(line string) (label, value string) {
-	i := strings.Index(line, "  ")
-	if i < 0 {
-		return "", strings.TrimSpace(line)
-	}
-	return strings.TrimSpace(line[:i]), strings.TrimLeft(line[i:], " ")
 }
 
 // styleInfoLine 对齐并区分着色系统信息行的键与值。
@@ -249,7 +239,7 @@ func clampWidth(s string, w int) string {
 }
 
 // composeBanner 生成带前后空行的启动横幅文本。
-func composeBanner(infoLines []string, width int) string {
-	b := newBanner(infoLines)
+func composeBanner(info wireStartupInfo, width int) string {
+	b := newBanner(info)
 	return "\n" + b.compose(width) + "\n\n"
 }

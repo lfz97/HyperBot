@@ -57,8 +57,7 @@ func (e *Engine) buildSessionService() session.Service {
 	// 用 os.Stat 判断目录缺失，避免依赖 sqlite3 驱动的错误映射
 	if _, statErr := os.Stat(filepath.Dir(dbPath)); os.IsNotExist(statErr) {
 		if mkErr := os.MkdirAll(filepath.Dir(dbPath), os.ModePerm); mkErr != nil {
-			e.setNotice(NoticeWarning, fmt.Sprintf(
-				"sqlite session db directory create failed (%v), fallback to in-memory session service", mkErr))
+			e.setNotice(NoticeWarning, "session_db_dir_failed", map[string]string{"err": mkErr.Error()})
 			return s.NewMemorySessionService(summarizer)
 		}
 		svc, err = s.NewSQLiteSessionService(dbPath, summarizer)
@@ -67,8 +66,7 @@ func (e *Engine) buildSessionService() session.Service {
 		}
 	}
 
-	e.setNotice(NoticeWarning, fmt.Sprintf(
-		"sqlite session service failed (%v), fallback to in-memory session service", err))
+	e.setNotice(NoticeWarning, "session_service_failed", map[string]string{"err": err.Error()})
 	return s.NewMemorySessionService(summarizer)
 }
 

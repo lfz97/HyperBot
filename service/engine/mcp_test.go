@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"HyperBot/service/engine/config"
@@ -216,9 +215,9 @@ stdin_mcp:
 	if len(e.mcpToolsets) != 2 {
 		t.Fatalf("flush 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.mcpToolsets), namesOf(e.mcpToolsets))
 	}
-	lines := strings.Join(e.startupInfoLines(), "\n")
-	if !strings.Contains(lines, "mcp 2") {
-		t.Fatalf("startupInfoLines 应包含正确的 mcp 计数 'mcp 2'，实际:\n%s", lines)
+	info := e.startupInfo()
+	if info.MCP != 2 {
+		t.Fatalf("startupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
 	}
 
 	if err := e.flush(); err != nil {

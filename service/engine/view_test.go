@@ -235,7 +235,7 @@ func viewMarkerMessage() model.Message {
 
 func TestEmitChoiceDropsViewMarkerMessage(t *testing.T) {
 	e := newViewTestEngine(nil)
-	e.config.replace(&config.Config{Model: config.Model{ShowReasoning: true}})
+	e.config.replace(&config.Config{})
 
 	e.emitChoice(model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
 

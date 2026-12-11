@@ -125,7 +125,6 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
-		ShowReasoning: true,
 	}})
 	ctrl := newStubTaskRunController()
 	now := time.Now()
@@ -180,8 +179,8 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal notice: %v", err)
 	}
-	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Text != taskRunWaitingNotice {
-		t.Fatalf("notice=%+v, want warning source=%q text=%q", n, NoticeSourceTaskRun, taskRunWaitingNotice)
+	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
+		t.Fatalf("notice=%+v, want warning source=%q code=taskrun_waiting", n, NoticeSourceTaskRun)
 	}
 
 	go func() {
@@ -206,7 +205,7 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 
 	// 验证即使同文案的其他来源通知也不会被 taskrun 守卫误清
-	e.setNotice(NoticeWarning, taskRunWaitingNotice)
+	e.setNotice(NoticeWarning, "other_warning", nil)
 	e.clearTaskRunNotice()
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal non-taskrun notice: %v", err)

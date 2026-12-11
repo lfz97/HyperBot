@@ -47,13 +47,13 @@ func TestNewConversationResetsSessionAndRecords(t *testing.T) {
 	}
 	var only struct {
 		Type string `json:"type"`
-		Text string `json:"text"`
+		Cmd  string `json:"cmd"`
 	}
 	if err := json.Unmarshal([]byte(recs[0]), &only); err != nil {
 		t.Fatalf("slash record json: %v", err)
 	}
-	if only.Type != RecSlash || only.Text != "/new" {
-		t.Fatalf("record=%+v, want slash /new", only)
+	if only.Type != RecSlash || only.Cmd != "new" {
+		t.Fatalf("record=%+v, want slash cmd new", only)
 	}
 	// 清屏与追加 /new 各递增一次版本
 	if e.Version() != before+2 {

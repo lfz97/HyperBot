@@ -44,14 +44,14 @@ func (e *Engine) Init() error {
 		obs := cfg.Observability
 		ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
 		if ob == nil {
-			e.setNotice(NoticeWarning, fmt.Sprintf("observability service %q is not supported, tracing disabled", obs.Service))
+			e.setNotice(NoticeWarning, "obs_unsupported", map[string]string{"service": obs.Service})
 		} else if err := ob.Start(); err != nil {
 			// 观测后端启动失败仅告警降级，不阻断主流程
-			e.setNotice(NoticeWarning, fmt.Sprintf("observability start failed (%v): tracing disabled", err))
+			e.setNotice(NoticeWarning, "obs_start_failed", map[string]string{"err": err.Error()})
 		} else {
 			// 仅启动成功后赋值 e.ob，避免 Shutdown 对未启动实例调用 Stop
 			(*e).ob = ob
-			e.setNotice(NoticeSuccess, "langfuse tracing enabled")
+			e.setNotice(NoticeSuccess, "obs_enabled", nil)
 		}
 	}
 	if env.ConfigCreated {
@@ -60,7 +60,7 @@ func (e *Engine) Init() error {
 	}
 	e.newSessionID()
 	// 必须在置为 BootReady 前写入启动横幅，保证 TUI 看到就绪态时横幅已可用
-	e.setStartupInfo((*e).startupInfoLines())
+	e.setStartupInfo((*e).startupInfo())
 	e.setBootState(BootReady, nil)
 	return nil
 }
@@ -146,7 +146,7 @@ func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 		return err
 	}
 	e.newSessionID()
-	e.setStartupInfo(e.startupInfoLines())
+	e.setStartupInfo(e.startupInfo())
 	e.setBootState(BootReady, nil)
 	return nil
 }
@@ -183,7 +183,7 @@ func (e *Engine) absorb(env *BootEnv) {
 	e.SkillFolderPath = env.SkillFolderPath
 	e.FrameworkLogFile_p = env.LogFile
 	for _, n := range env.Notices {
-		e.setNotice(n.Kind, n.Text)
+		e.setNotice(n.Kind, n.Code, nil)
 	}
 }
 
@@ -234,13 +234,13 @@ func (e *Engine) waitTurn(d time.Duration) bool {
 // NewConversation 在空闲时清空消息记录、重置会话 ID，并留下 /new 记录与通知。
 func (e *Engine) NewConversation() bool {
 	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try /new later")
+		e.setNotice(NoticeWarning, "busy_new", nil)
 		return false
 	}
 	e.clearRecords()
-	(*e).appendTyped(RecSlash, "/new")
+	(*e).appendSlash("new")
 	e.newSessionID()
-	(*e).setNotice(NoticeNewConversation, "")
+	(*e).setNotice(NoticeNewConversation, "", nil)
 	return true
 }
 
@@ -248,16 +248,16 @@ func (e *Engine) NewConversation() bool {
 func (e *Engine) StartGoal(objective string) error {
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
-		e.setNotice(NoticeWarning, "usage: /goal <objective>")
+		e.setNotice(NoticeWarning, "goal_usage", nil)
 		return fmt.Errorf("goal objective is required")
 	}
 	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try /goal later")
+		e.setNotice(NoticeWarning, "busy_goal", nil)
 		return fmt.Errorf("agent is running")
 	}
 	cfg := e.config.snapshot()
 	if cfg == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
-		e.setNotice(NoticeWarning, "engine is not ready")
+		e.setNotice(NoticeWarning, "engine_not_ready", nil)
 		return fmt.Errorf("engine is not ready")
 	}
 
@@ -267,21 +267,21 @@ func (e *Engine) StartGoal(objective string) error {
 		SessionID: (*(*e).AgentRunner_p).SessionId,
 	}
 	if _, err := goalext.Start(context.Background(), (*e).SessionService_p, key, objective); err != nil {
-		e.setNotice(NoticeWarning, "failed to start goal: "+err.Error())
+		e.setNotice(NoticeWarning, "goal_failed", map[string]string{"err": err.Error()})
 		return err
 	}
-	e.setNotice(NoticeSuccess, "goal started")
+	e.setNotice(NoticeSuccess, "goal_started", nil)
 	return nil
 }
 
 // ClearRecords 在空闲时清空消息记录并触发界面清屏通知。
 func (e *Engine) ClearRecords() bool {
 	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try again later")
+		e.setNotice(NoticeWarning, "busy_clear", nil)
 		return false
 	}
 	e.clearRecords()
-	e.setNotice(NoticeClear, "")
+	e.setNotice(NoticeClear, "", nil)
 	return true
 }
 
@@ -290,8 +290,8 @@ func (e *Engine) newSessionID() {
 
 }
 
-// startupInfoLines 生成启动横幅展示的环境与会话摘要行。
-func (e *Engine) startupInfoLines() []string {
+// startupInfo 收集启动横幅展示的环境与会话数据。排版由 TUI 决定。
+func (e *Engine) startupInfo() StartupInfo {
 	cfg := e.config.snapshot().Model
 	cwd := (*e).CWD
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(cwd, home) {
@@ -306,19 +306,17 @@ func (e *Engine) startupInfoLines() []string {
 		skills = len((*e).SkillRepo.Summaries())
 	}
 	host, err := url.Parse(cfg.BaseURL)
-	if err != nil {
-		host = &url.URL{
-			Host: "",
-		}
+	if err != nil || host == nil {
+		host = &url.URL{}
 	}
-	return []string{
-		fmt.Sprintf("model        %s %d", cfg.Model, cfg.ContextWindow),
-		fmt.Sprintf("endpoint     %s", host.Host),
-		fmt.Sprintf("cwd          %s", cwd),
-		fmt.Sprintf("tools        %d · skills %d · mcp %d",
-			len((*e).builtinTools)+len((*e).builtinToolsets),
-			skills,
-			len((*e).mcpToolsets)),
-		fmt.Sprintf("session      %s", sid),
+	return StartupInfo{
+		Model:         cfg.Model,
+		ContextWindow: cfg.ContextWindow,
+		Endpoint:      host.Host,
+		CWD:           cwd,
+		Tools:         len((*e).builtinTools) + len((*e).builtinToolsets),
+		Skills:        skills,
+		MCP:           len((*e).mcpToolsets),
+		Session:       sid,
 	}
 }

@@ -7,8 +7,6 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-const taskRunWaitingNotice = "background Worker running; waiting for completion..."
-
 // AppendFlightStatus 将当前会话的在途及近期结束的后台任务摘要追加到状态栏。
 func (e *Engine) AppendFlightStatus(ctx context.Context, status *string) {
 	if (*e).tasks == nil {
@@ -50,7 +48,7 @@ func (e *Engine) afterTaskRunGuard(ctx context.Context, args *model.AfterModelAr
 		return nil, nil
 	}
 	e.discardTrailingDeltas()
-	e.setNoticeWithSource(NoticeWarning, NoticeSourceTaskRun, taskRunWaitingNotice)
+	e.setNoticeWithSource(NoticeWarning, NoticeSourceTaskRun, "taskrun_waiting", nil)
 	return res, nil
 }
 

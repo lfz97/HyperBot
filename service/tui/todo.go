@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"image/color"
 	"strings"
@@ -27,83 +26,7 @@ type todoItem struct {
 	Status     string `json:"status"`
 }
 
-// todoTracker 在全量扫描日志期间追踪当前有效待办清单。
-type todoTracker struct {
-	items []todoItem
-}
-
-func (tr *todoTracker) onSlash(text string) {
-	if strings.TrimSpace(text) == "/new" {
-		tr.items = nil
-	}
-}
-
-// onUser 在用户提交新消息时清除已全部完成的旧清单。
-func (tr *todoTracker) onUser() {
-	if len(tr.items) > 0 && allTodosCompleted(tr.items) {
-		tr.items = nil
-	}
-}
-
-// onToolResult 在 todo_write 执行成功时更新当前清单。
-func (tr *todoTracker) onToolResult(name, args, result string) {
-	if name != todoWriteToolName {
-		return
-	}
-	if !isTodoWriteSuccess(result) {
-		return
-	}
-	items, ok := parseTodoWriteArgs(args)
-	if !ok {
-		return
-	}
-	if len(items) == 0 {
-		tr.items = nil
-		return
-	}
-	tr.items = items
-}
-
-func isTodoWriteSuccess(result string) bool {
-	obj := resultObjectOf(result)
-	if obj == nil {
-		return false
-	}
-	if errVal, hasErr := obj["error"]; hasErr && errVal != nil {
-		return false
-	}
-	msg, ok := obj["message"].(string)
-	return ok && strings.TrimSpace(msg) != ""
-}
-
-// parseTodoWriteArgs 从工具参数 JSON 中解析待办清单。
-func parseTodoWriteArgs(raw string) ([]todoItem, bool) {
-	var payload struct {
-		Todos []todoItem `json:"todos"`
-	}
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-		return nil, false
-	}
-	if payload.Todos == nil || !validTodoItems(payload.Todos) {
-		return nil, false
-	}
-	return payload.Todos, true
-}
-
-func validTodoItems(items []todoItem) bool {
-	for _, it := range items {
-		if strings.TrimSpace(it.Content) == "" {
-			return false
-		}
-		switch it.Status {
-		case todoStatusPending, todoStatusInProgress, todoStatusCompleted:
-		default:
-			return false
-		}
-	}
-	return true
-}
-
+// allTodosCompleted 判断清单是否全部完成（渲染用）。
 func allTodosCompleted(items []todoItem) bool {
 	if len(items) == 0 {
 		return false

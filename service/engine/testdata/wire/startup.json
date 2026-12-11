@@ -1,0 +1,1 @@
+{"model":"deepseek-reasoner","contextWindow":128000,"endpoint":"api.example.com","cwd":"~/workspace","tools":12,"skills":3,"mcp":1,"session":"abcd1234"}

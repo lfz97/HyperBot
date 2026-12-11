@@ -80,9 +80,16 @@ type Engine struct {
 	version      uint64
 	runState     RunState
 	notice       notice
-	startup      []string
+	startup      StartupInfo
 	startupOK    bool
 	skills       []SkillItem
+
+	// todo 快照缓存：以 records version 为键失效；dismissed 记录"全部完成后
+	// 用户已提交新输入"时的清单快照，用于隐藏已完成的旧清单。
+	todoCacheVersion  uint64
+	todoCacheJSON     string
+	todoDismissed     string
+	todoDismissWanted bool
 
 	curRequestID string             // 当前 turn 的请求 ID，用于取消与 steer 定位
 	runCancel    context.CancelFunc // 当前 turn 的上下文取消函数，受 mu 保护
@@ -155,7 +162,7 @@ func (e *Engine) loadConfig() {
 		err = c.Validate()
 	}
 	if err != nil {
-		(*e).setNotice(NoticeWarning, fmt.Sprintf("config reload failed, using previous config: %v", err))
+		(*e).setNotice(NoticeWarning, "config_reload_failed", map[string]string{"err": err.Error()})
 		return
 	}
 	e.config.replace(c)
@@ -261,7 +268,7 @@ func (e *Engine) publishSkillItems() {
 	for _, s := range summaries {
 		des := strings.ReplaceAll(s.Description, "\n", " ")
 		itms = append(itms, SkillItem{
-			Cmd:  "/" + s.Name,
+			Cmd:  s.Name,
 			Desc: des,
 		})
 	}

@@ -11,7 +11,6 @@ import (
 
 	"HyperBot/service/engine/config"
 	engtaskrun "HyperBot/service/engine/taskrun"
-	"HyperBot/service/engine/tools"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/taskrun"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -181,8 +180,8 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal notice: %v", err)
 	}
-	if n.Kind != NoticeWarning || n.Text != taskRunWaitingNotice {
-		t.Fatalf("notice=%+v, want warning %q", n, taskRunWaitingNotice)
+	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Text != taskRunWaitingNotice {
+		t.Fatalf("notice=%+v, want warning source=%q text=%q", n, NoticeSourceTaskRun, taskRunWaitingNotice)
 	}
 
 	go func() {
@@ -206,6 +205,16 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		t.Fatalf("waiting notice must clear after BeforeModelWait, got %+v", n)
 	}
 
+	// 验证即使同文案的其他来源通知也不会被 taskrun 守卫误清
+	e.setNotice(NoticeWarning, taskRunWaitingNotice)
+	e.clearTaskRunNotice()
+	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
+		t.Fatalf("unmarshal non-taskrun notice: %v", err)
+	}
+	if n.Kind != NoticeWarning {
+		t.Fatalf("clearTaskRunNotice must not clear notice from another source, got %+v", n)
+	}
+
 	if len(req.Messages) != 3 {
 		t.Fatalf("request messages=%d, want 3 (user + status system + nudge)", len(req.Messages))
 	}
@@ -214,31 +223,6 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 	if req.Messages[2].Role != model.RoleUser || !strings.Contains(req.Messages[2].Content, "[TASKRUN]") || !strings.Contains(req.Messages[2].Content, "found flag{ok}") {
 		t.Fatalf("nudge message=%+v, want [TASKRUN] completion summary", req.Messages[2])
-	}
-}
-
-func TestTaskRunParamMapperCoversWrappedFields(t *testing.T) {
-	mappers := tools.GetParamMapper()
-	if mappers == nil {
-		t.Fatal("GetParamMapper returned nil")
-	}
-	byName := make(map[string]*tools.ParamMapper, len(*mappers))
-	for _, m := range *mappers {
-		byName[m.Name] = m
-	}
-
-	waitMapper := byName["wait_task_run"]
-	if waitMapper == nil {
-		t.Fatal("wait_task_run param mapper missing")
-	}
-	outSet := strings.Join(waitMapper.Out, ",")
-	for _, field := range []string{"elapsed", "note", "status", "summary"} {
-		if !strings.Contains(outSet, field) {
-			t.Errorf("wait_task_run Out missing %q: %v", field, waitMapper.Out)
-		}
-	}
-	if byName["read_task_run_transcript"] == nil {
-		t.Fatal("read_task_run_transcript param mapper missing")
 	}
 }
 

@@ -31,6 +31,8 @@ const (
 	NoticeSuccess         = "success"
 	NoticeWarning         = "warning"
 	NoticeClear           = "cleared"
+
+	NoticeSourceTaskRun = "taskrun_guard"
 )
 
 // Fatal 描述触发退出的进程终态错误。
@@ -52,9 +54,10 @@ type SkillItem struct {
 
 // notice 表示瞬时通知槽位，SetAt 供消费端计算展示 TTL。
 type notice struct {
-	Kind  string    `json:"kind"`
-	Text  string    `json:"text"`
-	SetAt time.Time `json:"setAt"`
+	Kind   string    `json:"kind"`
+	Source string    `json:"source,omitempty"`
+	Text   string    `json:"text"`
+	SetAt  time.Time `json:"setAt"`
 }
 
 // Version 返回消息日志的单调递增版本号。
@@ -137,7 +140,7 @@ func (e *Engine) SubmitInput(line string) bool {
 	if strings.TrimSpace(line) == "" {
 		return false
 	}
-	if !e.tryClaimRunning() {
+	if !e.beginTurn() {
 		return false
 	}
 	// 必须在占坑后、启动 turn goroutine 前同步重建重试控制器，防止间隙内 Esc 写入旧控制器
@@ -146,7 +149,10 @@ func (e *Engine) SubmitInput(line string) bool {
 	// 同步分配并记录 requestID，确保提交后可立即响应 Interrupt
 	reqID := uuid.NewString()
 	(*e).setCurRequestID(reqID)
-	go e.turn(line, reqID)
+	go func() {
+		defer e.turnWG.Done()
+		e.turn(line, reqID)
+	}()
 	return true
 }
 
@@ -160,8 +166,13 @@ func (e *Engine) Interrupt() bool {
 	// 无条件置位取消意图，兜底取消落在空窗期或事件流被截断的情况
 	e.retry.cancelRequested = true
 	id := e.curRequestID
+	cancel := e.runCancel
 	e.mu.Unlock()
 
+	// 取消整轮 ctx：即便 Runner.Cancel 落在注册空窗期，Run 也会立即返回
+	if cancel != nil {
+		cancel()
+	}
 	if id != "" && (*e).AgentRunner_p != nil && (*(*e).AgentRunner_p).Runner != nil {
 		(*(*e).AgentRunner_p).Runner.Cancel(id)
 	}

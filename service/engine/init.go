@@ -72,16 +72,20 @@ type Engine struct {
 	bootState          string
 	firstStartupFields map[string]string
 
-	mu        sync.Mutex // 保护可观察状态与 turn 状态机字段
-	records   []string
-	version   uint64
-	runState  RunState
-	notice    notice
-	startup   []string
-	startupOK bool
-	skills    []SkillItem
+	mu           sync.Mutex // 保护可观察状态与 turn 状态机字段
+	shutdownOnce sync.Once
+	turnWG       sync.WaitGroup // 跟踪在途 turn goroutine，供 Shutdown 等待其退出
+	shuttingDown bool           // 受 mu 保护；置位后拒绝新 turn 并保证 Wait 不再遇到 Add
+	records      []string
+	version      uint64
+	runState     RunState
+	notice       notice
+	startup      []string
+	startupOK    bool
+	skills       []SkillItem
 
-	curRequestID string // 当前 turn 的请求 ID，用于取消与 steer 定位
+	curRequestID string             // 当前 turn 的请求 ID，用于取消与 steer 定位
+	runCancel    context.CancelFunc // 当前 turn 的上下文取消函数，受 mu 保护
 
 	// 自带互斥锁以避免在工具并发回调中与 e.mu 产生锁竞争
 	view viewSteer
@@ -89,7 +93,6 @@ type Engine struct {
 
 type Agentrunner struct {
 	Runner    runner.ManagedRunner // 需支持按 requestID 取消与状态查询
-	Stream    bool
 	SessionId string
 }
 
@@ -121,7 +124,6 @@ func (e *Engine) newRunner() error {
 	}
 	(*e).AgentRunner_p = &Agentrunner{
 		Runner: mr,
-		Stream: e.config.snapshot().Model.Stream,
 	}
 
 	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner
@@ -146,9 +148,12 @@ func (e *Engine) refresh() error {
 	return nil
 }
 
-// loadConfig 热重载配置文件，失败时保留旧配置并发送警告通知。
+// loadConfig 热重载配置文件，解析或校验失败时保留旧配置并发送警告通知。
 func (e *Engine) loadConfig() {
 	c, err := config.LoadConfig((*e).HyperBotConfigPath)
+	if err == nil {
+		err = c.Validate()
+	}
 	if err != nil {
 		(*e).setNotice(NoticeWarning, fmt.Sprintf("config reload failed, using previous config: %v", err))
 		return

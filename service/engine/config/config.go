@@ -28,14 +28,21 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %v", err)
 	}
-	if YamlConfig.Model.MaxTokens == 0 {
-		YamlConfig.Model.MaxTokens = 25600
-	}
-	if YamlConfig.Model.MaxViewImages == nil {
-		limit := DefaultMaxViewImages
-		YamlConfig.Model.MaxViewImages = &limit
-	}
+	YamlConfig.Normalize()
 	return &YamlConfig, nil
+}
+
+// Normalize 规范化全局配置并填充默认值。
+func (c *Config) Normalize() {
+	c.Model.Normalize()
+}
+
+// Validate 校验全局配置在运行期的有效性。
+func (c *Config) Validate() error {
+	if c == nil {
+		return fmt.Errorf("config is nil")
+	}
+	return c.Model.Validate()
 }
 
 // ReasoningEffortPtr 未配置（空串）返回 nil：框架对 nil 不下发 reasoning_effort 字段。

@@ -24,11 +24,14 @@ import (
 //go:embed prompt/*
 var fs embed.FS
 
-// assembleConfig 加载配置文件到引擎。
+// assembleConfig 加载并校验配置文件到引擎。
 func (e *Engine) assembleConfig() error {
 	cfg, err := config.LoadConfig(e.HyperBotConfigPath)
 	if err != nil {
 		return fmt.Errorf("failed to load config file: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
 	}
 	e.config.replace(cfg)
 	return nil
@@ -99,23 +102,30 @@ func (e *Engine) buildBuiltinAssets() error {
 	return nil
 }
 
+// mustReadPrompt 读取编译期嵌入的提示词，路径或大小写错误属于构建错误直接 panic。
+func mustReadPrompt(name string) string {
+	b, err := fs.ReadFile(name)
+	if err != nil {
+		panic(fmt.Sprintf("read embedded prompt %s: %v", name, err))
+	}
+	return string(b)
+}
+
 // buildSystemPrompt 加载并渲染主 agent 的系统提示词。
 func (e *Engine) buildSystemPrompt() {
-	systemprompt_b, _ := fs.ReadFile("prompt/systemprompt.md")
-	e.Systemprompt = e.applyPromptPlaceholders(string(systemprompt_b))
+	e.Systemprompt = e.applyPromptPlaceholders(mustReadPrompt("prompt/systemprompt.md"))
 }
 
 // buildWorkerPrompt 加载并渲染 Worker 的系统提示词。
 func (e *Engine) buildWorkerPrompt() {
-	workerprompt_b, _ := fs.ReadFile("prompt/workerprompt.md")
-	e.WorkerPrompt = e.applyPromptPlaceholders(string(workerprompt_b))
+	e.WorkerPrompt = e.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
 }
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。
 func (e *Engine) applyPromptPlaceholders(prompt string) string {
 	// 主/Worker 共用的执行环境块先展开，其内部占位符由下方统一替换
-	env, _ := fs.ReadFile("prompt/environment.md")
-	prompt = strings.ReplaceAll(prompt, "{{ENVIRONMENT}}", strings.TrimRight(string(env), "\n"))
+	env := mustReadPrompt("prompt/environment.md")
+	prompt = strings.ReplaceAll(prompt, "{{ENVIRONMENT}}", strings.TrimRight(env, "\n"))
 
 	prompt = strings.ReplaceAll(prompt, "{{NAME}}", e.Agentname)
 	// {{DATE}} 与 {{CWD}} 由 BeforeModel 状态栏动态注入，此处不静态替换
@@ -131,8 +141,11 @@ func (e *Engine) applyPromptPlaceholders(prompt string) string {
 
 	prompt = strings.ReplaceAll(prompt, "{{TMPDIR}}", os.TempDir())
 
-	u, _ := user.Current()
-	prompt = strings.ReplaceAll(prompt, "{{CURRENTUSER}}", u.Username)
+	username := ""
+	if u, err := user.Current(); err == nil && u != nil {
+		username = u.Username
+	}
+	prompt = strings.ReplaceAll(prompt, "{{CURRENTUSER}}", username)
 
 	hostName, _ := os.Hostname()
 	prompt = strings.ReplaceAll(prompt, "{{HOSTNAME}}", hostName)

@@ -8,10 +8,10 @@ import (
 	_ "image/gif" // 注册解码器供 image.DecodeConfig 读尺寸
 	_ "image/jpeg"
 	_ "image/png"
-	"log"
 
 	_ "golang.org/x/image/webp"
 
+	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -41,7 +41,7 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 	if len(req.Messages) > 0 {
 		n, err := cfg.Counter.CountTokensRange(ctx, req.Messages, 0, len(req.Messages))
 		if err != nil {
-			log.Printf("[MAXTOKENS] message token count failed, skip clamp: %v", err)
+			log.Warnf("[MAXTOKENS] message token count failed, skip clamp: %v", err)
 			return
 		}
 		inputTokens = n
@@ -51,7 +51,7 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 
 	ceiling := cfg.ContextWindow - inputTokens - clampSummaryReserveTokens - clampBufferTokens
 	if ceiling < clampMinViableTokens {
-		log.Printf("[MAXTOKENS] input %d near window %d, clamp to floor %d",
+		log.Warnf("[MAXTOKENS] input %d near window %d, clamp to floor %d",
 			inputTokens, cfg.ContextWindow, clampMinViableTokens)
 		ceiling = clampMinViableTokens
 	} else if cfg.CfgMaxTokens > 0 && ceiling > cfg.CfgMaxTokens {

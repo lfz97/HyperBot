@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
@@ -15,6 +16,9 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 )
+
+// turnShutdownTimeout 是 Shutdown 等待在途 turn goroutine 退出的上限。
+const turnShutdownTimeout = 2 * time.Second
 
 // GetEngineService 创建尚未初始化的引擎实例。
 func GetEngineService(name string) *Engine {
@@ -81,35 +85,45 @@ func (e *Engine) flush() error {
 	return e.newRunner()
 }
 
-// releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产。
-func (e *Engine) releaseRuntime() {
-	// 先停 tasks 等待 Worker 退出，再关闭 runner 与工具集
+// closeRuntime 按依赖逆序关闭当前运行时资产，但不置空字段。
+// 退出路径使用：框架的 flow goroutine 可能晚于事件通道退出并继续执行回调，
+// 回调会无锁读取 tasks/AgentRunner_p，此处置 nil 会与其形成数据竞争。
+func (e *Engine) closeRuntime() {
+	// 先停 tasks 等待 Worker 退出，再关闭 runner、工具集与存储服务
 	if e.tasks != nil {
 		e.tasks.Close()
-		e.tasks = nil
 	}
-	e.worker.Store(nil)
-	if e.AgentRunner_p != nil {
-		(*e.AgentRunner_p).Runner.Close()
-		e.AgentRunner_p = nil
+	if e.AgentRunner_p != nil && e.AgentRunner_p.Runner != nil {
+		e.AgentRunner_p.Runner.Close()
 	}
 	for _, ts := range e.mcpToolsets {
 		ts.Close()
 	}
-	e.mcpToolsets = nil
 	for _, ts := range e.builtinToolsets {
 		ts.Close()
 	}
-	e.builtinToolsets = nil
 	for _, ts := range e.workerToolsets {
 		ts.Close()
 	}
-	e.workerToolsets = nil
-	e.builtinTools = nil
 	if e.SessionService_p != nil {
 		_ = e.SessionService_p.Close()
-		e.SessionService_p = nil
 	}
+	if e.SqliteMemoryService != nil {
+		_ = e.SqliteMemoryService.Close()
+	}
+}
+
+// releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产（仅用于空闲期的重装）。
+func (e *Engine) releaseRuntime() {
+	e.closeRuntime()
+	e.worker.Store(nil)
+	e.AgentRunner_p = nil
+	e.mcpToolsets = nil
+	e.builtinToolsets = nil
+	e.workerToolsets = nil
+	e.builtinTools = nil
+	e.SessionService_p = nil
+	e.SqliteMemoryService = nil
 }
 
 // ApplyFirstStartupConfig 校验并写入首次启动的模型配置，重装引擎后进入就绪态。
@@ -147,12 +161,7 @@ func validateModelForm(vals map[string]string) error {
 			return fmt.Errorf("model config field %q is required", k)
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(vals["apitype"])) {
-	case "openai", "anthropic":
-	default:
-		return fmt.Errorf("apitype must be openai or anthropic, got %q", vals["apitype"])
-	}
-	return nil
+	return config.ValidateAPIType(vals["apitype"])
 }
 
 // normalizeModelForm 清理配置字段空白并规范化 apitype。
@@ -178,22 +187,47 @@ func (e *Engine) absorb(env *BootEnv) {
 	}
 }
 
-// Shutdown 按依赖逆序释放后台任务、Runner、MCP 连接与观测服务。
+// Shutdown 幂等：先取消并等待在途 turn 退出，再关闭运行时、可观测服务与日志文件句柄。
 func (e *Engine) Shutdown() {
-	// 先停 tasks 等待 Worker 退出，最后停 ob 以完整刷出尾批 span
-	if (*e).tasks != nil {
-		(*e).tasks.Close()
-	}
-	if (*e).AgentRunner_p != nil {
-		(*(*e).AgentRunner_p).Runner.Close()
-	}
-	for _, toolset := range (*e).mcpToolsets {
-		toolset.Close()
-	}
-	if (*e).ob != nil {
-		if err := (*e).ob.Stop(); err != nil {
-			log.Default.Warnf("observability shutdown: %v", err)
+	e.shutdownOnce.Do(func() {
+		// 置位后拒绝新 turn，保证后续 Wait 不会再遇到 WaitGroup.Add
+		e.mu.Lock()
+		e.shuttingDown = true
+		e.mu.Unlock()
+
+		// 先取消在途 turn 并等其 goroutine 退出，再关闭其读取的运行时资产
+		e.Interrupt()
+		if !e.waitTurn(turnShutdownTimeout) {
+			log.Default.Warnf("shutdown: in-flight turn did not stop within %s", turnShutdownTimeout)
 		}
+
+		// 只关不清：回调可能晚于 turn 退出继续读 tasks/AgentRunner_p，置 nil 会竞争
+		e.closeRuntime()
+		if e.ob != nil {
+			if err := e.ob.Stop(); err != nil {
+				log.Default.Warnf("observability shutdown: %v", err)
+			}
+			e.ob = nil
+		}
+		if e.FrameworkLogFile_p != nil {
+			_ = e.FrameworkLogFile_p.Close()
+			e.FrameworkLogFile_p = nil
+		}
+	})
+}
+
+// waitTurn 等待在途 turn goroutine 全部退出，超过 d 返回 false。
+func (e *Engine) waitTurn(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		e.turnWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
 	}
 }
 

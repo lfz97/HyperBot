@@ -104,23 +104,23 @@ func thinkingExpandedHeader() string {
 // toolBlock 根据展开态渲染工具块摘要行或完整详情。
 func (t *TUI) toolBlock(entry *wireToolCall, result string, id string, w int) string {
 	if !t.expand.expanded(id) {
-		return msgIndent.Render(toolCollapsedView(entry.name, []byte(entry.args), w))
+		return msgIndent.Render(t.toolRender.toolCollapsedView(entry.name, []byte(entry.args), w))
 	}
-	return msgIndent.Render(toolView(entry.name, []byte(entry.args), result, w))
+	return msgIndent.Render(t.toolRender.toolView(entry.name, []byte(entry.args), result, w))
 }
 
 // toolCollapsedView 渲染包含工具名与首个参数摘要的折叠单行。
-func toolCollapsedView(name string, args []byte, w int) string {
+func (r *toolRenderer) toolCollapsedView(name string, args []byte, w int) string {
 	head := toolHeader(name, false, w-msgIndentW)
 	budget := min(argSummaryMaxRunes, w-msgIndentW-2-ansi.StringWidth(head))
-	if s := toolArgSummary(name, args, budget); s != "" {
+	if s := r.toolArgSummary(name, args, budget); s != "" {
 		head += "  " + colorText(cFgMostSubtle, s)
 	}
 	return head
 }
 
 // toolArgSummary 提取并按显示宽度截断折叠工具行的参数摘要（路径优先，禁折行以防行号错位）。
-func toolArgSummary(name string, args []byte, budget int) string {
+func (r *toolRenderer) toolArgSummary(name string, args []byte, budget int) string {
 	if budget <= 0 {
 		return ""
 	}
@@ -132,9 +132,9 @@ func toolArgSummary(name string, args []byte, budget int) string {
 		return ansi.Truncate(compactLine(p), budget, "…")
 	}
 	skip := codeArgFields[name]
-	for _, r := range argRows(name, args) {
-		if r.key != skip {
-			return ansi.Truncate(compactLine(r.val), budget, "…")
+	for _, row := range r.argRows(name, args) {
+		if row.key != skip {
+			return ansi.Truncate(compactLine(row.val), budget, "…")
 		}
 	}
 	return ""

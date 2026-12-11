@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"errors"
 	"fmt"
 
 	"HyperBot/service/engine/config"
@@ -30,12 +29,6 @@ type agentRole struct {
 
 // buildAgent 按角色配置构造 LLMAgent 实例。
 func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent.LLMAgent, error) {
-	// 预先校验 APIType，避免 configBaseAgent 对未知类型静默留空模型
-	apiType := modelConfig.APIType
-	if apiType != "openai" && apiType != "anthropic" {
-		return nil, errors.New("unsupported API type, check the Model.APIType field in your config")
-	}
-
 	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools))
 	tools = append(tools, (*e).builtinTools...)
 	tools = append(tools, role.extraTools...)
@@ -89,7 +82,7 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		role.name,
 		modelConfig,
 		opts,
-	), nil
+	)
 }
 
 // initMainAgent 装配交互式主 agent。

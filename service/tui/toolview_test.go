@@ -7,23 +7,15 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-
-	tools "HyperBot/service/engine/tools"
 )
 
-// withMappers 在测试期间临时替换包级 paramMappers 并在结束时恢复。
-func withMappers(t *testing.T, m map[string]*tools.ParamMapper) {
-	t.Helper()
-	orig := paramMappers
-	paramMappers = m
-	t.Cleanup(func() { paramMappers = orig })
+func testRenderer(mappers ...ToolMapper) *toolRenderer {
+	return newToolRenderer(mappers)
 }
 
 func TestArgRowsMapperOrder(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"edit_file": {Name: "edit_file", In: []string{"Path", "Regex"}, Out: []string{"Diff"}},
-	})
-	rows := argRows("edit_file", []byte(`{"Regex":"foo","Path":"a.go"}`))
+	r := testRenderer(ToolMapper{Name: "edit_file", In: []string{"Path", "Regex"}, Out: []string{"Diff"}})
+	rows := r.argRows("edit_file", []byte(`{"Regex":"foo","Path":"a.go"}`))
 	if len(rows) != 2 {
 		t.Fatalf("want 2 rows, got %d: %#v", len(rows), rows)
 	}
@@ -36,40 +28,38 @@ func TestArgRowsMapperOrder(t *testing.T) {
 }
 
 func TestArgRowsFallbackSortedKeys(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
-	rows := argRows("mcp_unknown", []byte(`{"b":"2","a":"1"}`))
+	r := testRenderer()
+	rows := r.argRows("mcp_unknown", []byte(`{"b":"2","a":"1"}`))
 	if len(rows) != 2 || rows[0].key != "a" || rows[1].key != "b" {
 		t.Fatalf("want sorted keys a,b, got %#v", rows)
 	}
 }
 
 func TestArgRowsInvalidJSONFallsBackToRaw(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
-	rows := argRows("mcp_unknown", []byte(`not json`))
+	r := testRenderer()
+	rows := r.argRows("mcp_unknown", []byte(`not json`))
 	if len(rows) != 1 || rows[0].key != "args" || rows[0].val != "not json" {
 		t.Fatalf("want raw fallback row, got %#v", rows)
 	}
 }
 
 func TestArgRowsArrayCount(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"todo_write": {Name: "todo_write", In: []string{}, Out: []string{"message"}},
-	})
-	rows := argRows("todo_write", []byte(`[{"id":1},{"id":2},{"id":3}]`))
+	r := testRenderer(ToolMapper{Name: "todo_write", In: []string{}, Out: []string{"message"}})
+	rows := r.argRows("todo_write", []byte(`[{"id":1},{"id":2},{"id":3}]`))
 	if len(rows) != 1 || rows[0].val != "3 items" {
 		t.Fatalf("want array count row, got %#v", rows)
 	}
 }
 
 func TestArgRowsEmptyAndTruncate(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
-	if rows := argRows("x", []byte(`{}`)); len(rows) != 0 {
+	r := testRenderer()
+	if rows := r.argRows("x", []byte(`{}`)); len(rows) != 0 {
 		t.Fatalf("want no rows for {}, got %#v", rows)
 	}
-	if rows := argRows("x", nil); len(rows) != 0 {
+	if rows := r.argRows("x", nil); len(rows) != 0 {
 		t.Fatalf("want no rows for nil, got %#v", rows)
 	}
-	rows := argRows("x", []byte(`{"k":"`+strings.Repeat("一", 125)+`"}`))
+	rows := r.argRows("x", []byte(`{"k":"`+strings.Repeat("一", 125)+`"}`))
 	if len([]rune(rows[0].val)) > 121 {
 		t.Fatalf("value not truncated: %q", rows[0].val)
 	}
@@ -95,13 +85,13 @@ func TestStringValue(t *testing.T) {
 	}
 }
 
-func TestIndexMappers(t *testing.T) {
-	ms := &tools.Mappers{}
-	ms.AddMapping("a", []string{}, []string{})
-	ms.AddMapping("b", []string{"X"}, []string{})
-	idx := indexMappers(ms)
-	if idx["a"] == nil || idx["b"] == nil || idx["b"].In[0] != "X" {
-		t.Fatalf("index broken: %#v", idx)
+func TestNewToolRenderer(t *testing.T) {
+	r := newToolRenderer([]ToolMapper{
+		{Name: "a", In: []string{}, Out: []string{}},
+		{Name: "b", In: []string{"X"}, Out: []string{}},
+	})
+	if r.mapper("a") == nil || r.mapper("b") == nil || r.mapper("b").In[0] != "X" {
+		t.Fatalf("index broken: %#v", r.mappers)
 	}
 }
 
@@ -115,10 +105,8 @@ const testDiff = `--- a/x.go
 `
 
 func TestResultPartsDiffRouting(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"edit_file": {Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}},
-	})
-	rows, blocks := resultParts("edit_file", `{"Diff":`+strconv.Quote(testDiff)+`}`)
+	r := testRenderer(ToolMapper{Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}})
+	rows, blocks := r.resultParts("edit_file", `{"Diff":`+strconv.Quote(testDiff)+`}`)
 	if len(rows) != 0 || len(blocks) != 1 {
 		t.Fatalf("want 0 rows 1 block, got %d rows %d blocks", len(rows), len(blocks))
 	}
@@ -128,41 +116,37 @@ func TestResultPartsDiffRouting(t *testing.T) {
 }
 
 func TestResultPartsLongTextRouting(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"exec": {Name: "exec", In: []string{"Cmd"}, Out: []string{"Output"}},
-	})
-	rows, blocks := resultParts("exec", `{"Output":"total 24\ndrwxr-xr-x 5\n-rw-r--r-- 1"}`)
+	r := testRenderer(ToolMapper{Name: "exec", In: []string{"Cmd"}, Out: []string{"Output"}})
+	rows, blocks := r.resultParts("exec", `{"Output":"total 24\ndrwxr-xr-x 5\n-rw-r--r-- 1"}`)
 	if len(rows) != 0 || len(blocks) != 1 || blocks[0].isDiff {
 		t.Fatalf("want 1 text block, got rows=%#v blocks=%#v", rows, blocks)
 	}
 }
 
 func TestResultPartsScalarRow(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"write_file": {Name: "write_file", In: []string{"Path"}, Out: []string{"BytesWritten"}},
-	})
-	rows, blocks := resultParts("write_file", `{"BytesWritten":1234}`)
+	r := testRenderer(ToolMapper{Name: "write_file", In: []string{"Path"}, Out: []string{"BytesWritten"}})
+	rows, blocks := r.resultParts("write_file", `{"BytesWritten":1234}`)
 	if len(rows) != 1 || rows[0].key != "BytesWritten" || rows[0].val != "1234" || len(blocks) != 0 {
 		t.Fatalf("want scalar row, got rows=%#v blocks=%#v", rows, blocks)
 	}
 }
 
 func TestResultPartsNonObjectResult(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
-	_, blocks := resultParts("raw", `"line1\nline2\nline3"`)
+	r := testRenderer()
+	_, blocks := r.resultParts("raw", `"line1\nline2\nline3"`)
 	if len(blocks) != 1 || blocks[0].isDiff {
 		t.Fatalf("want text block, got %#v", blocks)
 	}
-	rows, _ := resultParts("raw", `plain result`)
+	rows, _ := r.resultParts("raw", `plain result`)
 	if len(rows) != 1 || rows[0].key != "result" || rows[0].val != "plain result" {
 		t.Fatalf("want result fallback row, got %#v", rows)
 	}
 }
 
 func TestResultPartsEmpty(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
+	r := testRenderer()
 	for _, s := range []string{"", "{}", "()", "   "} {
-		if rows, blocks := resultParts("x", s); len(rows) != 0 || len(blocks) != 0 {
+		if rows, blocks := r.resultParts("x", s); len(rows) != 0 || len(blocks) != 0 {
 			t.Fatalf("want nothing for %q, got %#v %#v", s, rows, blocks)
 		}
 	}
@@ -176,11 +160,9 @@ func TestCleanBlock(t *testing.T) {
 }
 
 func TestToolViewAssembly(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"edit_file": {Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}},
-	})
+	r := testRenderer(ToolMapper{Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}})
 	args := []byte(`{"Path":"service/tui/render.go"}`)
-	out := toolView("edit_file", args, `{"Diff":"--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-old\n+new"}`, 120)
+	out := r.toolView("edit_file", args, `{"Diff":"--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-old\n+new"}`, 120)
 	lines := strings.Split(out, "\n")
 	if len(lines) != 5 {
 		t.Fatalf("want 5 lines, got %d:\n%s", len(lines), out)
@@ -209,10 +191,8 @@ func TestToolViewAssembly(t *testing.T) {
 }
 
 func TestToolViewKeyAlignment(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"x": {Name: "x", In: []string{"K", "LongerKey"}, Out: []string{"R"}},
-	})
-	out := toolView("x", []byte(`{"K":"v1","LongerKey":"v2"}`), `{"R":"ok"}`, 120)
+	r := testRenderer(ToolMapper{Name: "x", In: []string{"K", "LongerKey"}, Out: []string{"R"}})
+	out := r.toolView("x", []byte(`{"K":"v1","LongerKey":"v2"}`), `{"R":"ok"}`, 120)
 	lines := strings.Split(out, "\n")
 	if len(lines) != 5 {
 		t.Fatalf("want 5 lines, got %d:\n%s", len(lines), out)
@@ -229,10 +209,8 @@ func TestToolViewKeyAlignment(t *testing.T) {
 }
 
 func TestToolViewSectionBrightness(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"x": {Name: "x", In: []string{"K"}, Out: []string{"R"}},
-	})
-	out := toolView("x", []byte(`{"K":"v"}`), `{"R":"v"}`, 120)
+	r := testRenderer(ToolMapper{Name: "x", In: []string{"K"}, Out: []string{"R"}})
+	out := r.toolView("x", []byte(`{"K":"v"}`), `{"R":"v"}`, 120)
 	lines := strings.Split(out, "\n")
 	if !strings.Contains(lines[1], "96;95;107") {
 		t.Errorf("param not most-subtle: %q", lines[1])
@@ -252,22 +230,16 @@ func TestToolViewBlankLineOnlyBetweenSections(t *testing.T) {
 		}
 		return n
 	}
-	withMappers(t, map[string]*tools.ParamMapper{
-		"p": {Name: "p", In: []string{"K"}, Out: nil},
-	})
-	if out := toolView("p", []byte(`{"K":"v"}`), "", 120); visBlanks(out) != 0 {
+	rp := testRenderer(ToolMapper{Name: "p", In: []string{"K"}, Out: nil})
+	if out := rp.toolView("p", []byte(`{"K":"v"}`), "", 120); visBlanks(out) != 0 {
 		t.Errorf("unexpected blank line (params only):\n%s", out)
 	}
-	withMappers(t, map[string]*tools.ParamMapper{
-		"r": {Name: "r", In: nil, Out: []string{"R"}},
-	})
-	if out := toolView("r", nil, `{"R":"v"}`, 120); visBlanks(out) != 0 {
+	rr := testRenderer(ToolMapper{Name: "r", In: nil, Out: []string{"R"}})
+	if out := rr.toolView("r", nil, `{"R":"v"}`, 120); visBlanks(out) != 0 {
 		t.Errorf("unexpected blank line (result only):\n%s", out)
 	}
-	withMappers(t, map[string]*tools.ParamMapper{
-		"b": {Name: "b", In: []string{"K"}, Out: []string{"R"}},
-	})
-	if out := toolView("b", []byte(`{"K":"v"}`), `{"R":"v"}`, 120); visBlanks(out) != 1 {
+	rb := testRenderer(ToolMapper{Name: "b", In: []string{"K"}, Out: []string{"R"}})
+	if out := rb.toolView("b", []byte(`{"K":"v"}`), `{"R":"v"}`, 120); visBlanks(out) != 1 {
 		t.Errorf("want exactly one blank separator:\n%s", out)
 	}
 }
@@ -313,10 +285,8 @@ func TestRenderBlockDiffWrapKeepsKind(t *testing.T) {
 }
 
 func TestToolViewRowWrapNarrowWidth(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"x": {Name: "x", In: []string{"K"}, Out: nil},
-	})
-	out := toolView("x", []byte(`{"K":"`+strings.Repeat("一", 125)+`"}`), "", 20)
+	r := testRenderer(ToolMapper{Name: "x", In: []string{"K"}, Out: nil})
+	out := r.toolView("x", []byte(`{"K":"`+strings.Repeat("一", 125)+`"}`), "", 20)
 	lines := strings.Split(out, "\n")
 	if len(lines) < 3 {
 		t.Fatalf("value not wrapped:\n%s", out)
@@ -332,8 +302,8 @@ func TestToolViewRowWrapNarrowWidth(t *testing.T) {
 }
 
 func TestToolViewEmptyArgsResult(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
-	out := toolView("list_dir", nil, "", 120)
+	r := testRenderer()
+	out := r.toolView("list_dir", nil, "", 120)
 	lines := strings.Split(out, "\n")
 	if len(lines) != 1 || !strings.Contains(lines[0], "list_dir") {
 		t.Fatalf("want header only, got:\n%s", out)
@@ -341,10 +311,10 @@ func TestToolViewEmptyArgsResult(t *testing.T) {
 }
 
 func TestOrderedKeysNumericSort(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{})
+	r := testRenderer()
 	// 混合数字键与附加字段时，数字键按数值升序在前，其余键按字典序在后
 	obj := map[string]any{"10": "a", "2": "b", "0": "c", "note": "n", "1": "d", "Truncated": true}
-	got := orderedKeys("unregistered", obj, false)
+	got := r.orderedKeys("unregistered", obj, false)
 	want := []string{"0", "1", "2", "10", "Truncated", "note"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("numeric sort broken: got %v, want %v", got, want)
@@ -372,10 +342,8 @@ func TestExpandJSONList(t *testing.T) {
 }
 
 func TestResultPartsListExpansion(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"glob": {Name: "glob", In: []string{"Regex"}, Out: []string{"Matches"}},
-	})
-	rows, blocks := resultParts("glob", `{"Matches":"[\"a.go\",\"b.go\",\"c.go\"]"}`)
+	r := testRenderer(ToolMapper{Name: "glob", In: []string{"Regex"}, Out: []string{"Matches"}})
+	rows, blocks := r.resultParts("glob", `{"Matches":"[\"a.go\",\"b.go\",\"c.go\"]"}`)
 	if len(rows) != 0 || len(blocks) != 1 {
 		t.Fatalf("want 0 rows 1 block, got rows=%#v blocks=%#v", rows, blocks)
 	}
@@ -389,10 +357,8 @@ func TestResultPartsListExpansion(t *testing.T) {
 }
 
 func TestArgRowsSkipEmptyValues(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"command_status": {Name: "command_status", In: []string{"Id", "WaitSeconds"}, Out: nil},
-	})
-	rows := argRows("command_status", []byte(`{"Id":"","WaitSeconds":0}`))
+	r := testRenderer(ToolMapper{Name: "command_status", In: []string{"Id", "WaitSeconds"}, Out: nil})
+	rows := r.argRows("command_status", []byte(`{"Id":"","WaitSeconds":0}`))
 	if len(rows) != 1 || rows[0].key != "WaitSeconds" {
 		t.Fatalf("want empty-string value skipped, got %#v", rows)
 	}
@@ -402,11 +368,9 @@ func TestArgRowsSkipEmptyValues(t *testing.T) {
 }
 
 func TestToolViewGrepFallback(t *testing.T) {
-	withMappers(t, map[string]*tools.ParamMapper{
-		"grep": {Name: "grep", In: []string{"Path", "Regex"}, Out: nil},
-	})
+	r := testRenderer(ToolMapper{Name: "grep", In: []string{"Path", "Regex"}, Out: nil})
 	res := `{"10":"m10","2":"m2","0":"m0"}`
-	out := toolView("grep", []byte(`{"Path":"x.go","Regex":"foo"}`), res, 120)
+	out := r.toolView("grep", []byte(`{"Path":"x.go","Regex":"foo"}`), res, 120)
 	lines := strings.Split(out, "\n")
 	if len(lines) != 7 {
 		t.Fatalf("want 7 lines, got %d:\n%s", len(lines), out)
@@ -435,7 +399,7 @@ func TestStringValueNoHTMLEscape(t *testing.T) {
 
 func TestToolViewTruncationNotMidEscape(t *testing.T) {
 	args := []byte(`{"Process":"bash","Args":["-c","echo 'Hello from HyperBot!' && date && whoami && hostname"]}`)
-	out := toolView("command_run", args, `{"Status":"done"}`, 120)
+	out := testRenderer().toolView("command_run", args, `{"Status":"done"}`, 120)
 	flat := ansi.Strip(out)
 	if strings.Contains(flat, `\u00`) {
 		t.Errorf("escape fragment in truncated display:\n%s", flat)

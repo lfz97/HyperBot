@@ -37,6 +37,8 @@ type TUI struct {
 
 	pull *pullState
 
+	toolRender *toolRenderer
+
 	// 以下状态仅在事件循环内读写。
 	viewText     string
 	todoText     string
@@ -47,7 +49,7 @@ type TUI struct {
 
 // NewTui 组装主界面与子组件，并注入引擎状态源。
 func NewTui(view EngineView) *TUI {
-	return &TUI{
+	t := &TUI{
 		leftPadding:  2,
 		rightPadding: 2,
 		vp:           NewPrettyViewport(0, 1),
@@ -62,6 +64,8 @@ func NewTui(view EngineView) *TUI {
 		pull:    newPullState(),
 		expand:  newExpandState(),
 	}
+	t.toolRender = newToolRenderer(t.fetchToolMappers())
+	return t
 }
 
 // Init 初始化输入框并启动 pull 状态拉取链。

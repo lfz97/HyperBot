@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/color"
-	"io"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -77,32 +76,18 @@ func isTodoWriteSuccess(result string) bool {
 	return ok && strings.TrimSpace(msg) != ""
 }
 
-// parseTodoWriteArgs 从参数 JSON 流中解码并返回最后一个合法待办清单。
+// parseTodoWriteArgs 从工具参数 JSON 中解析待办清单。
 func parseTodoWriteArgs(raw string) ([]todoItem, bool) {
-	// stream 模式下增量与定稿参数可能被拼接成连续 JSON 对象，须循环解码取末尾合法项。
-	dec := json.NewDecoder(strings.NewReader(raw))
-	var latest []todoItem
-	found := false
-	for {
-		var payload struct {
-			Todos []todoItem `json:"todos"`
-		}
-		if err := dec.Decode(&payload); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, false
-		}
-		if payload.Todos == nil || !validTodoItems(payload.Todos) {
-			return nil, false
-		}
-		latest = payload.Todos
-		found = true
+	var payload struct {
+		Todos []todoItem `json:"todos"`
 	}
-	if !found {
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return nil, false
 	}
-	return latest, true
+	if payload.Todos == nil || !validTodoItems(payload.Todos) {
+		return nil, false
+	}
+	return payload.Todos, true
 }
 
 func validTodoItems(items []todoItem) bool {

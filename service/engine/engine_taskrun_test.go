@@ -181,8 +181,8 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal notice: %v", err)
 	}
-	if n.Kind != NoticeWarning || n.Text != taskRunWaitingNotice {
-		t.Fatalf("notice=%+v, want warning %q", n, taskRunWaitingNotice)
+	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Text != taskRunWaitingNotice {
+		t.Fatalf("notice=%+v, want warning source=%q text=%q", n, NoticeSourceTaskRun, taskRunWaitingNotice)
 	}
 
 	go func() {
@@ -204,6 +204,16 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 	if n.Kind != NoticeNone {
 		t.Fatalf("waiting notice must clear after BeforeModelWait, got %+v", n)
+	}
+
+	// 验证即使同文案的其他来源通知也不会被 taskrun 守卫误清
+	e.setNotice(NoticeWarning, taskRunWaitingNotice)
+	e.clearTaskRunNotice()
+	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
+		t.Fatalf("unmarshal non-taskrun notice: %v", err)
+	}
+	if n.Kind != NoticeWarning {
+		t.Fatalf("clearTaskRunNotice must not clear notice from another source, got %+v", n)
 	}
 
 	if len(req.Messages) != 3 {

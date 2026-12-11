@@ -13,9 +13,9 @@ type EngineView interface {
 	NoticeJSON() string
 	StartupInfo() ([]string, bool)
 	SkillItemsJSON() string
+	ToolMappersJSON() string
 	SubmitInput(line string) bool
 	Interrupt() bool
-	Shutdown()
 	NewConversation() bool // running 时拒绝并返回 false
 	ClearRecords() bool    // running 时拒绝并返回 false
 	ListResumeItems() string
@@ -63,9 +63,27 @@ func (t *TUI) fetchSkillItems() []slashItem {
 	return items
 }
 
+// fetchToolMappers 拉取并解析引擎提供的工具参数与结果字段映射。
+func (t *TUI) fetchToolMappers() []ToolMapper {
+	if t.engine == nil {
+		return nil
+	}
+	var mappers []ToolMapper
+	if err := json.Unmarshal([]byte(t.engine.ToolMappersJSON()), &mappers); err != nil {
+		return nil
+	}
+	return mappers
+}
+
 func (t *TUI) submitInput(line string) bool { return t.engine.SubmitInput(line) }
 
 func (t *TUI) interrupt() bool { return t.engine.Interrupt() }
+
+func (t *TUI) newConversation() bool { return t.engine.NewConversation() }
+
+func (t *TUI) clearRecords() bool { return t.engine.ClearRecords() }
+
+func (t *TUI) startGoal(objective string) error { return t.engine.StartGoal(objective) }
 
 // openResume 拉取可恢复会话列表并打开恢复弹框（空列表不打开）。
 func (t *TUI) openResume() {

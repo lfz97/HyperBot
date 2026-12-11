@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"HyperBot/service/engine/tools"
+
 	"github.com/google/uuid"
 )
 
@@ -31,6 +33,8 @@ const (
 	NoticeSuccess         = "success"
 	NoticeWarning         = "warning"
 	NoticeClear           = "cleared"
+
+	NoticeSourceTaskRun = "taskrun_guard"
 )
 
 // Fatal 描述触发退出的进程终态错误。
@@ -52,9 +56,10 @@ type SkillItem struct {
 
 // notice 表示瞬时通知槽位，SetAt 供消费端计算展示 TTL。
 type notice struct {
-	Kind  string    `json:"kind"`
-	Text  string    `json:"text"`
-	SetAt time.Time `json:"setAt"`
+	Kind   string    `json:"kind"`
+	Source string    `json:"source,omitempty"`
+	Text   string    `json:"text"`
+	SetAt  time.Time `json:"setAt"`
 }
 
 // Version 返回消息日志的单调递增版本号。
@@ -126,6 +131,19 @@ func (e *Engine) SkillItemsJSON() string {
 		return "[]" // nil 切片会序列化成 null，契约要求空列表返回 []
 	}
 	b, err := json.Marshal(e.skills)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// ToolMappersJSON 返回工具参数与结果展示字段映射表的 JSON 字符串。
+func (e *Engine) ToolMappersJSON() string {
+	ms := tools.GetParamMapper()
+	if ms == nil {
+		return "[]"
+	}
+	b, err := json.Marshal(*ms)
 	if err != nil {
 		return "[]"
 	}

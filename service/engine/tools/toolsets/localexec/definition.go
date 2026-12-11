@@ -16,10 +16,7 @@ func (l *LocalExecToolSet) Tools(context.Context) []tool.Tool {
 }
 
 func (l *LocalExecToolSet) Close() error {
-	l.mgr.mu.Lock()
-	defer l.mgr.mu.Unlock()
-	l.mgr.jobs = map[string]*Job{}
-	return nil
+	return l.mgr.Close()
 }
 
 func (l *LocalExecToolSet) Name() string {

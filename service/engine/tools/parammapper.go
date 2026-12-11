@@ -6,9 +6,9 @@ import (
 )
 
 type ParamMapper struct {
-	Name string
-	In   []string
-	Out  []string
+	Name string   `json:"name"`
+	In   []string `json:"in"`
+	Out  []string `json:"out"`
 }
 type Mappers []*ParamMapper
 

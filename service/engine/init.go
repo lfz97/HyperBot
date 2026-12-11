@@ -72,7 +72,8 @@ type Engine struct {
 	bootState          string
 	firstStartupFields map[string]string
 
-	mu        sync.Mutex // 保护可观察状态与 turn 状态机字段
+	mu           sync.Mutex // 保护可观察状态与 turn 状态机字段
+	shutdownOnce sync.Once
 	records   []string
 	version   uint64
 	runState  RunState
@@ -89,7 +90,6 @@ type Engine struct {
 
 type Agentrunner struct {
 	Runner    runner.ManagedRunner // 需支持按 requestID 取消与状态查询
-	Stream    bool
 	SessionId string
 }
 
@@ -121,7 +121,6 @@ func (e *Engine) newRunner() error {
 	}
 	(*e).AgentRunner_p = &Agentrunner{
 		Runner: mr,
-		Stream: e.config.snapshot().Model.Stream,
 	}
 
 	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner
@@ -146,9 +145,12 @@ func (e *Engine) refresh() error {
 	return nil
 }
 
-// loadConfig 热重载配置文件，失败时保留旧配置并发送警告通知。
+// loadConfig 热重载配置文件，解析或校验失败时保留旧配置并发送警告通知。
 func (e *Engine) loadConfig() {
 	c, err := config.LoadConfig((*e).HyperBotConfigPath)
+	if err == nil {
+		err = c.Validate()
+	}
 	if err != nil {
 		(*e).setNotice(NoticeWarning, fmt.Sprintf("config reload failed, using previous config: %v", err))
 		return

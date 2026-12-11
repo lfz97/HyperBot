@@ -11,8 +11,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-
-	tools "HyperBot/service/engine/tools"
 )
 
 const (
@@ -48,15 +46,35 @@ func resultObjectOf(result string) map[string]any {
 	return obj
 }
 
-// paramMappers 缓存按工具名索引的参数映射表（测试可临时替换）。
-var paramMappers = indexMappers(tools.GetParamMapper())
+// ToolMapper 描述单个工具在展示层中的入参与结果字段顺序。
+type ToolMapper struct {
+	Name string   `json:"name"`
+	In   []string `json:"in"`
+	Out  []string `json:"out"`
+}
 
-func indexMappers(ms *tools.Mappers) map[string]*tools.ParamMapper {
-	idx := make(map[string]*tools.ParamMapper, len(*ms))
-	for _, m := range *ms {
-		idx[m.Name] = m
+// toolRenderer 按注入的字段映射表渲染工具块参数与结果，避免与引擎 tools 包直接耦合。
+type toolRenderer struct {
+	mappers map[string]*ToolMapper
+}
+
+func newToolRenderer(mappers []ToolMapper) *toolRenderer {
+	if len(mappers) == 0 {
+		return &toolRenderer{}
 	}
-	return idx
+	idx := make(map[string]*ToolMapper, len(mappers))
+	for i := range mappers {
+		m := mappers[i]
+		idx[m.Name] = &m
+	}
+	return &toolRenderer{mappers: idx}
+}
+
+func (r *toolRenderer) mapper(name string) *ToolMapper {
+	if r == nil || r.mappers == nil {
+		return nil
+	}
+	return r.mappers[name]
 }
 
 type kvRow struct{ key, val string }
@@ -67,12 +85,12 @@ type textBlock struct {
 }
 
 // argRows 按参数映射顺序提取工具入参键值对，无映射时回落键排序或原文兜底。
-func argRows(name string, args []byte) []kvRow {
+func (r *toolRenderer) argRows(name string, args []byte) []kvRow {
 	if len(args) == 0 {
 		return nil
 	}
 	if obj, ok := decodeJSONObject(args); ok {
-		return rowsFromKeys(obj, orderedKeys(name, obj, true))
+		return rowsFromKeys(obj, r.orderedKeys(name, obj, true))
 	}
 	if n, isArray := decodeJSONArray(args); isArray {
 		return []kvRow{{key: "args", val: fmt.Sprintf("%d items", n)}}
@@ -102,9 +120,9 @@ func rowsFromKeys(obj map[string]any, keys []string) []kvRow {
 }
 
 // orderedKeys 按映射定义、数字键序或字典序返回字段提取顺序。
-func orderedKeys(name string, obj map[string]any, in bool) []string {
+func (r *toolRenderer) orderedKeys(name string, obj map[string]any, in bool) []string {
 	var registered []string
-	if m := paramMappers[name]; m != nil {
+	if m := r.mapper(name); m != nil {
 		if in {
 			registered = m.In
 		} else {
@@ -194,7 +212,7 @@ func padRight(s string, w int) string {
 }
 
 // resultParts 将工具结果拆分为标量键值行与多行内容块。
-func resultParts(name string, result string) ([]kvRow, []textBlock) {
+func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textBlock) {
 	s := strings.TrimSpace(result)
 	if s == "" || s == "{}" || s == "()" {
 		return nil, nil
@@ -203,7 +221,7 @@ func resultParts(name string, result string) ([]kvRow, []textBlock) {
 		skip := codeResultFields[name] // 代码字段由代码块单独渲染，不重复出行
 		var rows []kvRow
 		var blocks []textBlock
-		for _, k := range orderedKeys(name, obj, false) {
+		for _, k := range r.orderedKeys(name, obj, false) {
 			if skip != "" && k == skip {
 				continue
 			}
@@ -291,7 +309,7 @@ var diffHeaderVerbs = map[string]string{
 }
 
 // toolView 组装展开态工具块的头部、参数区与结果区。
-func toolView(name string, args []byte, result string, w int) string {
+func (r *toolRenderer) toolView(name string, args []byte, result string, w int) string {
 	avail := w - msgIndentW - 4
 	if avail < 10 {
 		avail = 10
@@ -301,8 +319,8 @@ func toolView(name string, args []byte, result string, w int) string {
 	argsObj, _ := decodeJSONObject(args)
 	path := argPath(argsObj)
 
-	argRowList := argRows(name, args)
-	resRows, blocks := resultParts(name, result)
+	argRowList := r.argRows(name, args)
+	resRows, blocks := r.resultParts(name, result)
 
 	// 响应侧代码块（read_file）与参数侧代码块（write_file）分属不同工具，互不影响。
 	var resCodeLines, argCodeLines []string

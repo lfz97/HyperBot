@@ -64,8 +64,12 @@ func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
 	if isHiddenUserRecord(choice.Message) {
 		return
 	}
-	showReasoning := e.config.snapshot().Model.ShowReasoning
-	if (*(*e).AgentRunner_p).Stream {
+	var showReasoning, stream bool
+	if cfg := e.config.snapshot(); cfg != nil {
+		showReasoning = cfg.Model.ShowReasoning
+		stream = cfg.Model.Stream
+	}
+	if stream {
 		d := choice.Delta
 		if !showReasoning {
 			d.ReasoningContent = ""
@@ -114,8 +118,20 @@ func (e *Engine) setFatal(text string) {
 }
 
 func (e *Engine) setNotice(kind, text string) {
+	e.setNoticeWithSource(kind, "", text)
+}
+
+func (e *Engine) setNoticeWithSource(kind, source, text string) {
 	e.mu.Lock()
-	e.notice = notice{Kind: kind, Text: text, SetAt: time.Now()}
+	e.notice = notice{Kind: kind, Source: source, Text: text, SetAt: time.Now()}
+	e.mu.Unlock()
+}
+
+func (e *Engine) clearNoticeBySource(source string) {
+	e.mu.Lock()
+	if e.notice.Source == source {
+		e.notice = notice{Kind: NoticeNone, SetAt: time.Now()}
+	}
 	e.mu.Unlock()
 }
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
@@ -91,6 +92,7 @@ func (e *Engine) agentRunOnce(Ctx context.Context, userPrompt string, reqID stri
 				(*e).appendTyped(RecError, err.Error())
 				return false
 			}
+			log.Warnf("non-terminal event error (reqID=%s): %v", reqID, event.Error)
 			continue
 
 		}

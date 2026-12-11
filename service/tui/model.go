@@ -17,9 +17,10 @@ type wireRunState struct {
 
 // wireNotice 对应引擎侧通知栏快照。
 type wireNotice struct {
-	Kind  string `json:"kind"` // none | new_conversation | cancelled | success | warning
-	Text  string `json:"text"`
-	SetAt string `json:"setAt"` // RFC3339
+	Kind   string `json:"kind"` // none | new_conversation | cancelled | success | warning
+	Source string `json:"source,omitempty"`
+	Text   string `json:"text"`
+	SetAt  string `json:"setAt"` // RFC3339
 }
 
 // wireRecord 对应引擎消息日志的单条 JSON 记录。

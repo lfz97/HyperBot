@@ -83,14 +83,16 @@ func (e *Engine) flush() error {
 
 // releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产。
 func (e *Engine) releaseRuntime() {
-	// 先停 tasks 等待 Worker 退出，再关闭 runner 与工具集
+	// 先停 tasks 等待 Worker 退出，再关闭 runner、工具集与存储服务
 	if e.tasks != nil {
 		e.tasks.Close()
 		e.tasks = nil
 	}
 	e.worker.Store(nil)
 	if e.AgentRunner_p != nil {
-		(*e.AgentRunner_p).Runner.Close()
+		if e.AgentRunner_p.Runner != nil {
+			e.AgentRunner_p.Runner.Close()
+		}
 		e.AgentRunner_p = nil
 	}
 	for _, ts := range e.mcpToolsets {
@@ -109,6 +111,10 @@ func (e *Engine) releaseRuntime() {
 	if e.SessionService_p != nil {
 		_ = e.SessionService_p.Close()
 		e.SessionService_p = nil
+	}
+	if e.SqliteMemoryService != nil {
+		_ = e.SqliteMemoryService.Close()
+		e.SqliteMemoryService = nil
 	}
 }
 
@@ -147,12 +153,7 @@ func validateModelForm(vals map[string]string) error {
 			return fmt.Errorf("model config field %q is required", k)
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(vals["apitype"])) {
-	case "openai", "anthropic":
-	default:
-		return fmt.Errorf("apitype must be openai or anthropic, got %q", vals["apitype"])
-	}
-	return nil
+	return config.ValidateAPIType(vals["apitype"])
 }
 
 // normalizeModelForm 清理配置字段空白并规范化 apitype。
@@ -178,23 +179,22 @@ func (e *Engine) absorb(env *BootEnv) {
 	}
 }
 
-// Shutdown 按依赖逆序释放后台任务、Runner、MCP 连接与观测服务。
+// Shutdown 幂等并按依赖逆序释放运行时、可观测服务与日志文件句柄。
 func (e *Engine) Shutdown() {
-	// 先停 tasks 等待 Worker 退出，最后停 ob 以完整刷出尾批 span
-	if (*e).tasks != nil {
-		(*e).tasks.Close()
-	}
-	if (*e).AgentRunner_p != nil {
-		(*(*e).AgentRunner_p).Runner.Close()
-	}
-	for _, toolset := range (*e).mcpToolsets {
-		toolset.Close()
-	}
-	if (*e).ob != nil {
-		if err := (*e).ob.Stop(); err != nil {
-			log.Default.Warnf("observability shutdown: %v", err)
+	e.shutdownOnce.Do(func() {
+		// 先停运行时与在跑 Worker，再停 ob 以完整刷出尾批 span，最后关闭日志文件
+		e.releaseRuntime()
+		if e.ob != nil {
+			if err := e.ob.Stop(); err != nil {
+				log.Default.Warnf("observability shutdown: %v", err)
+			}
+			e.ob = nil
 		}
-	}
+		if e.FrameworkLogFile_p != nil {
+			_ = e.FrameworkLogFile_p.Close()
+			e.FrameworkLogFile_p = nil
+		}
+	})
 }
 
 // NewConversation 在空闲时清空消息记录、重置会话 ID，并留下 /new 记录与通知。

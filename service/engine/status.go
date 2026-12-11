@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"log"
 	"os"
 	"slices"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 	"github.com/rivo/uniseg"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
+	"trpc.group/trpc-go/trpc-agent-go/log"
 	agentmemory "trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -91,20 +91,20 @@ func injectMemoryStatus(ctx context.Context, messages []model.Message, status *s
 
 	userEntries, err := search(userQuery)
 	if err != nil {
-		log.Printf("[MEMORY] turn=%s user search failed: %v", inv.InvocationID, err)
+		log.Warnf("[MEMORY] turn=%s user search failed: %v", inv.InvocationID, err)
 		return
 	}
 	var reasoningEntries []*agentmemory.Entry
 	if reasoningQuery != "" {
 		reasoningEntries, err = search(reasoningQuery)
 		if err != nil {
-			log.Printf("[MEMORY] turn=%s reasoning search failed: %v", inv.InvocationID, err)
+			log.Warnf("[MEMORY] turn=%s reasoning search failed: %v", inv.InvocationID, err)
 			return
 		}
 	}
 
 	block, logLine := renderMemoryEntries(userEntries, reasoningEntries, reasoningQuery != "")
-	log.Printf("[MEMORY] turn=%s user_query=%q reasoning_query=%q %s",
+	log.Infof("[MEMORY] turn=%s user_query=%q reasoning_query=%q %s",
 		inv.InvocationID, userQuery, reasoningQuery, logLine)
 	appendStatusBlock(status, block)
 }

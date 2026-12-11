@@ -74,15 +74,18 @@ type Engine struct {
 
 	mu           sync.Mutex // 保护可观察状态与 turn 状态机字段
 	shutdownOnce sync.Once
-	records   []string
-	version   uint64
-	runState  RunState
-	notice    notice
-	startup   []string
-	startupOK bool
-	skills    []SkillItem
+	turnWG       sync.WaitGroup // 跟踪在途 turn goroutine，供 Shutdown 等待其退出
+	shuttingDown bool           // 受 mu 保护；置位后拒绝新 turn 并保证 Wait 不再遇到 Add
+	records      []string
+	version      uint64
+	runState     RunState
+	notice       notice
+	startup      []string
+	startupOK    bool
+	skills       []SkillItem
 
-	curRequestID string // 当前 turn 的请求 ID，用于取消与 steer 定位
+	curRequestID string             // 当前 turn 的请求 ID，用于取消与 steer 定位
+	runCancel    context.CancelFunc // 当前 turn 的上下文取消函数，受 mu 保护
 
 	// 自带互斥锁以避免在工具并发回调中与 e.mu 产生锁竞争
 	view viewSteer

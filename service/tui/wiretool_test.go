@@ -46,8 +46,7 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 	})
 
 	fake := &fakeView{
-		records:     []string{callRec1, callRec2, resultRec},
-		toolMappers: `[{"name":"write_file","in":["Path"],"out":["BytesWritten"]}]`,
+		records: []string{callRec1, callRec2, resultRec},
 	}
 	ft := NewTui(fake)
 	ft.pull.width = 120
@@ -76,24 +75,26 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 }
 
 func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
+	// 贴近真实 OpenAI/Anthropic 流：只有首个增量块带 ToolCall ID，后续块仅带 Index。
 	args := `{"Path":"x.go"}`
-	mk := func(a string) model.Message {
+	idx := 0
+	mk := func(id, a string) model.Message {
 		return model.Message{
 			Role: "assistant",
 			ToolCalls: []model.ToolCall{{
-				ID:       "t1",
+				ID:       id,
+				Index:    &idx,
 				Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(a)},
 			}},
 		}
 	}
 	fake := &fakeView{
 		records: []string{
-			engineWireToolRecord(t, "delta", mk(args[:5])),
-			engineWireToolRecord(t, "delta", mk(args[5:])),
-			engineWireToolRecord(t, "message", mk(args)),
+			engineWireToolRecord(t, "delta", mk("t1", args[:5])),
+			engineWireToolRecord(t, "delta", mk("", args[5:])),
+			engineWireToolRecord(t, "message", mk("t1", args)),
 			engineWireToolRecord(t, "message", model.Message{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
 		},
-		toolMappers: `[{"name":"write_file","in":["Path"],"out":["BytesWritten"]}]`,
 	}
 	ft := NewTui(fake)
 	ft.pull.width = 120
@@ -111,12 +112,14 @@ func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
 			t.Errorf("%q missing from expanded block after delta+message:\n%s", want, flat)
 		}
 	}
+	// 参数必须是单个可解析 JSON 对象：重复拼接时解码失败会退回原文字段并带出花括号。
+	if strings.Contains(flat, `{"Path"`) {
+		t.Errorf("tool args were concatenated instead of overwritten:\n%s", flat)
+	}
 }
 
-func TestFetchToolMappersPreservesEmptyVsNilSlices(t *testing.T) {
-	ft := NewTui(&fakeView{
-		toolMappers: `[{"name":"todo_write","in":[],"out":["message"]},{"name":"grep","in":["Path","Regex"],"out":null}]`,
-	})
+func TestParamMappersPreserveEmptyVsNilSlices(t *testing.T) {
+	ft := NewTui(&fakeView{})
 	todo := ft.toolRender.mapper("todo_write")
 	if todo == nil || todo.In == nil || len(todo.In) != 0 {
 		t.Fatalf("todo_write In must remain non-nil empty slice, got %#v", todo)

@@ -64,7 +64,7 @@ func NewTui(view EngineView) *TUI {
 		pull:    newPullState(),
 		expand:  newExpandState(),
 	}
-	t.toolRender = newToolRenderer(t.fetchToolMappers())
+	t.toolRender = newToolRenderer(paramMappers)
 	return t
 }
 

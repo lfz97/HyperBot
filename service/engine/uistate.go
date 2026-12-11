@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/engine/tools"
-
 	"github.com/google/uuid"
 )
 
@@ -137,25 +135,12 @@ func (e *Engine) SkillItemsJSON() string {
 	return string(b)
 }
 
-// ToolMappersJSON 返回工具参数与结果展示字段映射表的 JSON 字符串。
-func (e *Engine) ToolMappersJSON() string {
-	ms := tools.GetParamMapper()
-	if ms == nil {
-		return "[]"
-	}
-	b, err := json.Marshal(*ms)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
-}
-
 // SubmitInput 在空闲时提交用户输入并异步启动一轮对话，空输入或忙碌时返回 false。
 func (e *Engine) SubmitInput(line string) bool {
 	if strings.TrimSpace(line) == "" {
 		return false
 	}
-	if !e.tryClaimRunning() {
+	if !e.beginTurn() {
 		return false
 	}
 	// 必须在占坑后、启动 turn goroutine 前同步重建重试控制器，防止间隙内 Esc 写入旧控制器
@@ -164,7 +149,10 @@ func (e *Engine) SubmitInput(line string) bool {
 	// 同步分配并记录 requestID，确保提交后可立即响应 Interrupt
 	reqID := uuid.NewString()
 	(*e).setCurRequestID(reqID)
-	go e.turn(line, reqID)
+	go func() {
+		defer e.turnWG.Done()
+		e.turn(line, reqID)
+	}()
 	return true
 }
 
@@ -178,8 +166,13 @@ func (e *Engine) Interrupt() bool {
 	// 无条件置位取消意图，兜底取消落在空窗期或事件流被截断的情况
 	e.retry.cancelRequested = true
 	id := e.curRequestID
+	cancel := e.runCancel
 	e.mu.Unlock()
 
+	// 取消整轮 ctx：即便 Runner.Cancel 落在注册空窗期，Run 也会立即返回
+	if cancel != nil {
+		cancel()
+	}
 	if id != "" && (*e).AgentRunner_p != nil && (*(*e).AgentRunner_p).Runner != nil {
 		(*(*e).AgentRunner_p).Runner.Cancel(id)
 	}

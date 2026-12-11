@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
@@ -140,8 +142,55 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	if !mcpTS.closed || !builtinTS.closed || !workerTS.closed {
 		t.Fatalf("toolsets closed = (%v,%v,%v), want all true", mcpTS.closed, builtinTS.closed, workerTS.closed)
 	}
-	if e.AgentRunner_p != nil || e.SessionService_p != nil || e.SqliteMemoryService != nil || e.ob != nil {
-		t.Fatal("runtime pointers must be cleared after Shutdown")
+	// 退出路径只关不清：在途回调仍无锁读取这些字段，置 nil 会形成数据竞争
+	if e.AgentRunner_p == nil || e.SessionService_p == nil || e.SqliteMemoryService == nil {
+		t.Fatal("shutdown must keep runtime pointers readable for late callbacks")
+	}
+	if e.ob != nil {
+		t.Fatal("observability service must be cleared after Stop")
+	}
+	if e.beginTurn() {
+		t.Fatal("new turn must be rejected after shutdown")
+	}
+}
+
+func TestInterruptCancelsTurnContext(t *testing.T) {
+	e := GetEngineService("test")
+	e.setRunning(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.setRunCancel(cancel)
+
+	e.Interrupt()
+
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("Interrupt must cancel the turn context")
+	}
+}
+
+func TestShutdownWaitsForInflightTurn(t *testing.T) {
+	e := &Engine{AgentRunner_p: &Agentrunner{Runner: newFakeManagedRunner()}}
+	if !e.beginTurn() {
+		t.Fatal("beginTurn failed on idle engine")
+	}
+	release := make(chan struct{})
+	go func() {
+		defer e.turnWG.Done()
+		<-release
+	}()
+
+	// 50ms 后才放行 turn，Shutdown 必须等到它退出而不是提前关闭运行时
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+	}()
+
+	start := time.Now()
+	e.Shutdown()
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+		t.Fatalf("Shutdown returned in %v, want to wait for in-flight turn", elapsed)
 	}
 }
 
@@ -178,32 +227,5 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 	e.emitChoice(choice, true)
 	if got := len(e.Records()); got != 1 {
 		t.Fatalf("Stream=true after reload must emit delta record, got %d", got)
-	}
-}
-
-func TestToolMappersJSONRoundTripPreservesEmptyAndNilSlices(t *testing.T) {
-	e := GetEngineService("test")
-	raw := e.ToolMappersJSON()
-	var decoded []struct {
-		Name string   `json:"name"`
-		In   []string `json:"in"`
-		Out  []string `json:"out"`
-	}
-	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
-		t.Fatalf("ToolMappersJSON unmarshal failed: %v\nraw=%s", err, raw)
-	}
-	byName := make(map[string]int, len(decoded))
-	for i, m := range decoded {
-		byName[m.Name] = i
-	}
-	if idx, ok := byName["todo_write"]; !ok {
-		t.Fatal("todo_write mapper missing")
-	} else if decoded[idx].In == nil || len(decoded[idx].In) != 0 {
-		t.Fatalf("todo_write In must remain non-nil empty slice, got %#v", decoded[idx].In)
-	}
-	if idx, ok := byName["grep"]; !ok {
-		t.Fatal("grep mapper missing")
-	} else if decoded[idx].Out != nil {
-		t.Fatalf("grep Out must remain nil for numeric-key fallback, got %#v", decoded[idx].Out)
 	}
 }

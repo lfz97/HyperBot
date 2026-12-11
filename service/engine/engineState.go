@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
@@ -178,6 +179,19 @@ func (e *Engine) tryClaimRunning() bool {
 	return true
 }
 
+// beginTurn 原子占用运行态槽位并把 turn goroutine 登记到 WaitGroup。
+// shuttingDown 置位后拒绝新 turn，保证 Shutdown 的 Wait 不会再遇到 Add。
+func (e *Engine) beginTurn() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.shuttingDown || e.runState.Running {
+		return false
+	}
+	e.runState.Running = true
+	e.turnWG.Add(1)
+	return true
+}
+
 // endTurn 在同一临界区内复位重试瞬态并释放运行态占用。
 func (e *Engine) endTurn() {
 	e.mu.Lock()
@@ -229,6 +243,20 @@ func (e *Engine) retryLimit() int {
 func (e *Engine) setCurRequestID(id string) {
 	e.mu.Lock()
 	e.curRequestID = id
+	e.mu.Unlock()
+}
+
+// setRunCancel 记录当前 turn 的上下文取消函数，供 Interrupt/Shutdown 主动中断。
+func (e *Engine) setRunCancel(cancel context.CancelFunc) {
+	e.mu.Lock()
+	e.runCancel = cancel
+	e.mu.Unlock()
+}
+
+// clearRunCancel 在 turn 收尾时清空取消函数，避免后续误取消已结束的轮次。
+func (e *Engine) clearRunCancel() {
+	e.mu.Lock()
+	e.runCancel = nil
 	e.mu.Unlock()
 }
 

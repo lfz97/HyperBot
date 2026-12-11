@@ -18,12 +18,11 @@ import (
 
 // fakeView 提供单测与基准使用的假引擎实现。
 type fakeView struct {
-	records     []string
-	toolMappers string
-	denyNew     bool
-	denyClear   bool
-	newCalls    int
-	clearCalls  int
+	records    []string
+	denyNew    bool
+	denyClear  bool
+	newCalls   int
+	clearCalls int
 }
 
 func (f *fakeView) Version() uint64                  { return 1 }
@@ -32,12 +31,6 @@ func (f *fakeView) RunStateJSON() string             { return `{"running":false}
 func (f *fakeView) NoticeJSON() string               { return `{"kind":"none"}` }
 func (f *fakeView) StartupInfo() ([]string, bool)    { return nil, false }
 func (f *fakeView) SkillItemsJSON() string           { return "[]" }
-func (f *fakeView) ToolMappersJSON() string {
-	if f.toolMappers != "" {
-		return f.toolMappers
-	}
-	return "[]"
-}
 func (f *fakeView) SubmitInput(line string) bool     { return true }
 func (f *fakeView) Interrupt() bool                  { return true }
 func (f *fakeView) NewConversation() bool            { f.newCalls++; return !f.denyNew }

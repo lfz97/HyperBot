@@ -13,7 +13,6 @@ type EngineView interface {
 	NoticeJSON() string
 	StartupInfo() ([]string, bool)
 	SkillItemsJSON() string
-	ToolMappersJSON() string
 	SubmitInput(line string) bool
 	Interrupt() bool
 	NewConversation() bool // running 时拒绝并返回 false
@@ -61,18 +60,6 @@ func (t *TUI) fetchSkillItems() []slashItem {
 	var items []slashItem
 	_ = json.Unmarshal([]byte(t.engine.SkillItemsJSON()), &items)
 	return items
-}
-
-// fetchToolMappers 拉取并解析引擎提供的工具参数与结果字段映射。
-func (t *TUI) fetchToolMappers() []ToolMapper {
-	if t.engine == nil {
-		return nil
-	}
-	var mappers []ToolMapper
-	if err := json.Unmarshal([]byte(t.engine.ToolMappersJSON()), &mappers); err != nil {
-		return nil
-	}
-	return mappers
 }
 
 func (t *TUI) submitInput(line string) bool { return t.engine.SubmitInput(line) }

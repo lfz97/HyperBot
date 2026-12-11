@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 
 	"HyperBot/service/engine/config"
+	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
@@ -45,8 +47,8 @@ func (v *viewSteer) refund() {
 }
 
 // viewImageLimit 返回当前配置的图片上限；未配置 config 时回退默认值。
-func (e *Engine) viewImageLimit() int {
-	if cfg := e.config.snapshot(); cfg != nil {
+func (r *runtimeState) viewImageLimit() int {
+	if cfg := r.config.snapshot(); cfg != nil {
 		return cfg.Model.MaxViewImagesLimit()
 	}
 	return config.DefaultMaxViewImages
@@ -99,24 +101,26 @@ func trimViewImages(messages []model.Message, limit int) int {
 }
 
 // enqueueViewImage 将携带图片的 user 消息排入当前活跃 run 的 steer 队列。
-func (e *Engine) enqueueViewImage(message model.Message) error {
-	requestID := e.curRequestIDSnapshot()
-	if requestID == "" {
+// requestID 来自回调 ctx 中的 invocation，不依赖 turnManager 反向持有。
+func (r *runtimeState) enqueueViewImage(ctx context.Context, message model.Message) error {
+	inv, ok := agent.InvocationFromContext(ctx)
+	if !ok || inv == nil || inv.RunOptions.RequestID == "" {
 		return errors.New("no active run to steer")
 	}
-	if (*e).AgentRunner_p == nil {
+	requestID := inv.RunOptions.RequestID
+	if r.agentRunner == nil {
 		return errors.New("runner is not ready")
 	}
-	limit := e.viewImageLimit()
-	if !e.view.take(requestID, limit) {
+	limit := r.viewImageLimit()
+	if !r.viewSteer.take(requestID, limit) {
 		return fmt.Errorf("too many image deliveries in this turn (max %d)", limit)
 	}
 	if err := runner.EnqueueUserMessage(
-		(*e).AgentRunner_p.Runner,
+		r.agentRunner.Runner,
 		requestID,
 		message,
 	); err != nil {
-		e.view.refund()
+		r.viewSteer.refund()
 		return err
 	}
 	return nil

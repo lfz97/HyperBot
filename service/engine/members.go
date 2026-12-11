@@ -28,15 +28,15 @@ type agentRole struct {
 }
 
 // buildAgent 按角色配置构造 LLMAgent 实例。
-func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent.LLMAgent, error) {
-	tools := make([]tool.Tool, 0, len((*e).builtinTools)+len(role.extraTools))
-	tools = append(tools, (*e).builtinTools...)
+func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*llmagent.LLMAgent, error) {
+	tools := make([]tool.Tool, 0, len(r.builtinTools)+len(role.extraTools))
+	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
 
-	toolsets := make([]tool.ToolSet, 0, 1+len((*e).mcpToolsets)+len(role.toolsets))
-	toolsets = append(toolsets, (*e).builtinToolsets...)
+	toolsets := make([]tool.ToolSet, 0, 1+len(r.mcpToolsets)+len(role.toolsets))
+	toolsets = append(toolsets, r.builtinToolsets...)
 	toolsets = append(toolsets, role.toolsets...)
-	toolsets = append(toolsets, (*e).mcpToolsets...)
+	toolsets = append(toolsets, r.mcpToolsets...)
 
 	counter, _ := tiktoken.New(modelConfig.Model)
 
@@ -57,10 +57,10 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 		llmagent.WithEnableParallelTools(true),
 	}
 	opts = append(opts, contextCompactionOptions(modelConfig.ContextWindow, counter)...)
-	if (*e).SkillRepo != nil {
+	if r.skillRepo != nil {
 		// SkillRepo 为 nil 时必须跳过 WithSkills，否则工具声明会 panic
 		opts = append(opts,
-			llmagent.WithSkills((*e).SkillRepo),
+			llmagent.WithSkills(r.skillRepo),
 			// 仅注入技能知识，执行统一经由 localexec
 			llmagent.WithSkillToolProfile(llmagent.SkillToolProfileKnowledgeOnly),
 		)
@@ -86,40 +86,40 @@ func (e *Engine) buildAgent(role agentRole, modelConfig config.Model) (*llmagent
 }
 
 // initMainAgent 装配交互式主 agent。
-func (e *Engine) initMainAgent() (*llmagent.LLMAgent, error) {
-	modelConfig := e.config.snapshot().Model
+func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
+	modelConfig := r.config.snapshot().Model
 	extra := make([]tool.Tool, 0, 16)
-	if (*e).SqliteMemoryService != nil {
-		extra = append(extra, (*e).SqliteMemoryService.Tools()...)
+	if r.memoryService != nil {
+		extra = append(extra, r.memoryService.Tools()...)
 	}
 	extra = append(extra, functionTools.GetTodoTools()...)
-	if (*e).tasks != nil {
-		extra = append(extra, (*e).tasks.Tools()...)
+	if r.tasks != nil {
+		extra = append(extra, r.tasks.Tools()...)
 	}
 	// 仅主 agent 注册 view_image，Worker 无可延续的用户对话流接收图片
 	if modelConfig.Vision {
 		extra = append(extra, functionTools.GetViewImageTools()...)
 	}
 
-	return e.buildAgent(agentRole{
-		name:        (*e).Agentname,
-		prompt:      (*e).Systemprompt,
-		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", (*e).Agentname),
+	return r.buildAgent(agentRole{
+		name:        r.agentName,
+		prompt:      r.systemPrompt,
+		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.agentName),
 		extraTools:  extra,
 		withGoal:    true,
-		callbacks:   e.mainCallbacks(),
+		callbacks:   r.mainCallbacks(),
 	}, modelConfig)
 }
 
 // initWorker 装配无状态后台执行 Worker agent。
-func (e *Engine) initWorker() (*llmagent.LLMAgent, error) {
-	modelConfig := e.config.snapshot().Model
-	return e.buildAgent(agentRole{
+func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
+	modelConfig := r.config.snapshot().Model
+	return r.buildAgent(agentRole{
 		name:        workerAgentName,
-		prompt:      (*e).WorkerPrompt,
+		prompt:      r.workerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
-		toolsets:    (*e).workerToolsets,
-		callbacks:   e.workerCallbacks(),
+		toolsets:    r.workerToolsets,
+		callbacks:   r.workerCallbacks(),
 	}, modelConfig)
 }
 

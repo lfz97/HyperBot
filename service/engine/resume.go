@@ -16,11 +16,11 @@ import (
 func (e *Engine) ListResumeItems() string {
 	items, err := e.listResumeItems()
 	if err != nil {
-		(*e).appendTyped(RecError, "failed to read session list: "+err.Error())
+		e.view.appendTyped(RecError, "failed to read session list: "+err.Error())
 		return "[]"
 	}
 	if len(items) == 0 {
-		(*e).setNotice(NoticeWarning, "resume_empty", nil)
+		e.view.setNotice(NoticeWarning, "resume_empty", nil)
 		return "[]"
 	}
 	b, err := json.Marshal(items)
@@ -32,28 +32,28 @@ func (e *Engine) ListResumeItems() string {
 
 // CheckoutSession 在空闲时切换到指定会话并重放历史记录。
 func (e *Engine) CheckoutSession(id string) error {
-	if e.isRunning() {
-		(*e).setNotice(NoticeWarning, "busy_resume", nil)
+	if e.turns.isRunning() {
+		e.view.setNotice(NoticeWarning, "busy_resume", nil)
 		return fmt.Errorf("conversation in progress")
 	}
 	if err := e.switchSession(id); err != nil {
-		(*e).appendTyped(RecError, "failed to restore session: "+err.Error())
+		e.view.appendTyped(RecError, "failed to restore session: "+err.Error())
 		return err
 	}
-	(*e).setNotice(NoticeSuccess, "resumed", map[string]string{"id": shortID(id)})
+	e.view.setNotice(NoticeSuccess, "resumed", map[string]string{"id": shortID(id)})
 	return nil
 }
 
 // listResumeItems 查询当前用户会话列表并按更新时间降序排列。
 func (e *Engine) listResumeItems() ([]ResumeItem, error) {
-	sessions, err := (*e).SessionService_p.ListSessions(
+	sessions, err := e.runtime.sessionService.ListSessions(
 		context.Background(),
-		session.UserKey{AppName: (*e).Agentname, UserID: e.config.snapshot().User.UserID},
+		session.UserKey{AppName: e.runtime.agentName, UserID: e.runtime.config.snapshot().User.UserID},
 	)
 	if err != nil {
 		return nil, err
 	}
-	cur := (*(*e).AgentRunner_p).SessionId
+	cur := e.runtime.agentRunner.SessionId
 	type entry struct {
 		item      ResumeItem
 		updatedAt time.Time
@@ -109,9 +109,9 @@ func firstUserText(s *session.Session) string {
 
 // switchSession 加载目标会话并重放其历史事件到消息日志。
 func (e *Engine) switchSession(id string) error {
-	sess, err := (*e).SessionService_p.GetSession(
+	sess, err := e.runtime.sessionService.GetSession(
 		context.Background(),
-		session.Key{AppName: (*e).Agentname, UserID: e.config.snapshot().User.UserID, SessionID: id},
+		session.Key{AppName: e.runtime.agentName, UserID: e.runtime.config.snapshot().User.UserID, SessionID: id},
 	)
 	if err != nil {
 		return err
@@ -119,15 +119,15 @@ func (e *Engine) switchSession(id string) error {
 	if sess == nil {
 		return fmt.Errorf("session %s does not exist", id)
 	}
-	(*(*e).AgentRunner_p).SessionId = id
-	(*e).clearRecords()
+	e.runtime.agentRunner.SessionId = id
+	e.view.clearRecords()
 	for i := range sess.Events {
 		e.replayEvent(&sess.Events[i])
 	}
 	return nil
 }
 
-// replayEvent 将持久化会话事件转换为 UI 消息日志记录。
+// replayEvent 将持久化会话事件转换为内部类型化消息记录。
 func (e *Engine) replayEvent(ev *event.Event) {
 	if ev.Response == nil {
 		return
@@ -143,7 +143,7 @@ func (e *Engine) replayEvent(ev *event.Event) {
 				return
 			}
 			if strings.TrimSpace(msg.Content) != "" {
-				(*e).appendTyped(RecUser, msg.Content)
+				e.view.appendTyped(RecUser, msg.Content)
 				return
 			}
 		}
@@ -154,7 +154,7 @@ func (e *Engine) replayEvent(ev *event.Event) {
 		if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && m.Role != "tool" {
 			continue
 		}
-		e.appendRecord(wireMsg(RecMessage, m))
+		e.view.appendMessage(RecMessage, m)
 	}
 }
 

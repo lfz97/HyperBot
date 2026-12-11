@@ -40,19 +40,19 @@ func buildMeasureEngine(t *testing.T) *Engine {
 		t.Fatalf("copy skills: %v", err)
 	}
 
-	e := &Engine{
-		Agentname:          "HyperBot",
-		CWD:                filepath.Join(root, "cwd"),
-		ExeDir:             root,
-		ConfigFolderPath:   cfgDir,
-		HyperBotConfigPath: filepath.Join(cfgDir, "hyperbot.yaml"),
-		SkillFolderPath:    skillsDst,
-	}
+	e := GetEngineService("HyperBot")
+	r := e.runtime
+	r.agentName = "HyperBot"
+	r.cwd = filepath.Join(root, "cwd")
+	r.exeDir = root
+	r.configFolderPath = cfgDir
+	r.hyperBotConfigPath = filepath.Join(cfgDir, "hyperbot.yaml")
+	r.skillFolderPath = skillsDst
 	if err := e.flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	// 须初始化 SessionId，否则 Run 会被 session key 校验拒绝
-	e.newSessionID()
+	e.runtime.newSessionID()
 	t.Cleanup(func() { e.Shutdown() })
 	return e
 }
@@ -83,9 +83,9 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 		}
 	}()
 
-	ch, err := e.AgentRunner_p.Runner.Run(
+	ch, err := e.runtime.agentRunner.Runner.Run(
 		context.Background(),
-		e.config.snapshot().User.UserID,
+		e.runtime.config.snapshot().User.UserID,
 		sessionID,
 		model.NewUserMessage("measurement probe"),
 		agent.WithRequestID(reqID),
@@ -103,20 +103,20 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 
 func TestMeasureRegistrationWindow(t *testing.T) {
 	e := buildMeasureEngine(t)
-	mr, ok := e.AgentRunner_p.Runner.(runner.ManagedRunner)
+	mr, ok := e.runtime.agentRunner.Runner.(runner.ManagedRunner)
 	if !ok {
 		t.Fatal("runner 未实现 ManagedRunner")
 	}
 
 	t0 := time.Now()
-	if err := e.refresh(); err != nil {
+	if err := e.runtime.refresh(context.Background()); err != nil {
 		t.Fatalf("refresh(冷): %v", err)
 	}
 	coldRefresh := time.Since(t0)
 	warmRefresh := []time.Duration{}
 	for i := 0; i < 6; i++ {
 		t0 = time.Now()
-		if err := e.refresh(); err != nil {
+		if err := e.runtime.refresh(context.Background()); err != nil {
 			t.Fatalf("refresh(热%d): %v", i, err)
 		}
 		warmRefresh = append(warmRefresh, time.Since(t0))
@@ -125,7 +125,7 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 	agentDur := []time.Duration{}
 	for i := 0; i < 6; i++ {
 		t0 = time.Now()
-		if _, err := e.initMainAgent(); err != nil {
+		if _, err := e.runtime.initMainAgent(); err != nil {
 			t.Fatalf("initMainAgent(%d): %v", i, err)
 		}
 		agentDur = append(agentDur, time.Since(t0))
@@ -164,11 +164,9 @@ func TestEscInterruptEndToEnd(t *testing.T) {
 
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		e.mu.Lock()
-		id := e.curRequestID
-		e.mu.Unlock()
+		id := e.turns.requestID()
 		if id != "" {
-			if _, ok := e.AgentRunner_p.Runner.RunStatus(id); ok {
+			if _, ok := e.runtime.agentRunner.Runner.RunStatus(id); ok {
 				break
 			}
 		}
@@ -183,10 +181,10 @@ func TestEscInterruptEndToEnd(t *testing.T) {
 	}
 
 	deadline = time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) && e.isRunning() {
+	for time.Now().Before(deadline) && e.turns.isRunning() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if e.isRunning() {
+	if e.turns.isRunning() {
 		t.Fatal("turn 未在 30s 内被取消收尾（running 仍为 true）")
 	}
 	if got := noticeKind(t, e); got != NoticeCancelled {

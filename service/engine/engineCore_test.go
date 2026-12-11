@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,9 +16,20 @@ import (
 
 // setRunning 直接设置运行状态，仅供测试模拟忙碌态。
 func (e *Engine) setRunning(running bool) {
-	e.mu.Lock()
-	e.runState.Running = running
-	e.mu.Unlock()
+	e.turns.mu.Lock()
+	if running {
+		if e.turns.curTurn == nil {
+			e.turns.curTurn = newTurn()
+		}
+		e.turns.mu.Unlock()
+		return
+	}
+	t := e.turns.curTurn
+	e.turns.curTurn = nil
+	e.turns.mu.Unlock()
+	if t != nil {
+		t.cancel()
+	}
 }
 
 func noticeKind(t *testing.T, e *Engine) string {
@@ -34,8 +44,9 @@ func noticeKind(t *testing.T, e *Engine) string {
 }
 
 func TestNewConversationResetsSessionAndRecords(t *testing.T) {
-	e := &Engine{AgentRunner_p: &Agentrunner{}}
-	e.appendTyped(RecUser, "old message")
+	e := GetEngineService("test")
+	e.runtime.agentRunner = &Agentrunner{}
+	e.view.appendTyped(RecUser, "old message")
 	before := e.Version()
 
 	if !e.NewConversation() {
@@ -59,7 +70,7 @@ func TestNewConversationResetsSessionAndRecords(t *testing.T) {
 	if e.Version() != before+2 {
 		t.Fatalf("NewConversation must bump version twice: before=%d after=%d", before, e.Version())
 	}
-	if e.AgentRunner_p.SessionId == "" {
+	if e.runtime.agentRunner.SessionId == "" {
 		t.Fatal("/new must reset session id")
 	}
 	if got := noticeKind(t, e); got != NoticeNewConversation {
@@ -68,8 +79,8 @@ func TestNewConversationResetsSessionAndRecords(t *testing.T) {
 }
 
 func TestNewConversationRejectedWhileRunning(t *testing.T) {
-	e := &Engine{}
-	e.appendTyped(RecUser, "keep me")
+	e := GetEngineService("test")
+	e.view.appendTyped(RecUser, "keep me")
 	e.setRunning(true)
 	before := e.Version()
 
@@ -117,15 +128,15 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	mem := &closeTrackMemory{}
 	sess := inmemory.NewSessionService()
 
-	e := &Engine{
-		AgentRunner_p:       &Agentrunner{Runner: r},
-		SessionService_p:    sess,
-		SqliteMemoryService: mem,
-		mcpToolsets:         []tool.ToolSet{mcpTS},
-		builtinToolsets:     []tool.ToolSet{builtinTS},
-		workerToolsets:      []tool.ToolSet{workerTS},
-		ob:                  ob,
-	}
+	e := GetEngineService("test")
+	rt := e.runtime
+	rt.agentRunner = &Agentrunner{Runner: r}
+	rt.sessionService = sess
+	rt.memoryService = mem
+	rt.mcpToolsets = []tool.ToolSet{mcpTS}
+	rt.builtinToolsets = []tool.ToolSet{builtinTS}
+	rt.workerToolsets = []tool.ToolSet{workerTS}
+	rt.observer = ob
 
 	e.Shutdown()
 	e.Shutdown()
@@ -143,41 +154,44 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 		t.Fatalf("toolsets closed = (%v,%v,%v), want all true", mcpTS.closed, builtinTS.closed, workerTS.closed)
 	}
 	// 退出路径只关不清：在途回调仍无锁读取这些字段，置 nil 会形成数据竞争
-	if e.AgentRunner_p == nil || e.SessionService_p == nil || e.SqliteMemoryService == nil {
+	if e.runtime.agentRunner == nil || e.runtime.sessionService == nil || e.runtime.memoryService == nil {
 		t.Fatal("shutdown must keep runtime pointers readable for late callbacks")
 	}
-	if e.ob != nil {
+	if e.runtime.observer != nil {
 		t.Fatal("observability service must be cleared after Stop")
 	}
-	if e.beginTurn() {
+	if _, ok := e.turns.begin(); ok {
 		t.Fatal("new turn must be rejected after shutdown")
 	}
 }
 
 func TestInterruptCancelsTurnContext(t *testing.T) {
 	e := GetEngineService("test")
-	e.setRunning(true)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	e.setRunCancel(cancel)
+	ts, ok := e.turns.begin()
+	if !ok {
+		t.Fatal("beginTurn failed on idle engine")
+	}
+	defer e.turns.finish(ts)
 
 	e.Interrupt()
 
 	select {
-	case <-ctx.Done():
+	case <-ts.ctx.Done():
 	default:
 		t.Fatal("Interrupt must cancel the turn context")
 	}
 }
 
 func TestShutdownWaitsForInflightTurn(t *testing.T) {
-	e := &Engine{AgentRunner_p: &Agentrunner{Runner: newFakeManagedRunner()}}
-	if !e.beginTurn() {
+	e := GetEngineService("test")
+	e.runtime.agentRunner = &Agentrunner{Runner: newFakeManagedRunner()}
+	ts, ok := e.turns.begin()
+	if !ok {
 		t.Fatal("beginTurn failed on idle engine")
 	}
 	release := make(chan struct{})
 	go func() {
-		defer e.turnWG.Done()
+		defer e.turns.finish(ts)
 		<-release
 	}()
 
@@ -200,12 +214,13 @@ func TestLoadConfigPreservesPreviousOnValidationError(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev := &config.Config{Model: config.Model{Model: "good-model", APIType: config.APITypeOpenAI}}
-	e := &Engine{HyperBotConfigPath: cfgPath}
-	e.config.replace(prev)
+	e := GetEngineService("test")
+	e.runtime.hyperBotConfigPath = cfgPath
+	e.runtime.config.replace(prev)
 
-	e.loadConfig()
+	e.runtime.loadConfig()
 
-	if got := e.config.snapshot(); got != prev {
+	if got := e.runtime.config.snapshot(); got != prev {
 		t.Fatalf("invalid reload must keep previous config snapshot, got %+v", got)
 	}
 	if got := noticeKind(t, e); got != NoticeWarning {
@@ -213,9 +228,44 @@ func TestLoadConfigPreservesPreviousOnValidationError(t *testing.T) {
 	}
 }
 
+func TestViewRecordsOwnMessageSnapshot(t *testing.T) {
+	e := GetEngineService("test")
+	args := []byte(`{"Path":"x"}`)
+	index := 1
+	extra := map[string]any{"provider": "a"}
+	msg := model.Message{
+		Role:    model.RoleAssistant,
+		Content: "published",
+		ToolCalls: []model.ToolCall{{
+			ID:          "call-1",
+			Index:       &index,
+			ExtraFields: extra,
+			Function:    model.FunctionDefinitionParam{Name: "read_file", Arguments: args},
+		}},
+	}
+	e.view.appendMessage(RecMessage, msg)
+
+	msg.Content = "mutated"
+	args[0] = '!'
+	index = 9
+	extra["provider"] = "b"
+
+	stored := e.view.recordsSnapshot()[0].msg
+	if stored.Content != "published" {
+		t.Fatalf("content = %q, want published snapshot", stored.Content)
+	}
+	call := stored.ToolCalls[0]
+	if string(call.Function.Arguments) != `{"Path":"x"}` {
+		t.Fatalf("arguments = %s, want published snapshot", call.Function.Arguments)
+	}
+	if *call.Index != 1 || call.ExtraFields["provider"] != "a" {
+		t.Fatalf("tool call metadata mutated: index=%d extra=%v", *call.Index, call.ExtraFields)
+	}
+}
+
 func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 	e := GetEngineService("test")
-	e.config.replace(&config.Config{Model: config.Model{Stream: false}})
+	e.runtime.config.replace(&config.Config{Model: config.Model{Stream: false}})
 	choice := model.Choice{Delta: model.Message{Role: model.RoleAssistant, Content: "chunk"}}
 
 	e.emitChoice(choice, true)
@@ -223,7 +273,7 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 		t.Fatalf("Stream=false must not emit delta records, got %d", got)
 	}
 
-	e.config.replace(&config.Config{Model: config.Model{Stream: true}})
+	e.runtime.config.replace(&config.Config{Model: config.Model{Stream: true}})
 	e.emitChoice(choice, true)
 	if got := len(e.Records()); got != 1 {
 		t.Fatalf("Stream=true after reload must emit delta record, got %d", got)

@@ -50,18 +50,20 @@ func equalStrings(a, b []string) bool {
 }
 
 func engineWith(running []tool.ToolSet) *Engine {
-	return &Engine{mcpToolsets: running}
+	e := GetEngineService("test")
+	e.runtime.mcpToolsets = running
+	return e
 }
 
 func TestDiffInitialLoad(t *testing.T) {
 	e := engineWith(nil)
 	latest := fakes("a", "b")
-	e.diffMCPtoolsets(latest)
+	e.runtime.diffMCPtoolsets(latest)
 
-	if got := namesOf(e.mcpToolsets); !equalStrings(got, []string{"a", "b"}) {
+	if got := namesOf(e.runtime.mcpToolsets); !equalStrings(got, []string{"a", "b"}) {
 		t.Fatalf("空状态应原样启用清单，得到 %v", got)
 	}
-	if e.mcpToolsets[0] != latest[0] || e.mcpToolsets[1] != latest[1] {
+	if e.runtime.mcpToolsets[0] != latest[0] || e.runtime.mcpToolsets[1] != latest[1] {
 		t.Fatal("新增条目应启用新造的实例")
 	}
 }
@@ -72,12 +74,12 @@ func TestDiffSameNameReusesRunningInstances(t *testing.T) {
 	fa := running[0].(*fakeToolset)
 	fb := running[1].(*fakeToolset)
 
-	e.diffMCPtoolsets(fakes("a", "b"))
+	e.runtime.diffMCPtoolsets(fakes("a", "b"))
 
 	if fa.closed || fb.closed {
 		t.Fatalf("同名实例不应被 Close: a.closed=%v b.closed=%v", fa.closed, fb.closed)
 	}
-	if e.mcpToolsets[0] != tool.ToolSet(fa) || e.mcpToolsets[1] != tool.ToolSet(fb) {
+	if e.runtime.mcpToolsets[0] != tool.ToolSet(fa) || e.runtime.mcpToolsets[1] != tool.ToolSet(fb) {
 		t.Fatal("同名实例应指针原样复用（运行中的实例），而不是换成新造的")
 	}
 }
@@ -89,7 +91,7 @@ func TestDiffRename(t *testing.T) {
 	fb := running[1].(*fakeToolset)
 
 	latest := fakes("b", "c")
-	e.diffMCPtoolsets(latest)
+	e.runtime.diffMCPtoolsets(latest)
 
 	if !fa.closed {
 		t.Fatal("改名的旧实例（a）应被 Close（stdio 杀子进程）")
@@ -97,11 +99,11 @@ func TestDiffRename(t *testing.T) {
 	if fb.closed {
 		t.Fatal("未受影响的实例（b）不应被 Close")
 	}
-	if len(e.mcpToolsets) != 2 {
-		t.Fatalf("应为 2 个实例，得到 %v", namesOf(e.mcpToolsets))
+	if len(e.runtime.mcpToolsets) != 2 {
+		t.Fatalf("应为 2 个实例，得到 %v", namesOf(e.runtime.mcpToolsets))
 	}
 	byName := map[string]tool.ToolSet{}
-	for _, ts := range e.mcpToolsets {
+	for _, ts := range e.runtime.mcpToolsets {
 		byName[ts.Name()] = ts
 	}
 	if byName["b"] != tool.ToolSet(fb) {
@@ -118,12 +120,12 @@ func TestDiffRemovalAndDisable(t *testing.T) {
 	fa := running[0].(*fakeToolset)
 	fb := running[1].(*fakeToolset)
 
-	e.diffMCPtoolsets(nil)
+	e.runtime.diffMCPtoolsets(nil)
 
 	if !fa.closed || !fb.closed {
 		t.Fatalf("消失的实例都应被关闭: a.closed=%v b.closed=%v", fa.closed, fb.closed)
 	}
-	if len(e.mcpToolsets) != 0 {
+	if len(e.runtime.mcpToolsets) != 0 {
 		t.Fatal("清单空了应清空 toolsets")
 	}
 }
@@ -133,16 +135,16 @@ func TestDiffSameNameMeansReuseOnly(t *testing.T) {
 	e := engineWith(running)
 	fa := running[0].(*fakeToolset)
 
-	e.diffMCPtoolsets(fakes("a"))
+	e.runtime.diffMCPtoolsets(fakes("a"))
 
-	if fa.closed || e.mcpToolsets[0] != tool.ToolSet(fa) {
+	if fa.closed || e.runtime.mcpToolsets[0] != tool.ToolSet(fa) {
 		t.Fatal("精简版按名字匹配：同名一律复用旧实例（这是语义记录，不是缺陷）")
 	}
 }
 
 func TestLoadMCPFromConfig(t *testing.T) {
-	e := &Engine{}
-	e.config.replace(&config.Config{
+	e := GetEngineService("test")
+	e.runtime.config.replace(&config.Config{
 		HttpMcp: []config.HttpMCP{
 			{Name: "http1", Enabled: true, Type: config.Streamable_HTTP, Endpoint: "http://x"},
 			{Name: "off", Enabled: false, Type: config.Streamable_HTTP, Endpoint: "http://z"},
@@ -153,7 +155,7 @@ func TestLoadMCPFromConfig(t *testing.T) {
 		},
 	})
 
-	latest := e.loadMCPFromConfig()
+	latest := e.runtime.loadMCPFromConfig()
 
 	if got := namesOf(latest); !equalStrings(got, []string{"http1", "mcp_1", "stdio1"}) {
 		t.Fatalf("应构建 http1/mcp_1/stdio1（禁用跳过、未命名给默认名），得到 %v", got)
@@ -198,24 +200,24 @@ stdin_mcp:
 		t.Fatal(err)
 	}
 
-	e := &Engine{
-		Agentname:          "HyperBot",
-		CWD:                cwd,
-		ExeDir:             root,
-		ConfigFolderPath:   cfgDir,
-		HyperBotConfigPath: cfgPath,
-		SkillFolderPath:    skillsDir,
-	}
+	e := GetEngineService("HyperBot")
+	r := e.runtime
+	r.agentName = "HyperBot"
+	r.cwd = cwd
+	r.exeDir = root
+	r.configFolderPath = cfgDir
+	r.hyperBotConfigPath = cfgPath
+	r.skillFolderPath = skillsDir
 	if err := e.flush(); err != nil {
 		t.Fatalf("flush failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
-	e.newSessionID()
+	e.runtime.newSessionID()
 
-	if len(e.mcpToolsets) != 2 {
-		t.Fatalf("flush 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.mcpToolsets), namesOf(e.mcpToolsets))
+	if len(e.runtime.mcpToolsets) != 2 {
+		t.Fatalf("flush 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.runtime.mcpToolsets), namesOf(e.runtime.mcpToolsets))
 	}
-	info := e.startupInfo()
+	info := e.runtime.startupInfo()
 	if info.MCP != 2 {
 		t.Fatalf("startupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
 	}
@@ -223,7 +225,7 @@ stdin_mcp:
 	if err := e.flush(); err != nil {
 		t.Fatalf("second flush failed: %v", err)
 	}
-	if len(e.mcpToolsets) != 2 {
-		t.Fatalf("second flush 应保留 2 个启用的 MCP，实际 %d", len(e.mcpToolsets))
+	if len(e.runtime.mcpToolsets) != 2 {
+		t.Fatalf("second flush 应保留 2 个启用的 MCP，实际 %d", len(e.runtime.mcpToolsets))
 	}
 }

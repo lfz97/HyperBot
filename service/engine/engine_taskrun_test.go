@@ -102,13 +102,16 @@ func (s *stubTaskRunController) Wait(ctx context.Context, runID string) (*taskru
 	s.mu.Lock()
 	r := s.runs[runID]
 	ch := s.waitCh[runID]
+	var snapshot taskrun.Run
+	if r != nil {
+		snapshot = *r
+	}
 	s.mu.Unlock()
 	if r == nil {
 		return nil, taskrun.ErrRunNotFound
 	}
-	if r.Status.IsTerminal() {
-		cp := *r
-		return &cp, nil
+	if snapshot.Status.IsTerminal() {
+		return &snapshot, nil
 	}
 	select {
 	case <-ch:
@@ -120,12 +123,11 @@ func (s *stubTaskRunController) Wait(ctx context.Context, runID string) (*taskru
 
 func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	e := GetEngineService("HyperBot")
-	e.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
-		ShowReasoning: true,
 	}})
 	ctrl := newStubTaskRunController()
 	now := time.Now()
@@ -142,18 +144,18 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWithController: %v", err)
 	}
-	e.tasks = tasks
+	e.runtime.tasks = tasks
 
 	// 预先写入已定稿消息与两条流式增量，验证拦截早产回复时只回滚尾部 delta
-	e.appendRecord(wireMsg(RecMessage, model.NewAssistantMessage("prior message")))
-	e.appendRecord(wireMsg(RecDelta, model.Message{Role: model.RoleAssistant, Content: "partial "}))
-	e.appendRecord(wireMsg(RecDelta, model.Message{Role: model.RoleAssistant, Content: "abandon"}))
+	e.view.appendMessage(RecMessage, model.NewAssistantMessage("prior message"))
+	e.view.appendMessage(RecDelta, model.Message{Role: model.RoleAssistant, Content: "partial "})
+	e.view.appendMessage(RecDelta, model.Message{Role: model.RoleAssistant, Content: "abandon"})
 
 	sess := session.NewSession("HyperBot", "u1", "s1")
 	inv := agent.NewInvocation(agent.WithInvocationSession(sess))
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
-	cbs := e.mainModelCallbacks(e.newTokenClamp())
+	cbs := e.runtime.mainModelCallbacks()
 	afterRes, err := cbs.RunAfterModel(ctx, &model.AfterModelArgs{
 		Response: &model.Response{
 			Done: true,
@@ -180,8 +182,8 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal notice: %v", err)
 	}
-	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Text != taskRunWaitingNotice {
-		t.Fatalf("notice=%+v, want warning source=%q text=%q", n, NoticeSourceTaskRun, taskRunWaitingNotice)
+	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
+		t.Fatalf("notice=%+v, want warning source=%q code=taskrun_waiting", n, NoticeSourceTaskRun)
 	}
 
 	go func() {
@@ -206,8 +208,8 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 
 	// 验证即使同文案的其他来源通知也不会被 taskrun 守卫误清
-	e.setNotice(NoticeWarning, taskRunWaitingNotice)
-	e.clearTaskRunNotice()
+	e.view.setNotice(NoticeWarning, "other_warning", nil)
+	e.runtime.clearTaskRunNotice()
 	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
 		t.Fatalf("unmarshal non-taskrun notice: %v", err)
 	}
@@ -228,10 +230,10 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 
 func TestMainPromptGuidesWaitOnActiveFlight(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.ConfigFolderPath = ".hyperbot"
-	e.ExeDir = "/tmp/hyperbot-test"
-	e.buildSystemPrompt()
-	if !strings.Contains(e.Systemprompt, "[IN-FLIGHT]") || !strings.Contains(e.Systemprompt, "wait_task_run") {
+	e.runtime.configFolderPath = ".hyperbot"
+	e.runtime.exeDir = "/tmp/hyperbot-test"
+	e.runtime.buildSystemPrompt()
+	if !strings.Contains(e.runtime.systemPrompt, "[IN-FLIGHT]") || !strings.Contains(e.runtime.systemPrompt, "wait_task_run") {
 		t.Fatal("systemprompt.md must guide waiting on active [IN-FLIGHT] runs")
 	}
 }

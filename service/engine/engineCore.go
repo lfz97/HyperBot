@@ -20,13 +20,15 @@ import (
 // turnShutdownTimeout 是 Shutdown 等待在途 turn goroutine 退出的上限。
 const turnShutdownTimeout = 2 * time.Second
 
-// GetEngineService 创建尚未初始化的引擎实例。
+// GetEngineService 创建尚未初始化的引擎实例并连接三个状态组件。
 func GetEngineService(name string) *Engine {
-	return &Engine{
-		Agentname: name,
+	view := &viewState{
 		notice:    notice{Kind: NoticeNone},
 		bootState: BootBooting,
 	}
+	runtime := &runtimeState{agentName: name, view: view}
+	turns := &turnManager{}
+	return &Engine{runtime: runtime, turns: turns, view: view, prepare: runtime.refresh}
 }
 
 // Init 执行环境检查、配置加载与运行时装配，成功后置引擎为可配置或就绪状态。
@@ -35,126 +37,124 @@ func (e *Engine) Init() error {
 	if err != nil {
 		return err
 	}
-	e.absorb(env)
-	if err := e.flush(); err != nil {
+	e.runtime.absorb(env)
+	if err := e.runtime.flush(); err != nil {
 		return err
 	}
-	cfg := e.config.snapshot()
+	cfg := e.runtime.config.snapshot()
 	if cfg.Observability.Enabled {
 		obs := cfg.Observability
 		ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
 		if ob == nil {
-			e.setNotice(NoticeWarning, fmt.Sprintf("observability service %q is not supported, tracing disabled", obs.Service))
+			e.view.setNotice(NoticeWarning, "obs_unsupported", map[string]string{"service": obs.Service})
 		} else if err := ob.Start(); err != nil {
 			// 观测后端启动失败仅告警降级，不阻断主流程
-			e.setNotice(NoticeWarning, fmt.Sprintf("observability start failed (%v): tracing disabled", err))
+			e.view.setNotice(NoticeWarning, "obs_start_failed", map[string]string{"err": err.Error()})
 		} else {
-			// 仅启动成功后赋值 e.ob，避免 Shutdown 对未启动实例调用 Stop
-			(*e).ob = ob
-			e.setNotice(NoticeSuccess, "langfuse tracing enabled")
+			e.runtime.observer = ob
+			e.view.setNotice(NoticeSuccess, "obs_enabled", nil)
 		}
 	}
 	if env.ConfigCreated {
-		e.setBootState(BootConfigNeeded, templateModelFields(cfg.Model))
+		e.view.setBootState(BootConfigNeeded, templateModelFields(cfg.Model))
 		return nil
 	}
-	e.newSessionID()
+	e.runtime.newSessionID()
 	// 必须在置为 BootReady 前写入启动横幅，保证 TUI 看到就绪态时横幅已可用
-	e.setStartupInfo((*e).startupInfoLines())
-	e.setBootState(BootReady, nil)
+	e.view.setStartupInfo(e.runtime.startupInfo())
+	e.view.setBootState(BootReady, nil)
 	return nil
 }
 
-// flush 释放现有运行时资源并按当前配置重新装配引擎。
-func (e *Engine) flush() error {
-	e.releaseRuntime()
-	if err := e.assembleConfig(); err != nil {
+// flush 是 Engine 对运行时装配的门面入口。
+func (e *Engine) flush() error { return e.runtime.flush() }
+
+// flush 释放现有运行时资源并按当前配置重新装配。
+func (r *runtimeState) flush() error {
+	r.releaseRuntime()
+	if err := r.assembleConfig(); err != nil {
 		return err
 	}
-	e.buildSystemPrompt()
-	e.buildWorkerPrompt()
-	e.SessionService_p = e.buildSessionService()
-	if err := e.buildMemoryService(); err != nil {
+	r.buildSystemPrompt()
+	r.buildWorkerPrompt()
+	r.sessionService = r.buildSessionService()
+	if err := r.buildMemoryService(); err != nil {
 		return err
 	}
-	if err := e.buildBuiltinAssets(); err != nil {
+	if err := r.buildBuiltinAssets(); err != nil {
 		return err
 	}
-	e.loadSkills()
-	e.refreshMCPFromConfig()
-	return e.newRunner()
+	r.loadSkills()
+	r.refreshMCPFromConfig()
+	return r.newRunner()
 }
 
-// closeRuntime 按依赖逆序关闭当前运行时资产，但不置空字段。
+// close 按依赖逆序关闭当前运行时资产，但不置空字段。
 // 退出路径使用：框架的 flow goroutine 可能晚于事件通道退出并继续执行回调，
-// 回调会无锁读取 tasks/AgentRunner_p，此处置 nil 会与其形成数据竞争。
-func (e *Engine) closeRuntime() {
+// 回调会无锁读取 tasks/agentRunner，此处置 nil 会与其形成数据竞争。
+func (r *runtimeState) close() {
 	// 先停 tasks 等待 Worker 退出，再关闭 runner、工具集与存储服务
-	if e.tasks != nil {
-		e.tasks.Close()
+	if r.tasks != nil {
+		r.tasks.Close()
 	}
-	if e.AgentRunner_p != nil && e.AgentRunner_p.Runner != nil {
-		e.AgentRunner_p.Runner.Close()
+	if r.agentRunner != nil && r.agentRunner.Runner != nil {
+		r.agentRunner.Runner.Close()
 	}
-	for _, ts := range e.mcpToolsets {
+	for _, ts := range r.mcpToolsets {
 		ts.Close()
 	}
-	for _, ts := range e.builtinToolsets {
+	for _, ts := range r.builtinToolsets {
 		ts.Close()
 	}
-	for _, ts := range e.workerToolsets {
+	for _, ts := range r.workerToolsets {
 		ts.Close()
 	}
-	if e.SessionService_p != nil {
-		_ = e.SessionService_p.Close()
+	if r.sessionService != nil {
+		_ = r.sessionService.Close()
 	}
-	if e.SqliteMemoryService != nil {
-		_ = e.SqliteMemoryService.Close()
+	if r.memoryService != nil {
+		_ = r.memoryService.Close()
 	}
 }
 
 // releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产（仅用于空闲期的重装）。
-func (e *Engine) releaseRuntime() {
-	e.closeRuntime()
-	e.worker.Store(nil)
-	e.AgentRunner_p = nil
-	e.mcpToolsets = nil
-	e.builtinToolsets = nil
-	e.workerToolsets = nil
-	e.builtinTools = nil
-	e.SessionService_p = nil
-	e.SqliteMemoryService = nil
+func (r *runtimeState) releaseRuntime() {
+	r.close()
+	r.worker.Store(nil)
+	r.agentRunner = nil
+	r.mcpToolsets = nil
+	r.builtinToolsets = nil
+	r.workerToolsets = nil
+	r.builtinTools = nil
+	r.sessionService = nil
+	r.memoryService = nil
 }
 
 // ApplyFirstStartupConfig 校验并写入首次启动的模型配置，重装引擎后进入就绪态。
 func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
-	e.mu.Lock()
-	state := e.bootState
-	e.mu.Unlock()
-	if state != BootConfigNeeded {
+	if e.view.bootStateSnapshot() != BootConfigNeeded {
 		return fmt.Errorf("engine is not waiting for first startup config")
 	}
 	if err := validateModelForm(vals); err != nil {
 		return err
 	}
-	if err := config.UpdateModelFields(e.HyperBotConfigPath, normalizeModelForm(vals)); err != nil {
+	if err := config.UpdateModelFields(e.runtime.hyperBotConfigPath, normalizeModelForm(vals)); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
-	if err := e.flush(); err != nil {
+	if err := e.runtime.flush(); err != nil {
 		// 装配失败后置为致命终态并立即返回，避免阻塞 TUI 事件循环
-		e.setFatal(err.Error())
+		e.view.setFatal(err.Error())
 		return err
 	}
-	e.newSessionID()
-	e.setStartupInfo(e.startupInfoLines())
-	e.setBootState(BootReady, nil)
+	e.runtime.newSessionID()
+	e.view.setStartupInfo(e.runtime.startupInfo())
+	e.view.setBootState(BootReady, nil)
 	return nil
 }
 
 // modelFormKeys 定义首次启动配置页提交的模型字段白名单。
 var modelFormKeys = []string{"model", "baseurl", "apikey", "apitype"}
 
-// validateModelForm 校验模型配置必填项与 apitype 枚举值。
 func validateModelForm(vals map[string]string) error {
 	for _, k := range modelFormKeys {
 		if strings.TrimSpace(vals[k]) == "" {
@@ -164,7 +164,6 @@ func validateModelForm(vals map[string]string) error {
 	return config.ValidateAPIType(vals["apitype"])
 }
 
-// normalizeModelForm 清理配置字段空白并规范化 apitype。
 func normalizeModelForm(vals map[string]string) map[string]string {
 	out := make(map[string]string, len(vals))
 	for _, k := range modelFormKeys {
@@ -175,72 +174,52 @@ func normalizeModelForm(vals map[string]string) map[string]string {
 }
 
 // absorb 接收启动检查产出的路径、日志句柄与提示。
-func (e *Engine) absorb(env *BootEnv) {
-	e.CWD = env.CWD
-	e.ExeDir = env.ExeDir
-	e.ConfigFolderPath = env.ConfigFolderPath
-	e.HyperBotConfigPath = env.HyperBotConfigPath
-	e.SkillFolderPath = env.SkillFolderPath
-	e.FrameworkLogFile_p = env.LogFile
+func (r *runtimeState) absorb(env *BootEnv) {
+	r.cwd = env.CWD
+	r.exeDir = env.ExeDir
+	r.configFolderPath = env.ConfigFolderPath
+	r.hyperBotConfigPath = env.HyperBotConfigPath
+	r.skillFolderPath = env.SkillFolderPath
+	r.frameworkLogFile = env.LogFile
 	for _, n := range env.Notices {
-		e.setNotice(n.Kind, n.Text)
+		r.view.setNotice(n.Kind, n.Code, nil)
 	}
 }
 
-// Shutdown 幂等：先取消并等待在途 turn 退出，再关闭运行时、可观测服务与日志文件句柄。
+// Shutdown 幂等：先取消并等待在途 turn，再关闭运行时、可观测服务与日志。
 func (e *Engine) Shutdown() {
 	e.shutdownOnce.Do(func() {
-		// 置位后拒绝新 turn，保证后续 Wait 不会再遇到 WaitGroup.Add
-		e.mu.Lock()
-		e.shuttingDown = true
-		e.mu.Unlock()
-
-		// 先取消在途 turn 并等其 goroutine 退出，再关闭其读取的运行时资产
-		e.Interrupt()
-		if !e.waitTurn(turnShutdownTimeout) {
+		e.turns.beginShutdown()
+		e.interrupt()
+		if !e.turns.wait(turnShutdownTimeout) {
 			log.Default.Warnf("shutdown: in-flight turn did not stop within %s", turnShutdownTimeout)
 		}
 
-		// 只关不清：回调可能晚于 turn 退出继续读 tasks/AgentRunner_p，置 nil 会竞争
-		e.closeRuntime()
-		if e.ob != nil {
-			if err := e.ob.Stop(); err != nil {
+		// 只关不清：回调可能晚于 turn 退出继续读运行时资产。
+		e.runtime.close()
+		if e.runtime.observer != nil {
+			if err := e.runtime.observer.Stop(); err != nil {
 				log.Default.Warnf("observability shutdown: %v", err)
 			}
-			e.ob = nil
+			e.runtime.observer = nil
 		}
-		if e.FrameworkLogFile_p != nil {
-			_ = e.FrameworkLogFile_p.Close()
-			e.FrameworkLogFile_p = nil
+		if e.runtime.frameworkLogFile != nil {
+			_ = e.runtime.frameworkLogFile.Close()
+			e.runtime.frameworkLogFile = nil
 		}
 	})
 }
 
-// waitTurn 等待在途 turn goroutine 全部退出，超过 d 返回 false。
-func (e *Engine) waitTurn(d time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		e.turnWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return true
-	case <-time.After(d):
-		return false
-	}
-}
-
 // NewConversation 在空闲时清空消息记录、重置会话 ID，并留下 /new 记录与通知。
 func (e *Engine) NewConversation() bool {
-	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try /new later")
+	if e.turns.isRunning() {
+		e.view.setNotice(NoticeWarning, "busy_new", nil)
 		return false
 	}
-	e.clearRecords()
-	(*e).appendTyped(RecSlash, "/new")
-	e.newSessionID()
-	(*e).setNotice(NoticeNewConversation, "")
+	e.view.clearRecords()
+	e.view.appendSlash("new")
+	e.runtime.newSessionID()
+	e.view.setNotice(NoticeNewConversation, "", nil)
 	return true
 }
 
@@ -248,77 +227,74 @@ func (e *Engine) NewConversation() bool {
 func (e *Engine) StartGoal(objective string) error {
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
-		e.setNotice(NoticeWarning, "usage: /goal <objective>")
+		e.view.setNotice(NoticeWarning, "goal_usage", nil)
 		return fmt.Errorf("goal objective is required")
 	}
-	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try /goal later")
+	if e.turns.isRunning() {
+		e.view.setNotice(NoticeWarning, "busy_goal", nil)
 		return fmt.Errorf("agent is running")
 	}
-	cfg := e.config.snapshot()
-	if cfg == nil || (*e).SessionService_p == nil || (*e).AgentRunner_p == nil {
-		e.setNotice(NoticeWarning, "engine is not ready")
+	cfg := e.runtime.config.snapshot()
+	if cfg == nil || e.runtime.sessionService == nil || e.runtime.agentRunner == nil {
+		e.view.setNotice(NoticeWarning, "engine_not_ready", nil)
 		return fmt.Errorf("engine is not ready")
 	}
 
 	key := session.Key{
-		AppName:   (*e).Agentname,
+		AppName:   e.runtime.agentName,
 		UserID:    cfg.User.UserID,
-		SessionID: (*(*e).AgentRunner_p).SessionId,
+		SessionID: e.runtime.agentRunner.SessionId,
 	}
-	if _, err := goalext.Start(context.Background(), (*e).SessionService_p, key, objective); err != nil {
-		e.setNotice(NoticeWarning, "failed to start goal: "+err.Error())
+	if _, err := goalext.Start(context.Background(), e.runtime.sessionService, key, objective); err != nil {
+		e.view.setNotice(NoticeWarning, "goal_failed", map[string]string{"err": err.Error()})
 		return err
 	}
-	e.setNotice(NoticeSuccess, "goal started")
+	e.view.setNotice(NoticeSuccess, "goal_started", nil)
 	return nil
 }
 
 // ClearRecords 在空闲时清空消息记录并触发界面清屏通知。
 func (e *Engine) ClearRecords() bool {
-	if e.isRunning() {
-		e.setNotice(NoticeWarning, "agent is running, try again later")
+	if e.turns.isRunning() {
+		e.view.setNotice(NoticeWarning, "busy_clear", nil)
 		return false
 	}
-	e.clearRecords()
-	e.setNotice(NoticeClear, "")
+	e.view.clearRecords()
+	e.view.setNotice(NoticeClear, "", nil)
 	return true
 }
 
-func (e *Engine) newSessionID() {
-	(*(*e).AgentRunner_p).SessionId = uuid.New().String()
-
+func (r *runtimeState) newSessionID() {
+	r.agentRunner.SessionId = uuid.New().String()
 }
 
-// startupInfoLines 生成启动横幅展示的环境与会话摘要行。
-func (e *Engine) startupInfoLines() []string {
-	cfg := e.config.snapshot().Model
-	cwd := (*e).CWD
+// startupInfo 收集启动横幅展示的环境与会话数据。排版由 TUI 决定。
+func (r *runtimeState) startupInfo() StartupInfo {
+	cfg := r.config.snapshot().Model
+	cwd := r.cwd
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(cwd, home) {
 		cwd = "~" + cwd[len(home):]
 	}
-	sid := (*(*e).AgentRunner_p).SessionId
+	sid := r.agentRunner.SessionId
 	if len(sid) > 8 {
 		sid = sid[:8]
 	}
 	skills := 0
-	if (*e).SkillRepo != nil {
-		skills = len((*e).SkillRepo.Summaries())
+	if r.skillRepo != nil {
+		skills = len(r.skillRepo.Summaries())
 	}
 	host, err := url.Parse(cfg.BaseURL)
-	if err != nil {
-		host = &url.URL{
-			Host: "",
-		}
+	if err != nil || host == nil {
+		host = &url.URL{}
 	}
-	return []string{
-		fmt.Sprintf("model        %s %d", cfg.Model, cfg.ContextWindow),
-		fmt.Sprintf("endpoint     %s", host.Host),
-		fmt.Sprintf("cwd          %s", cwd),
-		fmt.Sprintf("tools        %d · skills %d · mcp %d",
-			len((*e).builtinTools)+len((*e).builtinToolsets),
-			skills,
-			len((*e).mcpToolsets)),
-		fmt.Sprintf("session      %s", sid),
+	return StartupInfo{
+		Model:         cfg.Model,
+		ContextWindow: cfg.ContextWindow,
+		Endpoint:      host.Host,
+		CWD:           cwd,
+		Tools:         len(r.builtinTools) + len(r.builtinToolsets),
+		Skills:        skills,
+		MCP:           len(r.mcpToolsets),
+		Session:       sid,
 	}
 }

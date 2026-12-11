@@ -38,8 +38,7 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true}
 	}},
 	{"/resume", "resume an existing session", false, func(t *TUI, _ string) slashResult {
-		t.openResume()
-		return slashResult{handled: true}
+		return slashResult{handled: true, cmd: t.loadResumeItemsCmd()}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.startGoal(args); err != nil {

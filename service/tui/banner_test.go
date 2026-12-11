@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,20 +10,27 @@ import (
 
 type bannerPullView struct {
 	*fakeView
-	info []string
+	info wireStartupInfo
 }
 
-func (v *bannerPullView) StartupInfo() ([]string, bool) {
-	return v.info, len(v.info) > 0
+func (v *bannerPullView) StartupInfoJSON() (string, bool) {
+	if v.info.Model == "" {
+		return "", false
+	}
+	b, _ := json.Marshal(v.info)
+	return string(b), true
 }
 
-func sampleBannerInfo() []string {
-	return []string{
-		"model        claude-sonnet-4-5 200000",
-		"endpoint     api.anthropic.com",
-		"cwd          ~/workspace/very/long/project/directory/path/for/banner/testing",
-		"tools        10 · skills 3 · mcp 2",
-		"session      9f31c0a2",
+func sampleBannerInfo() wireStartupInfo {
+	return wireStartupInfo{
+		Model:         "claude-sonnet-4-5",
+		ContextWindow: 200000,
+		Endpoint:      "api.anthropic.com",
+		CWD:           "~/workspace/very/long/project/directory/path/for/banner/testing",
+		Tools:         10,
+		Skills:        3,
+		MCP:           2,
+		Session:       "9f31c0a2",
 	}
 }
 

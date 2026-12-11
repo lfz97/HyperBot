@@ -22,18 +22,18 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 	}
-	e := &Engine{
-		Agentname:    "HyperBot",
-		Systemprompt: "MAIN PROMPT",
-		WorkerPrompt: "WORKER PROMPT",
-	}
-	e.config.replace(&config.Config{Model: m})
+	e := GetEngineService("HyperBot")
+	r := e.runtime
+	r.agentName = "HyperBot"
+	r.systemPrompt = "MAIN PROMPT"
+	r.workerPrompt = "WORKER PROMPT"
+	r.config.replace(&config.Config{Model: m})
 	// 使用空临时目录构造 SkillRepo，避免 WithSkills 在 nil repo 时触发 panic
 	repo, err := skill.NewFSRepository(t.TempDir())
 	if err != nil {
 		t.Fatalf("skill repo: %v", err)
 	}
-	e.SkillRepo = repo
+	r.skillRepo = repo
 	// 注入 SessionService 以暴露 read_task_run_transcript，与生产装配保持一致
 	tasks, err := taskrun.NewWithController(
 		nil,
@@ -43,15 +43,15 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	if err != nil {
 		t.Fatalf("NewWithController: %v", err)
 	}
-	e.tasks = tasks
-	e.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
-	e.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
-	e.builtinTools = append(
+	r.tasks = tasks
+	r.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
+	r.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
+	r.builtinTools = append(
 		[]tool.Tool{},
 		functionTools.GetFileOperationsTools()...,
 	)
-	e.builtinTools = append(
-		e.builtinTools,
+	r.builtinTools = append(
+		r.builtinTools,
 		functionTools.GetFileSystemTools()...,
 	)
 	return e
@@ -70,11 +70,11 @@ func toolNameSet(tools []tool.Tool) map[string]bool {
 func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.initMainAgent()
+	main, err := e.runtime.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.initWorker()
+	worker, err := e.runtime.initWorker()
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -124,13 +124,13 @@ func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 // TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见。
 func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	if err := e.buildBuiltinAssets(); err != nil {
+	if err := e.runtime.buildBuiltinAssets(); err != nil {
 		t.Fatalf("buildBuiltinAssets: %v", err)
 	}
-	if len(e.builtinToolsets) != 1 || len(e.workerToolsets) != 1 {
-		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.builtinToolsets), len(e.workerToolsets))
+	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
+		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))
 	}
-	if e.builtinToolsets[0] == e.workerToolsets[0] {
+	if e.runtime.builtinToolsets[0] == e.runtime.workerToolsets[0] {
 		t.Fatal("main and worker must not share a localexec toolset instance")
 	}
 }
@@ -138,11 +138,11 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.initMainAgent()
+	main, err := e.runtime.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.initWorker()
+	worker, err := e.runtime.initWorker()
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -153,18 +153,18 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 		t.Fatal("worker must never see the view_image tool")
 	}
 
-	e.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err = e.initMainAgent()
+	main, err = e.runtime.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent (vision): %v", err)
 	}
-	worker, err = e.initWorker()
+	worker, err = e.runtime.initWorker()
 	if err != nil {
 		t.Fatalf("initWorker (vision): %v", err)
 	}
@@ -178,14 +178,14 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 
 func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.initMainAgent()
+	main, err := e.runtime.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
@@ -199,14 +199,14 @@ func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
 
 func TestViewToolIsCallableThroughFramework(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.initMainAgent()
+	main, err := e.runtime.initMainAgent()
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
@@ -232,15 +232,15 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 
 func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.ConfigFolderPath = ".hyperbot"
-	e.ExeDir = "/tmp/hyperbot-test"
+	e.runtime.configFolderPath = ".hyperbot"
+	e.runtime.exeDir = "/tmp/hyperbot-test"
 
-	e.buildSystemPrompt()
-	e.buildWorkerPrompt()
+	e.runtime.buildSystemPrompt()
+	e.runtime.buildWorkerPrompt()
 
 	for name, prompt := range map[string]string{
-		"systemprompt.md": e.Systemprompt,
-		"workerprompt.md": e.WorkerPrompt,
+		"systemprompt.md": e.runtime.systemPrompt,
+		"workerprompt.md": e.runtime.workerPrompt,
 	} {
 		if strings.Contains(prompt, "{{") {
 			t.Errorf("%s still contains an unresolved placeholder", name)

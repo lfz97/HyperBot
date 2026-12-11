@@ -16,8 +16,8 @@ type pullState struct {
 	seenVersion   uint64
 	pending       bool
 	lastCompose   time.Time
-	composedWidth int      // 0 表示尚未排版，宽度变化时强制重组
-	bannerLines   []string // 保留原始行以便 resize 时按新宽度重排
+	composedWidth int             // 0 表示尚未排版，宽度变化时强制重组
+	bannerInfo    wireStartupInfo // 保留结构化数据以便 resize 时重排
 	banner        string
 	bannerDone    bool
 	bootDone      bool // 离开 booting 态后停拉首次启动状态
@@ -60,10 +60,10 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 
 	if !st.bannerDone && w > 0 {
-		if lines, ok := t.fetchStartupInfo(); ok {
+		if info, ok := t.fetchStartupInfo(); ok {
 			st.bannerDone = true
-			st.bannerLines = lines
-			st.banner = composeBanner(lines, w)
+			st.bannerInfo = info
+			st.banner = composeBanner(info, w)
 			st.pending = true
 		}
 	}
@@ -79,7 +79,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 	widthChanged := st.composedWidth != w && w > 0
 	if widthChanged && st.bannerDone {
-		st.banner = composeBanner(st.bannerLines, w)
+		st.banner = composeBanner(st.bannerInfo, w)
 	}
 	if (st.pending && time.Since(st.lastCompose) >= composeInterval) || widthChanged {
 		st.pending = false

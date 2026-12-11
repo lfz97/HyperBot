@@ -17,10 +17,11 @@ type wireRunState struct {
 
 // wireNotice 对应引擎侧通知栏快照。
 type wireNotice struct {
-	Kind   string `json:"kind"` // none | new_conversation | cancelled | success | warning
-	Source string `json:"source,omitempty"`
-	Text   string `json:"text"`
-	SetAt  string `json:"setAt"` // RFC3339
+	Kind   string            `json:"kind"` // none | new_conversation | cancelled | success | warning
+	Code   string            `json:"code,omitempty"`
+	Params map[string]string `json:"params,omitempty"`
+	Source string            `json:"source,omitempty"`
+	SetAt  string            `json:"setAt"` // RFC3339
 }
 
 // wireRecord 对应引擎消息日志的单条 JSON 记录。
@@ -28,6 +29,7 @@ type wireRecord struct {
 	Type string          `json:"type"`
 	Msg  json.RawMessage `json:"msg,omitempty"`
 	Text string          `json:"text,omitempty"`
+	Cmd  string          `json:"cmd,omitempty"`
 }
 
 // wireToolCall 暂存待匹配结果的工具调用信息。
@@ -54,8 +56,36 @@ type frameMsg struct {
 	bootField map[string]string // 非 nil 表示首次启动待配置，触发一次开页
 }
 
+// resumeLoadedMsg 携带异步拉取的 /resume 候选列表。
+type resumeLoadedMsg struct {
+	items []wireResumeItem
+	err   error
+}
+
+// sessionCheckedOutMsg 携带异步会话切换结果。
+type sessionCheckedOutMsg struct {
+	err error
+}
+
+// configAppliedMsg 携带首次配置异步装配结果。
+type configAppliedMsg struct {
+	err error
+}
+
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}
+
+// wireStartupInfo 对应引擎侧启动横幅数据（排版由 TUI 决定）。
+type wireStartupInfo struct {
+	Model         string `json:"model"`
+	ContextWindow int    `json:"contextWindow"`
+	Endpoint      string `json:"endpoint"`
+	CWD           string `json:"cwd"`
+	Tools         int    `json:"tools"`
+	Skills        int    `json:"skills"`
+	MCP           int    `json:"mcp"`
+	Session       string `json:"session"`
+}
 
 // wireResumeItem 对应 /resume 候选列表的会话条目。
 type wireResumeItem struct {

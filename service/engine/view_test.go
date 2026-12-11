@@ -55,17 +55,26 @@ func newViewTestEngine(r *fakeSteerRunner) *Engine {
 	if r == nil {
 		r = &fakeSteerRunner{}
 	}
-	return &Engine{AgentRunner_p: &Agentrunner{Runner: r}}
+	e := GetEngineService("test")
+	e.runtime.agentRunner = &Agentrunner{Runner: r}
+	return e
+}
+
+// viewRequestContext 构造带 invocation 的 ctx，模拟框架执行中的当前 run。
+func viewRequestContext(requestID string) context.Context {
+	return agent.NewInvocationContext(context.Background(), &agent.Invocation{
+		RunOptions: agent.RunOptions{RequestID: requestID},
+	})
 }
 
 func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 	fake := &fakeSteerRunner{}
 	e := newViewTestEngine(fake)
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 
 	msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
 	msg.AddImageData([]byte("png"), "auto", "png")
-	if err := e.enqueueViewImage(msg); err != nil {
+	if err := e.runtime.enqueueViewImage(ctx, msg); err != nil {
 		t.Fatalf("enqueueViewImage: %v", err)
 	}
 	ids, messages := fake.snapshot()
@@ -79,38 +88,36 @@ func TestEnqueueViewImageTargetsCurrentRequest(t *testing.T) {
 
 func TestEnqueueViewImageRequiresActiveRun(t *testing.T) {
 	e := newViewTestEngine(nil)
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	if err := e.runtime.enqueueViewImage(context.Background(), model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatal("enqueue without an active requestID must fail")
 	}
-	e.setCurRequestID("req-1")
-	e.AgentRunner_p = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	e.runtime.agentRunner = nil
+	if err := e.runtime.enqueueViewImage(viewRequestContext("req-1"), model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatal("enqueue without a runner must fail")
 	}
 }
 
 func setViewLimit(e *Engine, limit int) {
-	e.config.replace(&config.Config{Model: config.Model{MaxViewImages: &limit}})
+	e.runtime.config.replace(&config.Config{Model: config.Model{MaxViewImages: &limit}})
 }
 
 func TestEnqueueViewImageUsesConfiguredLimit(t *testing.T) {
 	fake := &fakeSteerRunner{}
 	e := newViewTestEngine(fake)
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 	setViewLimit(e, 3)
 
 	for i := 0; i < 3; i++ {
 		msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
-		if err := e.enqueueViewImage(msg); err != nil {
+		if err := e.runtime.enqueueViewImage(ctx, msg); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatal("delivery beyond the configured limit must be refused")
 	}
 
-	e.setCurRequestID("req-2")
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err != nil {
+	if err := e.runtime.enqueueViewImage(viewRequestContext("req-2"), model.NewUserMessage(ViewMarkerPrefix+"1 image")); err != nil {
 		t.Fatalf("new request must start with a fresh budget: %v", err)
 	}
 }
@@ -118,14 +125,14 @@ func TestEnqueueViewImageUsesConfiguredLimit(t *testing.T) {
 func TestEnqueueViewImageDefaultLimit(t *testing.T) {
 	fake := &fakeSteerRunner{}
 	e := newViewTestEngine(fake) // 未配置 config，回退默认值
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 
 	for i := 0; i < config.DefaultMaxViewImages; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err != nil {
+		if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatalf("delivery beyond default max %d must be refused", config.DefaultMaxViewImages)
 	}
 }
@@ -133,12 +140,12 @@ func TestEnqueueViewImageDefaultLimit(t *testing.T) {
 func TestEnqueueViewImageZeroLimitIsUnlimited(t *testing.T) {
 	fake := &fakeSteerRunner{}
 	e := newViewTestEngine(fake)
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 	setViewLimit(e, 0)
 
 	const deliveries = 64
 	for i := 0; i < deliveries; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err != nil {
+		if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
@@ -194,21 +201,21 @@ func TestTrimViewImagesUnlimited(t *testing.T) {
 func TestEnqueueViewImageRefundsBudgetOnFailure(t *testing.T) {
 	fake := &fakeSteerRunner{err: errors.New("runner: request id not running")}
 	e := newViewTestEngine(fake)
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 	setViewLimit(e, 2)
 
 	for i := 0; i < 2; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+		if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 			t.Fatalf("attempt %d must surface the runner error", i)
 		}
 	}
 	fake.err = nil
 	for i := 0; i < 2; i++ {
-		if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err != nil {
+		if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err != nil {
 			t.Fatalf("budget must be intact after failed attempts (delivery %d): %v", i, err)
 		}
 	}
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatal("delivery beyond the configured limit must be refused")
 	}
 }
@@ -216,13 +223,13 @@ func TestEnqueueViewImageRefundsBudgetOnFailure(t *testing.T) {
 func TestEnqueueViewImageSurfacesRunnerError(t *testing.T) {
 	fake := &fakeSteerRunner{err: errors.New("runner: request id not running")}
 	e := newViewTestEngine(fake)
-	e.setCurRequestID("req-1")
+	ctx := viewRequestContext("req-1")
 
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err == nil {
+	if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err == nil {
 		t.Fatal("enqueue must surface the runner error")
 	}
 	fake.err = nil
-	if err := e.enqueueViewImage(model.NewUserMessage(ViewMarkerPrefix + "1 image")); err != nil {
+	if err := e.runtime.enqueueViewImage(ctx, model.NewUserMessage(ViewMarkerPrefix+"1 image")); err != nil {
 		t.Fatalf("a failed delivery must not block later ones: %v", err)
 	}
 }
@@ -235,7 +242,7 @@ func viewMarkerMessage() model.Message {
 
 func TestEmitChoiceDropsViewMarkerMessage(t *testing.T) {
 	e := newViewTestEngine(nil)
-	e.config.replace(&config.Config{Model: config.Model{ShowReasoning: true}})
+	e.runtime.config.replace(&config.Config{})
 
 	e.emitChoice(model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
 

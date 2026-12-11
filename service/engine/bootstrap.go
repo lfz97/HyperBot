@@ -29,7 +29,7 @@ const (
 // bootNotice 记录启动检查期间收集的非致命提示。
 type bootNotice struct {
 	Kind string
-	Text string
+	Code string
 }
 
 // BootEnv 保存启动环境检查产出的路径、日志句柄与提示。
@@ -69,7 +69,7 @@ func Check() (*BootEnv, error) {
 		if err := os.MkdirAll(env.ConfigFolderPath, os.ModePerm); err != nil {
 			return nil, fmt.Errorf("failed to create default config directory: %w", err)
 		}
-		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "config folder not found, created default"})
+		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "boot_config_folder_created"})
 	}
 
 	// 尽早重定向框架与标准库日志，防止启动期日志污染 TUI 终端
@@ -83,7 +83,7 @@ func Check() (*BootEnv, error) {
 		if err := os.MkdirAll(env.SkillFolderPath, os.ModePerm); err != nil {
 			return nil, fmt.Errorf("failed to create default skills directory: %w", err)
 		}
-		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "skills folder not found, created default"})
+		env.Notices = append(env.Notices, bootNotice{NoticeSuccess, "boot_skills_folder_created"})
 	}
 
 	env.HyperBotConfigPath = filepath.Join(env.ConfigFolderPath, HyperBotConfig)
@@ -115,7 +115,7 @@ func (env *BootEnv) redirectFrameworkLog() {
 		env.LogFile = logFile
 		sink = zapcore.AddSync(logFile)
 	} else {
-		env.Notices = append(env.Notices, bootNotice{NoticeWarning, "log file not writable, framework logs discarded"})
+		env.Notices = append(env.Notices, bootNotice{NoticeWarning, "boot_log_unwritable"})
 	}
 	encoderCfg := zapcore.EncoderConfig{
 		TimeKey:        "ts",

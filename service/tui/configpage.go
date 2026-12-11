@@ -65,6 +65,7 @@ type configPage struct {
 	focus   int
 	errText string
 	visible bool
+	busy    bool // 提交中：引擎 flush 期间忽略按键
 }
 
 // newConfigPage 创建默认隐藏的常驻模型配置页。
@@ -215,6 +216,13 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 	page := t.cfgPage
 
+	if page.busy {
+		if input == "ctrl+c" {
+			return t, tea.Quit
+		}
+		return t, nil
+	}
+
 	switch input {
 	case "ctrl+c", "esc":
 		return t, tea.Quit
@@ -225,14 +233,9 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		page.moveFocus(-1)
 		return t, nil
 	case "enter":
-		if err := t.submitFirstStartupConfig(page.values()); err != nil {
-			page.errText = err.Error()
-			return t, nil
-		}
-		page.visible = false
-		t.vp.GotoBottom()
-		t.recalcComponentSize()
-		return t, nil
+		page.busy = true
+		page.errText = ""
+		return t, t.applyFirstStartupConfigCmd(page.values())
 	default:
 		f := page.fields[page.focus]
 		if f.isChoice() {

@@ -85,7 +85,7 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 	}
 
 	var delivered []model.Message
-	callback := viewSteerAfterTool(func(msg model.Message) error {
+	callback := viewSteerAfterTool(func(_ context.Context, msg model.Message) error {
 		delivered = append(delivered, msg)
 		return nil
 	})
@@ -123,7 +123,7 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 
 func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 	called := false
-	callback := viewSteerAfterTool(func(model.Message) error {
+	callback := viewSteerAfterTool(func(context.Context, model.Message) error {
 		called = true
 		return nil
 	})
@@ -151,7 +151,7 @@ func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 	result := callViewImage(t, writeImage(t, filepath.Join(t.TempDir(), "a.png"), realPNG(t)))
 	tmp := tempFileOf(t, result)
-	callback := viewSteerAfterTool(func(model.Message) error {
+	callback := viewSteerAfterTool(func(context.Context, model.Message) error {
 		return errors.New("too many image deliveries in this turn")
 	})
 	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
@@ -182,7 +182,7 @@ func TestViewSteerAfterToolReportsFileReadFailure(t *testing.T) {
 	}
 
 	called := false
-	callback := viewSteerAfterTool(func(model.Message) error {
+	callback := viewSteerAfterTool(func(context.Context, model.Message) error {
 		called = true
 		return nil
 	})

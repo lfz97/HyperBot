@@ -2,6 +2,9 @@ package tui
 
 import (
 	"encoding/json"
+
+	tea "charm.land/bubbletea/v2"
+	"strings"
 	"time"
 )
 
@@ -11,7 +14,8 @@ type EngineView interface {
 	Records() []string
 	RunStateJSON() string
 	NoticeJSON() string
-	StartupInfo() ([]string, bool)
+	StartupInfoJSON() (string, bool)
+	TodoJSON() string
 	SkillItemsJSON() string
 	SubmitInput(line string) bool
 	Interrupt() bool
@@ -35,8 +39,25 @@ func (t *TUI) fetchRunState() (wireRunState, bool) {
 	return rs, true
 }
 
-func (t *TUI) fetchStartupInfo() ([]string, bool) {
-	return t.engine.StartupInfo()
+func (t *TUI) fetchStartupInfo() (wireStartupInfo, bool) {
+	raw, ok := t.engine.StartupInfoJSON()
+	if !ok {
+		return wireStartupInfo{}, false
+	}
+	var info wireStartupInfo
+	if json.Unmarshal([]byte(raw), &info) != nil {
+		return wireStartupInfo{}, false
+	}
+	return info, true
+}
+
+// fetchTodo 拉取引擎侧待办清单快照（唯一真相，TUI 只负责渲染）。
+func (t *TUI) fetchTodo() []todoItem {
+	var items []todoItem
+	if json.Unmarshal([]byte(t.engine.TodoJSON()), &items) != nil {
+		return nil
+	}
+	return items
 }
 
 func (t *TUI) fetchVersion() uint64 { return t.engine.Version() }
@@ -49,7 +70,7 @@ func (t *TUI) fetchNotice(running bool, w int) string {
 	if err := json.Unmarshal([]byte(t.engine.NoticeJSON()), &wn); err == nil {
 		if setAt, err := time.Parse(time.RFC3339, wn.SetAt); err == nil &&
 			wn.Kind != "none" && time.Since(setAt) < noticeTTL {
-			return renderNotice(wn.Kind, wn.Text)
+			return renderNotice(wn.Kind, wn.Code, wn.Params)
 		}
 	}
 	return composeHint(running, w)
@@ -59,6 +80,12 @@ func (t *TUI) fetchNotice(running bool, w int) string {
 func (t *TUI) fetchSkillItems() []slashItem {
 	var items []slashItem
 	_ = json.Unmarshal([]byte(t.engine.SkillItemsJSON()), &items)
+	// 引擎只发布裸命令名，前缀归 TUI（斜杠语法是 UI 契约）。
+	for i := range items {
+		if items[i].Cmd != "" && !strings.HasPrefix(items[i].Cmd, "/") {
+			items[i].Cmd = "/" + items[i].Cmd
+		}
+	}
 	return items
 }
 
@@ -72,17 +99,29 @@ func (t *TUI) clearRecords() bool { return t.engine.ClearRecords() }
 
 func (t *TUI) startGoal(objective string) error { return t.engine.StartGoal(objective) }
 
-// openResume 拉取可恢复会话列表并打开恢复弹框（空列表不打开）。
-func (t *TUI) openResume() {
-	var items []wireResumeItem
-	if json.Unmarshal([]byte(t.engine.ListResumeItems()), &items) != nil {
-		return
+// loadResumeItemsCmd 异步拉取可恢复会话列表，避免在 UI 线程读会话库。
+func (t *TUI) loadResumeItemsCmd() tea.Cmd {
+	return func() tea.Msg {
+		var items []wireResumeItem
+		if err := json.Unmarshal([]byte(t.engine.ListResumeItems()), &items); err != nil {
+			return resumeLoadedMsg{err: err}
+		}
+		return resumeLoadedMsg{items: items}
 	}
-	if len(items) == 0 {
-		return
+}
+
+// checkoutSessionCmd 异步切换会话并重放历史，避免长会话阻塞输入。
+func (t *TUI) checkoutSessionCmd(id string) tea.Cmd {
+	return func() tea.Msg {
+		return sessionCheckedOutMsg{err: t.engine.CheckoutSession(id)}
 	}
-	t.resume.setItems(items)
-	t.resume.visible = true
+}
+
+// applyFirstStartupConfigCmd 异步提交首次配置并重装引擎（flush 属于慢操作）。
+func (t *TUI) applyFirstStartupConfigCmd(vals map[string]string) tea.Cmd {
+	return func() tea.Msg {
+		return configAppliedMsg{err: t.engine.ApplyFirstStartupConfig(vals)}
+	}
 }
 
 // checkoutSession 提交会话切换并在成功后重置折叠状态。

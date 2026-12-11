@@ -2,57 +2,111 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"HyperBot/service/engine/config"
+	"github.com/google/uuid"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// clearRecords 清空消息日志并递增版本号以触发 UI 刷新。
-func (e *Engine) clearRecords() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.records = []string{}
-	e.version++
+// record 是 Engine 内部使用的类型化 UI 记录；JSON 只在 EngineView 出口生成。
+type record struct {
+	typ  string
+	msg  *model.Message
+	text string
+	cmd  string
 }
 
-// appendRecord 追加已序列化的日志记录并递增版本号。
-func (e *Engine) appendRecord(rawJSON string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.records = append(e.records, rawJSON)
-	e.version++
+// viewState 拥有所有可观察 UI 状态及其锁。
+type viewState struct {
+	mu sync.Mutex
+
+	records []record
+	version uint64
+	fatal   *Fatal
+	notice  notice
+
+	bootState          string
+	firstStartupFields map[string]string
+	startup            StartupInfo
+	startupOK          bool
+	skills             []SkillItem
+
+	// todo 快照缓存：以 records version 为键失效；dismissed 记录"全部完成后
+	// 用户已提交新输入"时的清单快照，用于隐藏已完成的旧清单。
+	todoCacheVersion  uint64
+	todoCacheJSON     string
+	todoDismissed     string
+	todoDismissWanted bool
 }
 
-// appendTyped 序列化并追加文本类型的日志记录。
-func (e *Engine) appendTyped(typ, text string) {
-	b, err := json.Marshal(struct {
-		Type string `json:"type"`
-		Text string `json:"text,omitempty"`
-	}{typ, text})
-	if err != nil {
-		return
+// cloneMessage 复制消息的可变容器；记录发布后按不可变对象处理。
+func cloneMessage(m model.Message) model.Message {
+	out := m
+	out.ContentParts = append([]model.ContentPart(nil), m.ContentParts...)
+	out.ToolCalls = append([]model.ToolCall(nil), m.ToolCalls...)
+	for i := range out.ToolCalls {
+		out.ToolCalls[i].Function.Arguments = append([]byte(nil), m.ToolCalls[i].Function.Arguments...)
+		if m.ToolCalls[i].Index != nil {
+			index := *m.ToolCalls[i].Index
+			out.ToolCalls[i].Index = &index
+		}
+		if m.ToolCalls[i].ExtraFields != nil {
+			out.ToolCalls[i].ExtraFields = make(map[string]any, len(m.ToolCalls[i].ExtraFields))
+			for k, v := range m.ToolCalls[i].ExtraFields {
+				out.ToolCalls[i].ExtraFields[k] = v
+			}
+		}
 	}
-	e.appendRecord(string(b))
+	return out
 }
 
-// AppendSummary 追加一条上下文摘要记录。
-func (e *Engine) AppendSummary(text string) { e.appendTyped(RecSummary, text) }
-
-// wireRecord 定义消息日志的通用 JSON 结构。
-type wireRecord struct {
-	Type string         `json:"type"`
-	Msg  *model.Message `json:"msg,omitempty"`
+func (v *viewState) clearRecords() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.records = []record{}
+	v.version++
 }
 
-func wireMsg(typ string, m model.Message) string {
-	b, err := json.Marshal(wireRecord{Type: typ, Msg: &m})
-	if err != nil {
-		return ""
+func (v *viewState) appendRecord(rec record) {
+	if rec.msg != nil {
+		m := cloneMessage(*rec.msg)
+		rec.msg = &m
 	}
-	return string(b)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.records = append(v.records, rec)
+	v.version++
+}
+
+func (v *viewState) appendTyped(typ, text string) {
+	v.appendRecord(record{typ: typ, text: text})
+}
+
+// AppendSummary 接收摘要器生成的上下文摘要。
+func (v *viewState) AppendSummary(text string) { v.appendTyped(RecSummary, text) }
+
+func (v *viewState) appendMessage(typ string, msg model.Message) {
+	v.appendRecord(record{typ: typ, msg: &msg})
+}
+
+// appendSlash 追加 slash 记录：引擎只发布命令名，"/" 前缀与文案归 TUI。
+func (v *viewState) appendSlash(cmd string) {
+	v.appendRecord(record{typ: RecSlash, cmd: cmd})
+}
+
+func (v *viewState) recordsSnapshot() []record {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]record(nil), v.records...)
+}
+
+func (v *viewState) currentVersion() uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.version
 }
 
 // isHiddenUserRecord 判断 user 消息是否为内部注入的图片标记，应向 UI 隐藏。
@@ -61,87 +115,94 @@ func isHiddenUserRecord(msg model.Message) bool {
 }
 
 // emitChoice 将模型响应 choice 按流式或定稿形式写入消息日志。
-func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
+func (v *viewState) emitChoice(choice model.Choice, isPartial, stream bool) {
 	if isHiddenUserRecord(choice.Message) {
 		return
 	}
-	var showReasoning, stream bool
-	if cfg := e.config.snapshot(); cfg != nil {
-		showReasoning = cfg.Model.ShowReasoning
-		stream = cfg.Model.Stream
-	}
+	// reasoning 一律输出，不做展示过滤：实时与 /resume 重放共用同一条路径。
 	if stream {
 		d := choice.Delta
-		if !showReasoning {
-			d.ReasoningContent = ""
-		}
-		if d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) != 0 || d.Role == "tool" {
-			e.appendRecord(wireMsg(RecDelta, d))
+		if d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) != 0 || d.Role == model.RoleTool {
+			v.appendMessage(RecDelta, d)
 		}
 	}
 	if !isPartial {
 		m := choice.Message
-		if !showReasoning {
-			m.ReasoningContent = ""
-		}
-		if strings.TrimSpace(m.Content) != "" || len(m.ToolCalls) != 0 || m.Role == "tool" {
-			e.appendRecord(wireMsg(RecMessage, m))
+		if strings.TrimSpace(m.Content) != "" || len(m.ToolCalls) != 0 || m.Role == model.RoleTool {
+			v.appendMessage(RecMessage, m)
 		}
 	}
 }
 
-// discardTrailingDeltas 移除尾部尚未定稿的流式 delta 记录（用于在途后台回复被拦截时回滚预览输出）。
-func (e *Engine) discardTrailingDeltas() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	trimmed := len(e.records)
-	for trimmed > 0 {
-		var rec struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal([]byte(e.records[trimmed-1]), &rec); err != nil || rec.Type != RecDelta {
-			break
-		}
+// discardTrailingDeltas 移除尾部尚未定稿的流式 delta 记录。
+func (v *viewState) discardTrailingDeltas() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	trimmed := len(v.records)
+	for trimmed > 0 && v.records[trimmed-1].typ == RecDelta {
 		trimmed--
 	}
-	if trimmed == len(e.records) {
+	if trimmed == len(v.records) {
 		return
 	}
-	e.records = e.records[:trimmed]
-	e.version++
+	v.records = v.records[:trimmed]
+	v.version++
 }
 
-// setFatal 设置进程致命终态以通知 UI 渲染退出界面。
-func (e *Engine) setFatal(text string) {
-	e.mu.Lock()
-	e.runState.Fatal = &Fatal{Text: text}
-	e.mu.Unlock()
+func (v *viewState) setFatal(text string) {
+	v.mu.Lock()
+	v.fatal = &Fatal{Text: text}
+	v.mu.Unlock()
 }
 
-func (e *Engine) setNotice(kind, text string) {
-	e.setNoticeWithSource(kind, "", text)
+func (v *viewState) fatalSnapshot() *Fatal {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.fatal
 }
 
-func (e *Engine) setNoticeWithSource(kind, source, text string) {
-	e.mu.Lock()
-	e.notice = notice{Kind: kind, Source: source, Text: text, SetAt: time.Now()}
-	e.mu.Unlock()
+func (v *viewState) noticeSnapshot() notice {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.notice
 }
 
-func (e *Engine) clearNoticeBySource(source string) {
-	e.mu.Lock()
-	if e.notice.Source == source {
-		e.notice = notice{Kind: NoticeNone, SetAt: time.Now()}
+func (v *viewState) setNotice(kind, code string, params map[string]string) {
+	v.setNoticeWithSource(kind, "", code, params)
+}
+
+func (v *viewState) setNoticeWithSource(kind, source, code string, params map[string]string) {
+	v.mu.Lock()
+	v.notice = notice{Kind: kind, Source: source, Code: code, Params: params, SetAt: time.Now()}
+	v.mu.Unlock()
+}
+
+func (v *viewState) clearNoticeBySource(source string) {
+	v.mu.Lock()
+	if v.notice.Source == source {
+		v.notice = notice{Kind: NoticeNone, SetAt: time.Now()}
 	}
-	e.mu.Unlock()
+	v.mu.Unlock()
 }
 
 // setBootState 在同一临界区内成对更新启动状态与配置页预填值快照。
-func (e *Engine) setBootState(state string, fields map[string]string) {
-	e.mu.Lock()
-	e.firstStartupFields = fields
-	e.bootState = state
-	e.mu.Unlock()
+func (v *viewState) setBootState(state string, fields map[string]string) {
+	v.mu.Lock()
+	v.firstStartupFields = fields
+	v.bootState = state
+	v.mu.Unlock()
+}
+
+func (v *viewState) bootStateSnapshot() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.bootState
+}
+
+func (v *viewState) firstStartupSnapshot() (string, map[string]string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.bootState, v.firstStartupFields
 }
 
 // templateModelFields 提取模型配置的预填字段映射（键集需与 modelFormKeys 一致）。
@@ -154,120 +215,201 @@ func templateModelFields(m config.Model) map[string]string {
 	}
 }
 
-// setStartupInfo 写入启动横幅内容并标记横幅已就绪。
-func (e *Engine) setStartupInfo(lines []string) {
-	e.mu.Lock()
-	e.startup = lines
-	e.startupOK = true
-	e.mu.Unlock()
+func (v *viewState) setStartupInfo(info StartupInfo) {
+	v.mu.Lock()
+	v.startup = info
+	v.startupOK = true
+	v.mu.Unlock()
 }
 
-func (e *Engine) setSkillItems(items []SkillItem) {
-	e.mu.Lock()
-	e.skills = append([]SkillItem(nil), items...)
-	e.mu.Unlock()
+func (v *viewState) startupSnapshot() (StartupInfo, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.startup, v.startupOK
 }
 
-// tryClaimRunning 原子检查并占用运行态槽位。
-func (e *Engine) tryClaimRunning() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.runState.Running {
-		return false
+func (v *viewState) setSkillItems(items []SkillItem) {
+	v.mu.Lock()
+	v.skills = append([]SkillItem(nil), items...)
+	v.mu.Unlock()
+}
+
+func (v *viewState) skillsSnapshot() []SkillItem {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.skills
+}
+
+func (v *viewState) requestTodoDismiss() {
+	v.mu.Lock()
+	v.todoDismissWanted = true
+	v.mu.Unlock()
+}
+
+func (v *viewState) cachedTodo(version uint64) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.todoCacheJSON, v.todoCacheVersion == version
+}
+
+// takeTodoDismiss 消费一次隐藏请求，并返回此前被用户确认隐藏的清单快照。
+func (v *viewState) takeTodoDismiss(snapshot string, completed bool) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.todoDismissWanted {
+		v.todoDismissWanted = false
+		if completed {
+			v.todoDismissed = snapshot
+		}
 	}
-	e.runState.Running = true
-	return true
+	return v.todoDismissed
 }
 
-// beginTurn 原子占用运行态槽位并把 turn goroutine 登记到 WaitGroup。
-// shuttingDown 置位后拒绝新 turn，保证 Shutdown 的 Wait 不会再遇到 Add。
-func (e *Engine) beginTurn() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.shuttingDown || e.runState.Running {
-		return false
+func (v *viewState) cacheTodo(version uint64, js string) {
+	v.mu.Lock()
+	v.todoCacheVersion = version
+	v.todoCacheJSON = js
+	v.mu.Unlock()
+}
+
+// turn 是一轮对话的全部可变状态：请求 ID、可取消上下文与重试控制器。
+type turn struct {
+	reqID  string
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// retryMu 只保护 retry：轮次执行 goroutine 与 Interrupt/Shutdown 并发访问。
+	retryMu sync.Mutex
+	retry   retryController
+}
+
+func newTurn() *turn {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &turn{
+		reqID:  uuid.NewString(),
+		ctx:    ctx,
+		cancel: cancel,
+		retry:  newRetryController(defaultErrorMaxTimes, defaultErrorSleepGap),
 	}
-	e.runState.Running = true
-	e.turnWG.Add(1)
-	return true
 }
 
-// endTurn 在同一临界区内复位重试瞬态并释放运行态占用。
-func (e *Engine) endTurn() {
-	e.mu.Lock()
-	e.retry.resetTransient()
-	e.runState.Running = false
-	e.mu.Unlock()
+// requestCancel 置位取消意图，供 runTurn 在边界处消费。
+func (t *turn) requestCancel() {
+	t.retryMu.Lock()
+	t.retry.cancelRequested = true
+	t.retryMu.Unlock()
 }
 
-// consumeCancelRequested 读取并清除本轮的取消请求标记。
-func (e *Engine) consumeCancelRequested() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	requested := e.retry.cancelRequested
-	e.retry.cancelRequested = false
+func (t *turn) consumeCancelRequested() bool {
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	requested := t.retry.cancelRequested
+	t.retry.cancelRequested = false
 	return requested
 }
 
-// newTurnRetry 重置当前轮次的重试控制器。
-func (e *Engine) newTurnRetry() {
-	e.mu.Lock()
-	e.retry = newRetryController(defaultErrorMaxTimes, defaultErrorSleepGap)
-	e.mu.Unlock()
+func (t *turn) retryFail() (n int, exhausted bool) {
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	return t.retry.fail()
 }
 
-func (e *Engine) retryFail() (n int, exhausted bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.retry.fail()
+func (t *turn) retryRecharge() {
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	t.retry.recharge()
 }
 
-func (e *Engine) retryRecharge() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.retry.recharge()
+func (t *turn) retryBackoff() time.Duration {
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	return t.retry.backoff()
 }
 
-func (e *Engine) retryBackoff() time.Duration {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.retry.backoff()
+func (t *turn) retryLimit() int {
+	t.retryMu.Lock()
+	defer t.retryMu.Unlock()
+	return t.retry.limit()
 }
 
-func (e *Engine) retryLimit() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.retry.limit()
+// turnManager 只登记在途轮次与 goroutine 生命周期，不持有运行时与视图。
+type turnManager struct {
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	shuttingDown bool
+	curTurn      *turn
 }
 
-func (e *Engine) setCurRequestID(id string) {
-	e.mu.Lock()
-	e.curRequestID = id
-	e.mu.Unlock()
+// begin 原子创建并发布新一轮状态，同时把 turn goroutine 登记到 WaitGroup。
+func (m *turnManager) begin() (*turn, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shuttingDown || m.curTurn != nil {
+		return nil, false
+	}
+	// Interrupt 看到的要么是空闲态、要么是完整轮次状态。
+	t := newTurn()
+	m.curTurn = t
+	m.wg.Add(1)
+	return t, true
 }
 
-// setRunCancel 记录当前 turn 的上下文取消函数，供 Interrupt/Shutdown 主动中断。
-func (e *Engine) setRunCancel(cancel context.CancelFunc) {
-	e.mu.Lock()
-	e.runCancel = cancel
-	e.mu.Unlock()
+// finish 摘除本轮状态、释放上下文并结束 goroutine 登记；cancel 幂等。
+func (m *turnManager) finish(t *turn) {
+	m.mu.Lock()
+	if m.curTurn == t {
+		m.curTurn = nil
+	}
+	m.mu.Unlock()
+	t.cancel()
+	m.wg.Done()
 }
 
-// clearRunCancel 在 turn 收尾时清空取消函数，避免后续误取消已结束的轮次。
-func (e *Engine) clearRunCancel() {
-	e.mu.Lock()
-	e.runCancel = nil
-	e.mu.Unlock()
+// interrupt 标记取消意图并取消本轮上下文；空闲时返回 nil。
+func (m *turnManager) interrupt() *turn {
+	m.mu.Lock()
+	t := m.curTurn
+	m.mu.Unlock()
+	if t == nil {
+		return nil
+	}
+	t.requestCancel()
+	t.cancel()
+	return t
 }
 
-func (e *Engine) curRequestIDSnapshot() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.curRequestID
+func (m *turnManager) requestID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.curTurn == nil {
+		return ""
+	}
+	return m.curTurn.reqID
 }
 
-func (e *Engine) isRunning() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.runState.Running
+func (m *turnManager) isRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.curTurn != nil
+}
+
+func (m *turnManager) beginShutdown() {
+	m.mu.Lock()
+	m.shuttingDown = true
+	m.mu.Unlock()
+}
+
+// wait 等待在途 turn goroutine 全部退出，超过 d 返回 false。
+func (m *turnManager) wait(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }

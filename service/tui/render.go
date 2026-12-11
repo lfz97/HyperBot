@@ -23,7 +23,6 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	tailReasoning := &strings.Builder{}
 	tailContent := &strings.Builder{}
 	toolBuf := map[string]*wireToolCall{}
-	var todos todoTracker
 	for i, line := range recs {
 		var rec wireRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
@@ -38,7 +37,6 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 			if m.Role == "tool" {
 				// delta 先到结果时立即消费缓冲，后续定稿不再命中。
 				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
-					todos.onToolResult(entry.name, entry.args, result)
 					id := fmt.Sprintf("tool:%d", i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
@@ -55,7 +53,6 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 			}
 			if m.Role == "tool" {
 				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
-					todos.onToolResult(entry.name, entry.args, result)
 					id := fmt.Sprintf("tool:%d", i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
@@ -77,13 +74,11 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 				tailContent.Reset()
 			}
 
+		} else if rec.Type == "slash" {
+			// slash 记录只携带命令名，"/" 前缀由 TUI 补。
+			blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, fmt.Sprintf("think:%d", i))
+			blocks = append(blocks, viewBlock{text: slashView(rec.Cmd, w)})
 		} else if view := boundaryViews[rec.Type]; view != nil {
-			switch rec.Type {
-			case "slash":
-				todos.onSlash(rec.Text)
-			case "user":
-				todos.onUser()
-			}
 			// 边界记录前先冲刷流式尾段，并以当前记录序号固定其块 ID。
 			blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, fmt.Sprintf("think:%d", i))
 			blocks = append(blocks, viewBlock{text: view(rec.Text, w)})
@@ -94,11 +89,16 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	if st.lastFatal != nil && st.lastFatal.Text != "" {
 		blocks = append(blocks, viewBlock{text: renderFatal(st.lastFatal.Text, w)})
 	}
-	st.todo = renderTodoBar(todos.items, w)
+	st.todo = renderTodoBar(t.fetchTodo(), w)
 	return composeBlocks(blocks)
 }
 
-func slashView(text string, _ int) string { return slashEcho(text) }
+func slashView(cmd string, _ int) string {
+	if cmd != "" && !strings.HasPrefix(cmd, "/") {
+		cmd = "/" + cmd
+	}
+	return slashEcho(cmd)
+}
 
 func warnView(text string, w int) string { return msgIndent.Render(warnText(text, w-msgIndentW)) }
 
@@ -109,7 +109,6 @@ func summaryView(text string, w int) string { return msgIndent.Render(summaryTex
 // boundaryViews 映射边界记录类型到对应的单块渲染函数。
 var boundaryViews = map[string]func(text string, w int) string{
 	"user":    userBlock,
-	"slash":   slashView,
 	"warn":    warnView,
 	"error":   errView,
 	"summary": summaryView,
@@ -199,21 +198,75 @@ func stripGlamourPad(out string) string {
 	return strings.Trim(out, "\n\r")
 }
 
-// renderNotice 按通知类型渲染底部单行提示文本。
-func renderNotice(kind, text string) string {
-	if kind == "new_conversation" {
+// renderNotice 按通知类型渲染底部单行提示文本；coded 通知的文案由 TUI 拼装。
+func renderNotice(kind, code string, params map[string]string) string {
+	switch kind {
+	case "new_conversation":
 		return noticeNewConversation()
-	} else if kind == "cancelled" {
+	case "cancelled":
 		return noticeCancelled()
-	} else if kind == "cleared" {
+	case "cleared":
 		return noticeCleared()
-	} else if kind == "success" {
-		return noticeSuccess(text)
-	} else if kind == "warning" {
-		return noticeWarning(text)
-	} else {
-		return noticeSub(text)
 	}
+	text := noticeText(code, params)
+	if text == "" {
+		return ""
+	}
+	if kind == "success" {
+		return noticeSuccess(text)
+	}
+	if kind == "warning" {
+		return noticeWarning(text)
+	}
+	return noticeSub(text)
+}
+
+// noticeText 把引擎的结构化通知原因翻译成展示文案（含 UI 自己的命令名）。
+func noticeText(code string, params map[string]string) string {
+	p := func(k string) string { return params[k] }
+	switch code {
+	case "busy_new":
+		return "agent is running, try /new later"
+	case "busy_goal":
+		return "agent is running, try /goal later"
+	case "busy_clear":
+		return "agent is running, try again later"
+	case "busy_resume":
+		return "agent is running, try /resume later"
+	case "goal_usage":
+		return "usage: /goal <objective>"
+	case "goal_started":
+		return "goal started"
+	case "goal_failed":
+		return "failed to start goal: " + p("err")
+	case "engine_not_ready":
+		return "engine is not ready"
+	case "resume_empty":
+		return "no previous sessions in this directory"
+	case "resumed":
+		return "resumed session " + p("id")
+	case "obs_unsupported":
+		return fmt.Sprintf("observability service %q is not supported, tracing disabled", p("service"))
+	case "obs_start_failed":
+		return "observability start failed (" + p("err") + "): tracing disabled"
+	case "obs_enabled":
+		return "langfuse tracing enabled"
+	case "config_reload_failed":
+		return "config reload failed, using previous config: " + p("err")
+	case "session_db_dir_failed":
+		return "sqlite session db directory create failed (" + p("err") + "), fallback to in-memory session service"
+	case "session_service_failed":
+		return "sqlite session service failed (" + p("err") + "), fallback to in-memory session service"
+	case "boot_config_folder_created":
+		return "config folder not found, created default"
+	case "boot_skills_folder_created":
+		return "skills folder not found, created default"
+	case "boot_log_unwritable":
+		return "log file not writable, framework logs discarded"
+	case "taskrun_waiting":
+		return "background Worker running; waiting for completion..."
+	}
+	return ""
 }
 
 const hintSpinnerW = 12 // 底部 spinner 固定占宽，hint 须扣除该宽度

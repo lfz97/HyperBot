@@ -122,6 +122,35 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.recalcComponentSize()
 		return t, cmd
 
+	case resumeLoadedMsg:
+		if m.err == nil && len(m.items) > 0 {
+			t.resume.setItems(m.items)
+			t.resume.visible = true
+		}
+		return t, nil
+
+	case sessionCheckedOutMsg:
+		t.resume.busy = false
+		t.resume.visible = false
+		if m.err == nil {
+			t.resetExpand() // 换会话后历史已替换，须同步作废展开态并强制重组
+		}
+		t.vp.GotoBottom()
+		t.recalcComponentSize()
+		return t, nil
+
+	case configAppliedMsg:
+		page := t.cfgPage
+		page.busy = false
+		if m.err != nil {
+			page.errText = m.err.Error()
+			return t, nil
+		}
+		page.visible = false
+		t.vp.GotoBottom()
+		t.recalcComponentSize()
+		return t, nil
+
 	case pullSkipMsg: // 坏帧保活，仅续拉取链
 		return t, t.pullCmd()
 

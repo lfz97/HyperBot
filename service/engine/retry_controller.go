@@ -7,7 +7,7 @@ const (
 	defaultErrorSleepGap = 3 * time.Second
 )
 
-// retryController 管理单轮对话的连续失败重试计数、退避观察态与取消意图，须在 e.mu 保护下访问。
+// retryController 管理单轮对话的连续失败重试计数、退避观察态与取消意图，由 turn.retryMu 保护。
 type retryController struct {
 	streak int
 	max    int
@@ -29,11 +29,6 @@ func (rc *retryController) fail() (n int, exhausted bool) {
 // recharge 重置失败计数，保留 cancelRequested 避免吞掉取消意图。
 func (rc *retryController) recharge() {
 	rc.streak = 0
-}
-
-// resetTransient 清除单轮结束后的取消瞬态标志。
-func (rc *retryController) resetTransient() {
-	rc.cancelRequested = false
 }
 
 func (rc *retryController) limit() int { return rc.max }

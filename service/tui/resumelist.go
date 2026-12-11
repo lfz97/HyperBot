@@ -24,6 +24,7 @@ type resumeList struct {
 	items   []wireResumeItem
 	index   int
 	visible bool
+	busy    bool // 切换中：忽略按键与重复提交
 	vp      viewport.Model
 }
 
@@ -48,8 +49,12 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		t.resume.moveUp()
 		return t, nil
 	case "enter":
-		if id, ok := t.resume.selectedID(); ok && t.checkoutSession(id) {
-			t.resume.visible = false
+		if t.resume.busy {
+			return t, nil
+		}
+		if id, ok := t.resume.selectedID(); ok {
+			t.resume.busy = true
+			return t, t.checkoutSessionCmd(id)
 		}
 		return t, nil
 	}

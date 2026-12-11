@@ -58,13 +58,13 @@ func NewTui(view EngineView) *TUI {
 			spinner: NewSpinner(defaultDynamicSpinner, defaultStaticSpinner,
 				60*time.Millisecond),
 		},
-		engine:  view,
-		resume:  newResumeList(),
-		cfgPage: newConfigPage(),
-		pull:    newPullState(),
-		expand:  newExpandState(),
+		engine:     view,
+		resume:     newResumeList(),
+		cfgPage:    newConfigPage(),
+		pull:       newPullState(),
+		expand:     newExpandState(),
+		toolRender: newToolRenderer(paramMappers),
 	}
-	t.toolRender = newToolRenderer(paramMappers)
 	return t
 }
 

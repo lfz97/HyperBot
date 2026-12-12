@@ -441,9 +441,9 @@ func TestCheckoutSessionResetsExpand(t *testing.T) {
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
 
-	if !tu.checkoutSession("session-1") {
-		t.Fatalf("checkout must succeed")
-	}
+	msg := tu.checkoutSessionCmd("session-1")()
+	updated, _ := tu.Update(msg)
+	tu = updated.(*TUI)
 	if tu.expand.expanded("think:0") {
 		t.Fatalf("checkout must reset expand state")
 	}

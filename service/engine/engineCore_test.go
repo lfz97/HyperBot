@@ -70,7 +70,7 @@ func TestNewConversationResetsSessionAndRecords(t *testing.T) {
 	if e.Version() != before+2 {
 		t.Fatalf("NewConversation must bump version twice: before=%d after=%d", before, e.Version())
 	}
-	if e.runtime.agentRunner.SessionId == "" {
+	if e.runtime.agentRunner.SessionID() == "" {
 		t.Fatal("/new must reset session id")
 	}
 	if got := noticeKind(t, e); got != NoticeNewConversation {

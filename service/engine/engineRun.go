@@ -116,7 +116,7 @@ func (e *Engine) agentRunOnce(t *turn, userPrompt string) bool {
 	eventChan, err := runner.Runner.Run(
 		t.ctx,
 		userID,
-		runner.SessionId,
+		runner.SessionID(),
 		model.Message{
 			Role:    model.RoleUser,
 			Content: userPrompt,

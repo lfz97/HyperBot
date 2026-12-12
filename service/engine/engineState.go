@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"HyperBot/service/engine/config"
 	"github.com/google/uuid"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 // record 是 Engine 内部使用的类型化 UI 记录；JSON 只在 EngineView 出口生成。
@@ -34,12 +36,11 @@ type viewState struct {
 	startupOK          bool
 	skills             []SkillItem
 
-	// todo 快照缓存：以 records version 为键失效；dismissed 记录"全部完成后
-	// 用户已提交新输入"时的清单快照，用于隐藏已完成的旧清单。
-	todoCacheVersion  uint64
-	todoCacheJSON     string
-	todoDismissed     string
-	todoDismissWanted bool
+	// todo 快照由 todo_write 的 AfterTool 回调写入（读 invocation 的内存
+	// session state），TUI 只读这份快照；dismissed 记录"全部完成后用户已
+	// 提交新输入"时的清单快照，用于隐藏已完成的旧清单。
+	todoItems     []todo.Item
+	todoDismissed string
 }
 
 // cloneMessage 复制消息的可变容器；记录发布后按不可变对象处理。
@@ -240,36 +241,38 @@ func (v *viewState) skillsSnapshot() []SkillItem {
 	return v.skills
 }
 
+// storeTodoSnapshot 写入 todo_write 的 AfterTool 快照（读 invocation 的
+// 内存 session state）；新的写入会解除上一轮"已完成隐藏"的状态。
+func (v *viewState) storeTodoSnapshot(items []todo.Item) {
+	v.mu.Lock()
+	v.todoItems = append([]todo.Item(nil), items...)
+	v.todoDismissed = ""
+	v.mu.Unlock()
+}
+
+// resetTodoSnapshot 在新建/切换会话时替换快照，items 为 nil 表示清空。
+func (v *viewState) resetTodoSnapshot(items []todo.Item) {
+	v.storeTodoSnapshot(items)
+}
+
+// todoSnapshot 返回当前清单与用户已确认隐藏的快照。
+func (v *viewState) todoSnapshot() ([]todo.Item, string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]todo.Item(nil), v.todoItems...), v.todoDismissed
+}
+
+// requestTodoDismiss 在用户提交新输入时将"全部完成"的当前快照标记为隐藏。
+// 只影响展示、不改 session：模型侧看到的清单状态不受展示策略影响。
 func (v *viewState) requestTodoDismiss() {
 	v.mu.Lock()
-	v.todoDismissWanted = true
-	v.mu.Unlock()
-}
-
-func (v *viewState) cachedTodo(version uint64) (string, bool) {
-	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.todoCacheJSON, v.todoCacheVersion == version
-}
-
-// takeTodoDismiss 消费一次隐藏请求，并返回此前被用户确认隐藏的清单快照。
-func (v *viewState) takeTodoDismiss(snapshot string, completed bool) string {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.todoDismissWanted {
-		v.todoDismissWanted = false
-		if completed {
-			v.todoDismissed = snapshot
-		}
+	if len(v.todoItems) == 0 || !allTodosCompleted(v.todoItems) {
+		return
 	}
-	return v.todoDismissed
-}
-
-func (v *viewState) cacheTodo(version uint64, js string) {
-	v.mu.Lock()
-	v.todoCacheVersion = version
-	v.todoCacheJSON = js
-	v.mu.Unlock()
+	if b, err := json.Marshal(v.todoItems); err == nil {
+		v.todoDismissed = string(b)
+	}
 }
 
 // turn 是一轮对话的全部可变状态：请求 ID、可取消上下文与重试控制器。
@@ -336,15 +339,18 @@ func (t *turn) retryLimit() int {
 type turnManager struct {
 	mu           sync.Mutex
 	wg           sync.WaitGroup
+	sessionOpWG  sync.WaitGroup // 跟踪在途会话变更（/resume 切换等），供 Shutdown 等待其退出
 	shuttingDown bool
 	curTurn      *turn
+	sessionOp    bool // 受 mu 保护；/resume 切换、/new、/clear、/goal 持有期间拒绝新 turn 与其它会话变更
 }
 
 // begin 原子创建并发布新一轮状态，同时把 turn goroutine 登记到 WaitGroup。
+// sessionOp 持有期间拒绝新 turn，避免 run 与会话变更并发改写 SessionId/records。
 func (m *turnManager) begin() (*turn, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.shuttingDown || m.curTurn != nil {
+	if m.shuttingDown || m.curTurn != nil || m.sessionOp {
 		return nil, false
 	}
 	// Interrupt 看到的要么是空闲态、要么是完整轮次状态。
@@ -352,6 +358,28 @@ func (m *turnManager) begin() (*turn, bool) {
 	m.curTurn = t
 	m.wg.Add(1)
 	return t, true
+}
+
+// beginSessionOp 原子占用会话变更槽位（/resume 切换、/new、/clear、/goal）。
+// 运行中的 turn 或另一次会话变更持有时返回 false；调用方负责 endSessionOp。
+// 用占用而不是"先检查后修改"，避免 TUI 主线程与 /resume 的 cmd goroutine
+// 同时通过空闲检查后并发改写 SessionId/records。
+func (m *turnManager) beginSessionOp() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shuttingDown || m.curTurn != nil || m.sessionOp {
+		return false
+	}
+	m.sessionOp = true
+	m.sessionOpWG.Add(1)
+	return true
+}
+
+func (m *turnManager) endSessionOp() {
+	m.mu.Lock()
+	m.sessionOp = false
+	m.sessionOpWG.Done()
+	m.mu.Unlock()
 }
 
 // finish 摘除本轮状态、释放上下文并结束 goroutine 登记；cancel 幂等。
@@ -404,6 +432,21 @@ func (m *turnManager) wait(d time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// waitSessionOps 等待在途会话变更全部退出，超过 d 返回 false。
+func (m *turnManager) waitSessionOps(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		m.sessionOpWG.Wait()
 		close(done)
 	}()
 	select {

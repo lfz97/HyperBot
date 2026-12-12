@@ -10,6 +10,7 @@ import (
 
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 // ListResumeItems 返回当前目录可恢复会话列表的 JSON 字符串。
@@ -31,11 +32,14 @@ func (e *Engine) ListResumeItems() string {
 }
 
 // CheckoutSession 在空闲时切换到指定会话并重放历史记录。
+// 切换全程持有会话变更槽位，与 SubmitInput/NewConversation/ClearRecords/
+// StartGoal 互斥，避免切换期间有 turn 使用旧 SessionId 并发改写记录。
 func (e *Engine) CheckoutSession(id string) error {
-	if e.turns.isRunning() {
+	if !e.turns.beginSessionOp() {
 		e.view.setNotice(NoticeWarning, "busy_resume", nil)
 		return fmt.Errorf("conversation in progress")
 	}
+	defer e.turns.endSessionOp()
 	if err := e.switchSession(id); err != nil {
 		e.view.appendTyped(RecError, "failed to restore session: "+err.Error())
 		return err
@@ -53,7 +57,7 @@ func (e *Engine) listResumeItems() ([]ResumeItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	cur := e.runtime.agentRunner.SessionId
+	cur := e.runtime.agentRunner.SessionID()
 	type entry struct {
 		item      ResumeItem
 		updatedAt time.Time
@@ -119,7 +123,11 @@ func (e *Engine) switchSession(id string) error {
 	if sess == nil {
 		return fmt.Errorf("session %s does not exist", id)
 	}
-	e.runtime.agentRunner.SessionId = id
+	e.runtime.agentRunner.SetSessionID(id)
+	// 根 invocation 的 Branch 默认为 agent 名，todo_write 按该 branch 写入。
+	// 恢复会话时直接从已加载的 session state 取快照，避免 TUI 读会话库。
+	items, _ := todo.GetTodos(sess, e.runtime.agentName)
+	e.view.resetTodoSnapshot(items)
 	e.view.clearRecords()
 	for i := range sess.Events {
 		e.replayEvent(&sess.Events[i])

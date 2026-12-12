@@ -124,15 +124,6 @@ func (t *TUI) applyFirstStartupConfigCmd(vals map[string]string) tea.Cmd {
 	}
 }
 
-// checkoutSession 提交会话切换并在成功后重置折叠状态。
-func (t *TUI) checkoutSession(id string) bool {
-	if t.engine.CheckoutSession(id) == nil {
-		t.resetExpand() // 换会话后历史已替换，须同步作废展开态并强制重组
-		return true
-	}
-	return false
-}
-
 // wireFirstStartup 对应首次启动状态快照。
 type wireFirstStartup struct {
 	State  string            `json:"state"` // booting | config | ready
@@ -146,8 +137,4 @@ func (t *TUI) fetchFirstStartup() (wireFirstStartup, bool) {
 		return wireFirstStartup{}, false
 	}
 	return fs, true
-}
-
-func (t *TUI) submitFirstStartupConfig(vals map[string]string) error {
-	return t.engine.ApplyFirstStartupConfig(vals)
 }

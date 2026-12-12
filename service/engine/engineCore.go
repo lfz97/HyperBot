@@ -142,8 +142,9 @@ func (e *Engine) ApplyFirstStartupConfig(vals map[string]string) error {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 	if err := e.runtime.flush(); err != nil {
-		// 装配失败后置为致命终态并立即返回，避免阻塞 TUI 事件循环
-		e.view.setFatal(err.Error())
+		// 首次配置属于可重试的用户输入：失败只回给配置页展示，不置 fatal。
+		// fatal 会触发 TUI 的 waitingKey，而配置页在 draw() 里覆盖主视图，
+		// 结果是错误正文被遮住、下一次按键直接退出，用户无法修改后重试。
 		return err
 	}
 	e.runtime.newSessionID()
@@ -194,6 +195,12 @@ func (e *Engine) Shutdown() {
 		if !e.turns.wait(turnShutdownTimeout) {
 			log.Default.Warnf("shutdown: in-flight turn did not stop within %s", turnShutdownTimeout)
 		}
+		// 会话变更（/resume 的异步切换）同样持有 session service 等资产，
+		// 必须一并等待；beginSessionOp 与 shuttingDown 在锁内互斥，Wait 不会
+		// 与新 Add 竞争。
+		if !e.turns.waitSessionOps(turnShutdownTimeout) {
+			log.Default.Warnf("shutdown: in-flight session operation did not stop within %s", turnShutdownTimeout)
+		}
 
 		// 只关不清：回调可能晚于 turn 退出继续读运行时资产。
 		e.runtime.close()
@@ -212,10 +219,11 @@ func (e *Engine) Shutdown() {
 
 // NewConversation 在空闲时清空消息记录、重置会话 ID，并留下 /new 记录与通知。
 func (e *Engine) NewConversation() bool {
-	if e.turns.isRunning() {
+	if !e.turns.beginSessionOp() {
 		e.view.setNotice(NoticeWarning, "busy_new", nil)
 		return false
 	}
+	defer e.turns.endSessionOp()
 	e.view.clearRecords()
 	e.view.appendSlash("new")
 	e.runtime.newSessionID()
@@ -230,10 +238,11 @@ func (e *Engine) StartGoal(objective string) error {
 		e.view.setNotice(NoticeWarning, "goal_usage", nil)
 		return fmt.Errorf("goal objective is required")
 	}
-	if e.turns.isRunning() {
+	if !e.turns.beginSessionOp() {
 		e.view.setNotice(NoticeWarning, "busy_goal", nil)
 		return fmt.Errorf("agent is running")
 	}
+	defer e.turns.endSessionOp()
 	cfg := e.runtime.config.snapshot()
 	if cfg == nil || e.runtime.sessionService == nil || e.runtime.agentRunner == nil {
 		e.view.setNotice(NoticeWarning, "engine_not_ready", nil)
@@ -243,7 +252,7 @@ func (e *Engine) StartGoal(objective string) error {
 	key := session.Key{
 		AppName:   e.runtime.agentName,
 		UserID:    cfg.User.UserID,
-		SessionID: e.runtime.agentRunner.SessionId,
+		SessionID: e.runtime.agentRunner.SessionID(),
 	}
 	if _, err := goalext.Start(context.Background(), e.runtime.sessionService, key, objective); err != nil {
 		e.view.setNotice(NoticeWarning, "goal_failed", map[string]string{"err": err.Error()})
@@ -255,17 +264,19 @@ func (e *Engine) StartGoal(objective string) error {
 
 // ClearRecords 在空闲时清空消息记录并触发界面清屏通知。
 func (e *Engine) ClearRecords() bool {
-	if e.turns.isRunning() {
+	if !e.turns.beginSessionOp() {
 		e.view.setNotice(NoticeWarning, "busy_clear", nil)
 		return false
 	}
+	defer e.turns.endSessionOp()
 	e.view.clearRecords()
 	e.view.setNotice(NoticeClear, "", nil)
 	return true
 }
 
 func (r *runtimeState) newSessionID() {
-	r.agentRunner.SessionId = uuid.New().String()
+	r.agentRunner.SetSessionID(uuid.New().String())
+	r.view.resetTodoSnapshot(nil)
 }
 
 // startupInfo 收集启动横幅展示的环境与会话数据。排版由 TUI 决定。
@@ -275,7 +286,7 @@ func (r *runtimeState) startupInfo() StartupInfo {
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(cwd, home) {
 		cwd = "~" + cwd[len(home):]
 	}
-	sid := r.agentRunner.SessionId
+	sid := r.agentRunner.SessionID()
 	if len(sid) > 8 {
 		sid = sid[:8]
 	}

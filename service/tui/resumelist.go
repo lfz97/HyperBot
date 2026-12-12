@@ -36,6 +36,16 @@ func (r *resumeList) isVisible() bool { return r.visible }
 func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
+	// busy 表示异步会话切换正在执行（sessionCheckedOutMsg 到达才结束）。
+	// 此窗口内忽略除退出外的所有按键：尤其 esc 不能关掉弹框，否则用户会
+	// 回到主输入框提交新一轮 run，与会话切换并发改写 SessionId/records。
+	if t.resume.busy {
+		if input == "ctrl+c" {
+			return t, tea.Quit
+		}
+		return t, nil
+	}
+
 	switch input {
 	case "ctrl+c":
 		return t, tea.Quit
@@ -49,9 +59,6 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		t.resume.moveUp()
 		return t, nil
 	case "enter":
-		if t.resume.busy {
-			return t, nil
-		}
 		if id, ok := t.resume.selectedID(); ok {
 			t.resume.busy = true
 			return t, t.checkoutSessionCmd(id)

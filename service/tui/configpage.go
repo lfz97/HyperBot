@@ -159,8 +159,16 @@ func (p *configPage) View(termWidth, termHeight int) string {
 		lines = append(lines, label+" "+f.viewValue(i == p.focus, valueW))
 	}
 	if p.errText != "" {
-		errLine, _ := truncateByWidth("✗ "+p.errText, textW)
-		lines = append(lines, "", lipgloss.NewStyle().Foreground(cError).Render(errLine))
+		// 装配错误可能很长（模型/目录/SQLite 失败），按配置页宽度折行完整展示，
+		// 而不是截成一行让用户看不到真正原因。续行悬挂缩进 2 列对齐 ✗ 之后。
+		lines = append(lines, "")
+		for i, ln := range strings.Split(wrapStatusText(p.errText, textW-2), "\n") {
+			prefix := "  "
+			if i == 0 {
+				prefix = "✗ "
+			}
+			lines = append(lines, colorText(cError, prefix+ln))
+		}
 	}
 	lines = append(lines, "", lipgloss.NewStyle().Foreground(cFgMuted).Render(configHint))
 

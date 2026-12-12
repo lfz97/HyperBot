@@ -1,12 +1,10 @@
 package engine
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/model"
-	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
@@ -154,51 +152,22 @@ func (e *Engine) StartupInfoJSON() (string, bool) {
 	return string(b), true
 }
 
-// TodoJSON 返回当前待办清单快照（来源：session state 的 todo_write 状态）。
+// TodoJSON 返回当前待办清单快照。快照由 todo_write 的 AfterTool 回调
+// 在内存中写入，TUI 直接读取，不访问会话库；全部完成的清单在用户提交
+// 下一条输入后隐藏，由引擎统一决定可见性。
 func (e *Engine) TodoJSON() string {
-	version := e.Version()
-	if js, ok := e.view.cachedTodo(version); ok {
-		return js
+	items, dismissed := e.view.todoSnapshot()
+	if len(items) == 0 {
+		return "[]"
 	}
-
-	items := e.readTodos()
-	js := "[]"
-	snapshot := ""
-	if len(items) > 0 {
-		if b, err := json.Marshal(items); err == nil {
-			snapshot = string(b)
-			js = snapshot
-		}
-	}
-	dismissed := e.view.takeTodoDismiss(snapshot, allTodosCompleted(items))
-	if snapshot != "" && dismissed == snapshot && allTodosCompleted(items) {
-		js = "[]"
-	}
-
-	e.view.cacheTodo(version, js)
-	return js
-}
-
-// readTodos 从会话状态读取当前待办清单；运行期外也能读到最近一次写入。
-func (e *Engine) readTodos() []todo.Item {
-	cfg := e.runtime.config.snapshot()
-	if cfg == nil || e.runtime.sessionService == nil || e.runtime.agentRunner == nil {
-		return nil
-	}
-	key := session.Key{
-		AppName:   e.runtime.agentName,
-		UserID:    cfg.User.UserID,
-		SessionID: e.runtime.agentRunner.SessionId,
-	}
-	sess, err := e.runtime.sessionService.GetSession(context.Background(), key)
-	if err != nil || sess == nil {
-		return nil
-	}
-	items, err := todo.GetTodos(sess, "")
+	b, err := json.Marshal(items)
 	if err != nil {
-		return nil
+		return "[]"
 	}
-	return items
+	if dismissed == string(b) && allTodosCompleted(items) {
+		return "[]"
+	}
+	return string(b)
 }
 
 func allTodosCompleted(items []todo.Item) bool {

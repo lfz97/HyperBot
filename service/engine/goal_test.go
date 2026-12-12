@@ -15,7 +15,7 @@ func newGoalTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := GetEngineService("HyperBot")
 	e.runtime.config.replace(&config.Config{User: config.User{UserID: "user"}})
-	e.runtime.agentRunner = &Agentrunner{SessionId: "session"}
+	e.runtime.agentRunner = &Agentrunner{sessionID: "session"}
 	e.runtime.sessionService = inmemory.NewSessionService()
 	t.Cleanup(func() {
 		if e.runtime.sessionService != nil {
@@ -30,7 +30,7 @@ func readGoal(t *testing.T, e *Engine) (*goalext.Goal, bool) {
 	sess, err := e.runtime.sessionService.GetSession(context.Background(), session.Key{
 		AppName:   e.runtime.agentName,
 		UserID:    e.runtime.config.snapshot().User.UserID,
-		SessionID: e.runtime.agentRunner.SessionId,
+		SessionID: e.runtime.agentRunner.SessionID(),
 	})
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
@@ -106,7 +106,7 @@ func TestStartGoalRejectsEmptyObjectiveAndRunningTurn(t *testing.T) {
 func TestStartGoalRequiresSessionService(t *testing.T) {
 	e := GetEngineService("HyperBot")
 	e.runtime.config.replace(&config.Config{User: config.User{UserID: "user"}})
-	e.runtime.agentRunner = &Agentrunner{SessionId: "session"}
+	e.runtime.agentRunner = &Agentrunner{sessionID: "session"}
 
 	if err := e.StartGoal("investigate"); err == nil {
 		t.Fatal("nil session service must be rejected")

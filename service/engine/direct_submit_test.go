@@ -109,7 +109,7 @@ func (f *fakeManagedRunner) sentMessages() []string {
 func newDirectSubmitEngine(fake *fakeManagedRunner) *Engine {
 	e := GetEngineService("test")
 	e.runtime.config.replace(&config.Config{})
-	e.runtime.agentRunner = &Agentrunner{Runner: fake, SessionId: "s-direct-submit"}
+	e.runtime.agentRunner = &Agentrunner{Runner: fake, sessionID: "s-direct-submit"}
 	e.prepare = nil
 	return e
 }

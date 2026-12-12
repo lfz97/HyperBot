@@ -7,10 +7,12 @@ import (
 
 	"HyperBot/service/engine/tools/functions"
 
+	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 func (r *runtimeState) newTokenClamp() *TokenClampConfig {
@@ -32,12 +34,34 @@ func (r *runtimeState) mainCallbacks() []llmagent.Option {
 	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(r.mainModelCallbacks()),
 	}
+	// 所有 AfterTool 回调必须注册在同一次 WithToolCallbacks 里（整体覆盖语义）。
+	toolCallbacks := tool.NewCallbacks().RegisterAfterTool(r.todoSnapshotAfterTool)
 	if cfg := r.config.snapshot(); cfg != nil && cfg.Model.Vision {
-		opts = append(opts, llmagent.WithToolCallbacks(
-			tool.NewCallbacks().RegisterAfterTool(viewSteerAfterTool(r.enqueueViewImage)),
-		))
+		toolCallbacks.RegisterAfterTool(viewSteerAfterTool(r.enqueueViewImage))
 	}
+	opts = append(opts, llmagent.WithToolCallbacks(toolCallbacks))
 	return opts
+}
+
+// todoSnapshotAfterTool 在 todo_write 成功后读取 invocation 的内存 session
+// state（键为 inv.Branch），把清单快照交给 TUI 渲染。不访问会话库。
+func (r *runtimeState) todoSnapshotAfterTool(
+	ctx context.Context,
+	args *tool.AfterToolArgs,
+) (*tool.AfterToolResult, error) {
+	if args == nil || args.ToolName != functionTools.TodoWriteToolName || args.Error != nil {
+		return nil, nil
+	}
+	inv, ok := agent.InvocationFromContext(ctx)
+	if !ok || inv == nil || inv.Session == nil {
+		return nil, nil
+	}
+	items, err := todo.GetTodos(inv.Session, inv.Branch)
+	if err != nil {
+		return nil, nil
+	}
+	r.view.storeTodoSnapshot(items)
+	return nil, nil
 }
 
 // mainModelCallbacks 构建主 agent 的模型回调。max_tokens 钳制参数是本次装配时的

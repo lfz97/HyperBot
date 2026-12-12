@@ -79,9 +79,33 @@ type runtimeState struct {
 	viewSteer          viewSteer
 }
 
+// Agentrunner 持有 Runner 与会话 ID。SessionID 会被 pull 链、turn goroutine
+// 与 TUI 异步命令并发访问，必须通过方法读写而不是直接改字段。
 type Agentrunner struct {
-	Runner    runner.ManagedRunner // 需支持按 requestID 取消与状态查询
-	SessionId string
+	Runner runner.ManagedRunner // 需支持按 requestID 取消与状态查询
+
+	mu        sync.RWMutex
+	sessionID string
+}
+
+// SessionID 返回当前会话 ID。
+func (r *Agentrunner) SessionID() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.sessionID
+}
+
+// SetSessionID 更新当前会话 ID。
+func (r *Agentrunner) SetSessionID(id string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.sessionID = id
+	r.mu.Unlock()
 }
 
 // newRunner 创建包含主 agent 与 Worker 的 Runner 及后台任务服务。

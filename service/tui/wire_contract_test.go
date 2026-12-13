@@ -1,6 +1,6 @@
 package tui
 
-// wire 契约（消费侧）：用引擎 testdata/wire 下的固定样本反序列化 TUI 自己的
+// wire 契约（消费侧）：用网关 testdata/wire 下的固定样本反序列化 TUI 自己的
 // wire 结构，任何一侧改字段名都会在这里暴露。
 
 import (
@@ -12,7 +12,7 @@ import (
 
 func readWireFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "engine", "testdata", "wire", name))
+	raw, err := os.ReadFile(filepath.Join("..", "gateway", "testdata", "wire", name))
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", name, err)
 	}

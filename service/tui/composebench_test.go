@@ -18,12 +18,14 @@ import (
 
 // fakeView 提供单测与基准使用的假引擎实现。
 type fakeView struct {
-	records    []string
-	todoJSON   string
-	denyNew    bool
-	denyClear  bool
-	newCalls   int
-	clearCalls int
+	records      []string
+	todoJSON     string
+	configJSON   string
+	updateConfig func(vals map[string]string) error
+	denyNew      bool
+	denyClear    bool
+	newCalls     int
+	clearCalls   int
 }
 
 func (f *fakeView) Version() uint64                 { return 1 }
@@ -45,8 +47,16 @@ func (f *fakeView) ClearRecords() bool               { f.clearCalls++; return !f
 func (f *fakeView) ListResumeItems() string          { return "[]" }
 func (f *fakeView) CheckoutSession(id string) error  { return nil }
 func (f *fakeView) StartGoal(objective string) error { return nil }
-func (f *fakeView) FirstStartupJSON() string         { return `{"state":"ready"}` }
-func (f *fakeView) ApplyFirstStartupConfig(vals map[string]string) error {
+func (f *fakeView) ConfigJSON() string {
+	if f.configJSON == "" {
+		return `{"state":"ready"}`
+	}
+	return f.configJSON
+}
+func (f *fakeView) UpdateConfig(vals map[string]string) error {
+	if f.updateConfig != nil {
+		return f.updateConfig(vals)
+	}
 	return nil
 }
 

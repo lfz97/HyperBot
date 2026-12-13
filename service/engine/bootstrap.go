@@ -1,15 +1,12 @@
 package engine
 
 import (
-	"HyperBot/service/engine/config"
 	"fmt"
 	"io"
 	stdlog "log"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"trpc.group/trpc-go/trpc-agent-go/log"
@@ -40,7 +37,7 @@ type BootEnv struct {
 	HyperBotConfigPath string
 	SkillFolderPath    string
 	LogFile            *os.File
-	ConfigCreated      bool // true 表示本次新建了默认配置，需进入首次配置流程
+	ConfigExists       bool // true 表示配置文件已存在，否则由上层引导首次配置流程
 
 	Notices []bootNotice
 }
@@ -91,19 +88,10 @@ func Check() (*BootEnv, error) {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("failed to check config file: %w", err)
 		}
-		fd, err := os.OpenFile(env.HyperBotConfigPath, os.O_RDWR|os.O_CREATE, 0600)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create default config file: %w", err)
-		}
-		defer fd.Close()
-		cfg := strings.ReplaceAll(config.Template, "{USERID}", uuid.New().String())
-		if _, err := fd.WriteString(cfg); err != nil {
-			return nil, fmt.Errorf("failed to write default config file: %w", err)
-		}
-		env.ConfigCreated = true
+		env.ConfigExists = false
 		return env, nil
 	}
-
+	env.ConfigExists = true
 	return env, nil
 }
 

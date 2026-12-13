@@ -91,13 +91,13 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 
 	notice := t.fetchNotice(rs.Running, w)
 
-	// 启动后轮询首次启动状态，离开 booting 态即停止；config 态由 bootField 触发配置页。
+	// 启动后轮询配置阶段状态，离开 booting 态即停止；config 态由 bootField 触发首次配置页。
 	var bootField map[string]string
 	if !st.bootDone {
-		if fs, ok := t.fetchFirstStartup(); ok && fs.State != "booting" {
+		if cs, ok := t.fetchConfigState(); ok && cs.State != "booting" {
 			st.bootDone = true
-			if fs.State == "config" {
-				bootField = fs.Fields
+			if cs.State == "config" {
+				bootField = cs.Fields
 			}
 		}
 	}

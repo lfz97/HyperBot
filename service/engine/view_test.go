@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -242,49 +241,40 @@ func viewMarkerMessage() model.Message {
 
 func TestEmitChoiceDropsViewMarkerMessage(t *testing.T) {
 	e := newViewTestEngine(nil)
+	sink := &recordingSink{}
+	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{})
 
-	e.emitChoice(model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
+	e.emitChoice("s1", model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
 
-	if records := e.Records(); len(records) != 0 {
+	if records := sink.snapshotRecords(); len(records) != 0 {
 		t.Fatalf("records = %v, want the view marker to be dropped", records)
 	}
 }
 
 func TestReplayEventDropsViewMarkerMessage(t *testing.T) {
-	e := newViewTestEngine(nil)
-
-	e.replayEvent(&event.Event{
+	if records := replayEventToRecords(&event.Event{
 		Author: "user",
 		Response: &model.Response{Choices: []model.Choice{{
 			Index:   0,
 			Message: viewMarkerMessage(),
 		}}},
-	})
-	if records := e.Records(); len(records) != 0 {
+	}); len(records) != 0 {
 		t.Fatalf("replay records = %v, want the view marker to be dropped", records)
 	}
 
-	e.replayEvent(&event.Event{
+	records := replayEventToRecords(&event.Event{
 		Author: "user",
 		Response: &model.Response{Choices: []model.Choice{{
 			Index:   0,
 			Message: model.NewUserMessage("看一下这张图"),
 		}}},
 	})
-	records := e.Records()
 	if len(records) != 1 {
 		t.Fatalf("records = %d, want the ordinary user message replayed", len(records))
 	}
-	var rec struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(records[0]), &rec); err != nil {
-		t.Fatalf("record json: %v", err)
-	}
-	if rec.Type != RecUser || rec.Text != "看一下这张图" {
-		t.Fatalf("record = %+v, want the user text replayed verbatim", rec)
+	if records[0].Type != RecUser || records[0].Text != "看一下这张图" {
+		t.Fatalf("record = %+v, want the user text replayed verbatim", records[0])
 	}
 }
 

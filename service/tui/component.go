@@ -82,8 +82,9 @@ func (t *TUI) recalcComponentSize() {
 
 // draw 组合主界面各组件并叠加可见浮层。
 func (t *TUI) draw() string {
-	// 配置页模态打开时以空白画布承载浮层，隐藏主界面组件。
-	if cfg := t.configPageView(); cfg != "" {
+	cfg := t.configPageView()
+	// 首次启动未配置时以空白画布承载配置页，隐藏主界面组件。
+	if cfg != "" && !t.cfgPage.dismissible {
 		back := ""
 		if t.width > 0 && t.height > 0 {
 			back = lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
@@ -110,6 +111,9 @@ func (t *TUI) draw() string {
 	}
 	if t.resume.isVisible() {
 		content = t.overlayCentered(resumeBoxWidth, resumeBoxHeight, content, t.resume.View(t.width, t.height))
+	}
+	if cfg != "" {
+		content = t.overlayCentered(configBoxWidth, configBoxHeight, content, cfg)
 	}
 	return content
 }

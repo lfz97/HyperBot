@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"HyperBot/service/engine/config"
@@ -15,7 +16,7 @@ func newGoalTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := GetEngineService("HyperBot")
 	e.runtime.config.replace(&config.Config{User: config.User{UserID: "user"}})
-	e.runtime.agentRunner = &Agentrunner{sessionID: "session"}
+	e.runtime.agentRunner = &Agentrunner{}
 	e.runtime.sessionService = inmemory.NewSessionService()
 	t.Cleanup(func() {
 		if e.runtime.sessionService != nil {
@@ -25,12 +26,12 @@ func newGoalTestEngine(t *testing.T) *Engine {
 	return e
 }
 
-func readGoal(t *testing.T, e *Engine) (*goalext.Goal, bool) {
+func readGoal(t *testing.T, e *Engine, sessionID string) (*goalext.Goal, bool) {
 	t.Helper()
 	sess, err := e.runtime.sessionService.GetSession(context.Background(), session.Key{
 		AppName:   e.runtime.agentName,
 		UserID:    e.runtime.config.snapshot().User.UserID,
-		SessionID: e.runtime.agentRunner.SessionID(),
+		SessionID: sessionID,
 	})
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
@@ -48,11 +49,11 @@ func readGoal(t *testing.T, e *Engine) (*goalext.Goal, bool) {
 func TestStartGoalWritesActiveGoal(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal("  investigate 10.0.0.1  "); err != nil {
+	if err := e.StartGoal(context.Background(), "session", "  investigate 10.0.0.1  "); err != nil {
 		t.Fatalf("StartGoal: %v", err)
 	}
 
-	g, ok := readGoal(t, e)
+	g, ok := readGoal(t, e, "session")
 	if !ok {
 		t.Fatal("goal state was not persisted")
 	}
@@ -67,14 +68,14 @@ func TestStartGoalWritesActiveGoal(t *testing.T) {
 func TestStartGoalReplacesExistingGoal(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal("first"); err != nil {
+	if err := e.StartGoal(context.Background(), "session", "first"); err != nil {
 		t.Fatalf("first StartGoal: %v", err)
 	}
-	if err := e.StartGoal("second"); err != nil {
+	if err := e.StartGoal(context.Background(), "session", "second"); err != nil {
 		t.Fatalf("second StartGoal: %v", err)
 	}
 
-	g, ok := readGoal(t, e)
+	g, ok := readGoal(t, e, "session")
 	if !ok {
 		t.Fatal("goal state missing after replace")
 	}
@@ -83,32 +84,26 @@ func TestStartGoalReplacesExistingGoal(t *testing.T) {
 	}
 }
 
-func TestStartGoalRejectsEmptyObjectiveAndRunningTurn(t *testing.T) {
+func TestStartGoalRejectsEmptyObjectiveAndSessionID(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal("   "); err == nil {
+	if err := e.StartGoal(context.Background(), "session", "   "); err == nil {
 		t.Fatal("empty objective must be rejected")
 	}
-	if _, ok := readGoal(t, e); ok {
+	if _, ok := readGoal(t, e, "session"); ok {
 		t.Fatal("empty objective must not create a goal")
 	}
-
-	e.setRunning(true)
-	if err := e.StartGoal("investigate"); err == nil {
-		t.Fatal("running turn must reject StartGoal")
-	}
-	e.setRunning(false)
-	if _, ok := readGoal(t, e); ok {
-		t.Fatal("rejected StartGoal must not create a goal")
+	if err := e.StartGoal(context.Background(), "   ", "investigate"); err == nil {
+		t.Fatal("empty session id must be rejected")
 	}
 }
 
 func TestStartGoalRequiresSessionService(t *testing.T) {
 	e := GetEngineService("HyperBot")
 	e.runtime.config.replace(&config.Config{User: config.User{UserID: "user"}})
-	e.runtime.agentRunner = &Agentrunner{sessionID: "session"}
+	e.runtime.agentRunner = &Agentrunner{}
 
-	if err := e.StartGoal("investigate"); err == nil {
-		t.Fatal("nil session service must be rejected")
+	if err := e.StartGoal(context.Background(), "session", "investigate"); !errors.Is(err, ErrEngineNotReady) {
+		t.Fatalf("nil session service err = %v, want ErrEngineNotReady", err)
 	}
 }

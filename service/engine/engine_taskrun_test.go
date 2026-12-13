@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -123,6 +122,8 @@ func (s *stubTaskRunController) Wait(ctx context.Context, runID string) (*taskru
 
 func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	e := GetEngineService("HyperBot")
+	sink := &recordingSink{}
+	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
@@ -145,11 +146,6 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		t.Fatalf("NewWithController: %v", err)
 	}
 	e.runtime.tasks = tasks
-
-	// 预先写入已定稿消息与两条流式增量，验证拦截早产回复时只回滚尾部 delta
-	e.view.appendMessage(RecMessage, model.NewAssistantMessage("prior message"))
-	e.view.appendMessage(RecDelta, model.Message{Role: model.RoleAssistant, Content: "partial "})
-	e.view.appendMessage(RecDelta, model.Message{Role: model.RoleAssistant, Content: "abandon"})
 
 	sess := session.NewSession("HyperBot", "u1", "s1")
 	inv := agent.NewInvocation(agent.WithInvocationSession(sess))
@@ -174,15 +170,15 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		t.Fatalf("blocked response=%+v, want Done=false and empty Choices", afterRes.CustomResponse)
 	}
 
-	recs := e.Records()
-	if len(recs) != 1 || !strings.Contains(recs[0], "prior message") {
-		t.Fatalf("trailing deltas must be discarded cleanly, got records=%v", recs)
+	discards := sink.snapshotDiscards()
+	if len(discards) != 1 || discards[0] != "s1" {
+		t.Fatalf("discards = %v, want [s1]", discards)
 	}
-	var n notice
-	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
-		t.Fatalf("unmarshal notice: %v", err)
+	notices := sink.snapshotNotices()
+	if len(notices) != 1 || notices[0].sessionID != "s1" {
+		t.Fatalf("notices = %+v, want 1 notice for s1", notices)
 	}
-	if n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
+	if n := notices[0].notice; n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
 		t.Fatalf("notice=%+v, want warning source=%q code=taskrun_waiting", n, NoticeSourceTaskRun)
 	}
 
@@ -200,21 +196,12 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		t.Fatalf("BeforeModel returned too early (%v), did not wait for Worker", elapsed)
 	}
 
-	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
-		t.Fatalf("unmarshal cleared notice: %v", err)
+	notices = sink.snapshotNotices()
+	if len(notices) != 2 || notices[1].sessionID != "s1" {
+		t.Fatalf("notices after BeforeModelWait = %+v, want 2 notices", notices)
 	}
-	if n.Kind != NoticeNone {
-		t.Fatalf("waiting notice must clear after BeforeModelWait, got %+v", n)
-	}
-
-	// 验证即使同文案的其他来源通知也不会被 taskrun 守卫误清
-	e.view.setNotice(NoticeWarning, "other_warning", nil)
-	e.runtime.clearTaskRunNotice()
-	if err := json.Unmarshal([]byte(e.NoticeJSON()), &n); err != nil {
-		t.Fatalf("unmarshal non-taskrun notice: %v", err)
-	}
-	if n.Kind != NoticeWarning {
-		t.Fatalf("clearTaskRunNotice must not clear notice from another source, got %+v", n)
+	if clr := notices[1].notice; clr.Kind != NoticeNone || clr.Source != NoticeSourceTaskRun {
+		t.Fatalf("clear notice = %+v, want Kind=none Source=%q", clr, NoticeSourceTaskRun)
 	}
 
 	if len(req.Messages) != 3 {

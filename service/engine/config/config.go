@@ -32,6 +32,16 @@ func LoadConfig(path string) (*Config, error) {
 	return &YamlConfig, nil
 }
 
+// LoadTemplate 从内置模板解析默认配置并执行规范化（不触碰磁盘）。
+func LoadTemplate() (*Config, error) {
+	var cfg Config
+	if err := yaml.Unmarshal([]byte(Template), &cfg); err != nil {
+		return nil, fmt.Errorf("failed to parse config template: %v", err)
+	}
+	cfg.Normalize()
+	return &cfg, nil
+}
+
 // Normalize 规范化全局配置并填充默认值。
 func (c *Config) Normalize() {
 	c.Model.Normalize()

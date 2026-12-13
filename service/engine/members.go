@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"HyperBot/service/engine/config"
 	functionTools "HyperBot/service/engine/tools/functions"
@@ -33,19 +34,16 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
 
-	toolsets := make([]tool.ToolSet, 0, 1+len(r.mcpToolsets)+len(role.toolsets))
+	mcps := r.mcpToolsetsSnapshot()
+	toolsets := make([]tool.ToolSet, 0, 1+len(mcps)+len(role.toolsets))
 	toolsets = append(toolsets, r.builtinToolsets...)
 	toolsets = append(toolsets, role.toolsets...)
-	toolsets = append(toolsets, r.mcpToolsets...)
+	toolsets = append(toolsets, mcps...)
 
 	counter, _ := tiktoken.New(modelConfig.Model)
 
 	opts := []llmagent.Option{
-		llmagent.WithGenerationConfig(model.GenerationConfig{
-			MaxTokens:       &modelConfig.MaxTokens,
-			Stream:          modelConfig.Stream,
-			ReasoningEffort: modelConfig.ReasoningEffortPtr(),
-		}), llmagent.WithTools(tools),
+		llmagent.WithGenerationConfig(buildGenerationConfig(modelConfig)), llmagent.WithTools(tools),
 		llmagent.WithGlobalInstruction(role.prompt),
 		llmagent.WithToolSets(toolsets),
 		llmagent.WithRefreshToolSetsOnRun(true),
@@ -57,10 +55,10 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 		llmagent.WithEnableParallelTools(true),
 	}
 	opts = append(opts, contextCompactionOptions(modelConfig.ContextWindow, counter)...)
-	if r.skillRepo != nil {
+	if skillRepo := r.skillRepoSnapshot(); skillRepo != nil {
 		// SkillRepo 为 nil 时必须跳过 WithSkills，否则工具声明会 panic
 		opts = append(opts,
-			llmagent.WithSkills(r.skillRepo),
+			llmagent.WithSkills(skillRepo),
 			// 仅注入技能知识，执行统一经由 localexec
 			llmagent.WithSkillToolProfile(llmagent.SkillToolProfileKnowledgeOnly),
 		)
@@ -83,6 +81,20 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 		modelConfig,
 		opts,
 	)
+}
+
+func buildGenerationConfig(modelConfig config.Model) model.GenerationConfig {
+	genCfg := model.GenerationConfig{
+		MaxTokens:       &modelConfig.MaxTokens,
+		Stream:          modelConfig.Stream,
+		ReasoningEffort: modelConfig.ReasoningEffortPtr(),
+	}
+	if strings.EqualFold(modelConfig.APIType, config.APITypeAnthropic) && genCfg.ReasoningEffort != nil {
+		// Anthropic adaptive thinking 依赖 ThinkingEnabled=true 才会下发 output_config.effort
+		enabled := true
+		genCfg.ThinkingEnabled = &enabled
+	}
+	return genCfg
 }
 
 // initMainAgent 装配交互式主 agent。

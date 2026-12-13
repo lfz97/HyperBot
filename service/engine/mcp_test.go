@@ -208,21 +208,20 @@ stdin_mcp:
 	r.configFolderPath = cfgDir
 	r.hyperBotConfigPath = cfgPath
 	r.skillFolderPath = skillsDir
-	if err := e.flush(); err != nil {
+	if _, err := e.flush(); err != nil {
 		t.Fatalf("flush failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
-	e.runtime.newSessionID()
 
 	if len(e.runtime.mcpToolsets) != 2 {
 		t.Fatalf("flush 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.runtime.mcpToolsets), namesOf(e.runtime.mcpToolsets))
 	}
-	info := e.runtime.startupInfo()
+	info := e.StartupInfo()
 	if info.MCP != 2 {
-		t.Fatalf("startupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
+		t.Fatalf("StartupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
 	}
 
-	if err := e.flush(); err != nil {
+	if _, err := e.flush(); err != nil {
 		t.Fatalf("second flush failed: %v", err)
 	}
 	if len(e.runtime.mcpToolsets) != 2 {

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,63 +12,36 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-// ListResumeItems 返回当前目录可恢复会话列表的 JSON 字符串。
-func (e *Engine) ListResumeItems() string {
-	items, err := e.listResumeItems()
-	if err != nil {
-		e.view.appendTyped(RecError, "failed to read session list: "+err.Error())
-		return "[]"
+// ListSessions 查询当前用户会话元数据列表并按更新时间降序排列（原始文本与时间戳）。
+func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if len(items) == 0 {
-		e.view.setNotice(NoticeWarning, "resume_empty", nil)
-		return "[]"
+	cfg := e.runtime.config.snapshot()
+	if cfg == nil || e.runtime.sessionService == nil {
+		return nil, ErrEngineNotReady
 	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
-}
-
-// CheckoutSession 在空闲时切换到指定会话并重放历史记录。
-// 切换全程持有会话变更槽位，与 SubmitInput/NewConversation/ClearRecords/
-// StartGoal 互斥，避免切换期间有 turn 使用旧 SessionId 并发改写记录。
-func (e *Engine) CheckoutSession(id string) error {
-	if !e.turns.beginSessionOp() {
-		e.view.setNotice(NoticeWarning, "busy_resume", nil)
-		return fmt.Errorf("conversation in progress")
-	}
-	defer e.turns.endSessionOp()
-	if err := e.switchSession(id); err != nil {
-		e.view.appendTyped(RecError, "failed to restore session: "+err.Error())
-		return err
-	}
-	e.view.setNotice(NoticeSuccess, "resumed", map[string]string{"id": shortID(id)})
-	return nil
-}
-
-// listResumeItems 查询当前用户会话列表并按更新时间降序排列。
-func (e *Engine) listResumeItems() ([]ResumeItem, error) {
 	sessions, err := e.runtime.sessionService.ListSessions(
-		context.Background(),
-		session.UserKey{AppName: e.runtime.agentName, UserID: e.runtime.config.snapshot().User.UserID},
+		ctx,
+		session.UserKey{AppName: e.runtime.agentName, UserID: cfg.User.UserID},
 	)
 	if err != nil {
 		return nil, err
 	}
-	cur := e.runtime.agentRunner.SessionID()
 	type entry struct {
-		item      ResumeItem
+		meta      SessionMeta
 		updatedAt time.Time
 	}
 	entries := make([]entry, 0, len(sessions))
 	for _, s := range sessions {
+		if s == nil {
+			continue
+		}
 		entries = append(entries, entry{
-			item: ResumeItem{
+			meta: SessionMeta{
 				ID:        s.ID,
-				Title:     firstUserText(s),
-				UpdatedAt: s.UpdatedAt.Local().Format("01-02 15:04"),
-				Current:   s.ID == cur,
+				FirstText: firstUserTextRaw(s),
+				UpdatedAt: s.UpdatedAt,
 			},
 			updatedAt: s.UpdatedAt,
 		})
@@ -78,15 +50,47 @@ func (e *Engine) listResumeItems() ([]ResumeItem, error) {
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].updatedAt.After(entries[j].updatedAt)
 	})
-	items := make([]ResumeItem, len(entries))
+	out := make([]SessionMeta, len(entries))
 	for i, en := range entries {
-		items[i] = en.item
+		out[i] = en.meta
 	}
-	return items, nil
+	return out, nil
 }
 
-// firstUserText 提取会话中首条非空用户输入文本并截断作为标题。
-func firstUserText(s *session.Session) string {
+// LoadSession 加载指定会话的历史记录与待办清单快照，不持有任何 UI 展示状态。
+func (e *Engine) LoadSession(ctx context.Context, id string) (*SessionSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg := e.runtime.config.snapshot()
+	if cfg == nil || e.runtime.sessionService == nil {
+		return nil, ErrEngineNotReady
+	}
+	sess, err := e.runtime.sessionService.GetSession(
+		ctx,
+		session.Key{AppName: e.runtime.agentName, UserID: cfg.User.UserID, SessionID: id},
+	)
+	if err != nil {
+		return nil, err
+	}
+	if sess == nil {
+		return nil, fmt.Errorf("session %s does not exist", id)
+	}
+	// 根 invocation 的 Branch 默认为 agent 名，todo_write 按该 branch 写入。
+	items, _ := todo.GetTodos(sess, e.runtime.agentName)
+	var records []Record
+	for i := range sess.Events {
+		records = append(records, replayEventToRecords(&sess.Events[i])...)
+	}
+	return &SessionSnapshot{
+		ID:      id,
+		Records: records,
+		Todos:   items,
+	}, nil
+}
+
+// firstUserTextRaw 提取会话中首条非空用户输入原始文本（仅做空白与换行归一，不截断）。
+func firstUserTextRaw(s *session.Session) string {
 	for i := range s.Events {
 		ev := &s.Events[i]
 		if ev.Author != "user" || ev.Response == nil {
@@ -101,44 +105,16 @@ func firstUserText(s *session.Session) string {
 			if text == "" {
 				continue
 			}
-			text = strings.ReplaceAll(text, "\n", " ")
-			if runes := []rune(text); len(runes) > 40 {
-				text = string(runes[:40]) + "…"
-			}
-			return text
+			return strings.ReplaceAll(text, "\n", " ")
 		}
 	}
-	return "(no text message)"
+	return ""
 }
 
-// switchSession 加载目标会话并重放其历史事件到消息日志。
-func (e *Engine) switchSession(id string) error {
-	sess, err := e.runtime.sessionService.GetSession(
-		context.Background(),
-		session.Key{AppName: e.runtime.agentName, UserID: e.runtime.config.snapshot().User.UserID, SessionID: id},
-	)
-	if err != nil {
-		return err
-	}
-	if sess == nil {
-		return fmt.Errorf("session %s does not exist", id)
-	}
-	e.runtime.agentRunner.SetSessionID(id)
-	// 根 invocation 的 Branch 默认为 agent 名，todo_write 按该 branch 写入。
-	// 恢复会话时直接从已加载的 session state 取快照，避免 TUI 读会话库。
-	items, _ := todo.GetTodos(sess, e.runtime.agentName)
-	e.view.resetTodoSnapshot(items)
-	e.view.clearRecords()
-	for i := range sess.Events {
-		e.replayEvent(&sess.Events[i])
-	}
-	return nil
-}
-
-// replayEvent 将持久化会话事件转换为内部类型化消息记录。
-func (e *Engine) replayEvent(ev *event.Event) {
-	if ev.Response == nil {
-		return
+// replayEventToRecords 将持久化会话事件转换为只读领域记录切片。
+func replayEventToRecords(ev *event.Event) []Record {
+	if ev == nil || ev.Response == nil {
+		return nil
 	}
 	if ev.Author == "user" {
 		for _, ch := range ev.Response.Choices {
@@ -148,27 +124,22 @@ func (e *Engine) replayEvent(ev *event.Event) {
 			}
 			// 过滤引擎注入的内部标记消息，避免重放时多出虚假用户记录
 			if isHiddenUserRecord(msg) {
-				return
+				return nil
 			}
 			if strings.TrimSpace(msg.Content) != "" {
-				e.view.appendTyped(RecUser, msg.Content)
-				return
+				return []Record{{Type: RecUser, Text: msg.Content}}
 			}
 		}
-		return
+		return nil
 	}
+	var out []Record
 	for _, ch := range ev.Response.Choices {
 		m := ch.Message
 		if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && m.Role != "tool" {
 			continue
 		}
-		e.view.appendMessage(RecMessage, m)
+		cloned := cloneMessage(m)
+		out = append(out, Record{Type: RecMessage, Msg: &cloned})
 	}
-}
-
-func shortID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
-	}
-	return id
+	return out
 }

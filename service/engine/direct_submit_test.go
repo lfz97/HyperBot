@@ -16,22 +16,30 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
 
-// fakeManagedRunner 模拟受管 Runner，记录 Run/Cancel 调用并通过手动关闭通道结束 turn。
+type recordedRunCall struct {
+	sessionID string
+	requestID string
+	prompt    string
+}
+
+// fakeManagedRunner 模拟受管 Runner，记录各次 Run 的 sessionID/requestID/prompt 并允许按 requestID 控制事件通道。
 type fakeManagedRunner struct {
 	mu        sync.Mutex
-	runIDs    []string
-	messages  []string
+	calls     []recordedRunCall
 	cancelled []string
-	runCalled chan struct{}
-	cur       chan *event.Event
+	runCalled chan string
+	channels  map[string]chan *event.Event
 }
 
 func newFakeManagedRunner() *fakeManagedRunner {
-	return &fakeManagedRunner{runCalled: make(chan struct{}, 8)}
+	return &fakeManagedRunner{
+		runCalled: make(chan string, 16),
+		channels:  make(map[string]chan *event.Event),
+	}
 }
 
 func (f *fakeManagedRunner) Run(
-	_ context.Context, _ string, _ string, msg model.Message, opts ...agent.RunOption,
+	_ context.Context, _ string, sessionID string, msg model.Message, opts ...agent.RunOption,
 ) (<-chan *event.Event, error) {
 	var ro agent.RunOptions
 	for _, o := range opts {
@@ -39,11 +47,14 @@ func (f *fakeManagedRunner) Run(
 	}
 	ch := make(chan *event.Event)
 	f.mu.Lock()
-	f.runIDs = append(f.runIDs, ro.RequestID)
-	f.messages = append(f.messages, msg.Content)
-	f.cur = ch
+	f.calls = append(f.calls, recordedRunCall{
+		sessionID: sessionID,
+		requestID: ro.RequestID,
+		prompt:    msg.Content,
+	})
+	f.channels[ro.RequestID] = ch
 	f.mu.Unlock()
-	f.runCalled <- struct{}{}
+	f.runCalled <- ro.RequestID
 	return ch, nil
 }
 
@@ -63,10 +74,10 @@ func (f *fakeManagedRunner) RunStatus(string) (runner.RunStatus, bool) {
 func (f *fakeManagedRunner) lastRunID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.runIDs) == 0 {
+	if len(f.calls) == 0 {
 		return ""
 	}
-	return f.runIDs[len(f.runIDs)-1]
+	return f.calls[len(f.calls)-1].requestID
 }
 
 func (f *fakeManagedRunner) cancelIDs() []string {
@@ -78,21 +89,29 @@ func (f *fakeManagedRunner) cancelIDs() []string {
 func (f *fakeManagedRunner) runCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.runIDs)
+	return len(f.calls)
 }
 
-func (f *fakeManagedRunner) closeCurrent() {
+func (f *fakeManagedRunner) recordedCalls() []recordedRunCall {
 	f.mu.Lock()
-	ch := f.cur
+	defer f.mu.Unlock()
+	return append([]recordedRunCall(nil), f.calls...)
+}
+
+func (f *fakeManagedRunner) closeRun(reqID string) {
+	f.mu.Lock()
+	ch := f.channels[reqID]
+	delete(f.channels, reqID)
 	f.mu.Unlock()
 	if ch != nil {
 		close(ch)
 	}
 }
 
-func (f *fakeManagedRunner) sendCurrent(evt *event.Event) {
+func (f *fakeManagedRunner) sendAndClose(reqID string, evt *event.Event) {
 	f.mu.Lock()
-	ch := f.cur
+	ch := f.channels[reqID]
+	delete(f.channels, reqID)
 	f.mu.Unlock()
 	if ch != nil {
 		ch <- evt
@@ -100,80 +119,39 @@ func (f *fakeManagedRunner) sendCurrent(evt *event.Event) {
 	}
 }
 
-func (f *fakeManagedRunner) sentMessages() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.messages...)
-}
-
-func newDirectSubmitEngine(fake *fakeManagedRunner) *Engine {
+func newTestRunEngine(fake *fakeManagedRunner) (*Engine, *recordingSink) {
 	e := GetEngineService("test")
+	sink := &recordingSink{}
+	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{})
-	e.runtime.agentRunner = &Agentrunner{Runner: fake, sessionID: "s-direct-submit"}
+	e.runtime.agentRunner = &Agentrunner{Runner: fake}
 	e.prepare = nil
-	return e
-}
-
-func waitIdle(t *testing.T, e *Engine) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !e.turns.isRunning() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("turn 未在 2s 内结束（running 仍为 true）")
-}
-
-func TestSubmitInputGateBusyAndIdle(t *testing.T) {
-	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
-
-	if !e.SubmitInput("hello") {
-		t.Fatal("空闲时必须接受提交")
-	}
-	<-fake.runCalled
-	if e.SubmitInput("second") {
-		t.Fatal("turn 进行中必须拒绝提交")
-	}
-	fake.closeCurrent()
-	waitIdle(t, e)
-
-	if !e.SubmitInput("again") {
-		t.Fatal("turn 结束后必须恢复可提交")
-	}
-	<-fake.runCalled
-	fake.closeCurrent()
-	waitIdle(t, e)
-
-	if got := fake.runCount(); got != 2 {
-		t.Fatalf("Run 调用次数=%d, want 2", got)
-	}
-	if got := len(e.Records()); got != 2 {
-		t.Fatalf("用户记录条数=%d, want 2", got)
-	}
+	return e, sink
 }
 
 // 每轮只执行一次 prepare，且必须先于 Runner.Run；重试不重复刷新。
 func TestRunTurnPreparesOnceBeforeRun(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, _ := newTestRunEngine(fake)
 	var calls int
 	e.prepare = func(context.Context) error {
 		calls++
 		return nil
 	}
 
-	if !e.SubmitInput("hello") {
-		t.Fatal("空闲时必须接受提交")
-	}
-	<-fake.runCalled
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+	}()
+
+	reqID := <-fake.runCalled
 	if calls != 1 {
 		t.Fatalf("prepare 调用次数=%d, want 1", calls)
 	}
-	fake.closeCurrent()
-	waitIdle(t, e)
+	fake.closeRun(reqID)
+	if out := <-done; out != TurnOutcomeCompleted {
+		t.Fatalf("outcome = %q, want completed", out)
+	}
 	if calls != 1 {
 		t.Fatalf("收尾后 prepare 调用次数=%d, want 1", calls)
 	}
@@ -182,193 +160,240 @@ func TestRunTurnPreparesOnceBeforeRun(t *testing.T) {
 // prepare 失败时用户消息尚未入库，本轮必须直接结束且不发起 Run（空 prompt 重试会丢输入）。
 func TestPrepareFailureEndsTurnWithoutRun(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, sink := newTestRunEngine(fake)
 	e.prepare = func(context.Context) error { return errors.New("boom") }
 
-	if !e.SubmitInput("hello") {
-		t.Fatal("空闲时必须接受提交")
+	out := e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+	if out != TurnOutcomeFailed {
+		t.Fatalf("outcome = %q, want failed", out)
 	}
-	waitIdle(t, e)
-
 	if got := fake.runCount(); got != 0 {
 		t.Fatalf("prepare 失败不得发起 Run，got %d", got)
 	}
-	recs := e.Records()
+	recs := sink.snapshotRecords()
 	if len(recs) == 0 {
 		t.Fatal("prepare 失败必须留下错误记录")
 	}
 	last := recs[len(recs)-1]
-	if !strings.Contains(last, "runtime prepare failed") || !strings.Contains(last, "boom") {
-		t.Fatalf("错误记录内容不符: %s", last)
+	if last.sessionID != "s1" || last.rec.Type != RecError ||
+		!strings.Contains(last.rec.Text, "runtime prepare failed") || !strings.Contains(last.rec.Text, "boom") {
+		t.Fatalf("错误记录内容不符: %+v", last)
 	}
 }
 
 // prepare 期间收到中断时按取消收尾，不再发起 Run。
-func TestCancelDuringPrepareSkipsRun(t *testing.T) {
+func TestCancelDuringPrepareReturnsCancelled(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, _ := newTestRunEngine(fake)
 	e.prepare = func(ctx context.Context) error {
-		e.Interrupt()
+		e.Cancel("r1")
 		return ctx.Err()
 	}
 
-	if !e.SubmitInput("hello") {
-		t.Fatal("空闲时必须接受提交")
+	out := e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+	if out != TurnOutcomeCancelled {
+		t.Fatalf("outcome = %q, want cancelled", out)
 	}
-	waitIdle(t, e)
-
 	if got := fake.runCount(); got != 0 {
 		t.Fatalf("取消后不得发起 Run，got %d", got)
 	}
-	if got := noticeKind(t, e); got != NoticeCancelled {
-		t.Fatalf("notice=%q, want %q", got, NoticeCancelled)
-	}
 }
 
-func TestSubmitInputEmptyRejected(t *testing.T) {
+func TestRunTurnEmptySessionRejected(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, sink := newTestRunEngine(fake)
 
-	if e.SubmitInput("") {
-		t.Fatal("空输入必须拒绝（return false）")
-	}
-	if e.SubmitInput("   ") {
-		t.Fatal("纯空白输入同上")
-	}
-	if e.turns.isRunning() {
-		t.Fatal("空输入不得占坑")
+	if out := e.RunTurn(context.Background(), TurnRequest{SessionID: "  ", Prompt: "hello"}); out != TurnOutcomeFailed {
+		t.Fatalf("empty session must fail, got %q", out)
 	}
 	if got := fake.runCount(); got != 0 {
-		t.Fatalf("空输入不得触发 Run，got %d", got)
+		t.Fatalf("empty session must not trigger Run, got %d", got)
+	}
+	if recs := sink.snapshotRecords(); len(recs) == 0 || recs[0].rec.Type != RecError {
+		t.Fatalf("empty session must emit error record, got %+v", recs)
 	}
 }
 
-func TestInterruptCancelsCurrentRequestID(t *testing.T) {
+func TestCancelCancelsActiveRequestID(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, _ := newTestRunEngine(fake)
 
-	e.SubmitInput("hello")
-	<-fake.runCalled
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r-cancel", Prompt: "hello"})
+	}()
+	reqID := <-fake.runCalled
 
-	if !e.Interrupt() {
-		t.Fatal("运行期 Interrupt 必须返回 true")
+	if !e.Cancel(reqID) {
+		t.Fatal("运行期 Cancel 必须返回 true")
 	}
 	ids := fake.cancelIDs()
-	if len(ids) != 1 || ids[0] != fake.lastRunID() {
-		t.Fatalf("Cancel 收到 %v, want [%s]（当前 requestID）", ids, fake.lastRunID())
+	if len(ids) != 1 || ids[0] != reqID {
+		t.Fatalf("Cancel 收到 %v, want [%s]（当前 requestID）", ids, reqID)
 	}
-	fake.closeCurrent()
-	waitIdle(t, e)
+	fake.closeRun(reqID)
+	if out := <-done; out != TurnOutcomeCancelled {
+		t.Fatalf("outcome = %q, want cancelled", out)
+	}
 }
 
-func TestPendingCancelNotLeakedToNextTurn(t *testing.T) {
+func TestPendingCancelNotLeakedToNextRun(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, _ := newTestRunEngine(fake)
 
-	ts, ok := e.turns.begin()
+	ar, ok := e.runs.begin(context.Background(), "stale-req")
 	if !ok {
-		t.Fatal("beginTurn failed on idle engine")
+		t.Fatal("begin failed on idle engine")
 	}
-	if !e.Interrupt() {
-		t.Fatal("运行期 Interrupt 必须返回 true")
+	if !e.Cancel("stale-req") {
+		t.Fatal("运行期 Cancel 必须返回 true")
 	}
-	e.turns.finish(ts)
+	e.runs.finish(ar)
 
-	if !e.SubmitInput("next") {
-		t.Fatal("收尾后必须可提交")
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "next-req", Prompt: "next"})
+	}()
+	reqID := <-fake.runCalled
+	fake.closeRun(reqID)
+	if out := <-done; out != TurnOutcomeCompleted {
+		t.Fatalf("下一轮不得被泄漏取消: outcome=%q", out)
 	}
-	<-fake.runCalled
-	fake.closeCurrent()
-	waitIdle(t, e)
-
 	if got := fake.runCount(); got != 1 {
 		t.Fatalf("下一轮必须真实发起 Run, got %d", got)
-	}
-	if got := noticeKind(t, e); got == NoticeCancelled {
-		t.Fatal("取消意图泄漏：下一轮被误取消")
 	}
 }
 
 func TestRetryIsCleanEmptyInvocation(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, sink := newTestRunEngine(fake)
 
-	if !e.SubmitInput("Q1") {
-		t.Fatal("空闲时必须接受提交")
-	}
-	<-fake.runCalled
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r-retry", Prompt: "Q1"})
+	}()
+	reqID := <-fake.runCalled
 
-	// 缩短退避间隔以加速测试（控制器随轮次创建）
-	e.turns.mu.Lock()
-	cur := e.turns.curTurn
-	e.turns.mu.Unlock()
+	// 缩短退避间隔以加速测试（控制器随运行创建）
+	e.runs.mu.Lock()
+	cur := e.runs.runs[reqID]
+	e.runs.mu.Unlock()
 	cur.retryMu.Lock()
 	cur.retry.gap = 5 * time.Millisecond
 	cur.retryMu.Unlock()
 
-	fake.sendCurrent(&event.Event{Response: &model.Response{
+	fake.sendAndClose(reqID, &event.Event{Response: &model.Response{
 		Done:  true,
 		Error: &model.ResponseError{Type: "api_error", Message: "boom"},
 	}})
 
-	<-fake.runCalled
-	fake.closeCurrent()
-	waitIdle(t, e)
+	reqID2 := <-fake.runCalled
+	fake.closeRun(reqID2)
+	if out := <-done; out != TurnOutcomeCompleted {
+		t.Fatalf("retry outcome = %q, want completed", out)
+	}
 
-	msgs := fake.sentMessages()
-	if len(msgs) != 2 {
-		t.Fatalf("Run 次数=%d, want 2（首次+重试）: %v", len(msgs), msgs)
+	calls := fake.recordedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("Run 次数=%d, want 2（首次+重试）: %+v", len(calls), calls)
 	}
-	if msgs[0] != "Q1" {
-		t.Fatalf("首次 invocation=%q, want 原始输入", msgs[0])
+	if calls[0].prompt != "Q1" {
+		t.Fatalf("首次 invocation=%q, want 原始输入", calls[0].prompt)
 	}
-	if msgs[1] != "" {
-		t.Fatalf("重试 invocation=%q, want 空消息（干净重试，不喂错误详情）", msgs[1])
+	if calls[1].prompt != "" {
+		t.Fatalf("重试 invocation=%q, want 空消息（干净重试，不喂错误详情）", calls[1].prompt)
 	}
-	recs := e.Records()
-	if len(recs) == 0 {
+	if recs := sink.snapshotRecords(); len(recs) == 0 {
 		t.Fatal("terminal error 应产生错误记录")
 	}
 }
 
-func TestInterruptIdleReturnsFalse(t *testing.T) {
-	e := newDirectSubmitEngine(newFakeManagedRunner())
-	if e.Interrupt() {
-		t.Fatal("非运行期 Interrupt 必须返回 false")
+func TestCancelIdleReturnsFalse(t *testing.T) {
+	e, _ := newTestRunEngine(newFakeManagedRunner())
+	if e.Cancel("non-existent") {
+		t.Fatal("非运行期 Cancel 必须返回 false")
 	}
 }
 
-func TestRetryStateIsPerTurn(t *testing.T) {
+func TestRetryStateIsPerRun(t *testing.T) {
 	fake := newFakeManagedRunner()
-	e := newDirectSubmitEngine(fake)
+	e, _ := newTestRunEngine(fake)
 
-	if !e.SubmitInput("first") {
-		t.Fatal("提交必须成功")
-	}
-	<-fake.runCalled
-	// 在上一轮的控制器上留下脏状态，下一轮必须不受影响
-	e.turns.mu.Lock()
-	cur := e.turns.curTurn
-	e.turns.mu.Unlock()
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "first"})
+	}()
+	req1 := <-fake.runCalled
+	e.runs.mu.Lock()
+	cur := e.runs.runs[req1]
+	e.runs.mu.Unlock()
 	cur.retryMu.Lock()
 	cur.retry.streak = 2
 	cur.retryMu.Unlock()
-	fake.closeCurrent()
-	waitIdle(t, e)
+	fake.closeRun(req1)
+	<-done
 
-	if !e.SubmitInput("next") {
-		t.Fatal("收尾后必须可提交")
-	}
-	<-fake.runCalled
-	e.turns.mu.Lock()
-	next := e.turns.curTurn
-	e.turns.mu.Unlock()
+	done2 := make(chan TurnOutcome, 1)
+	go func() {
+		done2 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r2", Prompt: "next"})
+	}()
+	req2 := <-fake.runCalled
+	e.runs.mu.Lock()
+	next := e.runs.runs[req2]
+	e.runs.mu.Unlock()
 	next.retryMu.Lock()
 	streak, cancel := next.retry.streak, next.retry.cancelRequested
 	next.retryMu.Unlock()
 	if streak != 0 || cancel {
 		t.Fatalf("新一轮控制器必须全新: streak=%d cancel=%v", streak, cancel)
 	}
-	fake.closeCurrent()
-	waitIdle(t, e)
+	fake.closeRun(req2)
+	<-done2
+}
+
+// TestRunTurnConcurrentDifferentSessions 验证多会话并发执行时会话路由与事件派发互不干扰。
+func TestRunTurnConcurrentDifferentSessions(t *testing.T) {
+	fake := newFakeManagedRunner()
+	e, sink := newTestRunEngine(fake)
+
+	done1 := make(chan TurnOutcome, 1)
+	done2 := make(chan TurnOutcome, 1)
+	go func() {
+		done1 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hi-1"})
+	}()
+	go func() {
+		done2 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s2", RequestID: "r2", Prompt: "hi-2"})
+	}()
+
+	// 两个会话同时在飞，均已进入 Runner.Run
+	gotIDs := map[string]bool{}
+	gotIDs[<-fake.runCalled] = true
+	gotIDs[<-fake.runCalled] = true
+	if !gotIDs["r1"] || !gotIDs["r2"] {
+		t.Fatalf("expected both r1 and r2 running concurrently, got %+v", gotIDs)
+	}
+
+	fake.sendAndClose("r1", &event.Event{Response: &model.Response{
+		Choices: []model.Choice{{Message: model.NewAssistantMessage("reply-1")}},
+	}})
+	fake.sendAndClose("r2", &event.Event{Response: &model.Response{
+		Choices: []model.Choice{{Message: model.NewAssistantMessage("reply-2")}},
+	}})
+
+	if out := <-done1; out != TurnOutcomeCompleted {
+		t.Fatalf("s1 outcome = %q, want completed", out)
+	}
+	if out := <-done2; out != TurnOutcomeCompleted {
+		t.Fatalf("s2 outcome = %q, want completed", out)
+	}
+
+	bySession := map[string]string{}
+	for _, entry := range sink.snapshotRecords() {
+		if entry.rec.Msg != nil {
+			bySession[entry.sessionID] = entry.rec.Msg.Content
+		}
+	}
+	if bySession["s1"] != "reply-1" || bySession["s2"] != "reply-2" {
+		t.Fatalf("session records mixed up: %+v", bySession)
+	}
 }

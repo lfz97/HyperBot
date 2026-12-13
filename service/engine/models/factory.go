@@ -36,3 +36,23 @@ func New(cfg config.Model, opts ...Options) (model.Model, error) {
 		return nil, fmt.Errorf("unsupported API type %q, check model.apitype in config", cfg.APIType)
 	}
 }
+
+func formatAuthHeader(headerName, apiKey string) (name, value string) {
+	name = strings.TrimSpace(headerName)
+	key := strings.TrimSpace(apiKey)
+	if strings.EqualFold(name, "Authorization") {
+		if len(key) >= 7 && strings.EqualFold(key[:7], "bearer ") {
+			return name, key
+		}
+		return name, "Bearer " + key
+	}
+	return name, key
+}
+
+func stripBearerPrefix(apiKey string) string {
+	key := strings.TrimSpace(apiKey)
+	if len(key) >= 7 && strings.EqualFold(key[:7], "bearer ") {
+		return strings.TrimSpace(key[7:])
+	}
+	return key
+}

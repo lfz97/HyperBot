@@ -24,8 +24,8 @@ type EngineView interface {
 	ListResumeItems() string
 	CheckoutSession(id string) error
 	StartGoal(objective string) error // running 时拒绝
-	FirstStartupJSON() string
-	ApplyFirstStartupConfig(vals map[string]string) error
+	ConfigJSON() string
+	UpdateConfig(vals map[string]string) error
 }
 
 const noticeTTL = 4 * time.Second
@@ -117,24 +117,24 @@ func (t *TUI) checkoutSessionCmd(id string) tea.Cmd {
 	}
 }
 
-// applyFirstStartupConfigCmd 异步提交首次配置并重装引擎（flush 属于慢操作）。
-func (t *TUI) applyFirstStartupConfigCmd(vals map[string]string) tea.Cmd {
+// updateConfigCmd 异步保存配置并触发引擎启动或热重载（属于慢操作）。
+func (t *TUI) updateConfigCmd(vals map[string]string) tea.Cmd {
 	return func() tea.Msg {
-		return configAppliedMsg{err: t.engine.ApplyFirstStartupConfig(vals)}
+		return configAppliedMsg{err: t.engine.UpdateConfig(vals)}
 	}
 }
 
-// wireFirstStartup 对应首次启动状态快照。
-type wireFirstStartup struct {
+// wireConfigState 对应配置阶段与模型表单字段快照。
+type wireConfigState struct {
 	State  string            `json:"state"` // booting | config | ready
 	Fields map[string]string `json:"fields,omitempty"`
 }
 
-// fetchFirstStartup 拉取并解析首次启动状态，失败返回 false。
-func (t *TUI) fetchFirstStartup() (wireFirstStartup, bool) {
-	var fs wireFirstStartup
-	if err := json.Unmarshal([]byte(t.engine.FirstStartupJSON()), &fs); err != nil {
-		return wireFirstStartup{}, false
+// fetchConfigState 拉取并解析配置状态与表单预填字段，失败返回 false。
+func (t *TUI) fetchConfigState() (wireConfigState, bool) {
+	var cs wireConfigState
+	if err := json.Unmarshal([]byte(t.engine.ConfigJSON()), &cs); err != nil {
+		return wireConfigState{}, false
 	}
-	return fs, true
+	return cs, true
 }

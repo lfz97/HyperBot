@@ -37,37 +37,56 @@ func (r *runtimeState) assembleConfig() error {
 	return nil
 }
 
+type summaryFunc func(string)
+
+func (f summaryFunc) AppendSummary(text string) { f(text) }
+
 // summarizerResolver 返回按当前配置快照构造摘要器的函数，支持热重载后生效。
 func (r *runtimeState) summarizerResolver() func(context.Context, *session.Session) (summary.SessionSummarizer, error) {
-	return func(context.Context, *session.Session) (summary.SessionSummarizer, error) {
-		return s.NewSummarizer(r.config.snapshot().Model, r.view), nil
+	return func(_ context.Context, sess *session.Session) (summary.SessionSummarizer, error) {
+		sid := ""
+		if sess != nil {
+			sid = sess.ID
+		}
+		sink := summaryFunc(func(text string) {
+			r.sink.emitTyped(sid, RecSummary, text)
+		})
+		return s.NewSummarizer(r.config.snapshot().Model, sink), nil
 	}
 }
 
-// buildSessionService 构建按 CWD 隔离的 SQLite 会话服务，初始化失败时降级为内存服务。
-func (r *runtimeState) buildSessionService() session.Service {
+// buildSessionService 构建按 CWD 隔离的 SQLite 会话服务，初始化失败时降级为内存服务并返回告警通知。
+func (r *runtimeState) buildSessionService() (session.Service, []Notice) {
 	dbPath := filepath.Join(r.cwd, HyperBotConfigFolder, sessionDBFileName)
 	summarizer := summary.NewDynamicSummarizer(r.summarizerResolver())
 
 	svc, err := s.NewSQLiteSessionService(dbPath, summarizer)
 	if err == nil {
-		return svc
+		return svc, nil
 	}
 
 	// 用 os.Stat 判断目录缺失，避免依赖 sqlite3 驱动的错误映射
 	if _, statErr := os.Stat(filepath.Dir(dbPath)); os.IsNotExist(statErr) {
 		if mkErr := os.MkdirAll(filepath.Dir(dbPath), os.ModePerm); mkErr != nil {
-			r.view.setNotice(NoticeWarning, "session_db_dir_failed", map[string]string{"err": mkErr.Error()})
-			return s.NewMemorySessionService(summarizer)
+			return s.NewMemorySessionService(summarizer), []Notice{{
+				Kind:   NoticeWarning,
+				Code:   "session_db_dir_failed",
+				Params: map[string]string{"err": mkErr.Error()},
+				SetAt:  time.Now(),
+			}}
 		}
 		svc, err = s.NewSQLiteSessionService(dbPath, summarizer)
 		if err == nil {
-			return svc
+			return svc, nil
 		}
 	}
 
-	r.view.setNotice(NoticeWarning, "session_service_failed", map[string]string{"err": err.Error()})
-	return s.NewMemorySessionService(summarizer)
+	return s.NewMemorySessionService(summarizer), []Notice{{
+		Kind:   NoticeWarning,
+		Code:   "session_service_failed",
+		Params: map[string]string{"err": err.Error()},
+		SetAt:  time.Now(),
+	}}
 }
 
 // buildMemoryService 初始化 SQLite 记忆服务。

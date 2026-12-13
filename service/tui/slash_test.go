@@ -42,6 +42,7 @@ func newSlashTestTUI() (*TUI, *recordingView) {
 		vp:         NewPrettyViewport(0, 1),
 		slashPopup: newSlashPopup(),
 		resume:     newResumeList(),
+		cfgPage:    newConfigPage(),
 		expand:     newExpandState(),
 	}, e
 }
@@ -116,5 +117,26 @@ func TestSlashPopupFindsGoal(t *testing.T) {
 	sel, ok := tt.slashPopup.selectedCmd()
 	if !ok || sel != "/goal" {
 		t.Fatalf("selected=%q ok=%v, want /goal", sel, ok)
+	}
+}
+
+func TestDispatchSlashConfigAndPopup(t *testing.T) {
+	tt, _ := newSlashTestTUI()
+	tt.ta.SetValue("/co")
+	tt.refilterSlashItems()
+	if !tt.slashPopup.isVisible() {
+		t.Fatal("/co should keep slash popup visible")
+	}
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/config" {
+		t.Fatalf("selected=%q ok=%v, want /config", sel, ok)
+	}
+
+	res := tt.dispatchSlash("/config")
+	if !res.handled || res.keepInput {
+		t.Fatalf("/config dispatch = %+v, want handled=true keepInput=false", res)
+	}
+	if !tt.cfgPage.isVisible() || !tt.cfgPage.dismissible {
+		t.Fatalf("/config must open dismissible configPage, got visible=%v dismissible=%v",
+			tt.cfgPage.isVisible(), tt.cfgPage.dismissible)
 	}
 }

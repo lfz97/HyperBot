@@ -25,10 +25,12 @@ func todoTestItems(t *testing.T, status todo.Status) []todo.Item {
 
 // TestTodoSnapshotAfterToolUsesInvocationBranch 锁定 todo 快照的读取契约：
 // 根 invocation 的 Branch 等于 agent 名，todo_write 把清单写在
-// temp:todos:<branch>；AfterTool 必须按 inv.Branch 从内存 session 读，
-// 否则 TodoBar 永远为空。
+// temp:todos:<branch>；AfterTool 必须按 inv.Branch 从内存 session 读并推送至 sink。
 func TestTodoSnapshotAfterToolUsesInvocationBranch(t *testing.T) {
 	e := newGoalTestEngine(t)
+	sink := &recordingSink{}
+	e.SetSink(sink)
+
 	sess := session.NewSession(e.runtime.agentName, "user", "session")
 	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentName, mustJSON(t, todoTestItems(t, todo.StatusInProgress)))
 
@@ -47,21 +49,21 @@ func TestTodoSnapshotAfterToolUsesInvocationBranch(t *testing.T) {
 		t.Fatalf("todoSnapshotAfterTool: %v", err)
 	}
 
-	var got []todo.Item
-	if err := json.Unmarshal([]byte(e.TodoJSON()), &got); err != nil {
-		t.Fatalf("TodoJSON must be valid JSON: %v", err)
+	todos := sink.snapshotTodos()
+	if len(todos) != 1 || todos[0].sessionID != "session" {
+		t.Fatalf("sink todos = %+v, want 1 snapshot for session", todos)
 	}
-	if len(got) != 1 || got[0].Content != "task a" {
-		t.Fatalf("TodoJSON = %+v, want one task from %s:%s", got, todo.DefaultStateKeyPrefix, e.runtime.agentName)
+	if len(todos[0].items) != 1 || todos[0].items[0].Content != "task a" {
+		t.Fatalf("items = %+v, want one task from %s:%s", todos[0].items, todo.DefaultStateKeyPrefix, e.runtime.agentName)
 	}
 }
 
-// TestTodoSnapshotIgnoresFailedWrite 保证只有成功的 todo_write 才刷新快照，
-// 失败调用不覆盖 UI 里已有的清单。
+// TestTodoSnapshotIgnoresFailedWrite 保证只有成功的 todo_write 才推送快照，
+// 失败调用不通知 sink 覆盖已有清单。
 func TestTodoSnapshotIgnoresFailedWrite(t *testing.T) {
 	e := newGoalTestEngine(t)
-	e.view.storeTodoSnapshot(todoTestItems(t, todo.StatusInProgress))
-	before := e.TodoJSON()
+	sink := &recordingSink{}
+	e.SetSink(sink)
 
 	sess := session.NewSession(e.runtime.agentName, "user", "session")
 	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentName, mustJSON(t, todoTestItems(t, todo.StatusCompleted)))
@@ -77,34 +79,8 @@ func TestTodoSnapshotIgnoresFailedWrite(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("todoSnapshotAfterTool: %v", err)
 	}
-	if after := e.TodoJSON(); after != before {
-		t.Fatalf("failed todo_write changed snapshot: before=%s after=%s", before, after)
-	}
-}
-
-// TestTodoJSONHidesCompletedAfterSubmit 保留旧体验：全部完成时先显示完成态，
-// 用户提交下一条输入后隐藏；新的 todo_write 会重新显示。
-func TestTodoJSONHidesCompletedAfterSubmit(t *testing.T) {
-	e := newGoalTestEngine(t)
-	e.view.storeTodoSnapshot(todoTestItems(t, todo.StatusCompleted))
-
-	var got []todo.Item
-	if err := json.Unmarshal([]byte(e.TodoJSON()), &got); err != nil {
-		t.Fatalf("TodoJSON must be valid JSON: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("completed list must be visible before next submit, got %+v", got)
-	}
-
-	e.view.requestTodoDismiss()
-	if js := e.TodoJSON(); js != "[]" {
-		t.Fatalf("completed list must be hidden after submit, got %s", js)
-	}
-
-	// 新一轮清单（即使内容相同）应重新可见。
-	e.view.storeTodoSnapshot(todoTestItems(t, todo.StatusCompleted))
-	if js := e.TodoJSON(); js == "[]" {
-		t.Fatal("new todo_write must clear the dismissed snapshot")
+	if todos := sink.snapshotTodos(); len(todos) != 0 {
+		t.Fatalf("failed todo_write must not emit snapshot, got %+v", todos)
 	}
 }
 

@@ -67,7 +67,7 @@ type sessionCheckedOutMsg struct {
 	err error
 }
 
-// configAppliedMsg 携带首次配置异步装配结果。
+// configAppliedMsg 携带配置保存与引擎装配/热重载结果。
 type configAppliedMsg struct {
 	err error
 }

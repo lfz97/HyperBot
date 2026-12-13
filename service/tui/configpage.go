@@ -10,15 +10,18 @@ import (
 )
 
 const (
-	configBoxWidth  = 72
-	configBoxHeight = 16
-	configMinTextW  = 30
-	configTitle     = "First Startup · Model Config"
-	configHint      = "←/→ apitype · tab/↑/↓ switch · enter save & start · esc quit"
+	configBoxWidth     = 76
+	configBoxHeight    = 22
+	configMinTextW     = 30
+	configTitleFirst   = "First Startup · Model Config"
+	configTitleRuntime = "Model Config"
+	configHintFirst    = "←/→ toggle · tab/↑/↓ switch · enter save & start · esc quit"
+	configHintRuntime  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
+	configAdvancedHint = "advanced (auth_header / mcp / langfuse): .hyperbot/hyperbot.yaml"
 
-	configLabelW    = 9
+	configLabelW    = 15
 	configFieldW    = 2
-	configValueW    = 42
+	configValueW    = 46
 	configInternalW = 512 // 远大于展示宽度，禁用 textinput 横滚并由 viewValue 截断
 	configCharLimit = 512
 )
@@ -34,6 +37,9 @@ var configFieldSpecs = []struct {
 	{"baseurl", "Base URL", "https://api.deepseek.com", nil},
 	{"apikey", "API Key", "sk-...", nil},
 	{"apitype", "API Type", "", []string{"openai", "anthropic"}},
+	{"contextwindow", "Context Window", "1000000", nil},
+	{"reasoning_effort", "Reasoning", "low / medium / high / max (empty to omit)", nil},
+	{"vision", "Vision", "", []string{"false", "true"}},
 }
 
 // configField 表示单个配置项（文本输入或二选一）。
@@ -59,13 +65,14 @@ func (f *configField) value() string {
 	return f.input.Value()
 }
 
-// configPage 维护首次启动模型配置页状态与渲染。
+// configPage 维护模型配置表单页状态与渲染（首次启动强制配置 / 运行期 /config 浮层共用）。
 type configPage struct {
-	fields  []*configField
-	focus   int
-	errText string
-	visible bool
-	busy    bool // 提交中：引擎 flush 期间忽略按键
+	fields      []*configField
+	focus       int
+	errText     string
+	visible     bool
+	busy        bool // 提交中：引擎装配期间忽略按键
+	dismissible bool // false=首次启动强制配置（Esc 退出）；true=/config 浮层（Esc 关闭）
 }
 
 // newConfigPage 创建默认隐藏的常驻模型配置页。
@@ -87,10 +94,11 @@ func newConfigPage() *configPage {
 	return p
 }
 
-// open 清空旧状态并灌入预填值后打开配置页。
-func (p *configPage) open(prefill map[string]string) {
+// open 清空旧状态、设置可关闭策略并灌入预填值后打开配置页。
+func (p *configPage) open(prefill map[string]string, dismissible bool) {
 	p.errText = ""
 	p.focus = 0
+	p.dismissible = dismissible
 	for _, f := range p.fields {
 		if f.isChoice() {
 			f.choiceIdx = 0
@@ -144,7 +152,13 @@ func (p *configPage) View(termWidth, termHeight int) string {
 	textW := max(boxW-st.GetHorizontalFrameSize(), configMinTextW)
 	valueW := max(min(configValueW, textW-configFieldW-configLabelW-1), 10)
 
-	lines := []string{configTitle, ""}
+	title := configTitleFirst
+	hint := configHintFirst
+	if p.dismissible {
+		title = configTitleRuntime
+		hint = configHintRuntime
+	}
+	lines := []string{title, ""}
 	for i, f := range p.fields {
 		// 放大内部宽度避免触发横滚；二选一项无 input 不可调用。
 		if !f.isChoice() {
@@ -170,7 +184,10 @@ func (p *configPage) View(termWidth, termHeight int) string {
 			lines = append(lines, colorText(cError, prefix+ln))
 		}
 	}
-	lines = append(lines, "", lipgloss.NewStyle().Foreground(cFgMuted).Render(configHint))
+	lines = append(lines, "",
+		lipgloss.NewStyle().Foreground(cFgMuted).Render(hint),
+		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(configAdvancedHint),
+	)
 
 	maxW := 0
 	for _, ln := range lines {
@@ -232,7 +249,14 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch input {
-	case "ctrl+c", "esc":
+	case "ctrl+c":
+		return t, tea.Quit
+	case "esc":
+		if page.dismissible {
+			page.visible = false
+			page.errText = ""
+			return t, nil
+		}
 		return t, tea.Quit
 	case "tab", "down":
 		page.moveFocus(1)
@@ -243,14 +267,14 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		page.busy = true
 		page.errText = ""
-		return t, t.applyFirstStartupConfigCmd(page.values())
+		return t, t.updateConfigCmd(page.values())
 	default:
 		f := page.fields[page.focus]
 		if f.isChoice() {
 			switch input {
 			case "left":
 				f.moveChoice(-1)
-			case "right", " ":
+			case "right", "space", " ":
 				f.moveChoice(1)
 			}
 			return t, nil

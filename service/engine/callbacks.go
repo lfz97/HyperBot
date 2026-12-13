@@ -60,7 +60,7 @@ func (r *runtimeState) todoSnapshotAfterTool(
 	if err != nil {
 		return nil, nil
 	}
-	r.view.storeTodoSnapshot(items)
+	r.sink.emitTodo(inv.Session.ID, items)
 	return nil, nil
 }
 

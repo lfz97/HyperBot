@@ -11,14 +11,27 @@ import (
 
 // Openai 构造 OpenAI 协议模型实例；调用方独有开关通过 extra 传入，避免与摘要器耦合。
 func Openai(config config.Model, extra ...openai.Option) *openai.Model {
+	clientOpts := []openaiopt.RequestOption{
+		openaiopt.WithRequestTimeout(time.Duration(config.HttpTimeout) * time.Second),
+	}
 	opts := []openai.Option{
 		openai.WithBaseURL(config.BaseURL),
-		openai.WithAPIKey(config.APIKey),
 		// 禁用 system 前置重排，避免动态状态栏破坏前缀缓存
 		openai.WithOptimizeForCache(false),
-		openai.WithOpenAIOptions(openaiopt.WithRequestTimeout(time.Duration(config.HttpTimeout) * time.Second)),
 		openai.WithContextWindow(config.ContextWindow),
 	}
+
+	if hdr := strings.TrimSpace(config.AuthHeader); hdr != "" {
+		hdrName, hdrVal := formatAuthHeader(hdr, config.APIKey)
+		// 删除环境变量 OPENAI_API_KEY 可能注入的默认 Authorization 头
+		clientOpts = append(clientOpts,
+			openaiopt.WithHeaderDel("Authorization"),
+			openaiopt.WithHeader(hdrName, hdrVal),
+		)
+	} else {
+		opts = append(opts, openai.WithAPIKey(config.APIKey))
+	}
+	opts = append(opts, openai.WithOpenAIOptions(clientOpts...))
 
 	if strings.Contains(config.Model, "deepseek") {
 		opts = append(opts,
@@ -29,9 +42,5 @@ func Openai(config config.Model, extra ...openai.Option) *openai.Model {
 	}
 
 	opts = append(opts, extra...)
-	modelInstance := openai.New(
-		config.Model,
-		opts...,
-	)
-	return modelInstance
+	return openai.New(config.Model, opts...)
 }

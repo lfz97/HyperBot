@@ -20,8 +20,11 @@ func TestCheckFirstRunCreatesSkills(t *testing.T) {
 		if env.LogFile != nil {
 			defer env.LogFile.Close()
 		}
-		if !env.ConfigCreated {
-			t.Fatal("首启应创建默认配置并标记 ConfigCreated")
+		if env.ConfigExists {
+			t.Fatal("首启不应自行创建配置文件，ConfigExists 应为 false")
+		}
+		if _, err := os.Stat(env.HyperBotConfigPath); !os.IsNotExist(err) {
+			t.Fatalf("首启不得写出半成品 hyperbot.yaml，stat err = %v", err)
 		}
 		if env.SkillFolderPath == "" {
 			t.Fatal("首启创建默认配置后仍应设置 SkillFolderPath")

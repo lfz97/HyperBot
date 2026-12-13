@@ -7,6 +7,13 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
+func sessionIDFromInv(inv *agent.Invocation) string {
+	if inv == nil || inv.Session == nil {
+		return ""
+	}
+	return inv.Session.ID
+}
+
 // AppendFlightStatus 将当前会话的在途及近期结束的后台任务摘要追加到状态栏。
 func (r *runtimeState) AppendFlightStatus(ctx context.Context, status *string) {
 	if r.tasks == nil {
@@ -23,7 +30,7 @@ func (r *runtimeState) beforeTaskRunWait(ctx context.Context) error {
 	inv, _ := agent.InvocationFromContext(ctx)
 	waited, err := r.tasks.BeforeModelWait(ctx, inv)
 	if waited || err != nil {
-		r.clearTaskRunNotice()
+		r.clearTaskRunNotice(sessionIDFromInv(inv))
 	}
 	return err
 }
@@ -47,12 +54,20 @@ func (r *runtimeState) afterTaskRunGuard(ctx context.Context, args *model.AfterM
 	if !blocked {
 		return nil, nil
 	}
-	r.view.discardTrailingDeltas()
-	r.view.setNoticeWithSource(NoticeWarning, NoticeSourceTaskRun, "taskrun_waiting", nil)
+	sid := sessionIDFromInv(inv)
+	r.sink.emitDiscardDeltas(sid)
+	r.sink.emitNotice(sid, Notice{
+		Kind:   NoticeWarning,
+		Source: NoticeSourceTaskRun,
+		Code:   "taskrun_waiting",
+	})
 	return res, nil
 }
 
 // clearTaskRunNotice 仅清除本守卫设置的等待中提示，避免误清其它来源通知。
-func (r *runtimeState) clearTaskRunNotice() {
-	r.view.clearNoticeBySource(NoticeSourceTaskRun)
+func (r *runtimeState) clearTaskRunNotice(sessionID string) {
+	r.sink.emitNotice(sessionID, Notice{
+		Kind:   NoticeNone,
+		Source: NoticeSourceTaskRun,
+	})
 }

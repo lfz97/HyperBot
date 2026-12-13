@@ -2,16 +2,21 @@ package boot
 
 import (
 	"HyperBot/service/engine"
+	"HyperBot/service/gateway"
 	"HyperBot/service/tui"
 )
 
-// Boot 同步初始化引擎并启动 TUI，Init 失败直接返回错误。
+// Boot 按单向依赖顺序装配引擎与网关并启动 TUI，Init 失败直接返回错误。
 func Boot() error {
 	e := engine.GetEngineService("HyperBot")
 	defer e.Shutdown()
-	if err := e.Init(); err != nil {
+
+	gw := gateway.New(e)
+	defer gw.Close()
+
+	if err := gw.Init(); err != nil {
 		return err
 	}
-	tui.NewTui(e).Run()
+	tui.NewTui(gw).Run()
 	return nil
 }

@@ -233,6 +233,10 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try again later"
 	case "busy_resume":
 		return "agent is running, try /resume later"
+	case "busy_config":
+		return "agent is running, try /config later"
+	case "config_updated":
+		return "config updated"
 	case "goal_usage":
 		return "usage: /goal <objective>"
 	case "goal_started":

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -10,162 +11,188 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// submit 在空闲时提交用户输入并异步启动一轮对话。
-func (e *Engine) submit(line string) bool {
-	if strings.TrimSpace(line) == "" {
-		return false
+type runOnceStatus int
+
+const (
+	runOnceCompleted runOnceStatus = iota
+	runOnceCancelled
+	runOnceFailed
+)
+
+// RunTurn 同步执行一轮对话：先刷新运行时资产，再驱动单轮 run 与可中断的失败重试。
+// 支持多个不同会话并发执行；同会话串行与运行期门禁由上层（Gateway）控制。
+func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		e.runtime.sink.emitTyped("", RecError, "AgentRunner.Run failed: session id is required")
+		return TurnOutcomeFailed
 	}
-	t, ok := e.turns.begin()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return TurnOutcomeCancelled
+	}
+
+	ar, ok := e.runs.begin(ctx, req.RequestID)
 	if !ok {
-		return false
+		return TurnOutcomeFailed
 	}
-	e.view.appendTyped(RecUser, line)
-	e.view.requestTodoDismiss()
-	go func() {
-		defer e.turns.finish(t)
-		e.runTurn(t, line)
+	defer func() {
+		e.runtime.viewSteer.clear(ar.reqID)
+		e.runs.finish(ar)
 	}()
-	return true
-}
 
-// interrupt 记录取消意图，同时取消整轮 context 与当前活跃 run。
-func (e *Engine) interrupt() bool {
-	t := e.turns.interrupt()
-	if t == nil {
-		return false
-	}
-	if runner := e.runtime.agentRunner; runner != nil && runner.Runner != nil {
-		runner.Runner.Cancel(t.reqID)
-	}
-	return true
-}
-
-// runTurn 先执行一次运行时刷新，再驱动单轮 run 与可中断的失败重试。
-func (e *Engine) runTurn(t *turn, prompt string) {
 	if e.prepare != nil {
-		if err := e.prepare(t.ctx); err != nil {
-			if t.ctx.Err() != nil {
-				e.view.setNotice(NoticeCancelled, "", nil)
-				return
+		if err := e.prepare(ar.ctx); err != nil {
+			if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
+				return TurnOutcomeCancelled
 			}
 			// prepare 失败时用户消息尚未入库，直接结束本轮；重试空 prompt 会丢输入。
-			e.view.appendTyped(RecError, fmt.Sprintf("runtime prepare failed: %v", err))
-			return
+			e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("runtime prepare failed: %v", err))
+			return TurnOutcomeFailed
 		}
 	}
 
+	prompt := req.Prompt
 	for {
-		if t.consumeCancelRequested() {
-			e.view.setNotice(NoticeCancelled, "", nil)
-			return
+		if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
+			return TurnOutcomeCancelled
 		}
 		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销。
-		if e.agentRunOnce(t, prompt) {
+		switch e.agentRunOnce(ar, sessionID, prompt) {
+		case runOnceCancelled:
+			return TurnOutcomeCancelled
+		case runOnceCompleted:
 			// 取消后完成事件可能被已取消的 ctx 截断，需在此兜底消费取消标志。
-			if t.consumeCancelRequested() {
-				e.view.setNotice(NoticeCancelled, "", nil)
+			if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
+				return TurnOutcomeCancelled
 			}
-			return
+			return TurnOutcomeCompleted
+		case runOnceFailed:
 		}
-		n, exhausted := t.retryFail()
+
+		n, exhausted := ar.retryFail()
 		if exhausted {
-			e.view.appendTyped(RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
-			return
+			e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
+			return TurnOutcomeFailed
 		}
-		backoff := t.retryBackoff()
-		e.view.appendTyped(RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, n, t.retryLimit()))
-		if !e.retrySleep(t, backoff) {
-			e.view.setNotice(NoticeCancelled, "", nil)
-			return
+		backoff := ar.retryBackoff()
+		e.runtime.sink.emitTyped(sessionID, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, n, ar.retryLimit()))
+		if !e.retrySleep(ar, backoff) {
+			return TurnOutcomeCancelled
 		}
 		// 原 prompt 已在首次失败时入库，重试传空串以保持模型视图干净。
 		prompt = ""
 	}
 }
 
+// Cancel 按 requestID 取消在途运行，空闲或找不到对应运行返回 false。
+func (e *Engine) Cancel(requestID string) bool {
+	ar := e.runs.cancel(requestID)
+	if ar == nil {
+		return false
+	}
+	if runner := e.runtime.agentRunner; runner != nil && runner.Runner != nil {
+		runner.Runner.Cancel(ar.reqID)
+	}
+	return true
+}
+
 // retrySleep 按短周期轮询执行可中断的退避等待，被取消时返回 false。
-func (e *Engine) retrySleep(t *turn, d time.Duration) bool {
+func (e *Engine) retrySleep(ar *activeRun, d time.Duration) bool {
 	const tick = 200 * time.Millisecond
 	deadline := time.Now().Add(d)
 	for {
+		if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
+			return false
+		}
 		remain := time.Until(deadline)
 		if remain <= 0 {
 			return true
 		}
-		if t.consumeCancelRequested() {
-			return false
-		}
 		if remain > tick {
 			remain = tick
 		}
-		time.Sleep(remain)
+		select {
+		case <-ar.ctx.Done():
+			return false
+		case <-time.After(remain):
+		}
 	}
 }
 
-// agentRunOnce 执行单次 Runner.Run 并转发流式事件。
-func (e *Engine) agentRunOnce(t *turn, userPrompt string) bool {
+// agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件。
+func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOnceStatus {
 	runner := e.runtime.agentRunner
 	if runner == nil || runner.Runner == nil {
-		e.view.appendTyped(RecError, "AgentRunner.Run failed: runner is not ready")
-		return false
+		e.runtime.sink.emitTyped(sessionID, RecError, "AgentRunner.Run failed: runner is not ready")
+		return runOnceFailed
 	}
 	userID := ""
 	if cfg := e.runtime.config.snapshot(); cfg != nil {
 		userID = cfg.User.UserID
 	}
 	eventChan, err := runner.Runner.Run(
-		t.ctx,
+		ar.ctx,
 		userID,
-		runner.SessionID(),
+		sessionID,
 		model.Message{
 			Role:    model.RoleUser,
 			Content: userPrompt,
 		},
-		agent.WithRequestID(t.reqID),
+		agent.WithRequestID(ar.reqID),
 		agent.WithToolCallArgumentsJSONRepairEnabled(true),
 		agent.WithLatencyDiagnostics(true),
 		agent.WithLatencyDiagnosticsEvents(false),
 	)
 	if err != nil {
-		if t.ctx.Err() != nil {
-			return true
+		if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
+			return runOnceCancelled
 		}
-		e.view.appendTyped(RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
-		return false
+		e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
+		return runOnceFailed
 	}
 
+	outcomeCancelled := false
 	for event := range eventChan {
+		if event == nil {
+			continue
+		}
 		if event.Error != nil {
-			if t.ctx.Err() != nil {
+			if ar.ctx.Err() != nil {
 				continue
 			}
 			if event.IsTerminalError() {
-				e.view.appendTyped(RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
-				return false
+				e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
+				return runOnceFailed
 			}
-			log.Warnf("non-terminal event error (reqID=%s): %v", t.reqID, event.Error)
+			log.Warnf("non-terminal event error (reqID=%s): %v", ar.reqID, event.Error)
 			continue
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {
-			t.retryRecharge() // 收到流式响应即重置连续失败计数
+			ar.retryRecharge() // 收到流式响应即重置连续失败计数
 			for _, choice := range event.Response.Choices {
-				e.emitChoice(choice, event.Response.IsPartial)
+				e.emitChoice(sessionID, choice, event.Response.IsPartial)
 			}
 		}
 		if event.IsRunnerCompletion() {
 			if event.RunOutcome != nil {
-				e.view.setNotice(NoticeCancelled, "", nil)
+				outcomeCancelled = true
 			}
 			break
 		}
 	}
-	return true
+	if outcomeCancelled {
+		return runOnceCancelled
+	}
+	return runOnceCompleted
 }
 
-func (e *Engine) emitChoice(choice model.Choice, isPartial bool) {
+func (e *Engine) emitChoice(sessionID string, choice model.Choice, isPartial bool) {
 	stream := false
 	if cfg := e.runtime.config.snapshot(); cfg != nil {
 		stream = cfg.Model.Stream
 	}
-	e.view.emitChoice(choice, isPartial, stream)
+	e.runtime.sink.emitChoice(sessionID, choice, isPartial, stream)
 }

@@ -48,6 +48,12 @@ var slashRegistry = []slashCmd{
 		// StartGoal 须早于 submitInput 调用，以便与普通输入共用 busy 守卫。
 		return slashResult{handled: true, prompt: args}
 	}},
+	{"/config", "edit model configuration", false, func(t *TUI, _ string) slashResult {
+		if cs, ok := t.fetchConfigState(); ok && t.cfgPage != nil {
+			t.cfgPage.open(cs.Fields, true)
+		}
+		return slashResult{handled: true}
+	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}
 	}},

@@ -6,7 +6,7 @@ model:
   baseurl: "https://api.deepseek.com"
   apikey: "your-api-key"
   apitype: "openai"
-  anthropicAuthHeaderTransfer: false
+  auth_header: ""
   contextwindow: 1000000
   stream: true
   maxtokens: 25600

@@ -46,7 +46,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.bootField != nil {
-		t.cfgPage.open(m.bootField)
+		t.cfgPage.open(m.bootField, false)
 	}
 
 	return t, tea.Batch(cmds...)

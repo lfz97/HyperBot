@@ -48,11 +48,9 @@ func buildMeasureEngine(t *testing.T) *Engine {
 	r.configFolderPath = cfgDir
 	r.hyperBotConfigPath = filepath.Join(cfgDir, "hyperbot.yaml")
 	r.skillFolderPath = skillsDst
-	if err := e.flush(); err != nil {
+	if _, err := e.flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	// 须初始化 SessionId，否则 Run 会被 session key 校验拒绝
-	e.runtime.newSessionID()
 	t.Cleanup(func() { e.Shutdown() })
 	return e
 }
@@ -158,17 +156,20 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 func TestEscInterruptEndToEnd(t *testing.T) {
 	e := buildMeasureEngine(t)
 
-	if !e.SubmitInput("measurement probe") {
-		t.Fatal("空闲时必须接受提交")
-	}
+	const reqID = "measure-esc-1"
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{
+			SessionID: "measure-session-001",
+			RequestID: reqID,
+			Prompt:    "measurement probe",
+		})
+	}()
 
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		id := e.turns.requestID()
-		if id != "" {
-			if _, ok := e.runtime.agentRunner.Runner.RunStatus(id); ok {
-				break
-			}
+		if _, ok := e.runtime.agentRunner.Runner.RunStatus(reqID); ok {
+			break
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -176,19 +177,17 @@ func TestEscInterruptEndToEnd(t *testing.T) {
 		t.Fatal("run 未在 60s 内注册")
 	}
 
-	if !e.Interrupt() {
-		t.Fatal("运行期 Interrupt 必须返回 true")
+	if !e.Cancel(reqID) {
+		t.Fatal("运行期 Cancel 必须返回 true")
 	}
 
-	deadline = time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) && e.turns.isRunning() {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if e.turns.isRunning() {
-		t.Fatal("turn 未在 30s 内被取消收尾（running 仍为 true）")
-	}
-	if got := noticeKind(t, e); got != NoticeCancelled {
-		t.Fatalf("notice=%q, want %q（RunOutcome → 会话已取消）", got, NoticeCancelled)
+	select {
+	case out := <-done:
+		if out != TurnOutcomeCancelled {
+			t.Fatalf("outcome=%q, want %q（RunOutcome → 会话已取消）", out, TurnOutcomeCancelled)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("turn 未在 30s 内被取消收尾")
 	}
 }
 

@@ -12,38 +12,45 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 )
 
-// viewSteer 按 requestID 统计当前 turn 已投递的图片消息次数。
+// viewSteer 按 requestID 独立统计在途 turn 已投递的图片消息次数，支持多会话并发运行。
 type viewSteer struct {
 	mu        sync.Mutex
-	requestID string
-	delivered int
+	delivered map[string]int
 }
 
-// take 扣减当前 requestID 的图片投递名额，切换轮次时自动重置；limit <= 0 表示不限制。
+// take 扣减指定 requestID 的图片投递名额；limit <= 0 表示不限制。
 func (v *viewSteer) take(requestID string, limit int) bool {
 	if limit <= 0 {
 		return true
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.requestID != requestID {
-		v.requestID = requestID
-		v.delivered = 0
+	if v.delivered == nil {
+		v.delivered = make(map[string]int)
 	}
-	if v.delivered >= limit {
+	if v.delivered[requestID] >= limit {
 		return false
 	}
-	v.delivered++
+	v.delivered[requestID]++
 	return true
 }
 
 // refund 在投递失败时退回一次图片投递名额。
-func (v *viewSteer) refund() {
+func (v *viewSteer) refund(requestID string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.delivered > 0 {
-		v.delivered--
+	if n := v.delivered[requestID]; n > 1 {
+		v.delivered[requestID] = n - 1
+	} else {
+		delete(v.delivered, requestID)
 	}
+}
+
+// clear 在 turn 结束时释放该 requestID 的投递计数条目。
+func (v *viewSteer) clear(requestID string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.delivered, requestID)
 }
 
 // viewImageLimit 返回当前配置的图片上限；未配置 config 时回退默认值。
@@ -120,7 +127,7 @@ func (r *runtimeState) enqueueViewImage(ctx context.Context, message model.Messa
 		requestID,
 		message,
 	); err != nil {
-		r.viewSteer.refund()
+		r.viewSteer.refund(requestID)
 		return err
 	}
 	return nil

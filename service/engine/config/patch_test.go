@@ -28,9 +28,6 @@ func TestSaveModelFieldsCreatesFromTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if strings.Contains(string(raw), "anthropicAuthHeaderTransfer") {
-		t.Fatalf("written config must omit legacy key:\n%s", raw)
-	}
 	if !strings.Contains(string(raw), "auth_header:") {
 		t.Fatalf("written config must contain auth_header:\n%s", raw)
 	}

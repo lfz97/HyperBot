@@ -65,8 +65,8 @@ model:
   baseurl: "https://api.deepseek.com"
   apikey: "your-api-key"
   apitype: "openai"               # openai or anthropic
+  auth_header: ""                 # Custom auth header name (e.g. "Authorization" / "X-Api-Key"); empty uses apitype default
   contextwindow: 1000000          # Context window; must be ≤ the model's actual limit
-  anthropicAuthHeaderTransfer: false  # true=Authorization Bearer, false=X-Api-Key
   stream: true                    # Streaming output
   vision: false                   # Multimodal image reading via the view_image tool (multimodal models only)
   max_view_images: 100            # Max images kept in the request view (oldest dropped); also caps per-turn deliveries; 0 = unlimited

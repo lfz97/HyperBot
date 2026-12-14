@@ -136,7 +136,7 @@ model:
   baseurl: "https://api.deepseek.com"
   apikey: "your-api-key"
   apitype: "openai"                # openai 或 anthropic
-  anthropicAuthHeaderTransfer: false   # anthropic 认证方式：true=Bearer；false=X-Api-Key
+  auth_header: ""                  # 自定义认证请求头名（如 "Authorization" / "X-Api-Key"）；留空按 apitype 默认处理
   contextwindow: 1000000              # 上下文窗口，影响自动摘要触发时机
   stream: true                     # 流式输出
   maxtokens: 25600                 # 单次请求最大生成 token 数（Claude 3.5 及更老模型需 ≤8192）

@@ -24,11 +24,11 @@ require (
 	go.uber.org/zap v1.28.0
 	golang.org/x/image v0.48.0
 	gopkg.in/yaml.v2 v2.4.0
-	trpc.group/trpc-go/trpc-agent-go v1.12.0
-	trpc.group/trpc-go/trpc-agent-go/memory/sqlite v1.12.0
-	trpc.group/trpc-go/trpc-agent-go/model/anthropic v1.12.0
-	trpc.group/trpc-go/trpc-agent-go/model/tiktoken v1.12.0
-	trpc.group/trpc-go/trpc-agent-go/session/sqlite v1.12.0
+	trpc.group/trpc-go/trpc-agent-go v1.13.0
+	trpc.group/trpc-go/trpc-agent-go/memory/sqlite v1.13.0
+	trpc.group/trpc-go/trpc-agent-go/model/anthropic v1.13.0
+	trpc.group/trpc-go/trpc-agent-go/model/tiktoken v1.13.0
+	trpc.group/trpc-go/trpc-agent-go/session/sqlite v1.13.0
 	trpc.group/trpc-go/trpc-mcp-go v0.0.18
 )
 

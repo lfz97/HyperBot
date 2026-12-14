@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -130,16 +131,148 @@ func TestDiffRemovalAndDisable(t *testing.T) {
 	}
 }
 
-func TestDiffSameNameMeansReuseOnly(t *testing.T) {
-	running := fakes("a")
-	e := engineWith(running)
-	fa := running[0].(*fakeToolset)
+type fpFakeToolset struct {
+	fakeToolset
+	fingerprint string
+}
 
-	e.runtime.diffMCPtoolsets(fakes("a"))
+func (f *fpFakeToolset) ConfigFingerprint() string { return f.fingerprint }
 
-	if fa.closed || e.runtime.mcpToolsets[0] != tool.ToolSet(fa) {
-		t.Fatal("精简版按名字匹配：同名一律复用旧实例（这是语义记录，不是缺陷）")
+func TestDiffSameNameChecksFingerprint(t *testing.T) {
+	running := &fpFakeToolset{fakeToolset: fakeToolset{name: "a"}, fingerprint: "fp-1"}
+	e := engineWith([]tool.ToolSet{running})
+
+	// 名称和指纹都相同：复用旧实例，不关闭。
+	same := &fpFakeToolset{fakeToolset: fakeToolset{name: "a"}, fingerprint: "fp-1"}
+	e.runtime.diffMCPtoolsets([]tool.ToolSet{same})
+	if running.closed || e.runtime.mcpToolsets[0] != tool.ToolSet(running) {
+		t.Fatal("同名同指纹实例应原样复用而不关闭")
 	}
+
+	// 同名但指纹变化：关闭旧实例并挂载新实例。
+	changed := &fpFakeToolset{fakeToolset: fakeToolset{name: "a"}, fingerprint: "fp-2"}
+	e.runtime.diffMCPtoolsets([]tool.ToolSet{changed})
+	if !running.closed {
+		t.Fatal("同名但配置指纹变化时应关闭旧实例")
+	}
+	if e.runtime.mcpToolsets[0] != tool.ToolSet(changed) {
+		t.Fatal("同名但配置指纹变化时应启用新实例")
+	}
+
+	// 同名但一方实现指纹、一方未实现：视为配置变更并重建。
+	unfingerprinted := &fakeToolset{name: "a"}
+	e.runtime.diffMCPtoolsets([]tool.ToolSet{unfingerprinted})
+	if !changed.closed || e.runtime.mcpToolsets[0] != tool.ToolSet(unfingerprinted) {
+		t.Fatal("指纹接口出现差异时应关闭旧实例并切换为新实例")
+	}
+}
+
+func TestDiffRealMCPToolSetsRebuildsOnConfigChange(t *testing.T) {
+	baseHTTP := config.HttpMCP{
+		Enabled:     true,
+		Name:        "srv",
+		Type:        config.Streamable_HTTP,
+		Endpoint:    "http://127.0.0.1:8080/mcp",
+		Headers:     map[string]string{"Authorization": "Bearer a"},
+		Description: "v1",
+		Timeout:     0,
+	}
+	initial := toolsets.HttpMCP(baseHTTP)
+	e := engineWith([]tool.ToolSet{initial})
+	t.Cleanup(func() {
+		for _, ts := range e.runtime.mcpToolsets {
+			_ = ts.Close()
+		}
+	})
+
+	// 等价配置（Timeout 0 vs 120）应原样复用指针。
+	equiv := baseHTTP
+	equiv.Timeout = 120
+	e.runtime.diffMCPtoolsets([]tool.ToolSet{toolsets.HttpMCP(equiv)})
+	if e.runtime.mcpToolsets[0] != initial {
+		t.Fatal("等效 HttpMCP 配置（timeout 0 vs 120）应复用运行中实例")
+	}
+
+	httpEdits := []struct {
+		name string
+		edit func(*config.HttpMCP)
+	}{
+		{"endpoint", func(c *config.HttpMCP) { c.Endpoint = "http://127.0.0.1:9090/mcp" }},
+		{"headers", func(c *config.HttpMCP) { c.Headers = map[string]string{"Authorization": "Bearer b"} }},
+		{"timeout", func(c *config.HttpMCP) { c.Timeout = 240 }},
+		{"type", func(c *config.HttpMCP) { c.Type = config.SSE }},
+		{"description", func(c *config.HttpMCP) { c.Description = "v2" }},
+	}
+	for _, tc := range httpEdits {
+		t.Run("http_"+tc.name, func(t *testing.T) {
+			prev := toolsets.HttpMCP(baseHTTP)
+			e := engineWith([]tool.ToolSet{prev})
+			t.Cleanup(func() {
+				for _, ts := range e.runtime.mcpToolsets {
+					_ = ts.Close()
+				}
+			})
+			cfg := baseHTTP
+			tc.edit(&cfg)
+			next := toolsets.HttpMCP(cfg)
+			e.runtime.diffMCPtoolsets([]tool.ToolSet{next})
+			if e.runtime.mcpToolsets[0] != next || e.runtime.mcpToolsets[0] == prev {
+				t.Fatalf("HttpMCP 修改 %s 后应重建实例", tc.name)
+			}
+		})
+	}
+
+	baseStdin := config.StdinMCP{
+		Enabled:     true,
+		Name:        "srv",
+		Command:     "uvx",
+		Args:        []string{"mcp-server-fetch"},
+		Description: "v1",
+		Timeout:     60,
+	}
+	stdinEdits := []struct {
+		name string
+		edit func(*config.StdinMCP)
+	}{
+		{"command", func(c *config.StdinMCP) { c.Command = "npx" }},
+		{"args", func(c *config.StdinMCP) { c.Args = []string{"mcp-server-fetch", "--v2"} }},
+		{"timeout", func(c *config.StdinMCP) { c.Timeout = 180 }},
+		{"description", func(c *config.StdinMCP) { c.Description = "v2" }},
+	}
+	for _, tc := range stdinEdits {
+		t.Run("stdin_"+tc.name, func(t *testing.T) {
+			prev := toolsets.StdinMCP(baseStdin)
+			e := engineWith([]tool.ToolSet{prev})
+			t.Cleanup(func() {
+				for _, ts := range e.runtime.mcpToolsets {
+					_ = ts.Close()
+				}
+			})
+			cfg := baseStdin
+			tc.edit(&cfg)
+			next := toolsets.StdinMCP(cfg)
+			e.runtime.diffMCPtoolsets([]tool.ToolSet{next})
+			if e.runtime.mcpToolsets[0] != next || e.runtime.mcpToolsets[0] == prev {
+				t.Fatalf("StdinMCP 修改 %s 后应重建实例", tc.name)
+			}
+		})
+	}
+
+	// 同名在 HttpMCP 与 StdinMCP 间切换时必须重建。
+	t.Run("http_to_stdin_same_name", func(t *testing.T) {
+		prev := toolsets.HttpMCP(baseHTTP)
+		e := engineWith([]tool.ToolSet{prev})
+		t.Cleanup(func() {
+			for _, ts := range e.runtime.mcpToolsets {
+				_ = ts.Close()
+			}
+		})
+		next := toolsets.StdinMCP(baseStdin)
+		e.runtime.diffMCPtoolsets([]tool.ToolSet{next})
+		if e.runtime.mcpToolsets[0] != next || e.runtime.mcpToolsets[0] == prev {
+			t.Fatal("同名 HttpMCP 切换为 StdinMCP 时应重建实例")
+		}
+	})
 }
 
 func TestLoadMCPFromConfig(t *testing.T) {

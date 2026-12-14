@@ -3,6 +3,7 @@ package toolsets
 import (
 	"HyperBot/service/engine/config"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,6 +15,33 @@ import (
 // defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在 yaml 中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
 
+type httpMCPFingerprint struct {
+	Kind        string            `json:"kind"`
+	Name        string            `json:"name"`
+	Type        config.MCPtype    `json:"type"`
+	Endpoint    string            `json:"endpoint"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Description string            `json:"description"`
+	TimeoutNS   int64             `json:"timeout_ns"`
+}
+
+type stdinMCPFingerprint struct {
+	Kind        string   `json:"kind"`
+	Name        string   `json:"name"`
+	Command     string   `json:"command"`
+	Args        []string `json:"args,omitempty"`
+	Description string   `json:"description"`
+	TimeoutNS   int64    `json:"timeout_ns"`
+}
+
+func marshalMCPFingerprint(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%+v", v)
+	}
+	return string(b)
+}
+
 func mcpTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return defaultMCPTimeout
@@ -22,43 +50,61 @@ func mcpTimeout(seconds int) time.Duration {
 }
 
 // HttpMCP 创建 HTTP/SSE 类型 MCP 工具集，并包装超时错误提示。
-func HttpMCP(config config.HttpMCP) tool.ToolSet {
-	timeout := mcpTimeout(config.Timeout)
+func HttpMCP(cfg config.HttpMCP) tool.ToolSet {
+	timeout := mcpTimeout(cfg.Timeout)
 	inner := mcp.NewMCPToolSet(
 		mcp.ConnectionConfig{
-			Transport:   string(config.Type),
-			ServerURL:   config.Endpoint,
+			Transport:   string(cfg.Type),
+			ServerURL:   cfg.Endpoint,
 			Timeout:     timeout,
-			Headers:     config.Headers,
-			Description: config.Description,
+			Headers:     cfg.Headers,
+			Description: cfg.Description,
 		},
-		mcp.WithName(config.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
+		mcp.WithName(cfg.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
 		mcp.WithSessionReconnect(3),
 	)
-	return &friendlyToolSet{inner: inner, timeout: timeout}
+	fp := marshalMCPFingerprint(httpMCPFingerprint{
+		Kind:        "http",
+		Name:        cfg.Name,
+		Type:        cfg.Type,
+		Endpoint:    cfg.Endpoint,
+		Headers:     cfg.Headers,
+		Description: cfg.Description,
+		TimeoutNS:   timeout.Nanoseconds(),
+	})
+	return &friendlyToolSet{inner: inner, timeout: timeout, fingerprint: fp}
 }
 
 // StdinMCP 创建 stdio 类型 MCP 工具集，并包装超时错误提示。
-func StdinMCP(config config.StdinMCP) tool.ToolSet {
-	timeout := mcpTimeout(config.Timeout)
+func StdinMCP(cfg config.StdinMCP) tool.ToolSet {
+	timeout := mcpTimeout(cfg.Timeout)
 	inner := mcp.NewMCPToolSet(
 		mcp.ConnectionConfig{
 			Transport:   "stdio",
-			Command:     config.Command,
-			Args:        config.Args,
+			Command:     cfg.Command,
+			Args:        cfg.Args,
 			Timeout:     timeout,
-			Description: config.Description,
+			Description: cfg.Description,
 		},
-		mcp.WithName(config.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
+		mcp.WithName(cfg.Name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
 		mcp.WithSessionReconnect(3),
 	)
-	return &friendlyToolSet{inner: inner, timeout: timeout}
+	fp := marshalMCPFingerprint(stdinMCPFingerprint{
+		Kind:        "stdio",
+		Name:        cfg.Name,
+		Command:     cfg.Command,
+		Args:        cfg.Args,
+		Description: cfg.Description,
+		TimeoutNS:   timeout.Nanoseconds(),
+	})
+	return &friendlyToolSet{inner: inner, timeout: timeout, fingerprint: fp}
 }
 
 // friendlyToolSet 包装 ToolSet，为其中的可调用工具注入超时错误提示改写。
 type friendlyToolSet struct {
-	inner   tool.ToolSet
-	timeout time.Duration
+	inner       tool.ToolSet
+	timeout     time.Duration
+	fingerprint string
 }
 
 func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
@@ -75,6 +121,9 @@ func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
 
 func (t *friendlyToolSet) Close() error { return t.inner.Close() }
 func (t *friendlyToolSet) Name() string { return t.inner.Name() }
+
+// ConfigFingerprint 返回当前 MCP 实例生效配置的稳定指纹，供热重载判断配置是否变更。
+func (t *friendlyToolSet) ConfigFingerprint() string { return t.fingerprint }
 
 // friendlyTool 包装 MCP 工具调用以改写超时错误，并转发 ToolMetadata 保留并发安全等元数据（mcpTool 无流式调用）。
 type friendlyTool struct {

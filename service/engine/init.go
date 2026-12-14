@@ -83,6 +83,7 @@ type runtimeState struct {
 	hyperBotConfigPath string
 	skillFolderPath    string
 	skillRepo          *skill.FSRepository
+	builtinSkills      skill.Repository
 	agentRunner        *Agentrunner
 	sessionService     session.Service
 	frameworkLogFile   *os.File
@@ -117,6 +118,21 @@ func (r *runtimeState) skillRepoSnapshot() *skill.FSRepository {
 	r.assetsMu.RLock()
 	defer r.assetsMu.RUnlock()
 	return r.skillRepo
+}
+
+func (r *runtimeState) mainSkillRepoSnapshot() skill.Repository {
+	r.assetsMu.RLock()
+	userRepo := r.skillRepo
+	builtin := r.builtinSkills
+	r.assetsMu.RUnlock()
+	var repos []skill.Repository
+	if userRepo != nil {
+		repos = append(repos, userRepo)
+	}
+	if builtin != nil {
+		repos = append(repos, builtin)
+	}
+	return newCompositeSkillRepo(repos...)
 }
 
 // Agentrunner 持有底层 ManagedRunner 实例（不再持有全局单一 sessionID）。
@@ -240,57 +256,58 @@ func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
 	return latestmcps
 }
 
-// diffMCPtoolsets 按名称增量同步 MCP 工具集，同名复用，移除或改名时在锁外关闭旧实例。
-func (r *runtimeState) diffMCPtoolsets(latestmcps []tool.ToolSet) {
-	var toClose []tool.ToolSet
+type fingerprintedToolSet interface {
+	ConfigFingerprint() string
+}
 
+func sameMCPConfig(running, latest tool.ToolSet) bool {
+	if running.Name() != latest.Name() {
+		return false
+	}
+	rf, rok := running.(fingerprintedToolSet)
+	lf, lok := latest.(fingerprintedToolSet)
+	if rok != lok {
+		return false
+	}
+	if rok {
+		return rf.ConfigFingerprint() == lf.ConfigFingerprint()
+	}
+	return true
+}
+
+// diffMCPtoolsets 按名称与配置指纹增量同步 MCP 工具集：配置未变时复用旧实例，
+// 新增、移除、改名或同名称下配置变更时重建，并在锁外关闭旧实例。
+func (r *runtimeState) diffMCPtoolsets(latestmcps []tool.ToolSet) {
 	r.assetsMu.Lock()
 	runningList := r.mcpToolsets
-	var common, added []tool.ToolSet
-	for _, latestItem := range latestmcps {
-		for _, runningItem := range runningList {
-			if runningItem.Name() == latestItem.Name() {
-				common = append(common, runningItem)
+	used := make([]bool, len(runningList))
+	next := make([]tool.ToolSet, 0, len(latestmcps))
+
+	for _, latest := range latestmcps {
+		reused := false
+		for i, running := range runningList {
+			if used[i] {
+				continue
 			}
-		}
-	}
-
-	if len(common) == 0 {
-		// 无交集时必须收集全部旧实例关闭，否则下方循环无法匹配到差异项导致泄漏
-		toClose = runningList
-		r.mcpToolsets = latestmcps
-		r.assetsMu.Unlock()
-		for _, ts := range toClose {
-			ts.Close()
-		}
-		return
-	}
-
-	for _, running := range runningList {
-		matched := false
-		for _, c := range common {
-			if c.Name() == running.Name() {
-				matched = true
+			if sameMCPConfig(running, latest) {
+				used[i] = true
+				next = append(next, running)
+				reused = true
 				break
 			}
 		}
-		if !matched {
+		if !reused {
+			next = append(next, latest)
+		}
+	}
+
+	var toClose []tool.ToolSet
+	for i, running := range runningList {
+		if !used[i] {
 			toClose = append(toClose, running)
 		}
 	}
-	for _, latest := range latestmcps {
-		matched := false
-		for _, c := range common {
-			if c.Name() == latest.Name() {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			added = append(added, latest)
-		}
-	}
-	r.mcpToolsets = append(added, common...)
+	r.mcpToolsets = next
 	r.assetsMu.Unlock()
 
 	for _, ts := range toClose {

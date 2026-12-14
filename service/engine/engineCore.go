@@ -23,7 +23,11 @@ const turnShutdownTimeout = 2 * time.Second
 // GetEngineService 创建尚未初始化的纯执行内核实例。
 func GetEngineService(name string) *Engine {
 	sink := &sinkHolder{}
-	runtime := &runtimeState{agentName: name, sink: sink}
+	runtime := &runtimeState{
+		agentName:     name,
+		sink:          sink,
+		builtinSkills: mustLoadBuiltinSkills(),
+	}
 	runs := newRunRegistry()
 	return &Engine{runtime: runtime, runs: runs, prepare: runtime.refresh}
 }

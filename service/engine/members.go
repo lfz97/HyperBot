@@ -11,6 +11,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
+	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -23,6 +24,7 @@ type agentRole struct {
 	description string
 	extraTools  []tool.Tool
 	toolsets    []tool.ToolSet
+	skillRepo   skill.Repository
 	withGoal    bool
 	// 须通过 mainCallbacks/workerCallbacks 整体装配，避免回调相互覆盖
 	callbacks []llmagent.Option
@@ -55,10 +57,10 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 		llmagent.WithEnableParallelTools(true),
 	}
 	opts = append(opts, contextCompactionOptions(modelConfig.ContextWindow, counter)...)
-	if skillRepo := r.skillRepoSnapshot(); skillRepo != nil {
+	if role.skillRepo != nil {
 		// SkillRepo 为 nil 时必须跳过 WithSkills，否则工具声明会 panic
 		opts = append(opts,
-			llmagent.WithSkills(skillRepo),
+			llmagent.WithSkills(role.skillRepo),
 			// 仅注入技能知识，执行统一经由 localexec
 			llmagent.WithSkillToolProfile(llmagent.SkillToolProfileKnowledgeOnly),
 		)
@@ -118,6 +120,7 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 		prompt:      r.systemPrompt,
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.agentName),
 		extraTools:  extra,
+		skillRepo:   r.mainSkillRepoSnapshot(),
 		withGoal:    true,
 		callbacks:   r.mainCallbacks(),
 	}, modelConfig)
@@ -126,11 +129,16 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 // initWorker 装配无状态后台执行 Worker agent。
 func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
 	modelConfig := r.config.snapshot().Model
+	var workerSkills skill.Repository
+	if userRepo := r.skillRepoSnapshot(); userRepo != nil {
+		workerSkills = userRepo
+	}
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      r.workerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
 		toolsets:    r.workerToolsets,
+		skillRepo:   workerSkills,
 		callbacks:   r.workerCallbacks(),
 	}, modelConfig)
 }

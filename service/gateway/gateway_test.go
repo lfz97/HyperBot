@@ -23,6 +23,7 @@ type fakeEngine struct {
 	sink         engine.EngineSink
 	startInfo    engine.RuntimeInfo
 	startNotices []engine.Notice
+	startHook    func(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
 	startErr     error
 	startCalls   int
 	startedCfgs  []*config.Config
@@ -80,19 +81,25 @@ func (f *fakeEngine) currentSink() engine.EngineSink {
 	return f.sink
 }
 
-func (f *fakeEngine) Start(_ context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+func (f *fakeEngine) Start(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.startCalls++
 	f.startedCfgs = append(f.startedCfgs, cfg.Clone())
-	if f.startErr != nil {
-		return engine.RuntimeInfo{}, append([]engine.Notice(nil), f.startNotices...), f.startErr
-	}
+	hook := f.startHook
+	startErr := f.startErr
 	info := f.startInfo
+	notices := append([]engine.Notice(nil), f.startNotices...)
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, cfg)
+	}
+	if startErr != nil {
+		return engine.RuntimeInfo{}, notices, startErr
+	}
 	if info.Model == "" && cfg != nil {
 		info.Model = cfg.Model.Model
 	}
-	return info, append([]engine.Notice(nil), f.startNotices...), nil
+	return info, notices, nil
 }
 
 func (f *fakeEngine) ApplyConfig(_ context.Context, cfg *config.Config) (engine.RuntimeInfo, error) {
@@ -355,6 +362,27 @@ func waitRoomIdle(t *testing.T, gw *Gateway, sessionID string) {
 	waitKeyIdle(t, gw, SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: sessionID})
 }
 
+func mustEnsureAgent(t *testing.T, gw *Gateway, agentID string) Engine {
+	t.Helper()
+	eng, err := gw.ensureAgent(context.Background(), agentID)
+	if err != nil {
+		t.Fatalf("ensureAgent(%q): %v", agentID, err)
+	}
+	return eng
+}
+
+func waitStartupInfo(t *testing.T, v testView) (string, bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, ok := v.StartupInfoJSON(); ok {
+			return raw, true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return v.StartupInfoJSON()
+}
+
 func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 	fe := newFakeEngine()
 	fe.startNotices = []engine.Notice{{
@@ -380,13 +408,22 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
+	if fe.startCalls != 0 {
+		t.Fatalf("Init must be lazy and not start engine, got %d calls", fe.startCalls)
+	}
 	v := openTestView(gw, "sess-boot")
 	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] != "test-model" {
 		t.Fatalf("ConfigJSON = (%q, %+v), want ready/test-model", state, fields)
 	}
-	raw, ok := v.StartupInfoJSON()
+	if n := readNotice(t, v); n.Code != "obs_enabled" {
+		t.Fatalf("Init notice = %+v, want obs_enabled", n)
+	}
+	raw, ok := waitStartupInfo(t, v)
 	if !ok {
-		t.Fatal("StartupInfoJSON must be ready after Init")
+		t.Fatal("StartupInfoJSON must become ready via lazy start")
+	}
+	if fe.startCalls != 1 {
+		t.Fatalf("startCalls after StartupInfoJSON = %d, want 1", fe.startCalls)
 	}
 	var info StartupInfo
 	if err := json.Unmarshal([]byte(raw), &info); err != nil {
@@ -394,9 +431,6 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 	}
 	if info.Model != "test-model" || info.MCP != 2 || info.Session != shortID(v.key.SessionID) || info.Agent != DefaultAgentID {
 		t.Fatalf("StartupInfo = %+v", info)
-	}
-	if n := readNotice(t, v); n.Code != "obs_enabled" {
-		t.Fatalf("Init notice = %+v, want obs_enabled", n)
 	}
 }
 
@@ -439,28 +473,27 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 		t.Fatalf("state after failed save = %q, want config", state)
 	}
 
-	// 2. SaveModelFields 成功但 Start 失败：停留在配置页，可直接覆盖修正重试，无需回滚删文件。
-	fe.startErr = errors.New("bad model init")
-	badStartVals := map[string]string{
+	// 2. 占位 APIKey（仍不满足就绪条件）：停留在配置页，可直接覆盖修正重试。
+	placeholderVals := map[string]string{
 		"model":            "bad-model",
 		"baseurl":          "https://api.example.com",
-		"apikey":           "sk-bad",
+		"apikey":           "your-api-key",
 		"apitype":          "openai",
 		"contextwindow":    "64000",
 		"reasoning_effort": "low",
 		"vision":           "false",
 	}
-	if err := v.UpdateConfig(badStartVals); err == nil {
-		t.Fatal("expected start error")
+	if err := v.UpdateConfig(placeholderVals); err == nil {
+		t.Fatal("expected placeholder apikey error")
 	}
 	if rs := readRunState(t, v); rs.Fatal != nil {
-		t.Fatalf("start error during first startup must not set fatal, got %+v", rs.Fatal)
+		t.Fatalf("config validation error during first startup must not set fatal, got %+v", rs.Fatal)
 	}
 	if state, _ := readConfigState(t, v); state != BootConfigNeeded {
-		t.Fatalf("state after failed start = %q, want config", state)
+		t.Fatalf("state after placeholder apikey = %q, want config", state)
 	}
 
-	// 3. 修正后覆盖保存并重试成功
+	// 3. 修正后覆盖保存并重试成功（loadAgents 仅完成登记，不提前触发 Engine.Start）
 	fe.startErr = nil
 	fe.startInfo = engine.RuntimeInfo{Model: "fixed-model", ContextWindow: 128000}
 	fe.startNotices = []engine.Notice{{Kind: engine.NoticeSuccess, Code: "boot_ready", SetAt: time.Now()}}
@@ -476,13 +509,19 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if err := v.UpdateConfig(fixedVals); err != nil {
 		t.Fatalf("retry UpdateConfig: %v", err)
 	}
+	if fe.startCalls != 0 {
+		t.Fatalf("UpdateConfig must use lazy loadAgents without starting engine, got %d calls", fe.startCalls)
+	}
 	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] != "fixed-model" {
 		t.Fatalf("state after retry = (%q, %+v)", state, fields)
 	}
-	// 网关就绪后由客户端建立会话（Gateway 不再预建焦点房间）
+	// 网关就绪后由客户端建立会话，首次轮询 StartupInfoJSON 触发懒启动
 	v = v.newSession("sess-first")
-	if raw, ok := v.StartupInfoJSON(); !ok || !strings.Contains(raw, "fixed-model") {
+	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "fixed-model") {
 		t.Fatalf("StartupInfoJSON = (%q, %v)", raw, ok)
+	}
+	if fe.startCalls != 1 {
+		t.Fatalf("startCalls after StartupInfoJSON = %d, want 1", fe.startCalls)
 	}
 }
 
@@ -645,6 +684,7 @@ func TestGatewayImmediateInterruptDoesNotDropCancel(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	v := openTestView(gw, "sess-fastcancel")
 
 	if !v.SubmitInput("fast cancel") {
@@ -683,6 +723,7 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	v := openTestView(gw, "sess-orig")
 
 	// /new 由客户端生成新会话 ID：新房间只留 /new 记录，旧房间不受影响（切换不阻塞）
@@ -953,6 +994,7 @@ func TestGatewayTodoDismissOnSubmitAndReappear(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	v := openTestView(gw, "sess-todo")
 	sid := v.key.SessionID
 
@@ -988,6 +1030,7 @@ func TestGatewayDiscardDeltasAndScopedNoticeCleanup(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	v := openTestView(gw, "sess-deltas")
 	sid := v.key.SessionID
 	sink := fe.currentSink()
@@ -1097,8 +1140,8 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
-	if fe.currentSink() == nil {
-		t.Fatal("Init must register agent sink")
+	if fe.currentSink() != nil {
+		t.Fatal("Init must stay lazy and not register sink before first use")
 	}
 	v := newTestView(gw, "s1")
 
@@ -1106,6 +1149,9 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 	gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s2"}, "m2")
 	<-started
 	<-started
+	if fe.currentSink() == nil {
+		t.Fatal("lazy start must register agent sink")
+	}
 
 	gw.Close()
 	gw.Close()
@@ -1199,21 +1245,9 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "main" || ids[1] != "ops" {
 		t.Fatalf("AgentIDs = %v, want [main ops]", ids)
 	}
-	if len(engines["main"].startedCfgs) != 1 || engines["main"].startedCfgs[0].AgentID != "main" ||
-		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].Workspace != store.Options().WorkDir ||
-		!strings.Contains(engines["ops"].startedCfgs[0].AgentPrompt, "Be conservative with infra.") {
-		t.Fatalf("injected configs mismatch: main=%+v ops=%+v", engines["main"].startedCfgs, engines["ops"].startedCfgs)
-	}
-
-	// 取消 admin 权限差异：所有主 Agent 均注入宿主管理工具与内置运维技能
-	optsMu.Lock()
-	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
-	optsMu.Unlock()
-	if len(mainOpts.HostTools) != 5 || mainOpts.BuiltinSkills == nil {
-		t.Fatalf("main options = %+v, want 5 host tools and non-nil BuiltinSkills", mainOpts)
-	}
-	if len(opsOpts.HostTools) != 5 || opsOpts.BuiltinSkills == nil {
-		t.Fatalf("ops options = %+v, want 5 host tools and non-nil BuiltinSkills", opsOpts)
+	if engines["main"].startCalls != 0 || engines["ops"].startCalls != 0 {
+		t.Fatalf("Init must be lazy and not start any agent, got main=%d ops=%d",
+			engines["main"].startCalls, engines["ops"].startCalls)
 	}
 
 	keyMain := SessionKey{AgentID: "main", UserID: "alice", SessionID: "chat-1"}
@@ -1234,6 +1268,23 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	close(releaseBoth)
 	waitKeyIdle(t, gw, keyMain)
 	waitKeyIdle(t, gw, keyOps)
+
+	if len(engines["main"].startedCfgs) != 1 || engines["main"].startedCfgs[0].AgentID != "main" ||
+		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].Workspace != store.Options().WorkDir ||
+		!strings.Contains(engines["ops"].startedCfgs[0].AgentPrompt, "Be conservative with infra.") {
+		t.Fatalf("injected configs mismatch: main=%+v ops=%+v", engines["main"].startedCfgs, engines["ops"].startedCfgs)
+	}
+
+	// 取消 admin 权限差异：所有主 Agent 均注入宿主管理工具与内置运维技能
+	optsMu.Lock()
+	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
+	optsMu.Unlock()
+	if len(mainOpts.HostTools) != 5 || mainOpts.BuiltinSkills == nil {
+		t.Fatalf("main options = %+v, want 5 host tools and non-nil BuiltinSkills", mainOpts)
+	}
+	if len(opsOpts.HostTools) != 5 || opsOpts.BuiltinSkills == nil {
+		t.Fatalf("ops options = %+v, want 5 host tools and non-nil BuiltinSkills", opsOpts)
+	}
 
 	recsMain := gw.room(keyMain).recordsSnapshot()
 	recsOps := gw.room(keyOps).recordsSnapshot()
@@ -1371,6 +1422,7 @@ func TestGatewayDiskHotReloadOnSubmit(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	v := openTestView(gw, "sess-reload")
 
 	// 手动修改磁盘 gateway.json，下一次 Submit 应触发 ApplyConfig
@@ -1657,6 +1709,7 @@ func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 	if got := gw.Version(DefaultAgentID, "uid-test", "not-opened"); got != 0 {
 		t.Fatalf("Version of unopened room = %d, want 0", got)
 	}
@@ -1710,6 +1763,7 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 
 	// 修改 WorkDir 并触发磁盘清单 mtime 变更后直接 Submit：热重载先创建 newEng，本轮必须跑在 newEng 上
 	store.opts.WorkDir = "/ws-2"
@@ -1787,4 +1841,315 @@ func TestGatewayRejectsEmptyUserID(t *testing.T) {
 	if raw := gw.ListResumeItems(DefaultAgentID, "", "s-1", false); raw != "[]" {
 		t.Fatalf("ListResumeItems with empty userID = %q, want []", raw)
 	}
+}
+
+func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
+	cfg := DefaultGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-lazy"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["main"] = AgentConfig{Name: "Main", Model: DefaultModelPreset}
+	cfg.Agents["broken"] = AgentConfig{Name: "Broken", Model: DefaultModelPreset}
+	cfg.Agents["ops"] = AgentConfig{Name: "Ops", Model: DefaultModelPreset}
+	store, _ := newTestConfigStore(t, cfg)
+
+	engines := map[string]*fakeEngine{
+		"main":   newFakeEngine(),
+		"broken": newFakeEngine(),
+		"ops":    newFakeEngine(),
+	}
+	engines["main"].startInfo.Model = "main-model"
+	engines["broken"].startInfo.Model = "broken-model"
+
+	var hookMu sync.Mutex
+	brokenStartCount := 0
+	brokenShouldFail := true
+	brokenDone := make(chan struct{}, 4)
+	engines["broken"].startHook = func(_ context.Context, _ *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+		hookMu.Lock()
+		brokenStartCount++
+		shouldFail := brokenShouldFail
+		hookMu.Unlock()
+		defer func() { brokenDone <- struct{}{} }()
+		if shouldFail {
+			return engine.RuntimeInfo{}, nil, errors.New("mcp init timeout")
+		}
+		return engine.RuntimeInfo{Model: "broken-recovered"}, nil, nil
+	}
+
+	opsGate := make(chan struct{})
+	opsStartEntered := make(chan struct{}, 4)
+	opsStartCount := 0
+	engines["ops"].startHook = func(ctx context.Context, _ *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+		hookMu.Lock()
+		opsStartCount++
+		hookMu.Unlock()
+		opsStartEntered <- struct{}{}
+		select {
+		case <-opsGate:
+			return engine.RuntimeInfo{Model: "ops-model"}, nil, nil
+		case <-ctx.Done():
+			return engine.RuntimeInfo{}, nil, ctx.Err()
+		}
+	}
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			return engines[agentID]
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ids := gw.AgentIDs()
+	if len(ids) != 3 || ids[0] != "broken" || ids[1] != "main" || ids[2] != "ops" {
+		t.Fatalf("AgentIDs = %v, want [broken main ops]", ids)
+	}
+	for id, fe := range engines {
+		fe.mu.Lock()
+		calls := fe.startCalls
+		fe.mu.Unlock()
+		if calls != 0 {
+			t.Fatalf("Init must be lazy for %q, got startCalls=%d", id, calls)
+		}
+	}
+
+	// 1. broken 首次 StartupInfoJSON 触发异步启动失败：发出 agent_start_failed 通知，且后续轮询不重复启动
+	brokenView := testView{gw: gw, key: SessionKey{AgentID: "broken", UserID: "u1", SessionID: "s-b1"}}
+	if raw, ok := brokenView.StartupInfoJSON(); ok || raw != "" {
+		t.Fatalf("initial StartupInfoJSON(broken) = (%q, %v), want empty/false", raw, ok)
+	}
+	select {
+	case <-brokenDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for broken lazy start attempt")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var failNotice engine.Notice
+	for time.Now().Before(deadline) {
+		n := readNotice(t, brokenView)
+		if n.Code == "agent_start_failed" {
+			failNotice = n
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if failNotice.Code != "agent_start_failed" || failNotice.Params["id"] != "broken" || !strings.Contains(failNotice.Params["err"], "mcp init timeout") {
+		t.Fatalf("failNotice = %+v, want agent_start_failed for broken", failNotice)
+	}
+
+	// 再次轮询多次也不能重触发 broken 启动
+	for i := 0; i < 5; i++ {
+		if _, ok := brokenView.StartupInfoJSON(); ok {
+			t.Fatal("broken StartupInfoJSON must stay false after failure")
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	hookMu.Lock()
+	gotBrokenCount := brokenStartCount
+	hookMu.Unlock()
+	if gotBrokenCount != 1 {
+		t.Fatalf("broken StartupInfoJSON polling must not spin-retry start, got %d", gotBrokenCount)
+	}
+
+	// 2. broken 失败完全不影响 main 正常启动使用
+	mainView := testView{gw: gw, key: SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-m1"}}
+	if raw, ok := waitStartupInfo(t, mainView); !ok || !strings.Contains(raw, "main-model") {
+		t.Fatalf("main StartupInfoJSON = (%q, %v), want main-model", raw, ok)
+	}
+
+	// 3. 修复 broken 后显式 Submit 清除失败标记并恢复成功
+	hookMu.Lock()
+	brokenShouldFail = false
+	hookMu.Unlock()
+	brokenKey := SessionKey{AgentID: "broken", UserID: "u1", SessionID: "s-b2"}
+	if _, ok := gw.Submit(brokenKey, "retry broken"); !ok {
+		t.Fatal("Submit(broken) failed")
+	}
+	waitKeyIdle(t, gw, brokenKey)
+	if raw, ok := brokenView.StartupInfoJSON(); !ok || !strings.Contains(raw, "broken-recovered") {
+		t.Fatalf("broken StartupInfoJSON after recovery = (%q, %v)", raw, ok)
+	}
+
+	// 4. 并发调用 Submit / ListSessionsFor / ensureAgent 只触发一次 ops Engine.Start（singleflight）
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 2; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := SessionKey{AgentID: "ops", UserID: "u1", SessionID: fmt.Sprintf("ops-s-%d", idx)}
+			if _, ok := gw.Submit(key, "hi ops"); !ok {
+				errs <- fmt.Errorf("Submit ops %d returned false", idx)
+				return
+			}
+			waitKeyIdle(t, gw, key)
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := gw.ListSessionsFor(context.Background(), "ops", "u1", ""); err != nil {
+			errs <- fmt.Errorf("ListSessionsFor(ops): %w", err)
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := gw.ensureAgent(context.Background(), "ops"); err != nil {
+			errs <- fmt.Errorf("ensureAgent(ops): %w", err)
+		}
+	}()
+
+	select {
+	case <-opsStartEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ops singleflight start")
+	}
+	time.Sleep(20 * time.Millisecond)
+	hookMu.Lock()
+	inFlightCalls := opsStartCount
+	hookMu.Unlock()
+	if inFlightCalls != 1 {
+		t.Fatalf("concurrent callers must coalesce into 1 start call, got %d", inFlightCalls)
+	}
+	close(opsGate)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	hookMu.Lock()
+	finalOpsCalls := opsStartCount
+	hookMu.Unlock()
+	if finalOpsCalls != 1 {
+		t.Fatalf("ops final start count = %d, want 1", finalOpsCalls)
+	}
+}
+
+func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
+	t.Run("InterruptDuringColdStart", func(t *testing.T) {
+		fe := newFakeEngine()
+		startEntered := make(chan struct{})
+		releaseStart := make(chan struct{})
+		var startOnce sync.Once
+		var mu sync.Mutex
+		startCount := 0
+		fe.startHook = func(ctx context.Context, _ *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+			mu.Lock()
+			startCount++
+			mu.Unlock()
+			startOnce.Do(func() { close(startEntered) })
+			select {
+			case <-releaseStart:
+				return engine.RuntimeInfo{Model: "slow-model"}, nil, nil
+			case <-ctx.Done():
+				return engine.RuntimeInfo{}, nil, ctx.Err()
+			}
+		}
+		runEntered := make(chan string, 2)
+		fe.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+			runEntered <- req.SessionID
+			return engine.TurnOutcomeCompleted
+		}
+
+		gw, _ := newSingleFakeGateway(t, fe, true)
+		if err := gw.Init(); err != nil {
+			t.Fatal(err)
+		}
+
+		key1 := SessionKey{AgentID: DefaultAgentID, UserID: "u1", SessionID: "s-cancel"}
+		key2 := SessionKey{AgentID: DefaultAgentID, UserID: "u2", SessionID: "s-keep"}
+		if _, ok := gw.Submit(key1, "cancel during cold start"); !ok {
+			t.Fatal("Submit(key1) failed")
+		}
+		select {
+		case <-startEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for cold start entry")
+		}
+
+		if !gw.InterruptKey(key1) {
+			t.Fatal("InterruptKey(key1) during cold start must return true")
+		}
+		// 仅中断 key1 等待轮次，必须立刻结束，而不必等待 Start 完成
+		waitKeyIdle(t, gw, key1)
+		if n := readNotice(t, testView{gw: gw, key: key1}); n.Kind != engine.NoticeCancelled {
+			t.Fatalf("cancelled cold start notice = %+v, want NoticeCancelled", n)
+		}
+
+		// 同时发起 key2 请求复用同一个 in-flight 启动，放行后 key2 正常完成
+		if _, ok := gw.Submit(key2, "continue"); !ok {
+			t.Fatal("Submit(key2) failed")
+		}
+		close(releaseStart)
+		waitKeyIdle(t, gw, key2)
+
+		select {
+		case ran := <-runEntered:
+			if ran != "s-keep" {
+				t.Fatalf("RunTurn ran for %q, want s-keep", ran)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for key2 RunTurn")
+		}
+		select {
+		case extra := <-runEntered:
+			t.Fatalf("cancelled key1 must not enter RunTurn, got extra %q", extra)
+		default:
+		}
+		mu.Lock()
+		gotStarts := startCount
+		mu.Unlock()
+		if gotStarts != 1 {
+			t.Fatalf("cold start count = %d, want 1", gotStarts)
+		}
+	})
+
+	t.Run("CloseCancelsInFlightStart", func(t *testing.T) {
+		fe := newFakeEngine()
+		startEntered := make(chan struct{})
+		startCancelled := make(chan struct{})
+		fe.startHook = func(ctx context.Context, _ *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+			close(startEntered)
+			<-ctx.Done()
+			close(startCancelled)
+			return engine.RuntimeInfo{}, nil, ctx.Err()
+		}
+
+		gw, _ := newSingleFakeGateway(t, fe, true)
+		if err := gw.Init(); err != nil {
+			t.Fatal(err)
+		}
+
+		v := testView{gw: gw, key: SessionKey{AgentID: DefaultAgentID, UserID: "u1", SessionID: "s-close"}}
+		v.StartupInfoJSON()
+		select {
+		case <-startEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight Start")
+		}
+
+		closed := make(chan struct{})
+		go func() {
+			gw.Close()
+			close(closed)
+		}()
+
+		select {
+		case <-startCancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("gw.Close() did not cancel in-flight Start ctx")
+		}
+		select {
+		case <-closed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("gw.Close() hung waiting on in-flight Start")
+		}
+	})
 }

@@ -107,7 +107,7 @@ func (g *Gateway) hostTools(agentID string) []tool.Tool {
 				return g.toolAddAgent(ctx, req)
 			},
 			function.WithName("gateway_add_agent"),
-			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona and AGENTS.md rules, then start it immediately. Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona and AGENTS.md rules, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -196,14 +196,14 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 		return nil, err
 	}
 	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
-		return nil, fmt.Errorf("agent %q persisted but failed to start: %w", id, err)
+		return nil, fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
 	}
 	return map[string]string{
 		"id":       id,
 		"name":     ag.Name,
 		"model":    preset,
 		"data_dir": agentDir(g.store.configDir(), id),
-		"status":   "started",
+		"status":   "registered",
 	}, nil
 }
 

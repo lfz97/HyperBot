@@ -104,6 +104,11 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "helper" || ids[1] != "main" {
 		t.Fatalf("AgentIDs = %v, want [helper main]", ids)
 	}
+	if len(engines["helper"].startedCfgs) != 0 || len(engines["main"].startedCfgs) != 0 {
+		t.Fatalf("Init must defer Engine.Start until lazy use: helper=%d main=%d",
+			len(engines["helper"].startedCfgs), len(engines["main"].startedCfgs))
+	}
+	mustEnsureAgent(t, gw, "helper")
 	if len(engines["helper"].startedCfgs) != 1 ||
 		engines["helper"].startedCfgs[0].AgentName != "helper" ||
 		engines["helper"].startedCfgs[0].Model.APIKey != "sk-scan" {
@@ -224,7 +229,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 磁盘新建 agents/fresh/agent.json：下一次 Submit 自动发现并拉起 fresh
+	// 1. 磁盘新建 agents/fresh/agent.json：下一次 Submit 自动发现登记 fresh，暂不提前 Start
 	if err := writeAgentManifestAtomic(cfgDir, "fresh", AgentConfig{Name: "Fresh", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,8 +241,11 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	if !containsString(gw.AgentIDs(), "fresh") {
 		t.Fatalf("expected fresh agent after directory add, got %v", gw.AgentIDs())
 	}
+	if st, _, _ := fakeStats(getOrCreateEng("fresh")); st != 0 {
+		t.Fatalf("fresh agent must stay lazily unstarted before first use, startCalls=%d", st)
+	}
 
-	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：自动激活
+	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：自动登记
 	if err := writeAgentManifestAtomic(cfgDir, "draft", AgentConfig{Name: "Draft", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}

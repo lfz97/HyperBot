@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"HyperBot/service/engine"
@@ -94,26 +93,25 @@ func (g *Gateway) BootstrapJSON() string {
 	state := g.bootState
 	defaultAgent := g.defaultAgentID
 	needsPick := g.needsAgentPick
-	ids := make([]string, 0, len(g.agents))
+	cfg := g.catalog.Clone()
 	infos := make(map[string]engine.RuntimeInfo, len(g.agentInfos))
-	for id := range g.agents {
-		ids = append(ids, id)
-		if info, ok := g.agentInfos[id]; ok {
-			infos[id] = info
-		}
+	for id, info := range g.agentInfos {
+		infos[id] = info
 	}
 	g.mu.Unlock()
-	sort.Strings(ids)
+	if cfg == nil && g.store != nil {
+		cfg = g.store.Snapshot()
+	}
 
+	var ids []string
+	if cfg != nil {
+		ids = sortedAgentIDs(cfg.Agents)
+	}
 	bs := BootstrapState{
 		State:          state,
 		DefaultAgent:   defaultAgent,
 		NeedsAgentPick: needsPick,
 		Agents:         make([]AgentSummary, 0, len(ids)),
-	}
-	var cfg *GatewayConfig
-	if g.store != nil {
-		cfg = g.store.Snapshot()
 	}
 	for _, id := range ids {
 		summary := AgentSummary{ID: id, Name: id}
@@ -227,18 +225,28 @@ func (g *Gateway) ConfigJSON(agentID string) string {
 	return string(b)
 }
 
-// StartupInfoJSON 返回指定 Agent 与会话的启动横幅数据 JSON 与就绪标记。
+// StartupInfoJSON 返回指定 Agent 与会话的启动横幅数据 JSON 与就绪标记；
+// 若目标 Agent 已配置但尚未启动，在后台异步拉起单飞惰性启动并暂返回 ("", false)。
 func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
 	g.mu.Lock()
-	ok := g.startupOK
-	if strings.TrimSpace(agentID) == "" {
+	if !g.startupOK || g.closing || g.catalog == nil {
+		g.mu.Unlock()
+		return "", false
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
 		agentID = g.defaultAgentID
+	}
+	if g.agents[agentID] == nil {
+		if g.hasConfiguredAgentLocked(agentID) && g.startFailed[agentID] == "" && g.starting[agentID] == nil {
+			_, _, _ = g.startAgentFlightLocked(agentID, true)
+		}
+		g.mu.Unlock()
+		return "", false
 	}
 	info := g.agentInfos[agentID]
 	g.mu.Unlock()
-	if !ok {
-		return "", false
-	}
+
 	wireInfo := formatStartupInfo(info, agentID, sessionID)
 	b, err := json.Marshal(wireInfo)
 	if err != nil {

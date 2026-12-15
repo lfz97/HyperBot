@@ -137,7 +137,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 		t.Fatalf("gateway_add_agent: %v", err)
 	}
 	out := res.(map[string]string)
-	if out["status"] != "started" || out["id"] != "reviewer" {
+	if out["status"] != "registered" || out["id"] != "reviewer" {
 		t.Fatalf("unexpected add result: %+v", out)
 	}
 	if _, hasAdmin := out["admin"]; hasAdmin {
@@ -164,9 +164,13 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
 		t.Fatalf("gateway_add_agent must never modify gateway.json\nbefore: %s\nafter:  %s", gwBytesBefore, gwBytesAfter)
 	}
-	if engines["reviewer"] == nil {
-		t.Fatal("new agent must be started immediately")
+	if !containsString(gw.AgentIDs(), "reviewer") {
+		t.Fatalf("reviewer must appear in AgentIDs immediately, got %v", gw.AgentIDs())
 	}
+	if engines["reviewer"] != nil {
+		t.Fatal("newly registered agent must stay unstarted until first use")
+	}
+	mustEnsureAgent(t, gw, "reviewer")
 	if st, _, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
@@ -192,6 +196,7 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, "ops")
 
 	// 不带 headers 的更新必须保留已存密钥
 	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
@@ -367,6 +372,7 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
+	mustEnsureAgent(t, gw, DefaultAgentID)
 
 	updated := store.Snapshot()
 	ag := updated.Agents[DefaultAgentID]
@@ -383,6 +389,7 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
+	mustEnsureAgent(t, gw, "ops")
 
 	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
 	cfgPath := gw.store.Options().ConfigPath
@@ -402,8 +409,12 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		`{"id":"analyst","model":"fresh"}`); err != nil {
 		t.Fatalf("gateway_add_agent with freshly written preset: %v", err)
 	}
-	if engines["analyst"] == nil || len(engines["analyst"].startedCfgs) != 1 {
-		t.Fatal("analyst must be started with disk preset")
+	if !containsString(gw.AgentIDs(), "analyst") || engines["analyst"] != nil {
+		t.Fatalf("analyst must be registered lazily before first use: ids=%v started=%v", gw.AgentIDs(), engines["analyst"] != nil)
+	}
+	mustEnsureAgent(t, gw, "analyst")
+	if engines["analyst"] == nil || len(engines["analyst"].startedCfgs) != 1 || engines["analyst"].startedCfgs[0].Model.Model != "gpt-4o" {
+		t.Fatalf("analyst must start lazily with disk preset gpt-4o, got %+v", engines["analyst"])
 	}
 
 	// mcp_upsert 用 *string/*int 支持显式清空 description 与重置 timeout=0

@@ -265,6 +265,8 @@ func noticeText(code string, params map[string]string) string {
 		return "config reload failed, using previous config: " + p("err")
 	case "agent_ignored":
 		return "ignored invalid agent config: " + p("err")
+	case "agent_start_failed":
+		return "failed to start agent " + p("id") + ": " + p("err")
 	case "session_db_dir_failed":
 		return "sqlite session db directory create failed (" + p("err") + "), fallback to in-memory session service"
 	case "session_service_failed":

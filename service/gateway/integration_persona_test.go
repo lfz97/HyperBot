@@ -117,15 +117,21 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
+	if gw.engineFor(DefaultAgentID) != nil || gw.engineFor("reviewer") != nil {
+		t.Fatal("Init must register catalog only without eagerly starting engines")
+	}
+	if _, err := os.Stat(filepath.Join(reviewerData, "session.db")); !os.IsNotExist(err) {
+		t.Fatalf("session.db must not be created before first lazy use, stat err = %v", err)
+	}
+
+	mainEng := mustEnsureAgent(t, gw, DefaultAgentID).(*engine.Engine)
+	reviewerEng := mustEnsureAgent(t, gw, "reviewer").(*engine.Engine)
 	if hostToolsByAgent[DefaultAgentID] != 5 || hostToolsByAgent["reviewer"] != 5 {
 		t.Fatalf("host tool injection = %+v, want main:5 reviewer:5", hostToolsByAgent)
 	}
 	if !hasGuideByAgent[DefaultAgentID] || !hasGuideByAgent["reviewer"] {
 		t.Fatalf("builtin guide injection = %+v, want both true", hasGuideByAgent)
 	}
-
-	mainEng := gw.engineFor(DefaultAgentID).(*engine.Engine)
-	reviewerEng := gw.engineFor("reviewer").(*engine.Engine)
 	for id, eng := range map[string]*engine.Engine{DefaultAgentID: mainEng, "reviewer": reviewerEng} {
 		for _, it := range eng.SkillItems() {
 			if it.Cmd == "hyperbot-guide" {

@@ -49,6 +49,8 @@ type TUI struct {
 	bannerGen atomic.Uint64
 	// localNotice 保存纯客户端交互触发的短时通知，按时间戳与网关通知比较新旧。
 	localNotice atomic.Pointer[wireNotice]
+	// agentLabel 缓存当前 Agent 展示名：事件循环写，pull goroutine 无锁读以扣减提示宽度。
+	agentLabel atomic.Pointer[string]
 	// userID 在启动时初始化并作为默认用户标识；cursor/agents 仅在事件循环内读写。
 	userID string
 	cursor map[string]string
@@ -200,8 +202,8 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case reloadDoneMsg:
 		if m.err == nil {
 			cur := t.currentTarget().agentID
-			if bs, ok := t.syncBootstrapMeta(); ok && cur != "" && !t.hasAgent(cur) && bs.DefaultAgent != "" {
-				t.enterAgent(bs.DefaultAgent)
+			if bs, ok := t.syncBootstrapMeta(); ok && cur != "" && !t.hasAgent(cur) && len(bs.Agents) > 0 {
+				t.enterAgent(bs.Agents[0].ID)
 			}
 			t.bannerGen.Add(1)
 			t.forceCompose.Store(true)

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/google/uuid"
 )
 
@@ -33,6 +35,42 @@ func (t *TUI) setTarget(tgt sessionTarget) {
 		t.cursor[tgt.agentID] = tgt.sessionID
 	}
 	t.target.Store(&tgt)
+	t.syncBottomAgent()
+}
+
+// currentAgentLabel 返回当前选中 Agent 的展示名（未配置展示名时回退 agentID）。
+// 仅在事件循环内调用（读取 t.agents）。
+func (t *TUI) currentAgentLabel() string {
+	id := t.currentTarget().agentID
+	if id == "" {
+		return ""
+	}
+	for _, a := range t.agents {
+		if a.ID == id {
+			if name := strings.TrimSpace(a.Name); name != "" {
+				return name
+			}
+			break
+		}
+	}
+	return id
+}
+
+// syncBottomAgent 把当前 Agent 展示名同步到底部状态栏并刷新原子快照。
+func (t *TUI) syncBottomAgent() {
+	label := t.currentAgentLabel()
+	t.agentLabel.Store(&label)
+	if t.bottom != nil {
+		t.bottom.SetAgent(label)
+	}
+}
+
+// currentAgentLabelSnapshot 供 pull goroutine 无锁读取当前 Agent 展示名。
+func (t *TUI) currentAgentLabelSnapshot() string {
+	if p := t.agentLabel.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // sessionForAgent 返回该 Agent 上次的会话游标，没有则生成新会话 ID。

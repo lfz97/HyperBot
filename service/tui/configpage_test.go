@@ -126,7 +126,7 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 // 不是幂等状态——每帧重发会让 open() 把焦点与用户输入重置回预填值。
 func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 	fv := &fakeView{
-		bootstrapJSON: `{"state":"config","defaultAgent":"","agents":[]}`,
+		bootstrapJSON: `{"state":"config","agents":[]}`,
 		configJSON:    `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`,
 	}
 	tu := NewTui(fv)
@@ -178,9 +178,9 @@ type firstRunView struct {
 
 func (v *firstRunView) BootstrapJSON() string {
 	if v.saved == nil {
-		return `{"state":"config","defaultAgent":"","agents":[]}`
+		return `{"state":"config","agents":[]}`
 	}
-	return `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	return `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
 }
 
 func (v *firstRunView) ConfigJSON(agentID string) string {
@@ -270,9 +270,9 @@ type configToPickerView struct {
 
 func (v *configToPickerView) BootstrapJSON() string {
 	if v.saved == nil {
-		return `{"state":"config","defaultAgent":"","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+		return `{"state":"config","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 	}
-	return `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	return `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 }
 
 func (v *configToPickerView) ConfigJSON(agentID string) string {
@@ -354,12 +354,12 @@ type configToCreateView struct {
 
 func (v *configToCreateView) BootstrapJSON() string {
 	if v.saved == nil {
-		return `{"state":"config","defaultAgent":"","agents":[]}`
+		return `{"state":"config","agents":[]}`
 	}
 	if v.created == "" {
-		return `{"state":"ready","defaultAgent":"","agents":[]}`
+		return `{"state":"ready","agents":[]}`
 	}
-	return `{"state":"ready","defaultAgent":"ops-bot","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+	return `{"state":"ready","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
 }
 
 func (v *configToCreateView) ConfigJSON(agentID string) string {

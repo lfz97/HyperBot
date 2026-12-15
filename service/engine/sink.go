@@ -14,19 +14,15 @@ const (
 	RecDelta   = "delta"
 	RecMessage = "message"
 	RecUser    = "user"
-	RecSlash   = "slash"
 	RecWarn    = "warn"
 	RecError   = "error"
 	RecSummary = "summary"
 )
 
 const (
-	NoticeNone            = "none"
-	NoticeNewConversation = "new_conversation"
-	NoticeCancelled       = "cancelled"
-	NoticeSuccess         = "success"
-	NoticeWarning         = "warning"
-	NoticeClear           = "cleared"
+	NoticeNone    = "none"
+	NoticeSuccess = "success"
+	NoticeWarning = "warning"
 
 	NoticeSourceTaskRun = "taskrun_guard"
 )

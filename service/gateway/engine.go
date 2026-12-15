@@ -23,8 +23,8 @@ type Engine interface {
 	Shutdown()
 }
 
-// EngineOptions 携带 Gateway 按管理权限为单个 Agent 装配的宿主注入项：
-// 宿主工具与纯内存内置技能均仅挂载到主 agent（Worker 不可见）。
+// EngineOptions 携带 Gateway 为单个主 Agent 装配的宿主注入项：
+// 宿主工具与纯内存内置技能均对等挂载到全部主 Agent（Worker 不可见）。
 type EngineOptions struct {
 	HostTools     []tool.Tool
 	BuiltinSkills skill.Repository

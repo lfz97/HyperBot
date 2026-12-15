@@ -61,7 +61,7 @@ func (t *TUI) recalcComponentSize() {
 	componentWidth := t.componentWidth()
 	t.ta.SetWidth(componentWidth)
 	t.vp.SetWidth(componentWidth)
-	t.bottom.UpdateGap(componentWidth - lipgloss.Width(t.bottom.spinnerView()) - lipgloss.Width(t.bottom.notice))
+	t.bottom.SetWidth(componentWidth)
 
 	bottomHeight := lipgloss.Height(t.bottom.View())
 	todoHeight := 0

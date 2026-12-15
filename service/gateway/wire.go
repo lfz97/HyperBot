@@ -18,6 +18,14 @@ const (
 	BootReady        = "ready"
 )
 
+// 网关层交互事件与本地会话通知常量（不属于执行内核领域）。
+const (
+	RecSlash              = "slash"
+	NoticeNewConversation = "new_conversation"
+	NoticeCancelled       = "cancelled"
+	NoticeClear           = "cleared"
+)
+
 // Fatal 描述触发退出的进程终态错误。
 type Fatal struct {
 	Text string `json:"text"`
@@ -58,11 +66,10 @@ type AgentSummary struct {
 	Model string `json:"model"`
 }
 
-// BootstrapState 描述网关启动态、默认 Agent 与可选 Agent 列表。
+// BootstrapState 描述网关启动态与可选 Agent 列表。
 type BootstrapState struct {
-	State        string         `json:"state"`
-	DefaultAgent string         `json:"defaultAgent"`
-	Agents       []AgentSummary `json:"agents"`
+	State  string         `json:"state"`
+	Agents []AgentSummary `json:"agents"`
 }
 
 // wireRecord 是 EngineView 的消息日志 JSON 协议。
@@ -86,15 +93,16 @@ func marshalRecord(rec engine.Record) string {
 	return string(b)
 }
 
-// BootstrapJSON 返回启动态、默认 Agent 与 Agent 列表，供客户端初始化寻址字段。
+// BootstrapJSON 返回启动态与 Agent 列表，供客户端初始化视图路由。
 func (g *Gateway) BootstrapJSON() string {
 	g.mu.Lock()
 	state := g.bootState
-	defaultAgent := g.defaultAgentID
 	cfg := g.catalog.Clone()
-	infos := make(map[string]engine.RuntimeInfo, len(g.agentInfos))
-	for id, info := range g.agentInfos {
-		infos[id] = info
+	infos := make(map[string]engine.RuntimeInfo, len(g.agents))
+	for id, slot := range g.agents {
+		if slot != nil && slot.eng != nil {
+			infos[id] = slot.info
+		}
 	}
 	g.mu.Unlock()
 	if cfg == nil && g.store != nil {
@@ -106,9 +114,8 @@ func (g *Gateway) BootstrapJSON() string {
 		ids = sortedAgentIDs(cfg.Agents)
 	}
 	bs := BootstrapState{
-		State:        state,
-		DefaultAgent: defaultAgent,
-		Agents:       make([]AgentSummary, 0, len(ids)),
+		State:  state,
+		Agents: make([]AgentSummary, 0, len(ids)),
 	}
 	for _, id := range ids {
 		summary := AgentSummary{ID: id, Name: id}
@@ -202,14 +209,11 @@ func (g *Gateway) NoticeJSON(agentID, userID, sessionID string) string {
 func (g *Gateway) ConfigJSON(agentID string) string {
 	g.mu.Lock()
 	state := g.bootState
-	if strings.TrimSpace(agentID) == "" {
-		agentID = g.defaultAgentID
-	}
 	g.mu.Unlock()
 
 	var fields map[string]string
 	if g.store != nil && (state == BootConfigNeeded || state == BootReady) {
-		fields = g.store.ModelFields(agentID)
+		fields = g.store.ModelFields(strings.TrimSpace(agentID))
 	}
 
 	b, err := json.Marshal(struct {
@@ -225,23 +229,24 @@ func (g *Gateway) ConfigJSON(agentID string) string {
 // StartupInfoJSON 返回指定 Agent 与会话的启动横幅数据 JSON 与就绪标记；
 // 若目标 Agent 已配置但尚未启动，在后台异步拉起单飞惰性启动并暂返回 ("", false)。
 func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return "", false
+	}
 	g.mu.Lock()
 	if !g.startupOK || g.closing || g.catalog == nil {
 		g.mu.Unlock()
 		return "", false
 	}
-	agentID = strings.TrimSpace(agentID)
-	if agentID == "" {
-		agentID = g.defaultAgentID
-	}
-	if g.agents[agentID] == nil {
-		if g.hasConfiguredAgentLocked(agentID) && g.startFailed[agentID] == "" && g.starting[agentID] == nil {
+	slot := g.agents[agentID]
+	if slot == nil || slot.eng == nil {
+		if g.hasConfiguredAgentLocked(agentID) && (slot == nil || (slot.startFailed == "" && slot.starting == nil)) {
 			_, _, _ = g.startAgentFlightLocked(agentID, true)
 		}
 		g.mu.Unlock()
 		return "", false
 	}
-	info := g.agentInfos[agentID]
+	info := slot.info
 	g.mu.Unlock()
 
 	wireInfo := formatStartupInfo(info, agentID, sessionID)

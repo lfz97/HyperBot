@@ -139,7 +139,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 
 	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 允许以 0 Agent Ready 进入并绝不覆盖损坏文件
 	brokenBody := `{"model":"default","http_mcp":[`
-	mainPath := agentManifestPath(cfgDir, DefaultAgentID)
+	mainPath := agentManifestPath(cfgDir, testAgentID)
 	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 }
 
 func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-hotdir"
 	cfg.Models[DefaultModelPreset] = m

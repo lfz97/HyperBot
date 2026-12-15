@@ -130,7 +130,7 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 
 func TestPullStartupAgentPickerFlow(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
+		bootstrapJSON: `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
 	}
 	tu := NewTui(fake, WithUserID("uid-boot"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
@@ -197,7 +197,7 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 
 func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","defaultAgent":"ops","agents":[{"id":"ops","name":"OpsBot","model":"default"}]}`,
+		bootstrapJSON: `{"state":"ready","agents":[{"id":"ops","name":"OpsBot","model":"default"}]}`,
 	}
 	tu := NewTui(fake, WithUserID("uid-single"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
@@ -223,14 +223,14 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
 	created := false
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","defaultAgent":"","agents":[]}`,
+		bootstrapJSON: `{"state":"ready","agents":[]}`,
 	}
 	fake.createAgent = func(name string) (string, error) {
 		if name == "dup" {
 			return "", errors.New(`agent "dup" already exists`)
 		}
 		created = true
-		fake.bootstrapJSON = `{"state":"ready","defaultAgent":"ops-bot","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+		fake.bootstrapJSON = `{"state":"ready","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
 		return "ops-bot", nil
 	}
 	tu := NewTui(fake, WithUserID("uid-create"))

@@ -123,9 +123,29 @@ type wireAgent struct {
 	Model string `json:"model"`
 }
 
-// wireBootstrap 对应网关启动态与默认 Agent 摘要。
+// wireBootstrap 对应网关启动态与 Agent 列表摘要。
 type wireBootstrap struct {
-	State        string      `json:"state"`
-	DefaultAgent string      `json:"defaultAgent"`
-	Agents       []wireAgent `json:"agents"`
+	State  string      `json:"state"`
+	Agents []wireAgent `json:"agents"`
+}
+
+// wireMessage 对应网关下发的单条对话消息（与 trpc model.Message 线协议对齐，不引入框架依赖）。
+type wireMessage struct {
+	Role             string             `json:"role"`
+	Content          string             `json:"content,omitempty"`
+	ToolID           string             `json:"tool_id,omitempty"`
+	ToolCalls        []wireToolCallSpec `json:"tool_calls,omitempty"`
+	ReasoningContent string             `json:"reasoning_content,omitempty"`
+}
+
+// wireToolCallSpec 对应模型消息中的单条工具调用声明。
+type wireToolCallSpec struct {
+	ID       string           `json:"id,omitempty"`
+	Function wireToolFunction `json:"function,omitempty"`
+}
+
+// wireToolFunction 对应工具调用函数名与 JSON 字符串参数。
+type wireToolFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments,omitempty"`
 }

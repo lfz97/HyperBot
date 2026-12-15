@@ -8,7 +8,6 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 // composeView 全量重放消息日志，生成整屏视图文本与可折叠块行号索引。
@@ -30,7 +29,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 		}
 
 		if rec.Type == "delta" {
-			var m model.Message
+			var m wireMessage
 			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
 				continue
 			}
@@ -47,7 +46,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 			}
 
 		} else if rec.Type == "message" {
-			var m model.Message
+			var m wireMessage
 			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
 				continue
 			}
@@ -115,7 +114,7 @@ var boundaryViews = map[string]func(text string, w int) string{
 }
 
 // bufferToolCalls 合并增量或定稿工具调用参数至 toolBuf；定稿消息会覆盖流式片段，避免参数重复拼接。
-func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwrite bool) {
+func bufferToolCalls(m *wireMessage, toolBuf map[string]*wireToolCall, overwrite bool) {
 	for i, tc := range m.ToolCalls {
 		key := tc.ID
 		if key == "" {
@@ -129,7 +128,7 @@ func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwri
 		if tc.Function.Name != "" {
 			entry.name = tc.Function.Name
 		}
-		args := string(tc.Function.Arguments)
+		args := tc.Function.Arguments
 		if overwrite {
 			if args != "" {
 				entry.args = args
@@ -141,7 +140,7 @@ func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwri
 }
 
 // takeToolResult 按 ToolID 取出并消费已缓冲的工具调用，无匹配返回 nil。
-func takeToolResult(m *model.Message, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
+func takeToolResult(m *wireMessage, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
 	entry := toolBuf[m.ToolID]
 	if entry == nil {
 		return nil, ""
@@ -297,7 +296,11 @@ const hintSpinnerW = 12 // 底部 spinner 固定占宽，hint 须扣除该宽度
 
 // composeHint 按可用宽度逐档降级生成底部常驻操作提示。
 func composeHint(running bool, w int) string {
-	avail := w - hintSpinnerW
+	return composeHintForWidth(running, w-hintSpinnerW)
+}
+
+// composeHintForWidth 在给定右侧剩余宽度下逐档降级生成底部常驻操作提示。
+func composeHintForWidth(running bool, avail int) string {
 	full := "type / for commands · click ▸ to expand"
 	if running {
 		full = "esc to interrupt · " + full

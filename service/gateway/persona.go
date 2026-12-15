@@ -145,6 +145,6 @@ func hostContext(p agentPaths) string {
 	if p.dataDir != "" {
 		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNever edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, `default_agent`, or deleting agents).\n")
+	sb.WriteString("\nNever edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, or deleting agents).\n")
 	return sb.String()
 }

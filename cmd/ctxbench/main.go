@@ -9,14 +9,15 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"HyperBot/service/engine/config"
-	"HyperBot/service/gateway"
 	"HyperBot/service/engine/models"
 	hypersess "HyperBot/service/engine/session"
+	"HyperBot/service/gateway"
 
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -518,9 +519,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
 		os.Exit(1)
 	}
-	cfg, err := gwCfg.ResolveAgentConfig("", gateway.StoreOptions{ConfigPath: *configPath})
+	if len(gwCfg.Agents) == 0 {
+		fmt.Fprintf(os.Stderr, "未找到可用 Agent 配置\n")
+		os.Exit(1)
+	}
+	agentIDs := make([]string, 0, len(gwCfg.Agents))
+	for id := range gwCfg.Agents {
+		agentIDs = append(agentIDs, id)
+	}
+	sort.Strings(agentIDs)
+	cfg, err := gwCfg.ResolveAgentConfig(agentIDs[0], gateway.StoreOptions{ConfigPath: *configPath})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "解析默认 Agent 配置失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "解析 Agent %q 配置失败: %v\n", agentIDs[0], err)
 		os.Exit(1)
 	}
 	if *modelName != "" {

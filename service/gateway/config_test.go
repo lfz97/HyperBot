@@ -17,8 +17,8 @@ func TestDefaultGatewayConfigValidates(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("DefaultGatewayConfig Validate: %v", err)
 	}
-	if cfg.DefaultAgent != DefaultAgentID {
-		t.Fatalf("default agent = %q, want %q", cfg.DefaultAgent, DefaultAgentID)
+	if len(cfg.Agents) != 0 {
+		t.Fatalf("default gateway config must have empty agents, got %+v", cfg.Agents)
 	}
 	m := cfg.Models[DefaultModelPreset]
 	if m.MaxTokens != config.DefaultMaxTokens || m.MaxViewImagesLimit() != config.DefaultMaxViewImages {
@@ -49,8 +49,7 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
       "contextwindow": 200000,
       "vision": true
     }
-  },
-  "default_agent": "main"
+  }
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -79,8 +78,8 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	if got := cfg.Models["claude"]; got.AuthHeader != "Authorization" || !got.Vision || got.MaxTokens != config.DefaultMaxTokens {
 		t.Fatalf("normalized claude model = %+v", got)
 	}
-	if len(cfg.Agents) != 2 || cfg.DefaultAgent != "main" {
-		t.Fatalf("agents = (%d, default=%q), want 2 with main", len(cfg.Agents), cfg.DefaultAgent)
+	if len(cfg.Agents) != 2 {
+		t.Fatalf("agents = %d, want 2", len(cfg.Agents))
 	}
 
 	cases := []struct {
@@ -137,7 +136,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gwCfg := DefaultGatewayConfig()
+	gwCfg := newTestGatewayConfig()
 	gwCfg.Models["claude"] = config.Model{
 		Model:         "claude-sonnet-4-6",
 		BaseURL:       "https://api.anthropic.com",
@@ -156,6 +155,13 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 		ConfigDir:  cfgDir,
 		WorkDir:    "/default/ws",
 		OutputDir:  filepath.Join(dir, "output"),
+	}
+
+	if _, err := gwCfg.ResolveAgentConfig("", opts); err == nil {
+		t.Fatal("ResolveAgentConfig with empty agentID must return error")
+	}
+	if got := (&GatewayConfig{}).AgentDisplayName("main"); got != "main" {
+		t.Fatalf("empty GatewayConfig.AgentDisplayName(\"main\") = %q, want \"main\"", got)
 	}
 
 	mainCfg, err := gwCfg.ResolveAgentConfig("main", opts)
@@ -237,11 +243,8 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveModelFields(create): %v", err)
 	}
-	if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); !os.IsNotExist(err) {
 		t.Fatalf("agents/main/agent.json must NOT be auto-created by saveModelFields, stat err=%v", err)
-	}
-	if saved.DefaultAgent != "" {
-		t.Fatalf("saved.DefaultAgent = %q, want empty when no agents exist", saved.DefaultAgent)
 	}
 	rawSaved, _ := os.ReadFile(cfgPath)
 	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
@@ -349,7 +352,7 @@ func TestCoreModelConfigValidation(t *testing.T) {
 }
 
 func TestAgentMCPValidation(t *testing.T) {
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	cfg.Models[DefaultModelPreset] = m
@@ -357,7 +360,7 @@ func TestAgentMCPValidation(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if _, err := cfg.ResolveAgentConfig(DefaultAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
+	if _, err := cfg.ResolveAgentConfig(testAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
 		t.Fatalf("ResolveAgentConfig: %v", err)
 	}
 
@@ -382,9 +385,9 @@ func TestAgentMCPValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := cfg.Clone()
-			ag := bad.Agents[DefaultAgentID]
+			ag := bad.Agents[testAgentID]
 			tc.edit(&ag)
-			bad.Agents[DefaultAgentID] = ag
+			bad.Agents[testAgentID] = ag
 			bad.Normalize()
 			if err := bad.Validate(); err == nil {
 				t.Fatalf("expected MCP validation error for %s", tc.name)
@@ -464,10 +467,10 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		if err != nil || res.NeedsConfig || res.Config == nil {
 			t.Fatalf("Bootstrap(empty-agents) = (%+v, %v)", res, err)
 		}
-		if len(res.Config.Agents) != 0 || res.Config.DefaultAgent != "" {
-			t.Fatalf("expected empty agents and empty DefaultAgent, got %+v", res.Config)
+		if len(res.Config.Agents) != 0 {
+			t.Fatalf("expected empty agents, got %+v", res.Config)
 		}
-		if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); !os.IsNotExist(err) {
+		if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); !os.IsNotExist(err) {
 			t.Fatalf("agents/main/agent.json must NOT be auto-created on disk, stat err=%v", err)
 		}
 	})
@@ -501,8 +504,8 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		if err != nil || res.NeedsConfig || res.Config == nil {
 			t.Fatalf("Bootstrap(existing) = (%+v, %v)", res, err)
 		}
-		if _, ok := res.Config.Agents["ops"]; !ok || res.Config.DefaultAgent != "ops" {
-			t.Fatalf("expected ops agent as default, got %+v", res.Config)
+		if _, ok := res.Config.Agents["ops"]; !ok {
+			t.Fatalf("expected ops agent, got %+v", res.Config)
 		}
 		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "badjson") {
 			t.Fatalf("Warnings = %v, want badjson warning", res.Warnings)

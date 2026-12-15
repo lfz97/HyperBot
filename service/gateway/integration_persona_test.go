@@ -22,7 +22,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.Model = "deepseek-chat"
 	m.APIKey = "sk-integration"
@@ -75,7 +75,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	})
 
 	// 人设分层：Gateway 负责拼装，Engine 只消费注入结果
-	mainCfg, err := cfg.ResolveAgentConfig(DefaultAgentID, store.Options())
+	mainCfg, err := cfg.ResolveAgentConfig(testAgentID, store.Options())
 	if err != nil {
 		t.Fatalf("resolve main: %v", err)
 	}
@@ -116,22 +116,22 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if gw.engineFor(DefaultAgentID) != nil || gw.engineFor("reviewer") != nil {
+	if gw.engineFor(testAgentID) != nil || gw.engineFor("reviewer") != nil {
 		t.Fatal("Init must register catalog only without eagerly starting engines")
 	}
 	if _, err := os.Stat(filepath.Join(reviewerData, "session.db")); !os.IsNotExist(err) {
 		t.Fatalf("session.db must not be created before first lazy use, stat err = %v", err)
 	}
 
-	mainEng := mustEnsureAgent(t, gw, DefaultAgentID).(*engine.Engine)
+	mainEng := mustEnsureAgent(t, gw, testAgentID).(*engine.Engine)
 	reviewerEng := mustEnsureAgent(t, gw, "reviewer").(*engine.Engine)
-	if hostToolsByAgent[DefaultAgentID] != 5 || hostToolsByAgent["reviewer"] != 5 {
+	if hostToolsByAgent[testAgentID] != 5 || hostToolsByAgent["reviewer"] != 5 {
 		t.Fatalf("host tool injection = %+v, want main:5 reviewer:5", hostToolsByAgent)
 	}
-	if !hasGuideByAgent[DefaultAgentID] || !hasGuideByAgent["reviewer"] {
+	if !hasGuideByAgent[testAgentID] || !hasGuideByAgent["reviewer"] {
 		t.Fatalf("builtin guide injection = %+v, want both true", hasGuideByAgent)
 	}
-	for id, eng := range map[string]*engine.Engine{DefaultAgentID: mainEng, "reviewer": reviewerEng} {
+	for id, eng := range map[string]*engine.Engine{testAgentID: mainEng, "reviewer": reviewerEng} {
 		for _, it := range eng.SkillItems() {
 			if it.Cmd == "hyperbot-guide" {
 				t.Errorf("%s SkillItems() must not expose builtin hyperbot-guide", id)
@@ -141,8 +141,8 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 
 	// 存储归口：两个 Agent 各自 DataDir 下的 session.db / memory.db，业务工作目录保持干净
 	for id, dir := range map[string]string{
-		DefaultAgentID: agentDir(cfgDir, DefaultAgentID),
-		"reviewer":     reviewerData,
+		testAgentID: agentDir(cfgDir, testAgentID),
+		"reviewer":  reviewerData,
 	} {
 		for _, name := range []string{"session.db", "memory.db"} {
 			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {

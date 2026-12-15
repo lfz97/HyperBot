@@ -70,10 +70,31 @@ func TestWireBootstrapFixture(t *testing.T) {
 	if err := json.Unmarshal(readWireFixture(t, "bootstrap.json"), &bs); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if bs.State != "ready" || bs.DefaultAgent != "main" {
-		t.Fatalf("bootstrap=%+v, want state and defaultAgent parsed", bs)
+	if bs.State != "ready" {
+		t.Fatalf("bootstrap=%+v, want state=ready", bs)
 	}
 	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" {
 		t.Fatalf("bootstrap agents=%+v, want one fully parsed agent", bs.Agents)
+	}
+}
+
+func TestWireRecordFixture(t *testing.T) {
+	var rec wireRecord
+	if err := json.Unmarshal(readWireFixture(t, "record.json"), &rec); err != nil {
+		t.Fatalf("unmarshal record: %v", err)
+	}
+	if rec.Type != "message" || len(rec.Msg) == 0 {
+		t.Fatalf("record=%+v, want message with payload", rec)
+	}
+	var m wireMessage
+	if err := json.Unmarshal(rec.Msg, &m); err != nil {
+		t.Fatalf("unmarshal wireMessage: %v", err)
+	}
+	if m.Role != "assistant" || m.Content != "done" || m.ReasoningContent != "thinking" || m.ToolID != "call-0" {
+		t.Fatalf("wireMessage=%+v, want assistant/done/thinking/call-0", m)
+	}
+	if len(m.ToolCalls) != 1 || m.ToolCalls[0].ID != "call-1" ||
+		m.ToolCalls[0].Function.Name != "read_file" || m.ToolCalls[0].Function.Arguments != `{"Path":"a.go"}` {
+		t.Fatalf("toolCalls=%+v, want parsed id/name/args", m.ToolCalls)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"HyperBot/service/engine"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 func decodeJSON(t *testing.T, raw []byte) any {
@@ -31,7 +32,21 @@ func TestWireFixturesMatchGatewayStructs(t *testing.T) {
 		"notice.json":     engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new", SetAt: ts},
 		"startup.json":    StartupInfo{Model: "deepseek-reasoner", ContextWindow: 128000, Endpoint: "api.example.com", CWD: "~/workspace", Tools: 12, Skills: 3, MCP: 1, Agent: "main", Session: "abcd1234"},
 		"resumeitem.json": ResumeItem{ID: "s-1", Title: "hello", UpdatedAt: "12-11 20:00", Current: true, Workspace: "/tmp/ws"},
-		"bootstrap.json":  BootstrapState{State: BootReady, DefaultAgent: "main", Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}}},
+		"bootstrap.json":  BootstrapState{State: BootReady, Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}}},
+		"record.json": wireRecord{
+			Type: engine.RecMessage,
+			Msg: &model.Message{
+				Role:             model.RoleAssistant,
+				Content:          "done",
+				ReasoningContent: "thinking",
+				ToolID:           "call-0",
+				ToolCalls: []model.ToolCall{{
+					Type:     "function",
+					ID:       "call-1",
+					Function: model.FunctionDefinitionParam{Name: "read_file", Arguments: []byte(`{"Path":"a.go"}`)},
+				}},
+			},
+		},
 	}
 	for name, v := range cases {
 		t.Run(name, func(t *testing.T) {

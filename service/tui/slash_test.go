@@ -150,7 +150,7 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 
 func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 
 	// 裸 /agent 打开可关闭浮层，按 Slash UI 列对齐并预选中当前 main
 	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
@@ -340,7 +340,7 @@ func TestDispatchSlashConfigAndPopup(t *testing.T) {
 
 func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 	tt.syncBootstrapMeta()
 
 	// /re 仍优先命中 /resume，/rel 唯一命中 /reload
@@ -407,9 +407,9 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 		t.Fatalf("local notice after /reload ops = %+v, want warning reload_usage", ln)
 	}
 
-	// 若当前激活 Agent 在重载后被移除，自动切回 defaultAgent
+	// 若当前激活 Agent 在重载后被移除，自动切回首个可用 Agent
 	tt.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
-	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
 	m, _ = tt.Update(reloadDoneMsg{agentID: ""})
 	tt = m.(*TUI)
 	if got := tt.currentTarget().agentID; got != "main" {
@@ -439,7 +439,7 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	e := &recordingView{
 		fakeView: fakeView{
-			bootstrapJSON: `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`,
+			bootstrapJSON: `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`,
 		},
 	}
 	tt := NewTui(e, WithUserID("uid-test"))
@@ -484,10 +484,10 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 		case "dup":
 			return "", errors.New(`agent "dup" already exists`)
 		case "Ops Bot":
-			e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
 			return "ops-bot", nil
 		case "Research Bot":
-			e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"},{"id":"research-bot","name":"Research Bot","model":"default"}]}`
+			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"},{"id":"research-bot","name":"Research Bot","model":"default"}]}`
 			return "research-bot", nil
 		default:
 			return "", errors.New("unexpected agent name: " + name)

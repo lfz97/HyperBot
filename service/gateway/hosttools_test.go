@@ -58,7 +58,7 @@ func callHostTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, e
 }
 
 func hostToolConfig() *GatewayConfig {
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-super-secret"
 	cfg.Models[DefaultModelPreset] = m
@@ -294,11 +294,11 @@ func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 		return engine.TurnOutcomeCompleted
 	}
 
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-rebuild"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}
+	cfg.Agents[testAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}
 	store, _ := newTestConfigStore(t, cfg)
 	var factoryCalls int
 	gw := New(Options{
@@ -316,7 +316,7 @@ func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	key := SessionKey{AgentID: DefaultAgentID, UserID: "uid-rebuild", SessionID: "chat-rebuild"}
+	key := SessionKey{AgentID: testAgentID, UserID: "uid-rebuild", SessionID: "chat-rebuild"}
 	if _, ok := gw.Submit(key, "long task"); !ok {
 		t.Fatal("Submit failed")
 	}
@@ -338,7 +338,7 @@ func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 		t.Fatalf("replacement engine must remain lazily unstarted before next use, got %d", st)
 	}
 	gw.mu.Lock()
-	active := gw.agents[DefaultAgentID]
+	active := gw.activeEngineLocked(testAgentID)
 	retiredCount := len(gw.retired)
 	gw.mu.Unlock()
 	if active != nil || retiredCount != 1 {
@@ -346,7 +346,7 @@ func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 	}
 
 	// 在旧轮次仍在跑时，新会话触发新实例惰性启动，两者并发隔离运行
-	mustEnsureAgent(t, gw, DefaultAgentID)
+	mustEnsureAgent(t, gw, testAgentID)
 	if st, _ := fakeStats(newEng); st != 1 {
 		t.Fatalf("replacement engine must start lazily on demand, got %d", st)
 	}
@@ -440,7 +440,7 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 
 	// 默认 EngineFactory 透传 EngineOptions
 	defGw := New(Options{Store: gw.store})
-	eng := defGw.newEngine(DefaultAgentID)
+	eng := defGw.newEngine(testAgentID)
 	if eng == nil {
 		t.Fatal("default EngineFactory returned nil")
 	}

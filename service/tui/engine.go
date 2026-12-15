@@ -109,7 +109,7 @@ func (t *TUI) fetchNotice(tgt sessionTarget, running bool, w int) string {
 	if best != nil {
 		return renderNotice(best.Kind, best.Code, best.Params)
 	}
-	return composeHint(running, w)
+	return composeHintForWidth(running, bottomRightAvailWidth(w, t.currentAgentLabelSnapshot()))
 }
 
 // fetchSkillItems 拉取并解析指定 Agent 的技能命令列表。
@@ -183,6 +183,7 @@ func (t *TUI) syncBootstrapMeta() (wireBootstrap, bool) {
 func (t *TUI) recordBootstrapMeta(bs wireBootstrap) {
 	if len(bs.Agents) > 0 || bs.State == "ready" {
 		t.agents = bs.Agents
+		t.syncBottomAgent()
 	}
 }
 

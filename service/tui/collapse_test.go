@@ -6,12 +6,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-func mm(role, reasoning, content string) model.Message {
-	return model.Message{Role: model.Role(role), ReasoningContent: reasoning, Content: content}
+func mm(role, reasoning, content string) wireMessage {
+	return wireMessage{Role: role, ReasoningContent: reasoning, Content: content}
 }
 
 func TestComposeBlocksJoinEquivalence(t *testing.T) {

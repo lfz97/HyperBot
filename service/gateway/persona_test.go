@@ -8,7 +8,7 @@ import (
 )
 
 func personaTestConfig() *GatewayConfig {
-	cfg := DefaultGatewayConfig()
+	cfg := newTestGatewayConfig()
 	cfg.Agents["ops"] = AgentConfig{
 		Name:  "Reviewer",
 		Model: DefaultModelPreset,

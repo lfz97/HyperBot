@@ -215,19 +215,6 @@ func warnLogf(format string, args ...any) {
 	}
 }
 
-func resolveDefaultAgentID(configured string, agents map[string]AgentConfig) string {
-	configured = strings.TrimSpace(configured)
-	if configured != "" {
-		if _, ok := agents[configured]; ok {
-			return configured
-		}
-	}
-	if ids := sortedAgentIDs(agents); len(ids) > 0 {
-		return ids[0]
-	}
-	return ""
-}
-
 func defaultModelPresetFor(models map[string]config.Model) string {
 	if _, ok := models[DefaultModelPreset]; ok {
 		return DefaultModelPreset

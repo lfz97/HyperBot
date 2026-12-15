@@ -51,6 +51,17 @@ func thinkingQuote(w int) lipgloss.Style {
 
 var errorTag = lipgloss.NewStyle().Padding(0, 1).Background(cError).Foreground(cOnPrimary)
 
+var agentBadgeStyle = lipgloss.NewStyle().
+	Padding(0, 1).
+	Background(cPrimary).
+	Foreground(cOnPrimary).
+	Bold(true)
+
+// agentBadge 渲染底部状态栏中当前 Agent 的高亮徽章。
+func agentBadge(name string) string {
+	return agentBadgeStyle.Render(name)
+}
+
 // wrapStatusText 清洗控制序列并展开 tab 后按宽度折行状态消息。
 func wrapStatusText(s string, limit int) string {
 	s = ansi.Strip(s)

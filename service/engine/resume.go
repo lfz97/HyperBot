@@ -34,7 +34,7 @@ func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta
 	}
 	entries := make([]entry, 0, len(sessions))
 	for _, s := range sessions {
-		if s == nil {
+		if s == nil || isWorkerSession(s) {
 			continue
 		}
 		entries = append(entries, entry{

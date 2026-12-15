@@ -24,6 +24,7 @@ const (
 	DefaultOutputFolder = "output"
 	DefaultAgentID      = "main"
 	DefaultModelPreset  = "default"
+	PlaceholderAPIKey   = "your-api-key"
 )
 
 // GatewayConfig 描述 gateway.json 的完整配置模型。
@@ -50,7 +51,7 @@ type AgentsConfig struct {
 // AgentConfig 描述单个具名 Agent 的独立运行配置。
 type AgentConfig struct {
 	Name          string            `json:"name,omitempty"`
-	Admin         bool              `json:"admin,omitempty"`
+	Admin         *bool             `json:"admin,omitempty"`
 	Model         string            `json:"model,omitempty"`
 	ModelOverride *config.Model     `json:"model_override,omitempty"`
 	Workspace     string            `json:"workspace,omitempty"`
@@ -60,6 +61,14 @@ type AgentConfig struct {
 	PromptFile    string            `json:"prompt_file,omitempty"`
 	HttpMcp       []config.HttpMCP  `json:"http_mcp,omitempty"`
 	StdinMcp      []config.StdinMCP `json:"stdin_mcp,omitempty"`
+}
+
+// IsAgentAdmin 解析 Agent 是否具备内建自我管理引导权限：显式配置优先，未配置时仅默认主 Agent 为 true。
+func IsAgentAdmin(agentID string, ag AgentConfig) bool {
+	if ag.Admin != nil {
+		return *ag.Admin
+	}
+	return agentID == DefaultAgentID
 }
 
 // BindingConfig 描述渠道入站消息到目标 Agent 的路由规则。
@@ -98,7 +107,7 @@ func DefaultGatewayConfig(defaultUserID string) *GatewayConfig {
 			DefaultModelPreset: {
 				Model:           "deepseek-reasoner",
 				BaseURL:         "https://api.deepseek.com",
-				APIKey:          "your-api-key",
+				APIKey:          PlaceholderAPIKey,
 				APIType:         config.APITypeOpenAI,
 				AuthHeader:      "",
 				Stream:          true,
@@ -126,8 +135,8 @@ func DefaultGatewayConfig(defaultUserID string) *GatewayConfig {
 	}
 }
 
-// LoadGatewayConfig 从磁盘加载、规范化并校验 gateway.json。
-func LoadGatewayConfig(path string) (*GatewayConfig, error) {
+// LoadGatewayConfigRaw 读取并归一化 gateway.json 但不做完整校验，供启动检查区分语法错误与未配模型/Agent。
+func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read gateway config: %w", err)
@@ -137,10 +146,19 @@ func LoadGatewayConfig(path string) (*GatewayConfig, error) {
 		return nil, fmt.Errorf("failed to parse gateway config: %w", err)
 	}
 	cfg.Normalize()
+	return &cfg, nil
+}
+
+// LoadGatewayConfig 从磁盘加载、规范化并校验 gateway.json。
+func LoadGatewayConfig(path string) (*GatewayConfig, error) {
+	cfg, err := LoadGatewayConfigRaw(path)
+	if err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid gateway config: %w", err)
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // ValidateAPIType 校验模型协议类型是否为受支持的值。
@@ -223,6 +241,21 @@ func (c *GatewayConfig) Normalize() {
 		if ag.ModelOverride != nil {
 			NormalizeModel(ag.ModelOverride)
 		}
+		for i := range ag.HttpMcp {
+			ag.HttpMcp[i].Name = strings.TrimSpace(ag.HttpMcp[i].Name)
+			ag.HttpMcp[i].Endpoint = strings.TrimSpace(ag.HttpMcp[i].Endpoint)
+			ag.HttpMcp[i].Description = strings.TrimSpace(ag.HttpMcp[i].Description)
+			t := strings.ToLower(strings.TrimSpace(string(ag.HttpMcp[i].Type)))
+			if t == "" {
+				t = string(config.Streamable_HTTP)
+			}
+			ag.HttpMcp[i].Type = config.MCPtype(t)
+		}
+		for i := range ag.StdinMcp {
+			ag.StdinMcp[i].Name = strings.TrimSpace(ag.StdinMcp[i].Name)
+			ag.StdinMcp[i].Command = strings.TrimSpace(ag.StdinMcp[i].Command)
+			ag.StdinMcp[i].Description = strings.TrimSpace(ag.StdinMcp[i].Description)
+		}
 		c.Agents.Items[id] = ag
 	}
 
@@ -291,6 +324,9 @@ func (c *GatewayConfig) Validate() error {
 		if err := ValidateModel(resolved); err != nil {
 			return fmt.Errorf("agents.items[%q]: %w", id, err)
 		}
+		if err := validateAgentMCP(id, ag); err != nil {
+			return err
+		}
 	}
 
 	for i, b := range c.Bindings {
@@ -320,6 +356,10 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 		cp.Agents.Items = make(map[string]AgentConfig, len(c.Agents.Items))
 		for id, ag := range c.Agents.Items {
 			cpAg := ag
+			if ag.Admin != nil {
+				v := *ag.Admin
+				cpAg.Admin = &v
+			}
 			if ag.ModelOverride != nil {
 				m := cloneModel(*ag.ModelOverride)
 				cpAg.ModelOverride = &m
@@ -448,7 +488,7 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 
 	name := c.AgentDisplayName(agentID)
 
-	admin := ag.Admin || agentID == DefaultAgentID
+	admin := IsAgentAdmin(agentID, ag)
 	p := resolveAgentPaths(agentID, ag, opts)
 	agentPrompt, err := assembleAgentPrompt(agentID, name, ag, admin, p)
 	if err != nil {
@@ -456,19 +496,140 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	}
 
 	return &config.Config{
-		AgentID:       agentID,
-		AgentName:     name,
-		Admin:         admin,
-		DefaultUserID: c.User.UserID,
-		Workspace:     p.workspace,
-		DataDir:       p.dataDir,
-		SkillDirs:     p.skillDirs,
-		OutputDir:     strings.TrimSpace(opts.OutputDir),
-		AgentPrompt:   agentPrompt,
-		Model:         mdl,
-		HttpMcp:       cloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:      cloneStdinMCPs(ag.StdinMcp),
+		AgentID:             agentID,
+		AgentName:           name,
+		IncludeBuiltinGuide: admin,
+		DefaultUserID:       c.User.UserID,
+		Workspace:           p.workspace,
+		DataDir:             p.dataDir,
+		SkillDirs:           p.skillDirs,
+		OutputDir:           strings.TrimSpace(opts.OutputDir),
+		AgentPrompt:         agentPrompt,
+		Model:               mdl,
+		HttpMcp:             cloneHttpMCPs(ag.HttpMcp),
+		StdinMcp:            cloneStdinMCPs(ag.StdinMcp),
 	}, nil
+}
+
+func validateAgentMCP(agentID string, ag AgentConfig) error {
+	seen := make(map[string]string, len(ag.HttpMcp)+len(ag.StdinMcp))
+	for _, h := range ag.HttpMcp {
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			return fmt.Errorf("agents.items[%q]: http_mcp server name is required", agentID)
+		}
+		if prev, dup := seen[name]; dup {
+			return fmt.Errorf("agents.items[%q]: duplicate MCP server name %q (already used as %s)", agentID, name, prev)
+		}
+		seen[name] = "http"
+		if strings.TrimSpace(h.Endpoint) == "" {
+			return fmt.Errorf("agents.items[%q]: http_mcp[%q]: endpoint is required", agentID, name)
+		}
+		if h.Type != "" && h.Type != config.SSE && h.Type != config.Streamable_HTTP {
+			return fmt.Errorf("agents.items[%q]: http_mcp[%q]: unsupported type %q", agentID, name, h.Type)
+		}
+	}
+	for _, s := range ag.StdinMcp {
+		name := strings.TrimSpace(s.Name)
+		if name == "" {
+			return fmt.Errorf("agents.items[%q]: stdin_mcp server name is required", agentID)
+		}
+		if prev, dup := seen[name]; dup {
+			return fmt.Errorf("agents.items[%q]: duplicate MCP server name %q (already used as %s)", agentID, name, prev)
+		}
+		seen[name] = "stdin"
+		if strings.TrimSpace(s.Command) == "" {
+			return fmt.Errorf("agents.items[%q]: stdin_mcp[%q]: command is required", agentID, name)
+		}
+	}
+	return nil
+}
+
+// IsCoreModelConfigured 检查模型核心连接参数是否已就绪（模型名、BaseURL、非占位符 APIKey、APIType）。
+func IsCoreModelConfigured(m config.Model) bool {
+	key := strings.TrimSpace(m.APIKey)
+	if key == "" || key == PlaceholderAPIKey {
+		return false
+	}
+	if strings.TrimSpace(m.Model) == "" || strings.TrimSpace(m.BaseURL) == "" {
+		return false
+	}
+	return ValidateModel(m) == nil
+}
+
+// HasValidCoreModelConfig 检查网关配置是否已具备可启动的核心模型配置（缺失需先引导 /config）。
+func HasValidCoreModelConfig(cfg *GatewayConfig) bool {
+	m, ok := resolveModelForCoreCheck(cfg)
+	return ok && IsCoreModelConfigured(m)
+}
+
+func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
+	if cfg == nil {
+		return config.Model{}, false
+	}
+	if len(cfg.Agents.Items) > 0 {
+		id := strings.TrimSpace(cfg.Agents.Default)
+		if _, ok := cfg.Agents.Items[id]; !ok {
+			if _, hasMain := cfg.Agents.Items[DefaultAgentID]; hasMain {
+				id = DefaultAgentID
+			} else {
+				ids := make([]string, 0, len(cfg.Agents.Items))
+				for aid := range cfg.Agents.Items {
+					ids = append(ids, aid)
+				}
+				sort.Strings(ids)
+				id = ids[0]
+			}
+		}
+		ag := cfg.Agents.Items[id]
+		if ag.ModelOverride != nil {
+			return *ag.ModelOverride, true
+		}
+		if m, ok := cfg.Models[ag.Model]; ok {
+			return m, true
+		}
+	}
+	if len(cfg.Models) == 0 {
+		return config.Model{}, false
+	}
+	if m, ok := cfg.Models[DefaultModelPreset]; ok {
+		return m, true
+	}
+	names := make([]string, 0, len(cfg.Models))
+	for k := range cfg.Models {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return cfg.Models[names[0]], true
+}
+
+// EnsureDefaultAgent 在模型已配好但 agents.items 为空时生成默认 main Agent 并补齐 Default 与 UserID，返回是否发生了补齐。
+func EnsureDefaultAgent(cfg *GatewayConfig) bool {
+	if cfg == nil || len(cfg.Agents.Items) > 0 || len(cfg.Models) == 0 {
+		return false
+	}
+	preset := DefaultModelPreset
+	if _, ok := cfg.Models[preset]; !ok {
+		names := make([]string, 0, len(cfg.Models))
+		for k := range cfg.Models {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		preset = names[0]
+	}
+	cfg.Agents = AgentsConfig{
+		Default: DefaultAgentID,
+		Items: map[string]AgentConfig{
+			DefaultAgentID: {
+				Name:  "HyperBot",
+				Model: preset,
+			},
+		},
+	}
+	if strings.TrimSpace(cfg.User.UserID) == "" {
+		cfg.User.UserID = uuid.NewString()
+	}
+	return true
 }
 
 // appendUniquePath 追加非空且不重复的路径，保持优先级顺序。
@@ -640,6 +801,63 @@ func (s *ConfigStore) Snapshot() *GatewayConfig {
 	return s.current.Clone()
 }
 
+// CachePartial 缓存尚未通过完整启动校验的配置草稿，供 /config 预填已配置的模型字段。
+func (s *ConfigStore) CachePartial(cfg *GatewayConfig) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.current = cfg.Clone()
+	s.loaded = false
+	s.mu.Unlock()
+}
+
+// CommitLoaded 提交已校验通过的配置并登记所有监听文件指纹。
+func (s *ConfigStore) CommitLoaded(cfg *GatewayConfig) {
+	if s == nil || cfg == nil {
+		return
+	}
+	s.mu.Lock()
+	s.current = cfg.Clone()
+	s.refreshStampsLocked(cfg)
+	s.loaded = true
+	s.mu.Unlock()
+}
+
+// HasConfiguredAgents 探测当前磁盘配置里是否已显式声明至少一个 Agent。
+func (s *ConfigStore) HasConfiguredAgents() bool {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return false
+	}
+	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
+	if err != nil || cfg == nil {
+		return false
+	}
+	return len(cfg.Agents.Items) > 0
+}
+
+// SaveGatewayConfig 归一化、校验并原子写盘完整网关配置。
+func (s *ConfigStore) SaveGatewayConfig(cfg *GatewayConfig) (*GatewayConfig, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	if cfg == nil {
+		return nil, fmt.Errorf("gateway config is nil")
+	}
+	cloned := cfg.Clone()
+	cloned.Normalize()
+	if err := cloned.Validate(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.persistLocked(cloned)
+}
+
+func defaultModelTemplate() config.Model {
+	return DefaultGatewayConfig("").Models[DefaultModelPreset]
+}
+
 // ModelFields 返回指定 Agent 的 7 项表单模型字段；无缓存或文件时回退默认模板且不触盘写文件。
 func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	var cfg *GatewayConfig
@@ -651,7 +869,7 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 		path := s.opts.ConfigPath
 		s.mu.Unlock()
 		if cfg == nil && strings.TrimSpace(path) != "" {
-			if loaded, err := LoadGatewayConfig(path); err == nil {
+			if loaded, err := LoadGatewayConfigRaw(path); err == nil {
 				cfg = loaded
 			}
 		}
@@ -660,23 +878,67 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 		cfg = DefaultGatewayConfig("")
 	}
 
-	targetID := strings.TrimSpace(agentID)
-	if targetID == "" {
-		targetID = cfg.Agents.Default
-	}
-	ag, ok := cfg.Agents.Items[targetID]
-	if !ok {
-		targetID = cfg.Agents.Default
-		ag = cfg.Agents.Items[targetID]
+	var m config.Model
+	if len(cfg.Agents.Items) > 0 {
+		targetID := strings.TrimSpace(agentID)
+		if targetID == "" {
+			targetID = cfg.Agents.Default
+		}
+		ag, ok := cfg.Agents.Items[targetID]
+		if !ok {
+			if _, hasDefault := cfg.Agents.Items[cfg.Agents.Default]; hasDefault {
+				targetID = cfg.Agents.Default
+				ag = cfg.Agents.Items[targetID]
+			} else if _, hasMain := cfg.Agents.Items[DefaultAgentID]; hasMain {
+				ag = cfg.Agents.Items[DefaultAgentID]
+			} else {
+				ids := make([]string, 0, len(cfg.Agents.Items))
+				for aid := range cfg.Agents.Items {
+					ids = append(ids, aid)
+				}
+				sort.Strings(ids)
+				ag = cfg.Agents.Items[ids[0]]
+			}
+		}
+		if ag.ModelOverride != nil {
+			m = *ag.ModelOverride
+		} else if preset, ok := cfg.Models[ag.Model]; ok {
+			m = preset
+		} else if defPreset, ok := cfg.Models[DefaultModelPreset]; ok {
+			m = defPreset
+		} else {
+			m = defaultModelTemplate()
+		}
+	} else if len(cfg.Models) > 0 {
+		if defPreset, ok := cfg.Models[DefaultModelPreset]; ok {
+			m = defPreset
+		} else {
+			names := make([]string, 0, len(cfg.Models))
+			for k := range cfg.Models {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			m = cfg.Models[names[0]]
+		}
+	} else {
+		m = defaultModelTemplate()
 	}
 
-	var m config.Model
-	if ag.ModelOverride != nil {
-		m = *ag.ModelOverride
-	} else if preset, ok := cfg.Models[ag.Model]; ok {
-		m = preset
-	} else if defPreset, ok := cfg.Models[DefaultModelPreset]; ok {
-		m = defPreset
+	def := defaultModelTemplate()
+	if m.Model == "" {
+		m.Model = def.Model
+	}
+	if m.BaseURL == "" {
+		m.BaseURL = def.BaseURL
+	}
+	if strings.TrimSpace(m.APIKey) == PlaceholderAPIKey {
+		m.APIKey = ""
+	}
+	if m.APIType == "" {
+		m.APIType = def.APIType
+	}
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = def.ContextWindow
 	}
 
 	return map[string]string{
@@ -690,7 +952,7 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	}
 }
 
-// SaveModelFields 校验表单字段并原子写回 gateway.json（新建或仅覆写目标 Agent 模型字段，完整保留其余配置段）。
+// SaveModelFields 校验表单字段并原子写回 gateway.json（新建、补全空缺 Agent 或仅覆写目标 Agent 模型字段，完整保留其余配置段）。
 func (s *ConfigStore) SaveModelFields(agentID string, vals map[string]string) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
@@ -699,6 +961,9 @@ func (s *ConfigStore) SaveModelFields(agentID string, vals map[string]string) (*
 		if strings.TrimSpace(vals[k]) == "" {
 			return nil, fmt.Errorf("model config field %q is required", k)
 		}
+	}
+	if strings.TrimSpace(vals["apikey"]) == PlaceholderAPIKey {
+		return nil, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
 	}
 	if err := ValidateAPIType(vals["apitype"]); err != nil {
 		return nil, err
@@ -733,27 +998,9 @@ func (s *ConfigStore) SaveModelFields(agentID string, vals map[string]string) (*
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cfg, err := s.loadOrTemplateLocked()
+	cfg, err := s.loadForModelSaveLocked()
 	if err != nil {
 		return nil, err
-	}
-
-	targetID := strings.TrimSpace(agentID)
-	if targetID == "" {
-		targetID = cfg.Agents.Default
-	}
-	if targetID == "" {
-		targetID = DefaultAgentID
-	}
-	if cfg.Agents.Items == nil {
-		cfg.Agents.Items = map[string]AgentConfig{}
-	}
-	ag, exists := cfg.Agents.Items[targetID]
-	if !exists {
-		return nil, fmt.Errorf("agent %q not found in gateway config", targetID)
-	}
-	if cfg.Models == nil {
-		cfg.Models = map[string]config.Model{}
 	}
 
 	applyModelPatch := func(m *config.Model) {
@@ -775,19 +1022,67 @@ func (s *ConfigStore) SaveModelFields(agentID string, vals map[string]string) (*
 		}
 	}
 
-	if ag.ModelOverride != nil {
-		applyModelPatch(ag.ModelOverride)
-	} else {
-		presetName := ag.Model
-		if presetName == "" {
-			presetName = DefaultModelPreset
-			ag.Model = presetName
+	if cfg.Models == nil {
+		cfg.Models = map[string]config.Model{}
+	}
+	if len(cfg.Agents.Items) == 0 {
+		presetName := DefaultModelPreset
+		if _, ok := cfg.Models[presetName]; !ok && len(cfg.Models) > 0 {
+			names := make([]string, 0, len(cfg.Models))
+			for k := range cfg.Models {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			presetName = names[0]
 		}
-		m := cfg.Models[presetName]
+		m, ok := cfg.Models[presetName]
+		if !ok {
+			m = defaultModelTemplate()
+		}
 		applyModelPatch(&m)
 		cfg.Models[presetName] = m
+		EnsureDefaultAgent(cfg)
+	} else {
+		targetID := strings.TrimSpace(agentID)
+		if targetID == "" {
+			targetID = cfg.Agents.Default
+		}
+		if targetID == "" {
+			if _, ok := cfg.Agents.Items[DefaultAgentID]; ok {
+				targetID = DefaultAgentID
+			} else {
+				ids := make([]string, 0, len(cfg.Agents.Items))
+				for aid := range cfg.Agents.Items {
+					ids = append(ids, aid)
+				}
+				sort.Strings(ids)
+				targetID = ids[0]
+			}
+		}
+		ag, exists := cfg.Agents.Items[targetID]
+		if !exists {
+			return nil, fmt.Errorf("agent %q not found in gateway config", targetID)
+		}
+		if cfg.Agents.Default == "" {
+			cfg.Agents.Default = targetID
+		}
+		if ag.ModelOverride != nil {
+			applyModelPatch(ag.ModelOverride)
+		} else {
+			presetName := ag.Model
+			if presetName == "" {
+				presetName = DefaultModelPreset
+				ag.Model = presetName
+			}
+			m, ok := cfg.Models[presetName]
+			if !ok {
+				m = defaultModelTemplate()
+			}
+			applyModelPatch(&m)
+			cfg.Models[presetName] = m
+		}
+		cfg.Agents.Items[targetID] = ag
 	}
-	cfg.Agents.Items[targetID] = ag
 
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
@@ -822,7 +1117,7 @@ func (s *ConfigStore) Patch(mutate func(*GatewayConfig) error) (*GatewayConfig, 
 	return s.persistLocked(cfg)
 }
 
-// loadOrTemplateLocked 读取已有配置，缺失时用默认模板（补齐 userid），调用方须持 s.mu。
+// loadOrTemplateLocked 读取已有完整配置，缺失时用默认模板（补齐 userid），调用方须持 s.mu。
 func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
 		if !os.IsNotExist(err) {
@@ -831,6 +1126,24 @@ func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
 		return DefaultGatewayConfig(uuid.NewString()), nil
 	}
 	cfg, err := LoadGatewayConfig(s.opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.User.UserID) == "" {
+		cfg.User.UserID = uuid.NewString()
+	}
+	return cfg, nil
+}
+
+// loadForModelSaveLocked 用于 /config 写回：允许修复尚未配置完整模型/Agent 的现有文件。调用方须持 s.mu。
+func (s *ConfigStore) loadForModelSaveLocked() (*GatewayConfig, error) {
+	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("stat gateway config: %w", err)
+		}
+		return DefaultGatewayConfig(uuid.NewString()), nil
+	}
+	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
 	if err != nil {
 		return nil, err
 	}

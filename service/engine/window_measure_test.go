@@ -67,10 +67,10 @@ func buildMeasureEngine(t *testing.T) *Engine {
 
 	e := New()
 	cfg := &config.Config{
-		AgentID:       disk.Agents.Default,
-		AgentName:     ag.Name,
-		Admin:         true,
-		DefaultUserID: disk.User.UserID,
+		AgentID:             disk.Agents.Default,
+		AgentName:           ag.Name,
+		IncludeBuiltinGuide: true,
+		DefaultUserID:       disk.User.UserID,
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDst},

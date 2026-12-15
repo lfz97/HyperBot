@@ -262,3 +262,86 @@ func TestFirstRunConfigToChatFlow(t *testing.T) {
 		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
 	}
 }
+
+type configToPickerView struct {
+	fakeView
+	saved map[string]string
+}
+
+func (v *configToPickerView) BootstrapJSON() string {
+	if v.saved == nil {
+		return `{"state":"config","defaultAgent":"","defaultUser":"uid-new","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
+	}
+	return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-new","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
+}
+
+func (v *configToPickerView) ConfigJSON(agentID string) string {
+	if v.saved == nil {
+		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+	}
+	return `{"state":"ready"}`
+}
+
+func (v *configToPickerView) UpdateConfig(agentID string, vals map[string]string) error {
+	v.saved = vals
+	return nil
+}
+
+// 启动时模型未配且已配置多 Agent：先填 /config -> 保存 -> 再弹启动 Agent 选择 -> 选定进入对话。
+func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
+	fv := &configToPickerView{}
+	tu := NewTui(fv)
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	pull := func() {
+		t.Helper()
+		frame, ok := tu.pullOnce(100)
+		if !ok {
+			t.Fatal("pullOnce failed")
+		}
+		m, _ := tu.applyFrame(frame)
+		tu = m.(*TUI)
+	}
+
+	pull()
+	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
+		t.Fatal("must open config page first when core model fields are incomplete")
+	}
+
+	// 填写 apikey 并保存
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // baseurl
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // apikey
+	for _, r := range "sk-real-key" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if tu.cfgPage.isVisible() {
+		t.Fatal("config page must close after save")
+	}
+
+	// 保存后进入启动 Agent 选择浮层，尚未建立会话目标
+	pull()
+	if tu.currentTarget().valid() {
+		t.Fatalf("must wait for user agent selection, got %+v", tu.currentTarget())
+	}
+	if !tu.agentList.isVisible() || tu.agentList.dismissible {
+		t.Fatal("must show non-dismissible startup agent picker when configured agents exist")
+	}
+
+	// 选择 ops 并回车进入
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	tgt := tu.currentTarget()
+	if !tgt.valid() || tgt.agentID != "ops" || tgt.userID != "uid-new" {
+		t.Fatalf("target after picking agent = %+v", tgt)
+	}
+	if !tu.submitInput("hello ops") {
+		t.Fatal("submitInput failed after picking agent")
+	}
+	if fv.lastKey != tgt {
+		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
+	}
+}

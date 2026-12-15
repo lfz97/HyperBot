@@ -181,18 +181,22 @@ func TestReloadIfChangedWatchesPersonaFiles(t *testing.T) {
 }
 
 func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
-	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data", Admin: true}
-	sig := structuralSignature(base)
-	for _, mutate := range []func(*config.Config){
-		func(c *config.Config) { c.Workspace = "/other" },
-		func(c *config.Config) { c.DataDir = "/other" },
-		func(c *config.Config) { c.Admin = false },
-		func(c *config.Config) { c.AgentID = "other" },
+	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data", IncludeBuiltinGuide: true}
+	sig := structuralSignature(base, true)
+	for _, tc := range []struct {
+		admin bool
+		edit  func(*config.Config)
+	}{
+		{true, func(c *config.Config) { c.Workspace = "/other" }},
+		{true, func(c *config.Config) { c.DataDir = "/other" }},
+		{true, func(c *config.Config) { c.IncludeBuiltinGuide = false }},
+		{false, func(c *config.Config) {}},
+		{true, func(c *config.Config) { c.AgentID = "other" }},
 	} {
 		cp := *base
-		mutate(&cp)
-		if structuralSignature(&cp) == sig {
-			t.Errorf("structural change %+v did not change the signature", cp)
+		tc.edit(&cp)
+		if structuralSignature(&cp, tc.admin) == sig {
+			t.Errorf("structural change (admin=%v %+v) did not change the signature", tc.admin, cp)
 		}
 	}
 	// 展示名与模型/人设属轻量热应用，不应触发重建
@@ -200,7 +204,7 @@ func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
 	cp.AgentName = "renamed"
 	cp.AgentPrompt = "new persona"
 	cp.Model.Model = "other-model"
-	if structuralSignature(&cp) != sig {
+	if structuralSignature(&cp, true) != sig {
 		t.Error("display name / prompt / model changes must not force a rebuild")
 	}
 }

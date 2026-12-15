@@ -31,7 +31,7 @@ type fakeView struct {
 	openErr       error
 	lastKey       sessionTarget
 	openedKeys    []sessionTarget
-	resumeAll     bool
+	resumeFilter  string
 }
 
 func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
@@ -42,7 +42,7 @@ func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
 
 func (f *fakeView) BootstrapJSON() string {
 	if f.bootstrapJSON == "" {
-		return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+		return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"}]}`
 	}
 	return f.bootstrapJSON
 }
@@ -89,15 +89,15 @@ func (f *fakeView) ClearRecords(agentID, userID, sessionID string) bool {
 	f.clearCalls++
 	return !f.denyClear
 }
-func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID string, includeAllWorkspaces bool) string {
+func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string {
 	f.key(agentID, userID, currentSessionID)
-	f.resumeAll = includeAllWorkspaces
+	f.resumeFilter = workspaceFilter
 	if f.resumeJSON == "" {
 		return "[]"
 	}
 	return f.resumeJSON
 }
-func (f *fakeView) OpenSession(agentID, userID, sessionID string) error {
+func (f *fakeView) CheckoutSession(agentID, userID, sessionID string) error {
 	k := f.key(agentID, userID, sessionID)
 	f.openedKeys = append(f.openedKeys, k)
 	return f.openErr

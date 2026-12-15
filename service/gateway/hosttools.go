@@ -31,10 +31,11 @@ type agentSummary struct {
 }
 
 type modelPresetSummary struct {
-	Preset  string `json:"preset"`
-	Model   string `json:"model"`
-	APIType string `json:"apitype"`
-	BaseURL string `json:"baseurl"`
+	Preset        string `json:"preset"`
+	Model         string `json:"model"`
+	APIType       string `json:"apitype"`
+	ContextWindow int    `json:"contextwindow"`
+	Vision        bool   `json:"vision"`
 }
 
 type listAgentsResult struct {
@@ -49,6 +50,7 @@ type addAgentRequest struct {
 	Name      string            `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
 	Model     string            `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json. API keys and model_override cannot be supplied."`
 	Workspace string            `json:"workspace,omitempty" jsonschema:"description=Working directory for file and command tools. Relative paths resolve from the config directory. Defaults to the host working directory."`
+	SkillsDir string            `json:"skills_dir,omitempty" jsonschema:"description=Optional shared skills directory override for the new agent."`
 	Soul      string            `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
 	Rules     string            `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
 	HttpMcp   []config.HttpMCP  `json:"http_mcp,omitempty" jsonschema:"description=Optional HTTP MCP servers for the new agent."`
@@ -87,8 +89,8 @@ type mcpUpsertRequest struct {
 	Headers     map[string]string `json:"headers,omitempty" jsonschema:"description=HTTP headers. Omit entirely to keep the stored values; the masked placeholder *** is rejected."`
 	Command     string            `json:"command,omitempty" jsonschema:"description=Stdin MCP executable. Required when creating a stdin server."`
 	Args        []string          `json:"args,omitempty" jsonschema:"description=Stdin MCP arguments."`
-	Description string            `json:"description,omitempty" jsonschema:"description=Optional server description."`
-	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Per-call timeout in seconds. <=0 uses the default."`
+	Description *string           `json:"description,omitempty" jsonschema:"description=Optional server description; pass empty string to clear."`
+	Timeout     *int              `json:"timeout,omitempty" jsonschema:"description=Per-call timeout in seconds. <=0 uses the default."`
 }
 
 type mcpRemoveRequest struct {
@@ -159,7 +161,7 @@ func (g *Gateway) toolListAgents() (listAgentsResult, error) {
 			Name:      cfg.AgentDisplayName(id),
 			Model:     ag.Model,
 			Workspace: resolveAgentPaths(id, ag, g.store.Options()).workspace,
-			Admin:     ag.Admin || id == DefaultAgentID,
+			Admin:     IsAgentAdmin(id, ag),
 		})
 	}
 	presets := make([]string, 0, len(cfg.Models))
@@ -169,9 +171,9 @@ func (g *Gateway) toolListAgents() (listAgentsResult, error) {
 	sort.Strings(presets)
 	for _, name := range presets {
 		m := cfg.Models[name]
-		// 刻意不含 apikey / auth_header 值：密钥只归人管
+		// 刻意不含 apikey / auth_header / baseurl 值：密钥与含鉴权参数的 URL 只归人管
 		res.Models = append(res.Models, modelPresetSummary{
-			Preset: name, Model: m.Model, APIType: m.APIType, BaseURL: m.BaseURL,
+			Preset: name, Model: m.Model, APIType: m.APIType, ContextWindow: m.ContextWindow, Vision: m.Vision,
 		})
 	}
 	return res, nil
@@ -187,59 +189,56 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 		return nil, fmt.Errorf("model preset name is required")
 	}
 
-	cfg := g.store.Snapshot()
-	if cfg == nil {
-		return nil, fmt.Errorf("gateway config is not loaded")
-	}
-	if _, exists := cfg.Agents.Items[id]; exists {
-		return nil, fmt.Errorf("agent %q already exists; pick a different id (agents cannot be overwritten or deleted)", id)
-	}
-	if _, ok := cfg.Models[preset]; !ok {
-		return nil, fmt.Errorf("unknown model preset %q; use gateway_list_agents to see the available presets", preset)
-	}
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
 
+	adminFalse := false
 	ag := AgentConfig{
 		Name:      strings.TrimSpace(req.Name),
+		Admin:     &adminFalse,
 		Model:     preset,
 		Workspace: strings.TrimSpace(req.Workspace),
+		SkillsDir: strings.TrimSpace(req.SkillsDir),
 		HttpMcp:   cloneHttpMCPs(req.HttpMcp),
 		StdinMcp:  cloneStdinMCPs(req.StdinMcp),
-		// 防套娃：新建 Agent 一律不继承管理权
-		Admin: false,
 	}
 	if ag.Name == "" {
 		ag.Name = id
 	}
-	p := resolveAgentPaths(id, ag, g.store.Options())
-	if err := writePersonaSeed(p.dataDir, req.Soul, req.Rules); err != nil {
-		return nil, err
-	}
 
+	storeOpts := g.store.Options()
+	var paths agentPaths
 	updated, err := g.store.Patch(func(c *GatewayConfig) error {
 		if _, exists := c.Agents.Items[id]; exists {
-			return fmt.Errorf("agent %q already exists", id)
+			return fmt.Errorf("agent %q already exists; pick a different id (agents cannot be overwritten or deleted)", id)
 		}
 		if _, ok := c.Models[preset]; !ok {
-			return fmt.Errorf("unknown model preset %q", preset)
+			return fmt.Errorf("unknown model preset %q; use gateway_list_agents to see the available presets", preset)
 		}
 		if c.Agents.Items == nil {
 			c.Agents.Items = map[string]AgentConfig{}
 		}
 		c.Agents.Items[id] = ag
-		return nil
+		c.Normalize()
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		paths = resolveAgentPaths(id, c.Agents.Items[id], storeOpts)
+		// 校验全部通过后再写人设文件，避免失败请求在磁盘留下孤儿目录
+		return writePersonaSeed(paths.dataDir, req.Soul, req.Rules)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := g.ApplyGatewayConfig(ctx, updated); err != nil {
+	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
 		return nil, fmt.Errorf("agent %q persisted but failed to start: %w", id, err)
 	}
 	return map[string]string{
 		"id":        id,
 		"name":      ag.Name,
 		"model":     preset,
-		"workspace": p.workspace,
-		"data_dir":  p.dataDir,
+		"workspace": paths.workspace,
+		"data_dir":  paths.dataDir,
 		"admin":     "false",
 		"status":    "started",
 	}, nil
@@ -273,12 +272,9 @@ func (g *Gateway) resolveToolAgentID(caller, requested string) (string, *Gateway
 	if cfg == nil {
 		return "", nil, fmt.Errorf("gateway config is not loaded")
 	}
-	id := strings.TrimSpace(requested)
-	if id == "" {
-		id = caller
-	}
-	if _, ok := cfg.Agents.Items[id]; !ok {
-		return "", nil, fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", id)
+	id, err := resolveMCPTargetAgent(cfg, caller, requested)
+	if err != nil {
+		return "", nil, err
 	}
 	return id, cfg, nil
 }
@@ -317,11 +313,18 @@ func maskHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
-func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpsertRequest) (map[string]string, error) {
-	id, _, err := g.resolveToolAgentID(caller, req.AgentID)
-	if err != nil {
-		return nil, err
+func resolveMCPTargetAgent(c *GatewayConfig, caller, requested string) (string, error) {
+	id := strings.TrimSpace(requested)
+	if id == "" {
+		id = caller
 	}
+	if _, ok := c.Agents.Items[id]; !ok {
+		return "", fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", id)
+	}
+	return id, nil
+}
+
+func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpsertRequest) (map[string]string, error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	name := strings.TrimSpace(req.Name)
 	if kind != "http" && kind != "stdin" {
@@ -336,7 +339,16 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 		}
 	}
 
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	var targetID string
 	updated, err := g.store.Patch(func(c *GatewayConfig) error {
+		id, err := resolveMCPTargetAgent(c, caller, req.AgentID)
+		if err != nil {
+			return err
+		}
+		targetID = id
 		ag := c.Agents.Items[id]
 		// 工具前缀按名字全局唯一，跨 transport 也不允许撞名
 		for _, h := range ag.HttpMcp {
@@ -364,10 +376,10 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 	if err != nil {
 		return nil, err
 	}
-	if err := g.ApplyGatewayConfig(ctx, updated); err != nil {
+	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
 		return nil, fmt.Errorf("MCP change persisted but failed to apply: %w", err)
 	}
-	return map[string]string{"agent_id": id, "kind": kind, "name": name, "status": "applied"}, nil
+	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "applied"}, nil
 }
 
 func upsertHTTPMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
@@ -401,11 +413,14 @@ func upsertHTTPMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
 	if req.Headers != nil {
 		srv.Headers = req.Headers
 	}
-	if d := strings.TrimSpace(req.Description); d != "" {
-		srv.Description = d
+	if req.Description != nil {
+		srv.Description = strings.TrimSpace(*req.Description)
 	}
-	if req.Timeout != 0 {
-		srv.Timeout = req.Timeout
+	if req.Timeout != nil {
+		if *req.Timeout < 0 {
+			return fmt.Errorf("timeout must be >= 0, got %d", *req.Timeout)
+		}
+		srv.Timeout = *req.Timeout
 	}
 	if idx >= 0 {
 		ag.HttpMcp[idx] = srv
@@ -439,11 +454,14 @@ func upsertStdinMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
 	if req.Args != nil {
 		srv.Args = req.Args
 	}
-	if d := strings.TrimSpace(req.Description); d != "" {
-		srv.Description = d
+	if req.Description != nil {
+		srv.Description = strings.TrimSpace(*req.Description)
 	}
-	if req.Timeout != 0 {
-		srv.Timeout = req.Timeout
+	if req.Timeout != nil {
+		if *req.Timeout < 0 {
+			return fmt.Errorf("timeout must be >= 0, got %d", *req.Timeout)
+		}
+		srv.Timeout = *req.Timeout
 	}
 	if idx >= 0 {
 		ag.StdinMcp[idx] = srv
@@ -454,10 +472,6 @@ func upsertStdinMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
 }
 
 func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemoveRequest) (map[string]string, error) {
-	id, _, err := g.resolveToolAgentID(caller, req.AgentID)
-	if err != nil {
-		return nil, err
-	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	name := strings.TrimSpace(req.Name)
 	if kind != "http" && kind != "stdin" {
@@ -467,7 +481,16 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 		return nil, fmt.Errorf("server name is required")
 	}
 
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	var targetID string
 	updated, err := g.store.Patch(func(c *GatewayConfig) error {
+		id, err := resolveMCPTargetAgent(c, caller, req.AgentID)
+		if err != nil {
+			return err
+		}
+		targetID = id
 		ag := c.Agents.Items[id]
 		found := false
 		if kind == "http" {
@@ -500,8 +523,8 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 	if err != nil {
 		return nil, err
 	}
-	if err := g.ApplyGatewayConfig(ctx, updated); err != nil {
+	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
 		return nil, fmt.Errorf("MCP removal persisted but failed to apply: %w", err)
 	}
-	return map[string]string{"agent_id": id, "kind": kind, "name": name, "status": "removed"}, nil
+	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "removed"}, nil
 }

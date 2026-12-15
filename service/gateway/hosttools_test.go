@@ -80,8 +80,8 @@ func TestAdminToolsNeverLeakCredentials(t *testing.T) {
 		t.Fatalf("gateway_list_agents: %v", err)
 	}
 	raw, _ := json.Marshal(res)
-	if strings.Contains(string(raw), "sk-super-secret") || strings.Contains(string(raw), "super-secret") {
-		t.Fatalf("gateway_list_agents leaked credentials: %s", raw)
+	if strings.Contains(string(raw), "sk-super-secret") || strings.Contains(string(raw), "super-secret") || strings.Contains(string(raw), "baseurl") {
+		t.Fatalf("gateway_list_agents leaked credentials or baseurl: %s", raw)
 	}
 	list, ok := res.(listAgentsResult)
 	if !ok {
@@ -148,7 +148,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 		}
 	}
 	cfg := gw.store.Snapshot()
-	if cfg.Agents.Items["reviewer"].Admin {
+	if IsAgentAdmin("reviewer", cfg.Agents.Items["reviewer"]) {
 		t.Error("agents created via gateway_add_agent must never be admin")
 	}
 	if engines["reviewer"] == nil {
@@ -157,8 +157,17 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if len(engines["reviewer"].startedCfgs) != 1 || engines["reviewer"].startedCfgs[0].Admin {
-		t.Fatal("new agent engine must be started as non-admin")
+	if len(engines["reviewer"].startedCfgs) != 1 || engines["reviewer"].startedCfgs[0].IncludeBuiltinGuide {
+		t.Fatal("new agent engine must not include builtin guide")
+	}
+
+	// 验证 invalid addAgent (如非法 MCP) 先校验失败，绝不留下孤儿 SOUL.md 目录
+	if _, err := callAdminTool(t, gw, "main", "gateway_add_agent",
+		`{"id":"broken","model":"default","soul":"Should never persist.","http_mcp":[{"enabled":true,"name":"bad"}]}`); err == nil {
+		t.Fatal("add_agent with invalid http_mcp must fail")
+	}
+	if _, err := os.Stat(filepath.Join(gw.store.Options().ConfigDir, "agents", "broken")); !os.IsNotExist(err) {
+		t.Fatalf("failed add_agent must not leave orphan agent directory, stat err = %v", err)
 	}
 }
 
@@ -242,6 +251,9 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 	}
 
 	cfg := DefaultGatewayConfig("uid-rebuild")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-rebuild"
+	cfg.Models[DefaultModelPreset] = m
 	cfg.Agents.Items[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset, Workspace: "/ws-a"}
 	store, _ := newTestConfigStore(t, cfg)
 	var factoryCalls int
@@ -314,6 +326,9 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	fe := newFakeEngine()
 	cfg := DefaultGatewayConfig("uid-hot")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-hot"
+	cfg.Models[DefaultModelPreset] = m
 	store, _ := newTestConfigStore(t, cfg)
 	gw := New(Options{
 		Store:         store,
@@ -335,4 +350,53 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	if st, ap, sh := fakeStats(fe); st != 1 || ap != 1 || sh != 0 {
 		t.Fatalf("display-name/prompt change must hot-apply without rebuild: start=%d apply=%d shutdowns=%d", st, ap, sh)
 	}
+}
+
+func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
+	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
+	gw := newAdminToolGateway(t, adminToolConfig(), engines)
+
+	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
+	cfgPath := gw.store.Options().ConfigPath
+	disk, err := LoadGatewayConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.Models["fresh"] = config.Model{
+		Model: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "sk-fresh", APIType: config.APITypeOpenAI,
+	}
+	raw, _ := json.MarshalIndent(disk, "", "  ")
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := callAdminTool(t, gw, "main", "gateway_add_agent",
+		`{"id":"analyst","model":"fresh","skills_dir":"custom-skills"}`); err != nil {
+		t.Fatalf("gateway_add_agent with freshly written preset: %v", err)
+	}
+	if engines["analyst"] == nil || len(engines["analyst"].startedCfgs) != 1 {
+		t.Fatal("analyst must be started with disk preset")
+	}
+
+	// mcp_upsert 用 *string/*int 支持显式清空 description 与重置 timeout=0
+	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+		`{"agent_id":"ops","kind":"http","name":"rea","description":"temp","timeout":120}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+		`{"agent_id":"ops","kind":"http","name":"rea","description":"","timeout":0}`); err != nil {
+		t.Fatal(err)
+	}
+	ag := gw.store.Snapshot().Agents.Items["ops"]
+	if ag.HttpMcp[0].Description != "" || ag.HttpMcp[0].Timeout != 0 {
+		t.Fatalf("explicit clear failed: %+v", ag.HttpMcp[0])
+	}
+
+	// 默认 EngineFactory 透传 hostTools
+	defGw := New(Options{Store: gw.store})
+	eng := defGw.newEngine(DefaultAgentID, true)
+	if eng == nil {
+		t.Fatal("default EngineFactory returned nil")
+	}
+	eng.Shutdown()
 }

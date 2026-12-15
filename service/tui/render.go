@@ -235,6 +235,8 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try /resume later"
 	case "agent_unknown":
 		return "unknown agent " + p("id") + ", use /agent to list them"
+	case "agent_switched":
+		return "switched to agent " + p("id")
 	case "config_updated":
 		return "config updated"
 	case "goal_usage":
@@ -247,6 +249,8 @@ func noticeText(code string, params map[string]string) string {
 		return "engine is not ready"
 	case "resume_empty":
 		return "no previous sessions in this workspace, try /resume all"
+	case "resume_empty_all":
+		return "no previous sessions"
 	case "resume_failed":
 		return "failed to read session list: " + p("err")
 	case "resumed":

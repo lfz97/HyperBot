@@ -22,8 +22,11 @@ type pullState struct {
 	bannerInfo     wireStartupInfo // 保留结构化数据以便 resize 时重排
 	banner         string
 	bannerDone     bool
-	bootDone       bool // 离开 booting 态后停拉首次启动状态
-	bootConfigSent bool // 首次配置页只开一次：bootField 是命令而非幂等状态，重发会重置用户输入
+	bootDone       bool   // 离开 booting 态后停拉首次启动状态
+	bootConfigSent bool   // 首次配置页只开一次：bootField 是命令而非幂等状态，重发会重置用户输入
+	bootPickSent   bool   // 启动多 Agent 选择只触发一次，避免后续帧覆盖光标
+	lastRunning    bool   // 上一帧运行态，用于运行结束（running -> idle）时刷新横幅
+	seenBannerGen  uint64 // 已应用的横幅代次（如 /config 保存后触发刷新）
 	lastFatal      *wireFatal
 	view           string
 	spans          []blockSpan
@@ -64,12 +67,29 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		return frameMsg{}, false
 	}
 
-	// 切换 Agent / 会话后横幅必须按新目标重排
+	// 切换 Agent / 会话后作废旧帧缓存与版本号，保证新目标即使版本相同也会立刻重排
 	if st.target != st.lastTarget {
 		st.lastTarget = st.target
 		st.bannerDone = false
+		st.seenVersion = 0
+		st.banner = ""
+		st.lastCompose = time.Time{}
+		st.lastFatal = nil
+		st.lastRunning = false
 		st.pending = true
 	}
+	if gen := t.bannerGen.Load(); gen != st.seenBannerGen {
+		st.seenBannerGen = gen
+		st.bannerDone = false
+		st.pending = true
+		st.lastCompose = time.Time{}
+	}
+	if st.lastRunning && !rs.Running {
+		st.bannerDone = false
+		st.pending = true
+		st.lastCompose = time.Time{}
+	}
+	st.lastRunning = rs.Running
 	if !st.bannerDone && w > 0 && st.target.valid() {
 		if info, ok := t.fetchStartupInfo(st.target); ok {
 			st.bannerDone = true
@@ -106,11 +126,13 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	// ready 态把默认 Agent/User 交给事件循环建立首个视图目标（首次配置保存后同样走这条路）。
 	var bootField map[string]string
 	var bootAgent, bootUser string
+	var bootNeedsPick bool
 	var agents []wireAgent
 	if !st.bootDone || !st.target.valid() {
 		if bs, ok := t.fetchBootstrap(); ok && bs.State != "booting" {
 			st.bootDone = true
 			agents = bs.Agents
+			bootUser = bs.DefaultUser
 			switch bs.State {
 			case "config":
 				// 只发一次：applyFrame 收到 bootField 会调 cfgPage.open()，
@@ -122,22 +144,30 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 					}
 				}
 			case "ready":
-				bootAgent, bootUser = bs.DefaultAgent, bs.DefaultUser
+				if bs.NeedsAgentPick && len(bs.Agents) > 0 {
+					if !st.bootPickSent {
+						bootNeedsPick = true
+						st.bootPickSent = true
+					}
+				} else {
+					bootAgent = bs.DefaultAgent
+				}
 			}
 		}
 	}
 
 	return frameMsg{
-		view:      st.view,
-		spans:     st.spans,
-		expandVer: st.expandVer,
-		todo:      st.todo,
-		notice:    notice,
-		running:   rs.Running,
-		fatal:     rs.Fatal,
-		bootField: bootField,
-		bootAgent: bootAgent,
-		bootUser:  bootUser,
-		agents:    agents,
+		view:          st.view,
+		spans:         st.spans,
+		expandVer:     st.expandVer,
+		todo:          st.todo,
+		notice:        notice,
+		running:       rs.Running,
+		fatal:         rs.Fatal,
+		bootField:     bootField,
+		bootAgent:     bootAgent,
+		bootUser:      bootUser,
+		bootNeedsPick: bootNeedsPick,
+		agents:        agents,
 	}, true
 }

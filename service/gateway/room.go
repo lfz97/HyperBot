@@ -31,6 +31,7 @@ type sessionRoom struct {
 
 	activeReqID  string
 	activeCancel context.CancelFunc
+	activeEng    Engine
 	sessionOp    bool
 }
 

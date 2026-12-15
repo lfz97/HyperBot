@@ -47,6 +47,7 @@ type Gateway struct {
 	retired        []retiredEngine
 	defaultAgentID string
 	defaultUserID  string
+	needsAgentPick bool
 
 	rooms map[SessionKey]*sessionRoom
 
@@ -69,8 +70,8 @@ type retiredEngine struct {
 
 // structuralSignature 标识必须重建实例才能生效的字段：会话库/记忆库/工作目录与管理权限
 // 都在 Start 时绑定，原地 ApplyConfig 不会切换它们。
-func structuralSignature(cfg *config.Config) string {
-	return fmt.Sprintf("%s|%s|%s|%t", cfg.AgentID, cfg.Workspace, cfg.DataDir, cfg.Admin)
+func structuralSignature(cfg *config.Config, admin bool) string {
+	return fmt.Sprintf("%s|%s|%s|%t|%t", cfg.AgentID, cfg.Workspace, cfg.DataDir, cfg.IncludeBuiltinGuide, admin)
 }
 
 // newEngine 按管理权限决定是否注入宿主工具，再经工厂构造实例。
@@ -86,7 +87,9 @@ func (g *Gateway) newEngine(agentID string, admin bool) Engine {
 func New(opts Options) *Gateway {
 	factory := opts.EngineFactory
 	if factory == nil {
-		factory = func(string, []tool.Tool) Engine { return engine.New() }
+		factory = func(_ string, hostTools []tool.Tool) Engine {
+			return engine.New(engine.WithHostTools(hostTools...))
+		}
 	}
 	g := &Gateway{
 		store:           opts.Store,
@@ -116,7 +119,8 @@ func (g *Gateway) Subscribe(fn EventHandler) func() {
 	return g.hub.Subscribe(fn)
 }
 
-// Init 探测 gateway.json 是否存在：缺失时进入首次配置等待态，存在时加载并拉起全部配置的 Agent。
+// Init 检查 gateway.json：缺失或核心模型参数未配（如缺 apikey/占位符）时进入配置等待态；
+// 模型已就绪但未配置任何 Agent 时自动生成默认 main 并写盘；已有 Agent 时拉起全部并交由 UI 选择进入。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -135,11 +139,37 @@ func (g *Gateway) Init() error {
 		return nil
 	}
 
-	cfg, err := g.store.Load()
+	rawCfg, err := LoadGatewayConfigRaw(g.store.Options().ConfigPath)
 	if err != nil {
 		return err
 	}
-	return g.startAllAgents(context.Background(), cfg, g.initialNotices)
+	if !HasValidCoreModelConfig(rawCfg) {
+		// 保留磁盘上已填的部分字段（如 model / baseurl）供 /config 表单预填
+		g.store.CachePartial(rawCfg)
+		g.mu.Lock()
+		for _, n := range g.initialNotices {
+			g.applyGlobalNoticeLocked(n)
+		}
+		g.bootState = BootConfigNeeded
+		g.mu.Unlock()
+		return nil
+	}
+
+	hadAgents := len(rawCfg.Agents.Items) > 0
+	if !hadAgents {
+		EnsureDefaultAgent(rawCfg)
+		saved, err := g.store.SaveGatewayConfig(rawCfg)
+		if err != nil {
+			return err
+		}
+		rawCfg = saved
+	} else {
+		if err := rawCfg.Validate(); err != nil {
+			return fmt.Errorf("invalid gateway config: %w", err)
+		}
+		g.store.CommitLoaded(rawCfg)
+	}
+	return g.startAllAgents(context.Background(), rawCfg, g.initialNotices, hadAgents)
 }
 
 func sortedAgentIDs(items map[string]AgentConfig) []string {
@@ -161,7 +191,7 @@ func shutdownEngines(engines []Engine) {
 	}
 }
 
-func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNotices []engine.Notice) error {
+func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNotices []engine.Notice, needsAgentPick bool) error {
 	if cfg == nil {
 		return fmt.Errorf("gateway config is nil")
 	}
@@ -179,7 +209,8 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 			shutdownEngines(startedList)
 			return err
 		}
-		eng := g.newEngine(id, engCfg.Admin)
+		admin := IsAgentAdmin(id, cfg.Agents.Items[id])
+		eng := g.newEngine(id, admin)
 		if eng == nil {
 			shutdownEngines(startedList)
 			return fmt.Errorf("engine factory returned nil for agent %q", id)
@@ -195,7 +226,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 		startedList = append(startedList, eng)
 		engines[id] = eng
 		infos[id] = info
-		sigs[id] = structuralSignature(engCfg)
+		sigs[id] = structuralSignature(engCfg, admin)
 		notices = append(notices, startNotices...)
 	}
 
@@ -214,6 +245,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 	g.agentSigs = sigs
 	g.defaultAgentID = cfg.Agents.Default
 	g.defaultUserID = cfg.User.UserID
+	g.needsAgentPick = needsAgentPick
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
 	for _, n := range notices {
 		g.applyGlobalNoticeLocked(n)
@@ -249,9 +281,13 @@ func (g *Gateway) Close() {
 		}
 		g.retired = nil
 		for key, room := range g.rooms {
-			eng := g.agents[key.AgentID]
+			agentEng := g.agents[key.AgentID]
 			room.mu.Lock()
 			if room.activeReqID != "" {
+				eng := room.activeEng
+				if eng == nil {
+					eng = agentEng
+				}
 				targets = append(targets, cancelTarget{
 					eng:    eng,
 					reqID:  room.activeReqID,
@@ -468,7 +504,8 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 			shutdownEngines(newlyStarted)
 			return err
 		}
-		sig := structuralSignature(engCfg)
+		admin := IsAgentAdmin(id, cfg.Agents.Items[id])
+		sig := structuralSignature(engCfg, admin)
 		// 结构签名未变才走轻量热应用；变了必须重建实例（会话库/记忆库/工作目录/管理权限在 Start 绑定）
 		if existing, ok := curEngines[id]; ok && existing != nil && curSigs[id] == sig {
 			info, err := existing.ApplyConfig(ctx, engCfg)
@@ -481,7 +518,7 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 			nextSigs[id] = sig
 			continue
 		}
-		eng := g.newEngine(id, engCfg.Admin)
+		eng := g.newEngine(id, admin)
 		if eng == nil {
 			shutdownEngines(newlyStarted)
 			return fmt.Errorf("engine factory returned nil for agent %q", id)
@@ -529,19 +566,25 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 	return nil
 }
 
-// takeIdleRetiredLocked 摘出可安全关闭的退役实例：该 Agent 已无在途运行与会话变更。
-// 调用方须持 g.mu；Shutdown 必须在锁外执行。
+// takeIdleRetiredLocked 按具体 Engine 实例指针判定退役回收：即使同 agentID 已切到新实例上运行，
+// 旧实例只要自己的全部在途 turn 结束就会被立刻释放。调用方须持 g.mu，Shutdown 在锁外执行。
 func (g *Gateway) takeIdleRetiredLocked() []Engine {
 	if len(g.retired) == 0 {
 		return nil
 	}
-	busyAgents := make(map[string]bool)
+	busyEngines := make(map[Engine]bool)
 	for key, room := range g.rooms {
 		room.mu.Lock()
-		busy := room.activeReqID != "" || room.sessionOp
+		activeEng := room.activeEng
+		busyOp := room.sessionOp
 		room.mu.Unlock()
-		if busy {
-			busyAgents[key.AgentID] = true
+		if activeEng != nil {
+			busyEngines[activeEng] = true
+		}
+		if busyOp {
+			if cur := g.agents[key.AgentID]; cur != nil {
+				busyEngines[cur] = true
+			}
 		}
 	}
 	var ready []Engine
@@ -550,7 +593,7 @@ func (g *Gateway) takeIdleRetiredLocked() []Engine {
 		if r.eng == nil {
 			continue
 		}
-		if busyAgents[r.agentID] {
+		if busyEngines[r.eng] {
 			kept = append(kept, r)
 			continue
 		}
@@ -630,6 +673,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
+	room.activeEng = eng
 	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: line}, g.nextVersion())
 	room.requestTodoDismissLocked()
 	g.wg.Add(1)
@@ -642,6 +686,33 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 
 		if turnCtx.Err() == nil {
 			g.maybeReloadDiskConfig(turnCtx, key)
+			// 热重载可能替换或删除了目标 Agent，必须以最新实例为准
+			latest := g.engineFor(key.AgentID)
+			if latest == nil {
+				room.mu.Lock()
+				if room.activeReqID == reqID {
+					room.activeReqID = ""
+					room.activeCancel = nil
+					room.activeEng = nil
+				}
+				room.appendRecordLocked(engine.Record{
+					Type: engine.RecError,
+					Text: fmt.Sprintf("agent %q was removed during config reload", key.AgentID),
+				}, g.nextVersion())
+				room.mu.Unlock()
+				g.hub.emitTurnDone(key, reqID, engine.TurnOutcomeFailed)
+				g.reapRetired()
+				return
+			}
+			if latest != eng {
+				eng = latest
+				room.mu.Lock()
+				if room.activeReqID == reqID {
+					room.activeEng = eng
+				}
+				room.mu.Unlock()
+				g.reapRetired()
+			}
 		}
 
 		outcome := eng.RunTurn(turnCtx, engine.TurnRequest{
@@ -655,6 +726,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		if room.activeReqID == reqID {
 			room.activeReqID = ""
 			room.activeCancel = nil
+			room.activeEng = nil
 		}
 		if outcome == engine.TurnOutcomeCancelled {
 			room.applyNoticeLocked(engine.Notice{
@@ -679,7 +751,7 @@ func (g *Gateway) InterruptKey(key SessionKey) bool {
 	g.mu.Lock()
 	key = g.normalizeKeyLocked(key)
 	room := g.rooms[key]
-	eng := g.agents[key.AgentID]
+	agentEng := g.agents[key.AgentID]
 	if room == nil {
 		g.mu.Unlock()
 		return false
@@ -687,6 +759,10 @@ func (g *Gateway) InterruptKey(key SessionKey) bool {
 	room.mu.Lock()
 	reqID := room.activeReqID
 	cancel := room.activeCancel
+	eng := room.activeEng
+	if eng == nil {
+		eng = agentEng
+	}
 	room.mu.Unlock()
 	g.mu.Unlock()
 
@@ -749,8 +825,8 @@ func (g *Gateway) StartGoalFor(key SessionKey, objective string) error {
 	return eng.StartGoal(context.Background(), key.UserID, key.SessionID, objective)
 }
 
-// ListSessionsFor 查询指定 Agent 与用户的历史会话列表。
-func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID string) ([]engine.SessionMeta, error) {
+// ListSessionsFor 查询指定 Agent 与用户的历史会话列表；workspaceFilter 非空时按工作目录过滤。
+func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspaceFilter string) ([]engine.SessionMeta, error) {
 	key := g.normalizeKey(SessionKey{AgentID: agentID, UserID: userID})
 	g.mu.Lock()
 	eng := g.agents[key.AgentID]
@@ -758,7 +834,20 @@ func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID string) (
 	if eng == nil {
 		return nil, engine.ErrEngineNotReady
 	}
-	return eng.ListSessions(ctx, key.UserID)
+	metas, err := eng.ListSessions(ctx, key.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(workspaceFilter) == "" {
+		return metas, nil
+	}
+	filtered := make([]engine.SessionMeta, 0, len(metas))
+	for _, m := range metas {
+		if workspaceMatches(m.Workspace, workspaceFilter) {
+			filtered = append(filtered, m)
+		}
+	}
+	return filtered, nil
 }
 
 // LoadSessionFor 加载指定 (AgentID, UserID, SessionID) 的会话历史快照。
@@ -850,9 +939,9 @@ func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
 	return true
 }
 
-// OpenSession 打开目标会话：存储里有历史则重放进房间，没有则作为全新会话建空房间。
-// 房间是 session.db 的内存投影，重启后按需懒加载，无需独立注册表。
-func (g *Gateway) OpenSession(agentID, userID, sessionID string) error {
+// CheckoutSession 在 /resume 时从持久化存储加载历史并水合到目标房间；
+// 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
+func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
 	key := g.normalizeKey(keyOf(agentID, userID, sessionID))
 	if key.SessionID == "" {
 		return fmt.Errorf("session id is required")
@@ -877,24 +966,20 @@ func (g *Gateway) OpenSession(agentID, userID, sessionID string) error {
 		return engine.ErrEngineNotReady
 	}
 	snap, err := eng.LoadSession(context.Background(), key.UserID, key.SessionID)
-	switch {
-	case err == nil:
-		room.hydrate(snap.Records, snap.Todos, g.nextVersion())
-		room.applyNotice(engine.Notice{
-			Kind:   engine.NoticeSuccess,
-			Code:   "resumed",
-			Params: map[string]string{"id": shortID(key.SessionID)},
-			SetAt:  time.Now(),
-		})
-	case errors.Is(err, engine.ErrSessionNotFound):
-		// 全新会话：房间已建好，保持空记录，等首轮输入落盘
-	default:
+	if err != nil {
 		room.appendRecord(engine.Record{
 			Type: engine.RecError,
 			Text: "failed to restore session: " + err.Error(),
 		}, g.nextVersion())
 		return err
 	}
+	room.hydrate(snap.Records, snap.Todos, g.nextVersion())
+	room.applyNotice(engine.Notice{
+		Kind:   engine.NoticeSuccess,
+		Code:   "resumed",
+		Params: map[string]string{"id": shortID(key.SessionID)},
+		SetAt:  time.Now(),
+	})
 	return nil
 }
 
@@ -969,18 +1054,22 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 
 	switch state {
 	case BootConfigNeeded:
+		hadAgents := g.store.HasConfiguredAgents()
 		cfg, err := g.store.SaveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
-		return g.startAllAgents(context.Background(), cfg, g.initialNotices)
+		return g.startAllAgents(context.Background(), cfg, g.initialNotices, hadAgents)
 
 	case BootReady:
+		g.reloadMu.Lock()
+		defer g.reloadMu.Unlock()
+
 		cfg, err := g.store.SaveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
-		if err := g.ApplyGatewayConfig(context.Background(), cfg); err != nil {
+		if err := g.applyGatewayConfigLocked(context.Background(), cfg); err != nil {
 			return err
 		}
 		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: "config_updated"})

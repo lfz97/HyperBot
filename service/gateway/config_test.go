@@ -182,7 +182,7 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
 	if mainCfg.Workspace != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, "agents", "main") ||
-		!mainCfg.Admin || mainCfg.AgentID != "main" {
+		!mainCfg.IncludeBuiltinGuide || mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
 	wantMainSkills := []string{
@@ -200,8 +200,8 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 	if opsCfg.AgentName != "ops" || opsCfg.Model.Model != "claude-sonnet-4-6" || !opsCfg.Model.Vision || opsCfg.Model.MaxTokens != config.DefaultMaxTokens {
 		t.Fatalf("unexpected ops model override: %+v", opsCfg.Model)
 	}
-	if opsCfg.Admin {
-		t.Fatal("non-default agent without admin flag must not be admin")
+	if opsCfg.IncludeBuiltinGuide {
+		t.Fatal("non-default agent without admin flag must not enable builtin guide")
 	}
 	if !strings.Contains(opsCfg.AgentPrompt, "Inline instruction.") || !strings.Contains(opsCfg.AgentPrompt, "From prompt file.") {
 		t.Fatalf("ops AgentPrompt = %q, want inline + file content", opsCfg.AgentPrompt)
@@ -323,6 +323,110 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	}
 	if snap := store.Snapshot(); snap == nil || snap.Models["default"].Model != "deepseek-chat" {
 		t.Fatalf("invalid reload must keep previous valid snapshot, got %+v", snap)
+	}
+}
+
+func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
+	// DefaultGatewayConfig 使用占位 apikey：结构 Validate 可过，但 CoreModel 尚未配好
+	cfg := DefaultGatewayConfig("u-1")
+	if HasValidCoreModelConfig(cfg) {
+		t.Fatal("placeholder apikey must not satisfy HasValidCoreModelConfig")
+	}
+	// 无任何模型或缺失 baseurl/model 均视为未配好
+	if HasValidCoreModelConfig(&GatewayConfig{}) {
+		t.Fatal("empty config must not satisfy HasValidCoreModelConfig")
+	}
+	partial := &GatewayConfig{
+		Models: map[string]config.Model{
+			DefaultModelPreset: {
+				Model:   "deepseek-chat",
+				BaseURL: "https://api.deepseek.com",
+				APIType: config.APITypeOpenAI,
+			},
+		},
+	}
+	partial.Normalize()
+	if HasValidCoreModelConfig(partial) {
+		t.Fatal("missing apikey must fail HasValidCoreModelConfig")
+	}
+
+	// 补齐有效 apikey 后但没有 Agent：EnsureDefaultAgent 必须补全 main
+	m := partial.Models[DefaultModelPreset]
+	m.APIKey = "sk-real"
+	partial.Models[DefaultModelPreset] = m
+	if !HasValidCoreModelConfig(partial) {
+		t.Fatal("complete model preset with empty agents must pass HasValidCoreModelConfig")
+	}
+	if !EnsureDefaultAgent(partial) {
+		t.Fatal("EnsureDefaultAgent must populate default main agent when empty")
+	}
+	if partial.Agents.Default != DefaultAgentID || partial.Agents.Items[DefaultAgentID].Model != DefaultModelPreset || partial.User.UserID == "" {
+		t.Fatalf("unexpected generated default agent: %+v", partial)
+	}
+	if err := partial.Validate(); err != nil {
+		t.Fatalf("EnsureDefaultAgent produced invalid config: %v", err)
+	}
+	// 已有 Agent 时不再覆盖
+	if EnsureDefaultAgent(partial) {
+		t.Fatal("EnsureDefaultAgent must be a no-op when agents exist")
+	}
+}
+
+func TestExplicitAdminFalseAndMCPValidation(t *testing.T) {
+	cfg := DefaultGatewayConfig("u-admin")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-real"
+	cfg.Models[DefaultModelPreset] = m
+	f := false
+	cfg.Agents.Items[DefaultAgentID] = AgentConfig{
+		Name:  "Restricted Main",
+		Admin: &f,
+		Model: DefaultModelPreset,
+	}
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	resolved, err := cfg.ResolveAgentConfig(DefaultAgentID, StoreOptions{WorkDir: "/ws"})
+	if err != nil {
+		t.Fatalf("ResolveAgentConfig: %v", err)
+	}
+	if resolved.IncludeBuiltinGuide {
+		t.Fatal("explicit admin=false on main must disable builtin guide")
+	}
+	if IsAgentAdmin(DefaultAgentID, cfg.Agents.Items[DefaultAgentID]) {
+		t.Fatal("IsAgentAdmin must honor explicit false on main")
+	}
+
+	// MCP 校验：空名称、缺 endpoint/command、跨类型重名均须报错
+	for _, tc := range []struct {
+		name string
+		edit func(*AgentConfig)
+	}{
+		{"empty http name", func(a *AgentConfig) {
+			a.HttpMcp = []config.HttpMCP{{Enabled: true, Endpoint: "http://127.0.0.1/mcp"}}
+		}},
+		{"empty http endpoint", func(a *AgentConfig) {
+			a.HttpMcp = []config.HttpMCP{{Enabled: true, Name: "h1"}}
+		}},
+		{"empty stdin command", func(a *AgentConfig) {
+			a.StdinMcp = []config.StdinMCP{{Enabled: true, Name: "s1"}}
+		}},
+		{"duplicate across http and stdin", func(a *AgentConfig) {
+			a.HttpMcp = []config.HttpMCP{{Enabled: true, Name: "dup", Endpoint: "http://127.0.0.1/mcp"}}
+			a.StdinMcp = []config.StdinMCP{{Enabled: true, Name: "dup", Command: "echo"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := cfg.Clone()
+			ag := bad.Agents.Items[DefaultAgentID]
+			tc.edit(&ag)
+			bad.Agents.Items[DefaultAgentID] = ag
+			bad.Normalize()
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("expected MCP validation error for %s", tc.name)
+			}
+		})
 	}
 }
 

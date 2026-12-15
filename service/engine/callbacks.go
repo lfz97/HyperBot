@@ -111,8 +111,9 @@ func (r *runtimeState) workerCallbacks() []llmagent.Option {
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
+				// 仅标记 Worker 子会话以便 /resume 过滤；不得给 Worker 打 workspace 标签
 				if inv, ok := agent.InvocationFromContext(ctx); ok {
-					r.tagInvocationWorkspace(ctx, inv)
+					r.tagInvocationWorker(ctx, inv)
 				}
 
 				var status string

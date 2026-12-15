@@ -81,15 +81,22 @@ func (t *TUI) recalcComponentSize() {
 }
 
 // draw 组合主界面各组件并叠加可见浮层。
+func (t *TUI) blankCanvas() string {
+	if t.width > 0 && t.height > 0 {
+		return lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
+	}
+	return ""
+}
+
 func (t *TUI) draw() string {
 	cfg := t.configPageView()
 	// 首次启动未配置时以空白画布承载配置页，隐藏主界面组件。
 	if cfg != "" && !t.cfgPage.dismissible {
-		back := ""
-		if t.width > 0 && t.height > 0 {
-			back = lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
-		}
-		return t.overlayCentered(configBoxWidth, configBoxHeight, back, cfg)
+		return t.overlayCentered(configBoxWidth, configBoxHeight, t.blankCanvas(), cfg)
+	}
+	// 首次启动多 Agent 选择时同样以空白画布承载，未选定前隐藏主界面组件。
+	if t.agentList != nil && t.agentList.isVisible() && !t.agentList.dismissible {
+		return t.overlayCentered(agentBoxWidth, agentBoxHeight, t.blankCanvas(), t.agentList.View(t.width, t.height))
 	}
 
 	messageView := t.vp.View()

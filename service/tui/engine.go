@@ -24,8 +24,8 @@ type EngineView interface {
 	Interrupt(agentID, userID, sessionID string) bool
 	NewSession(agentID, userID, sessionID string) bool
 	ClearRecords(agentID, userID, sessionID string) bool
-	ListResumeItems(agentID, userID, currentSessionID string, includeAllWorkspaces bool) string
-	OpenSession(agentID, userID, sessionID string) error
+	ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string
+	CheckoutSession(agentID, userID, sessionID string) error
 	StartGoal(agentID, userID, sessionID, objective string) error
 	ConfigJSON(agentID string) string
 	UpdateConfig(agentID string, vals map[string]string) error
@@ -72,14 +72,40 @@ func (t *TUI) fetchRecords(tgt sessionTarget) []string {
 }
 
 // fetchNotice 解析 TTL 内的临时通知，过期或无效时回落到底部提示。
+func (t *TUI) setLocalNotice(kind, code string, params map[string]string) {
+	n := wireNotice{
+		Kind:   kind,
+		Code:   code,
+		Params: params,
+		SetAt:  time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	t.localNotice.Store(&n)
+}
+
 func (t *TUI) fetchNotice(tgt sessionTarget, running bool, w int) string {
+	var best *wireNotice
+	var bestAt time.Time
+	pick := func(n *wireNotice) {
+		if n == nil || n.Kind == "" || n.Kind == "none" {
+			return
+		}
+		at, err := time.Parse(time.RFC3339Nano, n.SetAt)
+		if err != nil || time.Since(at) >= noticeTTL {
+			return
+		}
+		if best == nil || !at.Before(bestAt) {
+			best = n
+			bestAt = at
+		}
+	}
 	var wn wireNotice
 	raw := t.engine.NoticeJSON(tgt.agentID, tgt.userID, tgt.sessionID)
 	if err := json.Unmarshal([]byte(raw), &wn); err == nil {
-		if setAt, err := time.Parse(time.RFC3339, wn.SetAt); err == nil &&
-			wn.Kind != "none" && time.Since(setAt) < noticeTTL {
-			return renderNotice(wn.Kind, wn.Code, wn.Params)
-		}
+		pick(&wn)
+	}
+	pick(t.localNotice.Load())
+	if best != nil {
+		return renderNotice(best.Kind, best.Code, best.Params)
 	}
 	return composeHint(running, w)
 }
@@ -117,8 +143,12 @@ func (t *TUI) startGoal(objective string) error {
 	return t.engine.StartGoal(tgt.agentID, tgt.userID, tgt.sessionID, objective)
 }
 
-// newConversation 由 TUI 生成新会话 ID 并让网关建房间，成功后本地切换目标。
+// newConversation 由 TUI 生成新会话 ID 并让网关建房间，成功后本地切换目标；运行中拒绝新建。
 func (t *TUI) newConversation() bool {
+	if t.running {
+		t.setLocalNotice("warning", "busy_new", nil)
+		return false
+	}
 	tgt := t.currentTarget()
 	id := newSessionID()
 	if !t.engine.NewSession(tgt.agentID, tgt.userID, id) {
@@ -138,25 +168,67 @@ func (t *TUI) fetchBootstrap() (wireBootstrap, bool) {
 	return bs, true
 }
 
-// loadResumeItemsCmd 异步拉取可恢复会话列表，避免在 UI 线程读会话库。
-// includeAllWorkspaces=false 时只列当前 workspace 的会话。
-func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces bool) tea.Cmd {
-	tgt := t.currentTarget()
-	return func() tea.Msg {
-		var items []wireResumeItem
-		raw := t.engine.ListResumeItems(tgt.agentID, tgt.userID, tgt.sessionID, includeAllWorkspaces)
-		if err := json.Unmarshal([]byte(raw), &items); err != nil {
-			return resumeLoadedMsg{err: err}
+// syncBootstrapMeta 从网关同步最新 Agent 列表、workspace 映射与默认用户。
+func (t *TUI) syncBootstrapMeta() (wireBootstrap, bool) {
+	bs, ok := t.fetchBootstrap()
+	if !ok {
+		return wireBootstrap{}, false
+	}
+	t.recordBootstrapMeta(bs)
+	return bs, true
+}
+
+func (t *TUI) recordBootstrapMeta(bs wireBootstrap) {
+	if len(bs.Agents) > 0 || bs.State == "ready" {
+		t.agents = bs.Agents
+		ws := make(map[string]string, len(bs.Agents))
+		for _, a := range bs.Agents {
+			ws[a.ID] = a.Workspace
 		}
-		return resumeLoadedMsg{items: items}
+		t.agentWorkspaces = ws
+	}
+	if bs.DefaultUser != "" {
+		t.defaultUser = bs.DefaultUser
 	}
 }
 
-// openSessionCmd 异步打开目标会话（新建或从存储重放历史），避免长会话阻塞输入。
-// 三元组在构造 cmd 时值捕获，结果消息带回目标，避免与后续切换竞争。
-func (t *TUI) openSessionCmd(tgt sessionTarget) tea.Cmd {
+func (t *TUI) agentWorkspace(agentID string) string {
+	if t.agentWorkspaces != nil {
+		if ws := t.agentWorkspaces[agentID]; ws != "" {
+			return ws
+		}
+	}
+	for _, a := range t.agents {
+		if a.ID == agentID && a.Workspace != "" {
+			return a.Workspace
+		}
+	}
+	return ""
+}
+
+// loadResumeItemsCmd 异步拉取可恢复会话列表，避免在 UI 线程读会话库。
+// includeAllWorkspaces=false 时只列当前 Agent 工作目录的会话。
+func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces, fromToggle bool) tea.Cmd {
+	tgt := t.currentTarget()
+	wsFilter := ""
+	if !includeAllWorkspaces {
+		wsFilter = t.agentWorkspace(tgt.agentID)
+	}
 	return func() tea.Msg {
-		return sessionCheckedOutMsg{err: t.engine.OpenSession(tgt.agentID, tgt.userID, tgt.sessionID), target: tgt}
+		var items []wireResumeItem
+		raw := t.engine.ListResumeItems(tgt.agentID, tgt.userID, tgt.sessionID, wsFilter)
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			return resumeLoadedMsg{err: err, allWorkspaces: includeAllWorkspaces, fromToggle: fromToggle}
+		}
+		return resumeLoadedMsg{items: items, allWorkspaces: includeAllWorkspaces, fromToggle: fromToggle}
+	}
+}
+
+// checkoutSessionCmd 异步水合历史会话（/resume 选用），避免长会话阻塞输入。
+// 三元组在构造 cmd 时值捕获，结果消息带回目标，避免与后续切换竞争。
+func (t *TUI) checkoutSessionCmd(tgt sessionTarget) tea.Cmd {
+	return func() tea.Msg {
+		return sessionCheckedOutMsg{err: t.engine.CheckoutSession(tgt.agentID, tgt.userID, tgt.sessionID), target: tgt}
 	}
 }
 

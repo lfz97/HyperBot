@@ -38,14 +38,15 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true}
 	}},
 	{"/resume", "resume a session (/resume all for every workspace)", true, func(t *TUI, args string) slashResult {
-		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"))}
+		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"), false)}
 	}},
 	{"/agent", "switch agent (usage: /agent <id>, bare opens the picker)", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openAgentPicker()
 			return slashResult{handled: true}
 		}
-		return slashResult{handled: true, cmd: t.switchAgentCmd(args)}
+		t.switchAgentByID(args)
+		return slashResult{handled: true}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.startGoal(args); err != nil {

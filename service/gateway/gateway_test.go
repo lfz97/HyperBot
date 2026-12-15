@@ -266,7 +266,7 @@ func (v testView) StartupInfoJSON() (string, bool) {
 	return v.gw.StartupInfoJSON(v.key.AgentID, v.key.SessionID)
 }
 func (v testView) ListResumeItems() string {
-	return v.gw.ListResumeItems(v.key.AgentID, v.key.UserID, v.key.SessionID, true)
+	return v.gw.ListResumeItems(v.key.AgentID, v.key.UserID, v.key.SessionID, "/tmp/ws")
 }
 func (v testView) SubmitInput(line string) bool {
 	return v.gw.SubmitInput(v.key.AgentID, v.key.UserID, v.key.SessionID, line)
@@ -283,8 +283,8 @@ func (v testView) StartGoal(objective string) error {
 func (v testView) UpdateConfig(vals map[string]string) error {
 	return v.gw.UpdateConfig(v.key.AgentID, vals)
 }
-func (v testView) OpenSession(id string) error {
-	return v.gw.OpenSession(v.key.AgentID, v.key.UserID, id)
+func (v testView) CheckoutSession(id string) error {
+	return v.gw.CheckoutSession(v.key.AgentID, v.key.UserID, id)
 }
 
 // newSession 由客户端生成会话 ID 并让网关建房间，返回切换后的视图。
@@ -743,10 +743,10 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 		t.Fatalf("item[1] = %+v, want empty title placeholder", items[1])
 	}
 
-	// 验证 OpenSession 跨会话切换：版本号只增不减、水合记录与 todo、更新 StartupInfo
+	// 验证 CheckoutSession 跨会话切换：版本号只增不减、水合记录与 todo、更新 StartupInfo
 	vBeforeCheckout := v.Version()
-	if err := v.OpenSession("sess-1234567890"); err != nil {
-		t.Fatalf("OpenSession: %v", err)
+	if err := v.CheckoutSession("sess-1234567890"); err != nil {
+		t.Fatalf("CheckoutSession: %v", err)
 	}
 	// 网关无焦点态：客户端自己换键后才读到目标会话
 	v = newTestView(gw, "sess-1234567890")
@@ -869,12 +869,12 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 
 	checkoutDone := make(chan error, 1)
 	go func() {
-		checkoutDone <- v.OpenSession("target")
+		checkoutDone <- v.CheckoutSession("target")
 	}()
 	<-enteredLoad
 
 	if v.SubmitInput("blocked") {
-		t.Fatal("SubmitInput must be rejected while OpenSession holds the room slot")
+		t.Fatal("SubmitInput must be rejected while CheckoutSession holds the room slot")
 	}
 	if v.ClearRecords() {
 		t.Fatal("ClearRecords must be rejected while slot held")
@@ -882,8 +882,8 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 	if err := v.StartGoal("blocked"); err == nil {
 		t.Fatal("StartGoal must be rejected while slot held")
 	}
-	if err := v.OpenSession("target"); err == nil {
-		t.Fatal("concurrent OpenSession on the same room must be rejected")
+	if err := v.CheckoutSession("target"); err == nil {
+		t.Fatal("concurrent CheckoutSession on the same room must be rejected")
 	}
 	// 换到别的房间不受阻：切换不再被其它会话的在途操作绑架
 	if !gw.NewSession(v.key.AgentID, v.key.UserID, "sess-elsewhere") {
@@ -892,10 +892,10 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 
 	close(releaseLoad)
 	if err := <-checkoutDone; err != nil {
-		t.Fatalf("OpenSession failed: %v", err)
+		t.Fatalf("CheckoutSession failed: %v", err)
 	}
 	if !v.ClearRecords() {
-		t.Fatal("slot must be released after OpenSession")
+		t.Fatal("slot must be released after CheckoutSession")
 	}
 
 	// 运行中 turn 独占本会话槽位，阻止本会话的变更
@@ -920,8 +920,8 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 	if err := v.StartGoal("blocked"); err == nil {
 		t.Fatal("StartGoal must be rejected while running")
 	}
-	if err := v.OpenSession("target"); err == nil {
-		t.Fatal("OpenSession must be rejected while running")
+	if err := v.CheckoutSession("target"); err == nil {
+		t.Fatal("CheckoutSession must be rejected while running")
 	}
 	if !gw.NewSession(v.key.AgentID, v.key.UserID, "sess-while-running") {
 		t.Fatal("switching to a new room must stay possible while another turn runs")
@@ -930,16 +930,16 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 	close(turnRelease)
 	waitRoomIdle(t, gw, v.key.SessionID)
 
-	// OpenSession 失败必须释放槽位
+	// CheckoutSession 失败必须释放槽位
 	fe.mu.Lock()
 	fe.loadHook = nil
 	fe.loadErr = errors.New("missing")
 	fe.mu.Unlock()
-	if err := v.OpenSession("missing"); err == nil {
+	if err := v.CheckoutSession("missing"); err == nil {
 		t.Fatal("missing session must fail")
 	}
 	if !v.ClearRecords() {
-		t.Fatal("failed OpenSession must release slot")
+		t.Fatal("failed CheckoutSession must release slot")
 	}
 }
 
@@ -1133,6 +1133,9 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 
 func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	cfg := DefaultGatewayConfig("uid-multi")
+	dm := cfg.Models[DefaultModelPreset]
+	dm.APIKey = "sk-main"
+	cfg.Models[DefaultModelPreset] = dm
 	cfg.Models["ops-model"] = config.Model{
 		Model:         "claude-sonnet-4-6",
 		BaseURL:       "https://api.anthropic.com",
@@ -1235,11 +1238,8 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		t.Fatalf("ops room records = %+v", recsOps)
 	}
 
-	// 客户端换键即完成 Agent 切换：网关无焦点态，两个 Agent 的会话互不影响
+	// 客户端换键即完成 Agent 切换：网关无焦点态，两个 Agent 的会话互不影响（不调 CheckoutSession 也能看清运行中或新房间）
 	opsView := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "bob", SessionID: "chat-ops"}}
-	if err := opsView.OpenSession("chat-ops"); err != nil {
-		t.Fatalf("OpenSession on ops: %v", err)
-	}
 	if raw, ok := opsView.StartupInfoJSON(); !ok || !strings.Contains(raw, "claude-sonnet-4-6") || !strings.Contains(raw, `"agent":"ops"`) {
 		t.Fatalf("StartupInfoJSON after agent switch = (%q, %v)", raw, ok)
 	}
@@ -1454,7 +1454,7 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 	}
 
 	var filtered []ResumeItem
-	raw := gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", false)
+	raw := gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", "/ws/current")
 	if err := json.Unmarshal([]byte(raw), &filtered); err != nil {
 		t.Fatalf("unmarshal filtered: %v", err)
 	}
@@ -1471,11 +1471,11 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 	}
 
 	var all []ResumeItem
-	if err := json.Unmarshal([]byte(gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", true)), &all); err != nil {
+	if err := json.Unmarshal([]byte(gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", "")), &all); err != nil {
 		t.Fatalf("unmarshal all: %v", err)
 	}
 	if len(all) != 3 {
-		t.Fatalf("includeAllWorkspaces items = %d, want 3", len(all))
+		t.Fatalf("all-workspace items = %d, want 3", len(all))
 	}
 	for _, it := range all {
 		if it.ID == "elsewhere" && it.Workspace != "/ws/other" {
@@ -1484,7 +1484,7 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 	}
 }
 
-func TestOpenSessionHydratesExistingAndCreatesNew(t *testing.T) {
+func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 	fe := newFakeEngine()
 	fe.snapshots["stored"] = &engine.SessionSnapshot{
 		ID:      "stored",
@@ -1497,8 +1497,8 @@ func TestOpenSessionHydratesExistingAndCreatesNew(t *testing.T) {
 	}
 
 	// 存储里有历史：水合记录与 todo，并发 resumed 通知
-	if err := gw.OpenSession(DefaultAgentID, "uid-test", "stored"); err != nil {
-		t.Fatalf("OpenSession(stored): %v", err)
+	if err := gw.CheckoutSession(DefaultAgentID, "uid-test", "stored"); err != nil {
+		t.Fatalf("CheckoutSession(stored): %v", err)
 	}
 	v := newTestView(gw, "stored")
 	if recs := v.Records(); len(recs) != 1 || !strings.Contains(recs[0], "old prompt") {
@@ -1511,18 +1511,14 @@ func TestOpenSessionHydratesExistingAndCreatesNew(t *testing.T) {
 		t.Fatalf("notice = %+v, want resumed", n)
 	}
 
-	// 存储里没有：作为全新会话建空房间，不报错
-	if err := gw.OpenSession(DefaultAgentID, "uid-test", "brand-new"); err != nil {
-		t.Fatalf("OpenSession(brand-new): %v", err)
-	}
-	fresh := newTestView(gw, "brand-new")
-	if recs := fresh.Records(); len(recs) != 0 {
-		t.Fatalf("fresh room must be empty, got %v", recs)
+	// 不存在的会话：CheckoutSession 报错且记入房间错误日志
+	if err := gw.CheckoutSession(DefaultAgentID, "uid-test", "missing-id"); err == nil {
+		t.Fatal("CheckoutSession(missing) must fail")
 	}
 
 	// 未知 Agent：拒绝并给 agent_unknown 通知
-	if err := gw.OpenSession("ghost", "uid-test", "whatever"); err == nil {
-		t.Fatal("OpenSession on an unknown agent must fail")
+	if err := gw.CheckoutSession("ghost", "uid-test", "whatever"); err == nil {
+		t.Fatal("CheckoutSession on an unknown agent must fail")
 	}
 	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params["id"] != "ghost" {
 		t.Fatalf("notice = %+v, want agent_unknown for ghost", n)
@@ -1531,9 +1527,13 @@ func TestOpenSessionHydratesExistingAndCreatesNew(t *testing.T) {
 
 func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	cfg := DefaultGatewayConfig("uid-boot")
-	cfg.Agents.Items["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-boot"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents.Items["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset, Workspace: "/ws/ops"}
 	store, _ := newTestConfigStore(t, cfg)
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
+	engines["ops"].startInfo.CWD = "/ws/ops"
 	gw := New(Options{
 		Store: store,
 		EngineFactory: func(agentID string, _ []tool.Tool) Engine {
@@ -1549,11 +1549,191 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
 		t.Fatalf("BootstrapJSON unmarshal: %v", err)
 	}
-	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID || bs.DefaultUser != "uid-boot" {
-		t.Fatalf("bootstrap = %+v", bs)
+	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID || bs.DefaultUser != "uid-boot" || !bs.NeedsAgentPick {
+		t.Fatalf("bootstrap = %+v, want needsAgentPick=true", bs)
 	}
 	if len(bs.Agents) != 2 || bs.Agents[0].ID != DefaultAgentID || bs.Agents[0].Name != "HyperBot" ||
-		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" {
-		t.Fatalf("bootstrap agents = %+v, want main and ops in id order", bs.Agents)
+		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" || bs.Agents[1].Workspace != "/ws/ops" {
+		t.Fatalf("bootstrap agents = %+v, want main and ops with workspace in id order", bs.Agents)
+	}
+}
+
+func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
+	// 1. 磁盘已有 gateway.json 但缺少 apikey：进 BootConfigNeeded 并预填已有字段（apikey 留空防误提交）
+	dir1 := t.TempDir()
+	cfgPath1 := filepath.Join(dir1, DefaultConfigFolder, DefaultConfigFile)
+	if err := os.MkdirAll(filepath.Dir(cfgPath1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath1, []byte(`{"models":{"default":{"model":"gpt-4o","baseurl":"https://api.openai.com/v1","apitype":"openai"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gw1 := New(Options{
+		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath1, WorkDir: dir1}),
+		EngineFactory: func(string, []tool.Tool) Engine { return newFakeEngine() },
+	})
+	defer gw1.Close()
+	if err := gw1.Init(); err != nil {
+		t.Fatalf("Init partial: %v", err)
+	}
+	var cs struct {
+		State  string            `json:"state"`
+		Fields map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(gw1.ConfigJSON("")), &cs); err != nil {
+		t.Fatal(err)
+	}
+	if cs.State != BootConfigNeeded || cs.Fields["model"] != "gpt-4o" || cs.Fields["apikey"] != "" {
+		t.Fatalf("unexpected partial ConfigJSON: %+v", cs)
+	}
+
+	// 通过 UpdateConfig 补全 apikey 后自动生成默认 main 并以 needsAgentPick=false 直接进入
+	if err := gw1.UpdateConfig("", map[string]string{
+		"model":            "gpt-4o",
+		"baseurl":          "https://api.openai.com/v1",
+		"apikey":           "sk-filled",
+		"apitype":          "openai",
+		"contextwindow":    "128000",
+		"reasoning_effort": "",
+		"vision":           "true",
+	}); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	var bs1 BootstrapState
+	_ = json.Unmarshal([]byte(gw1.BootstrapJSON()), &bs1)
+	if bs1.State != BootReady || bs1.DefaultAgent != DefaultAgentID || bs1.NeedsAgentPick {
+		t.Fatalf("after filling empty-agent config = %+v, want ready with needsAgentPick=false", bs1)
+	}
+
+	// 2. 磁盘模型已配全但 agents.items 为空：直接生成默认 main、写盘并就绪
+	dir2 := t.TempDir()
+	cfgPath2 := filepath.Join(dir2, DefaultConfigFolder, DefaultConfigFile)
+	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath2, []byte(`{"models":{"default":{"model":"deepseek-chat","baseurl":"https://api.deepseek.com","apikey":"sk-direct","apitype":"openai"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gw2 := New(Options{
+		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath2, WorkDir: dir2}),
+		EngineFactory: func(string, []tool.Tool) Engine { return newFakeEngine() },
+	})
+	defer gw2.Close()
+	if err := gw2.Init(); err != nil {
+		t.Fatalf("Init valid model with empty agents: %v", err)
+	}
+	var bs2 BootstrapState
+	_ = json.Unmarshal([]byte(gw2.BootstrapJSON()), &bs2)
+	if bs2.State != BootReady || bs2.NeedsAgentPick || len(bs2.Agents) != 1 || bs2.Agents[0].ID != DefaultAgentID {
+		t.Fatalf("empty agents auto-default = %+v", bs2)
+	}
+	loadedDisk, err := LoadGatewayConfig(cfgPath2)
+	if err != nil || len(loadedDisk.Agents.Items) != 1 || loadedDisk.Agents.Default != DefaultAgentID {
+		t.Fatalf("generated default agent must be persisted to disk: cfg=%+v err=%v", loadedDisk, err)
+	}
+}
+
+func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.T) {
+	fe := newFakeEngine()
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gw.Version(DefaultAgentID, "uid-test", "not-opened"); got != 0 {
+		t.Fatalf("Version of unopened room = %d, want 0", got)
+	}
+	fe.currentSink().OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "other"}, engine.Record{Type: engine.RecDelta, Text: "x"})
+	if got := gw.Version(DefaultAgentID, "uid-test", "not-opened"); got != 0 {
+		t.Fatalf("Version of unopened room changed after activity elsewhere: %d, want 0", got)
+	}
+}
+
+func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
+	// 场景 1：Submit 内部的磁盘热重载触发结构性重建时，本轮必须跑在新实例上
+	oldEng := newFakeEngine()
+	newEng := newFakeEngine()
+	oldRuns, newRuns := 0, 0
+	oldEng.runHandler = func(context.Context, engine.TurnRequest, engine.EngineSink) engine.TurnOutcome {
+		oldRuns++
+		return engine.TurnOutcomeCompleted
+	}
+	newEntered := make(chan struct{})
+	newRelease := make(chan struct{})
+	newEng.runHandler = func(ctx context.Context, _ engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		newRuns++
+		close(newEntered)
+		select {
+		case <-newRelease:
+			return engine.TurnOutcomeCompleted
+		case <-ctx.Done():
+			return engine.TurnOutcomeCancelled
+		}
+	}
+	thirdEng := newFakeEngine()
+
+	cfg := DefaultGatewayConfig("uid-sr")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-sr"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents.Items[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset, Workspace: "/ws-1"}
+	store, cfgPath := newTestConfigStore(t, cfg)
+
+	idx := 0
+	list := []*fakeEngine{oldEng, newEng, thirdEng}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(string, []tool.Tool) Engine {
+			fe := list[idx]
+			idx++
+			return fe
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 修改磁盘 workspace 后直接 Submit：热重载先创建 newEng，本轮必须跑在 newEng 上
+	disk, _ := LoadGatewayConfig(cfgPath)
+	ag := disk.Agents.Items[DefaultAgentID]
+	ag.Workspace = "/ws-2"
+	disk.Agents.Items[DefaultAgentID] = ag
+	raw, _ := json.MarshalIndent(disk, "", "  ")
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+
+	key := SessionKey{AgentID: DefaultAgentID, UserID: "uid-sr", SessionID: "s-reload"}
+	reqID, ok := gw.Submit(key, "hi")
+	if !ok {
+		t.Fatal("Submit failed")
+	}
+	<-newEntered
+	if oldRuns != 0 || newRuns != 1 {
+		t.Fatalf("expected run on rebuilt engine, got oldRuns=%d newRuns=%d", oldRuns, newRuns)
+	}
+
+	// 场景 2：在途运行期间再次发生结构性重建把 newEng 退役成旧实例，此时 InterruptKey 必须打中 newEng.Cancel
+	disk2 := store.Snapshot()
+	ag2 := disk2.Agents.Items[DefaultAgentID]
+	ag2.Workspace = "/ws-3"
+	disk2.Agents.Items[DefaultAgentID] = ag2
+	if err := gw.ApplyGatewayConfig(context.Background(), disk2); err != nil {
+		t.Fatalf("mid-turn structural ApplyGatewayConfig: %v", err)
+	}
+	if !gw.InterruptKey(key) {
+		t.Fatal("InterruptKey must succeed on retired running engine")
+	}
+	close(newRelease)
+	waitKeyIdle(t, gw, key)
+
+	newEng.mu.Lock()
+	cancelled := append([]string(nil), newEng.cancelledIDs...)
+	newEng.mu.Unlock()
+	if len(cancelled) != 1 || cancelled[0] != reqID {
+		t.Fatalf("InterruptKey must cancel retired active engine (%q), got newEng=%v thirdEng=%v",
+			reqID, cancelled, thirdEng.cancelledIDs)
 	}
 }

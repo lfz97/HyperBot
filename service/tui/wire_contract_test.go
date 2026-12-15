@@ -70,10 +70,10 @@ func TestWireBootstrapFixture(t *testing.T) {
 	if err := json.Unmarshal(readWireFixture(t, "bootstrap.json"), &bs); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if bs.State != "ready" || bs.DefaultAgent != "main" || bs.DefaultUser != "uid-1" {
-		t.Fatalf("bootstrap=%+v, want state and defaults parsed", bs)
+	if bs.State != "ready" || bs.DefaultAgent != "main" || bs.DefaultUser != "uid-1" || !bs.NeedsAgentPick {
+		t.Fatalf("bootstrap=%+v, want state, defaults and needsAgentPick parsed", bs)
 	}
-	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" {
+	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" || bs.Agents[0].Workspace != "/ws/main" {
 		t.Fatalf("bootstrap agents=%+v, want one fully parsed agent", bs.Agents)
 	}
 }

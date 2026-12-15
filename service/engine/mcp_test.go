@@ -308,10 +308,10 @@ func TestFlushPopulatesMCPCountForStartupBanner(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		Admin:         true,
-		DefaultUserID: "uid-test",
+		AgentID:             "main",
+		AgentName:           "HyperBot",
+		IncludeBuiltinGuide: true,
+		DefaultUserID:       "uid-test",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},

@@ -296,10 +296,10 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	e := New()
 	r := e.runtime
 	cfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		Admin:         true,
-		DefaultUserID: "uid-skill-test",
+		AgentID:             "main",
+		AgentName:           "HyperBot",
+		IncludeBuiltinGuide: true,
+		DefaultUserID:       "uid-skill-test",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},

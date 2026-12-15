@@ -17,14 +17,14 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if t.cfgPage.isVisible() {
 		return t.configPageKeyHandler(m)
 	}
+	if t.agentList.isVisible() {
+		return t.agentKeyHandler(m)
+	}
 	if t.slashPopup.isVisible() {
 		return t.slashPopupKeyHandler(m)
 	}
 	if t.resume.isVisible() {
 		return t.resumeKeyHandler(m)
-	}
-	if t.agentList.isVisible() {
-		return t.agentKeyHandler(m)
 	}
 	return t.mainKeyHandler(m, input)
 }

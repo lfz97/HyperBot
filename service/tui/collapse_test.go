@@ -443,7 +443,7 @@ func TestOpenSessionResetsExpand(t *testing.T) {
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
 
-	msg := tu.openSessionCmd(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-1"})()
+	msg := tu.checkoutSessionCmd(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-1"})()
 	updated, _ := tu.Update(msg)
 	tu = updated.(*TUI)
 	if tu.expand.expanded("think:0") {
@@ -456,6 +456,6 @@ func TestOpenSessionResetsExpand(t *testing.T) {
 		t.Fatalf("checkout must move the TUI-owned target, got %q", got)
 	}
 	if len(fake.openedKeys) != 1 || fake.openedKeys[0].sessionID != "session-1" {
-		t.Fatalf("OpenSession must be addressed with the selected session: %+v", fake.openedKeys)
+		t.Fatalf("CheckoutSession must be addressed with the selected session: %+v", fake.openedKeys)
 	}
 }

@@ -7,12 +7,15 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
+	functionTools "HyperBot/service/engine/tools/functions"
 
+	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 )
 
 // newIdentityTestEngine 启动一个真实 SQLite 后端的引擎，用于验证存储归口与主键稳定性。
-func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string) (*Engine, string, string) {
+func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string, opts ...Option) (*Engine, string, string) {
 	t.Helper()
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "agents", "main")
@@ -23,14 +26,14 @@ func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string) (
 		}
 	}
 	cfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     agentName,
-		Admin:         true,
-		DefaultUserID: "uid-1",
-		Workspace:     ws,
-		DataDir:       dataDir,
-		SkillDirs:     skillDirs,
-		OutputDir:     filepath.Join(root, "output"),
+		AgentID:             "main",
+		AgentName:           agentName,
+		IncludeBuiltinGuide: true,
+		DefaultUserID:       "uid-1",
+		Workspace:           ws,
+		DataDir:             dataDir,
+		SkillDirs:           skillDirs,
+		OutputDir:           filepath.Join(root, "output"),
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",
@@ -40,7 +43,7 @@ func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string) (
 			MaxTokens:     16384,
 		},
 	}
-	e := New()
+	e := New(opts...)
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -163,5 +166,50 @@ func TestSkillDirsPrivateOverridesGlobal(t *testing.T) {
 	}
 	if _, ok := byCmd["global-only"]; !ok {
 		t.Error("global-only skill must still be visible")
+	}
+}
+
+func TestWorkerSessionsExcludedFromListSessions(t *testing.T) {
+	e, _, ws := newIdentityTestEngine(t, "HyperBot", nil)
+	ctx := context.Background()
+
+	mainKey := session.Key{AppName: "main", UserID: "uid-1", SessionID: "main-chat"}
+	mainSess, err := e.runtime.sessionService.CreateSession(ctx, mainKey, session.StateMap{})
+	if err != nil {
+		t.Fatalf("CreateSession(main): %v", err)
+	}
+	e.runtime.tagInvocationWorkspace(ctx, agent.NewInvocation(
+		agent.WithInvocationAgent(llmagent.New("main")),
+		agent.WithInvocationSession(mainSess),
+	))
+
+	workerKey := session.Key{AppName: "main", UserID: "uid-1", SessionID: "worker-child"}
+	workerSess, err := e.runtime.sessionService.CreateSession(ctx, workerKey, session.StateMap{})
+	if err != nil {
+		t.Fatalf("CreateSession(worker): %v", err)
+	}
+	e.runtime.tagInvocationWorker(ctx, agent.NewInvocation(
+		agent.WithInvocationAgent(llmagent.New(workerAgentName)),
+		agent.WithInvocationSession(workerSess),
+	))
+	if got := sessionWorkspace(workerSess); got != "" {
+		t.Fatalf("worker session must not carry workspace tag, got %q", got)
+	}
+
+	metas, err := e.ListSessions(ctx, "uid-1")
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(metas) != 1 || metas[0].ID != "main-chat" || metas[0].Workspace != ws {
+		t.Fatalf("ListSessions = %+v, want only main-chat with workspace %q", metas, ws)
+	}
+}
+
+func TestStartupInfoCountsHostTools(t *testing.T) {
+	baseEng, _, _ := newIdentityTestEngine(t, "HyperBot", nil)
+	hostEng, _, _ := newIdentityTestEngine(t, "HyperBot", nil, WithHostTools(functionTools.GetTodoTools()...))
+
+	if got, want := hostEng.StartupInfo().Tools, baseEng.StartupInfo().Tools+1; got != want {
+		t.Fatalf("StartupInfo().Tools with 1 host tool = %d, want %d", got, want)
 	}
 }

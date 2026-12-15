@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // recordingView 记录斜杠命令触发的引擎提交与 goal 参数。
@@ -80,14 +81,15 @@ func TestDispatchSlashGoal(t *testing.T) {
 
 func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
 	tt, e := newSlashTestTUI()
+	tt.syncBootstrapMeta()
 
 	res := tt.dispatchSlash("/resume")
 	if !res.handled || res.cmd == nil {
 		t.Fatal("/resume must be handled and return a load cmd")
 	}
 	res.cmd()
-	if e.resumeAll {
-		t.Error("bare /resume must default to the current workspace")
+	if e.resumeFilter != "/ws/main" {
+		t.Fatalf("bare /resume must filter by current agent workspace, got %q", e.resumeFilter)
 	}
 
 	res = tt.dispatchSlash("/resume all")
@@ -95,48 +97,141 @@ func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
 		t.Fatal("/resume all must be handled")
 	}
 	res.cmd()
-	if !e.resumeAll {
-		t.Error("/resume all must request every workspace")
+	if e.resumeFilter != "" {
+		t.Fatalf("/resume all must pass empty workspace filter, got %q", e.resumeFilter)
+	}
+}
+
+func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.syncBootstrapMeta()
+	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+
+	res := tt.dispatchSlash("/resume")
+	if res.cmd == nil {
+		t.Fatal("/resume must return load cmd")
+	}
+	m, _ := tt.Update(res.cmd())
+	tt = m.(*TUI)
+	if !tt.resume.isVisible() || tt.resume.allWorkspaces {
+		t.Fatalf("resume popup must start visible in [this workspace] mode: visible=%v all=%v", tt.resume.isVisible(), tt.resume.allWorkspaces)
+	}
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "[this workspace]") {
+		t.Fatalf("resume title missing [this workspace]:\n%s", plain)
+	}
+
+	// 按 Tab 切换到 all workspaces，即使结果为空也保持弹框可见并提示再按 Tab 切回
+	e.resumeJSON = "[]"
+	m, cmd := tt.keyMsgHandler(specialKey(tea.KeyTab))
+	tt = m.(*TUI)
+	if !tt.resume.busy || cmd == nil {
+		t.Fatal("tab must mark resume busy and return reload cmd")
+	}
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if tt.resume.busy || !tt.resume.isVisible() || !tt.resume.allWorkspaces || e.resumeFilter != "" {
+		t.Fatalf("after tab toggle to empty scope: busy=%v visible=%v all=%v filter=%q", tt.resume.busy, tt.resume.isVisible(), tt.resume.allWorkspaces, e.resumeFilter)
+	}
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "[all workspaces]") || !strings.Contains(plain, "no previous sessions") {
+		t.Fatalf("empty toggled popup must render [all workspaces] and empty hint:\n%s", plain)
+	}
+
+	// 再按 Tab 切回 this workspace
+	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+	m, cmd = tt.keyMsgHandler(specialKey(tea.KeyTab))
+	tt = m.(*TUI)
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if tt.resume.allWorkspaces || e.resumeFilter != "/ws/main" {
+		t.Fatalf("second tab must restore [this workspace] filter, got all=%v filter=%q", tt.resume.allWorkspaces, e.resumeFilter)
 	}
 }
 
 func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	tt.agents = []wireAgent{{ID: "main", Name: "HyperBot"}, {ID: "ops", Name: "OpsBot"}}
+	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
 
-	// 裸 /agent 打开选择浮层
-	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() {
-		t.Fatal("bare /agent must open the picker")
+	// 裸 /agent 打开可关闭浮层，按 Slash UI 列对齐并预选中当前 main
+	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
+		t.Fatal("bare /agent must open dismissible picker")
 	}
-	tt.agentList.visible = false
+	if got := tt.agentList.index; got != 0 {
+		t.Fatalf("picker must focus current agent main, got index %d", got)
+	}
+	plain := ansi.Strip(tt.agentList.View(100, 24))
+	if !strings.Contains(plain, "Switch Agent") || !strings.Contains(plain, "HyperBot · default") || !strings.Contains(plain, "· current") || !strings.Contains(plain, "OpsBot · fast") {
+		t.Fatalf("unexpected agent picker view:\n%s", plain)
+	}
+	// 两行描述列起始位置必须对齐
+	var mainLine, opsLine string
+	for _, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, "HyperBot") {
+			mainLine = ln
+		}
+		if strings.Contains(ln, "OpsBot") {
+			opsLine = ln
+		}
+	}
+	if ansi.StringWidth(mainLine[:strings.Index(mainLine, "HyperBot")]) != ansi.StringWidth(opsLine[:strings.Index(opsLine, "OpsBot")]) {
+		t.Fatalf("agent picker columns not aligned:\n%q\n%q", mainLine, opsLine)
+	}
 
-	// 带参直接切换：目标 Agent + 该 Agent 的会话游标
-	res := tt.dispatchSlash("/agent ops")
-	if !res.handled || res.cmd == nil {
-		t.Fatal("/agent ops must be handled and return a switch cmd")
+	// 键盘向下+回车本地切到 ops（不经过 CheckoutSession）
+	tt.keyMsgHandler(specialKey(tea.KeyDown))
+	tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	if tt.agentList.isVisible() {
+		t.Fatal("enter on agent picker must close popup")
 	}
-	msg := res.cmd()
-	checked, ok := msg.(sessionCheckedOutMsg)
-	if !ok {
-		t.Fatalf("cmd returned %T, want sessionCheckedOutMsg", msg)
-	}
-	if checked.target.agentID != "ops" || checked.target.userID != "uid-test" || checked.target.sessionID == "" {
-		t.Fatalf("switch target = %+v", checked.target)
-	}
-	if len(e.openedKeys) != 1 || e.openedKeys[0].agentID != "ops" {
-		t.Fatalf("OpenSession must be addressed to ops: %+v", e.openedKeys)
-	}
-	updated, _ := tt.Update(checked)
-	tt = updated.(*TUI)
 	if got := tt.currentTarget().agentID; got != "ops" {
 		t.Fatalf("target agent = %q, want ops", got)
 	}
+	if len(e.openedKeys) != 0 {
+		t.Fatalf("agent switch must be client-only without CheckoutSession: %+v", e.openedKeys)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "switched to agent ops") {
+		t.Fatalf("local notice = %q, want switched to agent ops", got)
+	}
 
-	// 切回 main 沿用原会话游标，无缝续上
+	// 运行中也允许通过 /agent <id> 切回 main，且复用原会话游标
+	tt.running = true
 	back := tt.dispatchSlash("/agent main")
-	backMsg := back.cmd().(sessionCheckedOutMsg)
-	if backMsg.target.sessionID != "sess-test" {
-		t.Fatalf("switching back must reuse the cursor, got %q", backMsg.target.sessionID)
+	if !back.handled || back.cmd != nil {
+		t.Fatalf("/agent main must switch synchronously: %+v", back)
+	}
+	if tgt := tt.currentTarget(); tgt.agentID != "main" || tgt.sessionID != "sess-test" {
+		t.Fatalf("switching back must reuse cursor, got %+v", tgt)
+	}
+	if len(e.openedKeys) != 0 {
+		t.Fatalf("switching back while running must not call CheckoutSession: %+v", e.openedKeys)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "switched to agent main") {
+		t.Fatalf("local switch-back notice = %q", got)
+	}
+
+	// 未知 Agent 停留在原目标并给出提示
+	tt.dispatchSlash("/agent missing")
+	if got := tt.currentTarget().agentID; got != "main" {
+		t.Fatalf("unknown agent must keep current target, got %q", got)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "unknown agent missing") {
+		t.Fatalf("unknown agent notice = %q", got)
+	}
+}
+
+func TestNewConversationRejectedWhileRunning(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.running = true
+	before := tt.currentTarget().sessionID
+
+	res := tt.dispatchSlash("/new")
+	if !res.handled {
+		t.Fatal("/new must be handled")
+	}
+	if e.newCalls != 0 || tt.currentTarget().sessionID != before {
+		t.Fatalf("/new while running must not create new session: calls=%d sid=%q", e.newCalls, tt.currentTarget().sessionID)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "try /new later") {
+		t.Fatalf("running /new must show busy_new notice, got %q", got)
 	}
 }
 

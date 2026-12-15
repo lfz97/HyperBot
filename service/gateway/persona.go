@@ -14,8 +14,8 @@ const (
 	PersonaUserFile   = "USER.md"
 
 	// 单文件与总长度预算，防止人设文件膨胀挤占上下文窗口
-	personaFileMaxRunes   = 4000
-	agentPromptMaxRunes   = 16000
+	personaFileMaxRunes   = 16000
+	agentPromptMaxRunes   = 32000
 	personaTruncateMarker = "\n…[truncated]"
 )
 

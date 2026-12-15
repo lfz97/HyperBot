@@ -14,7 +14,6 @@ const (
 	resumeBoxHeight = 18
 
 	resumeMinTextW = 20
-	resumeTitle    = "Resume Session  (↑/↓ select · enter restore · esc cancel)"
 
 	currentSuffix = "  · current"
 	timeColMinGap = 2
@@ -22,11 +21,12 @@ const (
 
 // resumeList 管理 /resume 会话恢复弹框状态与列表渲染。
 type resumeList struct {
-	items   []wireResumeItem
-	index   int
-	visible bool
-	busy    bool // 切换中：忽略按键与重复提交
-	vp      viewport.Model
+	items         []wireResumeItem
+	allWorkspaces bool
+	index         int
+	visible       bool
+	busy          bool // 切换中：忽略按键与重复提交
+	vp            viewport.Model
 }
 
 func newResumeList() *resumeList { return &resumeList{vp: NewPrettyViewport(0, 1)} }
@@ -59,20 +59,24 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "up":
 		t.resume.moveUp()
 		return t, nil
+	case "tab":
+		t.resume.busy = true
+		return t, t.loadResumeItemsCmd(!t.resume.allWorkspaces, true)
 	case "enter":
 		if id, ok := t.resume.selectedID(); ok {
 			t.resume.busy = true
 			cur := t.currentTarget()
-			return t, t.openSessionCmd(sessionTarget{agentID: cur.agentID, userID: cur.userID, sessionID: id})
+			return t, t.checkoutSessionCmd(sessionTarget{agentID: cur.agentID, userID: cur.userID, sessionID: id})
 		}
 		return t, nil
 	}
 	return t, nil
 }
 
-// setItems 替换候选列表并将选中索引归零。
-func (r *resumeList) setItems(items []wireResumeItem) {
+// setItems 替换候选列表、记录工作目录范围并将选中索引归零。
+func (r *resumeList) setItems(items []wireResumeItem, allWorkspaces bool) {
 	r.items = append([]wireResumeItem(nil), items...)
+	r.allWorkspaces = allWorkspaces
 	r.index = 0
 }
 
@@ -107,22 +111,34 @@ func (r *resumeList) View(termWidth, termHeight int) string {
 	textW = max(textW, resumeMinTextW)
 	textH := boxH - st.GetVerticalFrameSize()
 
-	contentH := len(r.items) + titleHeight
+	scope := "[this workspace]"
+	if r.allWorkspaces {
+		scope = "[all workspaces]"
+	}
+	title := "Resume Session " + scope + "  (↑/↓ select · tab scope · enter restore · esc cancel)"
+
+	contentH := max(1, len(r.items)) + titleHeight
 	vpH := min(contentH, textH)
 	r.vp.SetWidth(textW)
 	r.vp.SetHeight(vpH)
-	r.vp.SetContent(resumeTitle + strings.Repeat("\n", titleHeight) + r.renderItems(textW))
+	r.vp.SetContent(title + strings.Repeat("\n", titleHeight) + r.renderItems(textW))
 	r.vp.EnsureVisible(r.index+titleHeight, 0, 0)
 	return r.vp.View()
 }
 
 // renderItems 格式化并高亮会话恢复列表条目。
 func (r *resumeList) renderItems(textW int) string {
+	if len(r.items) == 0 {
+		if r.allWorkspaces {
+			return "  (no previous sessions · press tab for this workspace)\n"
+		}
+		return "  (no sessions in this workspace · press tab for all workspaces)\n"
+	}
 	var b strings.Builder
 	for i, it := range r.items {
 		meta := it.UpdatedAt
 		// 跨 workspace 列表（/resume all）时标出所属目录，便于区分同名项目历史
-		if it.Workspace != "" {
+		if r.allWorkspaces && it.Workspace != "" {
 			meta += " · " + filepath.Base(it.Workspace)
 		}
 		if it.Current {

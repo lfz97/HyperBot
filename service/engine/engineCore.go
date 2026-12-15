@@ -89,13 +89,13 @@ func (e *Engine) ApplyConfig(ctx context.Context, cfg *config.Config) (RuntimeIn
 	return e.runtime.runtimeInfo(), nil
 }
 
-// applyStartupConfigLocked 写入全部配置字段。结构性字段（agentID/admin/workspace/dataDir/outputDir）
+// applyStartupConfigLocked 写入全部配置字段。结构性字段（agentID/includeBuiltinGuide/workspace/dataDir/outputDir）
 // 只在 Start 绑定：变更它们由 Gateway 重建实例负责，不在 ApplyConfig 里原地切换。
 func (r *runtimeState) applyStartupConfigLocked(cfg *config.Config) {
 	if id := strings.TrimSpace(cfg.AgentID); id != "" {
 		r.agentID = id
 	}
-	r.admin = cfg.Admin
+	r.includeBuiltinGuide = cfg.IncludeBuiltinGuide
 	r.workspace = cfg.Workspace
 	r.dataDir = cfg.DataDir
 	r.outputDir = cfg.OutputDir
@@ -304,7 +304,7 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		ContextWindow: modelCfg.ContextWindow,
 		Endpoint:      host.Host,
 		CWD:           r.workspace,
-		Tools:         len(r.builtinTools) + len(r.builtinToolsets),
+		Tools:         len(r.builtinTools) + len(r.builtinToolsets) + len(r.hostTools),
 		Skills:        skills,
 		MCP:           len(mcps),
 	}

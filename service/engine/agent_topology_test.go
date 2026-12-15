@@ -26,7 +26,7 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	r := e.runtime
 	r.agentID = "main"
 	r.agentName = "HyperBot"
-	r.admin = true
+	r.includeBuiltinGuide = true
 	r.systemPrompt = "MAIN PROMPT"
 	r.workerPrompt = "WORKER PROMPT"
 	r.config.replace(&config.Config{Model: m})
@@ -275,7 +275,7 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	hostTool := functionTools.GetTodoTools()[0]
 	e := New(WithHostTools(hostTool))
 	e.runtime.agentID = "main"
-	e.runtime.admin = true
+	e.runtime.includeBuiltinGuide = true
 	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType: "openai", Model: "test-model", MaxTokens: 1024, ContextWindow: 8192,
 	}})
@@ -304,10 +304,10 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	}
 }
 
-func TestBuiltinGuideOnlyVisibleToAdmin(t *testing.T) {
-	for _, admin := range []bool{true, false} {
+func TestBuiltinGuideOnlyVisibleWhenEnabled(t *testing.T) {
+	for _, include := range []bool{true, false} {
 		e := New()
-		e.runtime.admin = admin
+		e.runtime.includeBuiltinGuide = include
 		repo := e.runtime.mainSkillRepoSnapshot()
 		hasGuide := false
 		if repo != nil {
@@ -317,8 +317,8 @@ func TestBuiltinGuideOnlyVisibleToAdmin(t *testing.T) {
 				}
 			}
 		}
-		if hasGuide != admin {
-			t.Errorf("admin=%v: hyperbot-guide visible=%v, want %v", admin, hasGuide, admin)
+		if hasGuide != include {
+			t.Errorf("IncludeBuiltinGuide=%v: hyperbot-guide visible=%v, want %v", include, hasGuide, include)
 		}
 	}
 }

@@ -95,8 +95,8 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 			t.Errorf("non-admin reviewer must not see host concept %q", hostConcept)
 		}
 	}
-	if reviewerCfg.Admin || !mainCfg.Admin {
-		t.Fatalf("admin flags: main=%v reviewer=%v", mainCfg.Admin, reviewerCfg.Admin)
+	if reviewerCfg.IncludeBuiltinGuide || !mainCfg.IncludeBuiltinGuide {
+		t.Fatalf("includeBuiltinGuide flags: main=%v reviewer=%v", mainCfg.IncludeBuiltinGuide, reviewerCfg.IncludeBuiltinGuide)
 	}
 
 	hostToolsByAgent := map[string]int{}

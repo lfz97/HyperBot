@@ -32,9 +32,15 @@ type TUI struct {
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
 	target atomic.Pointer[sessionTarget]
-	// cursor/agents 仅在事件循环内读写。
-	cursor map[string]string
-	agents []wireAgent
+	// bannerGen 由配置应用等事件循环动作递增，pull goroutine 据此刷新横幅缓存。
+	bannerGen atomic.Uint64
+	// localNotice 保存纯客户端交互触发的短时通知，按时间戳与网关通知比较新旧。
+	localNotice atomic.Pointer[wireNotice]
+	// cursor/agents/defaultUser/agentWorkspaces 仅在事件循环内读写。
+	cursor          map[string]string
+	agents          []wireAgent
+	defaultUser     string
+	agentWorkspaces map[string]string
 
 	// expand 跨事件循环与 pull goroutine 并发访问（互斥锁保护），spans/anchor 仅在事件循环读写。
 	expand       *expandState
@@ -131,8 +137,9 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t, cmd
 
 	case resumeLoadedMsg:
-		if m.err == nil && len(m.items) > 0 {
-			t.resume.setItems(m.items)
+		t.resume.busy = false
+		if m.err == nil && (len(m.items) > 0 || m.fromToggle) {
+			t.resume.setItems(m.items, m.allWorkspaces)
 			t.resume.visible = true
 		}
 		return t, nil
@@ -140,8 +147,6 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionCheckedOutMsg:
 		t.resume.busy = false
 		t.resume.visible = false
-		t.agentList.busy = false
-		t.agentList.visible = false
 		if m.err == nil && m.target.valid() {
 			t.setTarget(m.target)
 			t.resetExpand() // 换会话后历史已替换，须同步作废展开态并强制重组
@@ -158,6 +163,8 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return t, nil
 		}
 		page.visible = false
+		t.bannerGen.Add(1)
+		t.forceCompose.Store(true)
 		t.vp.GotoBottom()
 		t.recalcComponentSize()
 		return t, nil

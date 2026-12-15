@@ -48,10 +48,11 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootField != nil {
 		t.cfgPage.open(m.bootField, false)
 	}
-	if len(m.agents) > 0 {
-		t.agents = m.agents
+	t.recordBootstrapMeta(wireBootstrap{DefaultUser: m.bootUser, Agents: m.agents})
+	if m.bootNeedsPick && !t.currentTarget().valid() && len(t.agents) > 0 {
+		t.openStartupAgentPicker()
 	}
-	// 网关就绪后由 TUI 生成首个会话 ID 并建立自己的视图目标（Gateway 不再预建焦点房间）
+	// 网关就绪且无需选 Agent 时由 TUI 生成首个会话 ID 并建立视图目标（Gateway 不预建房间）
 	if m.bootAgent != "" && !t.currentTarget().valid() {
 		t.setTarget(sessionTarget{
 			agentID:   m.bootAgent,

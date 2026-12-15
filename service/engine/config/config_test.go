@@ -45,9 +45,10 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 
 	limit := 12
 	orig := &Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		DefaultUserID: "u-1",
+		AgentID:             "main",
+		AgentName:           "HyperBot",
+		IncludeBuiltinGuide: true,
+		DefaultUserID:       "u-1",
 		Workspace:     "/ws/main",
 		Model: Model{
 			Model:         "deepseek-chat",

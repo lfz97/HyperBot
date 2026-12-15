@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,17 +54,19 @@ type ResumeItem struct {
 
 // AgentSummary 描述客户端切换 Agent 所需的最小摘要。
 type AgentSummary struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // BootstrapState 描述网关启动态、默认寻址值与可选 Agent 列表。
 type BootstrapState struct {
-	State        string         `json:"state"`
-	DefaultAgent string         `json:"defaultAgent"`
-	DefaultUser  string         `json:"defaultUser"`
-	Agents       []AgentSummary `json:"agents"`
+	State          string         `json:"state"`
+	DefaultAgent   string         `json:"defaultAgent"`
+	DefaultUser    string         `json:"defaultUser"`
+	NeedsAgentPick bool           `json:"needsAgentPick,omitempty"`
+	Agents         []AgentSummary `json:"agents"`
 }
 
 // wireRecord 是 EngineView 的消息日志 JSON 协议。
@@ -93,29 +96,52 @@ func (g *Gateway) BootstrapJSON() string {
 	state := g.bootState
 	defaultAgent := g.defaultAgentID
 	defaultUser := g.defaultUserID
+	needsPick := g.needsAgentPick
 	ids := make([]string, 0, len(g.agents))
+	infos := make(map[string]engine.RuntimeInfo, len(g.agentInfos))
 	for id := range g.agents {
 		ids = append(ids, id)
+		if info, ok := g.agentInfos[id]; ok {
+			infos[id] = info
+		}
 	}
 	g.mu.Unlock()
 	sort.Strings(ids)
 
 	bs := BootstrapState{
-		State:        state,
-		DefaultAgent: defaultAgent,
-		DefaultUser:  defaultUser,
-		Agents:       make([]AgentSummary, 0, len(ids)),
+		State:          state,
+		DefaultAgent:   defaultAgent,
+		DefaultUser:    defaultUser,
+		NeedsAgentPick: needsPick,
+		Agents:         make([]AgentSummary, 0, len(ids)),
 	}
 	var cfg *GatewayConfig
+	var opts StoreOptions
 	if g.store != nil {
 		cfg = g.store.Snapshot()
+		opts = g.store.Options()
 	}
 	for _, id := range ids {
 		summary := AgentSummary{ID: id, Name: id}
+		if info, ok := infos[id]; ok {
+			summary.Model = info.Model
+			summary.Workspace = info.CWD
+		}
 		if cfg != nil {
 			if ag, ok := cfg.Agents.Items[id]; ok {
 				summary.Name = cfg.AgentDisplayName(id)
-				summary.Model = ag.Model
+				if summary.Model == "" {
+					if ag.ModelOverride != nil && ag.ModelOverride.Model != "" {
+						summary.Model = ag.ModelOverride.Model
+					} else if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
+						summary.Model = preset.Model
+					} else {
+						summary.Model = ag.Model
+					}
+				}
+				if summary.Workspace == "" {
+					summary.Workspace = resolveAgentPaths(id, ag, opts).workspace
+				}
 			}
 		}
 		bs.Agents = append(bs.Agents, summary)
@@ -127,11 +153,11 @@ func (g *Gateway) BootstrapJSON() string {
 	return string(b)
 }
 
-// Version 返回目标会话日志的单调递增版本号。
+// Version 返回目标会话日志的单调递增版本号（未建房间返回 0，不受其它后台会话自增干扰）。
 func (g *Gateway) Version(agentID, userID, sessionID string) uint64 {
 	room := g.room(keyOf(agentID, userID, sessionID))
 	if room == nil {
-		return g.ver.Load()
+		return 0
 	}
 	return room.versionSnapshot()
 }
@@ -260,32 +286,23 @@ func (g *Gateway) SkillItemsJSON(agentID string) string {
 }
 
 // ListResumeItems 返回指定 Agent 与用户下可恢复会话列表的 JSON 字符串。
-// includeAllWorkspaces=false 时按该 Agent 当前 workspace 过滤（未打标签的旧会话按兼容保留）。
-func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, includeAllWorkspaces bool) string {
+// workspaceFilter 非空时按工作目录过滤；为空返回该 Agent+User 的全部交互历史。
+func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string {
 	key := g.normalizeKey(keyOf(agentID, userID, currentSessionID))
-	g.mu.Lock()
-	eng := g.agents[key.AgentID]
-	workspace := g.agentInfos[key.AgentID].CWD
-	g.mu.Unlock()
-
-	if eng == nil {
-		return "[]"
-	}
-	metas, err := eng.ListSessions(context.Background(), key.UserID)
+	metas, err := g.ListSessionsFor(context.Background(), key.AgentID, key.UserID, workspaceFilter)
 	if err != nil {
-		g.noticeForKey(key, engine.Notice{
-			Kind:   engine.NoticeWarning,
-			Code:   "resume_failed",
-			Params: map[string]string{"err": err.Error()},
-		})
+		if !errors.Is(err, engine.ErrEngineNotReady) {
+			g.noticeForKey(key, engine.Notice{
+				Kind:   engine.NoticeWarning,
+				Code:   "resume_failed",
+				Params: map[string]string{"err": err.Error()},
+			})
+		}
 		return "[]"
 	}
 
 	items := make([]ResumeItem, 0, len(metas))
 	for _, m := range metas {
-		if !includeAllWorkspaces && !workspaceMatches(m.Workspace, workspace) {
-			continue
-		}
 		items = append(items, ResumeItem{
 			ID:        m.ID,
 			Title:     formatResumeTitle(m.FirstText),
@@ -295,7 +312,11 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, incl
 		})
 	}
 	if len(items) == 0 {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "resume_empty"})
+		code := "resume_empty_all"
+		if strings.TrimSpace(workspaceFilter) != "" {
+			code = "resume_empty"
+		}
+		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: code})
 		return "[]"
 	}
 	b, err := json.Marshal(items)
@@ -305,7 +326,7 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, incl
 	return string(b)
 }
 
-// workspaceMatches 精确匹配归一化后的工作目录；空标签视为兼容旧会话。
+// workspaceMatches 精确匹配归一化后的工作目录；空标签视为兼容旧会话（Worker 子会话已在 Engine.ListSessions 过滤）。
 func workspaceMatches(sessionWorkspace, agentWorkspace string) bool {
 	sessionWorkspace = strings.TrimSpace(sessionWorkspace)
 	if sessionWorkspace == "" {

@@ -59,11 +59,11 @@ Each preset object supports:
 - `vision` (bool): Enables the `view_image` tool on the **main agent only** (Worker never gets it; default `false`). Enable only for multimodal models. Images are accepted up to 32 MB and auto-compressed to base64 <= 2 MB (long edge <= 2000 px), then delivered via the steer queue as a user message.
 - `max_view_images` (int, `>= 0`): Maximum image messages retained in the request view and delivered per turn (oldest trimmed first). Defaults to `100` when omitted; `0` means unlimited.
 
-### `agents` (multi-agent registry)
-- `default` (string, **required**): Default agent ID key in `items` (e.g. `"main"`).
-- `items` (map of `<agent-id>` to Agent config, **required**): Each entry supports:
-  - `name` (string): Agent identity & display name (defaults to `"HyperBot"` for `"main"` or `<agent-id>` otherwise). Purely cosmetic — session/memory/todo storage keys always use the stable `<agent-id>`, so renaming never loses history.
-  - `admin` (bool, optional): Grants host management capabilities (the `gateway_list_agents` / `gateway_add_agent` / `mcp_list` / `mcp_upsert` / `mcp_remove` tools, the host configuration context in the system prompt, and the built-in `hyperbot-guide` skill). Defaults to `true` for `"main"` and `false` for every other agent. Agents created via `gateway_add_agent` are always non-admin.
+- `agents`:
+  - `default` (string, **required when `items` is non-empty**): Default agent ID key in `items` (e.g. `"main"`). If `items` is omitted/empty when saving initial config, Gateway auto-creates a default `"main"` agent.
+  - `items` (map of `<agent-id>` to Agent config): Each entry supports:
+    - `name` (string): Agent identity & display name (defaults to `"HyperBot"` for `"main"` or `<agent-id>` otherwise). Purely cosmetic — session/memory/todo storage keys always use the stable `<agent-id>`, so renaming never loses history.
+    - `admin` (bool, optional): Explicit `*bool` granting host management capabilities (the `gateway_list_agents` / `gateway_add_agent` / `mcp_list` / `mcp_upsert` / `mcp_remove` tools, the host configuration context in the system prompt, and the built-in `hyperbot-guide` skill). When omitted, defaults to `true` **only** for `"main"` and `false` for every other agent (explicit `false` on `"main"` disables admin). Agents created via `gateway_add_agent` are always `admin: false`.
   - `model` (string): Key referencing a preset in top-level `models` (optional if `model_override` is provided).
   - `model_override` (object, optional): Inline `models` object overriding/replacing the named preset for this agent.
   - `workspace` (string, optional): Agent working directory for relative file tools and `command_run` (defaults to the host working directory). Changing it rebuilds that agent's engine instance.
@@ -164,13 +164,13 @@ The gateway assembles each agent's prompt in a fixed order, then the engine appe
 4. `prompt` then `prompt_file` from `gateway.json` (optional).
 5. Host management context — **only for `admin` agents**.
 
-Each file is capped at 4000 runes and the whole assembled prompt at 16000 runes; overflow is truncated with a `…[truncated]` marker. Keep persona files short and single-purpose: personality in `SOUL.md`, rules in `AGENTS.md`, user facts in `USER.md`.
+Each file is capped at 16000 runes and the whole assembled prompt at 32000 runes; overflow is truncated with a `…[truncated]` marker. Keep persona files short and single-purpose: personality in `SOUL.md`, rules in `AGENTS.md`, user facts in `USER.md`.
 
 ### Host tools (admin agents only)
 | Tool | Purpose |
 |------|---------|
-| `gateway_list_agents` | List agents (id, name, model preset, workspace, admin) and available model presets. Credentials are never returned. |
-| `gateway_add_agent` | Create and immediately start a new agent from an existing model preset; optionally seed `SOUL.md` / `AGENTS.md` and MCP servers. |
+| `gateway_list_agents` | List agents (id, name, model preset, workspace, admin) and available model presets (with `context_window` and `vision`). `baseurl` and `apikey` are omitted. |
+| `gateway_add_agent` | Create and immediately start a new agent from an existing model preset; optionally set `workspace`, `data_dir`, `skills_dir`, seed `SOUL.md` / `AGENTS.md`, and attach MCP servers. Validates config atomically before creating persona files. |
 | `mcp_list` | List an agent's `http_mcp` / `stdin_mcp` servers. Header values are masked as `***`. |
 | `mcp_upsert` | Add or update one MCP server, then validate, atomically persist and hot-apply. |
 | `mcp_remove` | Remove one MCP server, then atomically persist and hot-apply. |
@@ -195,11 +195,12 @@ Before each user turn the gateway stats `gateway.json` **and every associated pe
 - **Important mid-turn rule**: Do **NOT** attempt to call a newly added/edited MCP tool or load a newly created skill during the **same turn** in which you edited the files. Finish your edits, clearly report what changed, and tell the user the changes will take effect on their next message.
 - **Requires full process restart (`/exit` and relaunch)**: changes to `observability` (telemetry is initialized at most once per process).
 
-### TUI `/config` vs Direct JSON Editing
+### Startup Flow & TUI Commands
+- On startup, Gateway checks core model config (`model`, `baseurl`, `apikey` != `""` / `"your-api-key"`, valid `apitype`). If missing or still the placeholder template, the TUI opens `/config` first; once valid model config is ready, Gateway auto-creates default `"main"` if `agents.items` is empty, or triggers the startup agent picker if configured agents already exist.
 - `/config` opens an interactive form for **7 core model fields only**: `model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision` (updating the current agent's model config while preserving `user`, other `models`, `agents`, `auth_header`, `maxtokens`, `httptimeout`, `max_view_images`, `http_mcp`, `stdin_mcp`, `observability`, `channels`, and `bindings`).
 - Edit `gateway.json` directly when adding/editing `agents`, `models`, `admin`, `http_mcp`, `stdin_mcp`, `auth_header`, `maxtokens`, `httptimeout`, `stream`, `max_view_images`, `observability`, `channels`, or `bindings`.
-- Other TUI slash commands: `/new` (new session), `/clear` (clear screen only), `/resume` (restore a session from the current workspace), `/resume all` (restore from every workspace), `/agent` (agent picker), `/agent <id>` (switch agent), `/goal <objective>` (goal mode), `/exit` (quit).
-- The TUI owns the `(agent, user, session)` triple; switching agent or session never blocks on another conversation that is still running. `/resume` filters by the session's recorded workspace, so history follows the project rather than the process directory.
+- Other TUI slash commands: `/new` (new session; rejected while the current room is running), `/clear` (clear screen only), `/resume` (restore a session from the current workspace; press `Tab` in the popup to toggle `[this workspace]` / `[all workspaces]`), `/resume all` (open directly in all-workspaces scope), `/agent` (column-aligned live agent picker), `/agent <id>` (switch agent directly), `/goal <objective>` (goal mode), `/exit` (quit).
+- The TUI owns the `(agent, user, session)` triple; `/agent` switching is client-local (`setTarget` + cursor reuse) so background turns keep running undisturbed. `/resume` filters by `hyperbot:workspace` and excludes background Worker child sessions (`hyperbot:worker = "1"`).
 
 ---
 

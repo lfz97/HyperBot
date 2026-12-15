@@ -53,16 +53,19 @@ type frameMsg struct {
 	notice    string
 	running   bool
 	fatal     *wireFatal
-	bootField map[string]string // 非 nil 表示首次启动待配置，触发一次开页
-	bootAgent string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
-	bootUser  string
-	agents    []wireAgent // 网关 Agent 列表，供 /agent 选择浮层使用
+	bootField     map[string]string // 非 nil 表示首次启动待配置，触发一次开页
+	bootAgent     string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
+	bootUser      string
+	bootNeedsPick bool        // true 表示启动就绪后应先展示 Agent 选择浮层
+	agents        []wireAgent // 网关 Agent 列表，供 /agent 选择浮层使用
 }
 
 // resumeLoadedMsg 携带异步拉取的 /resume 候选列表。
 type resumeLoadedMsg struct {
-	items []wireResumeItem
-	err   error
+	items         []wireResumeItem
+	err           error
+	allWorkspaces bool
+	fromToggle    bool
 }
 
 // sessionCheckedOutMsg 携带异步会话切换结果与目标三元组（成功时由事件循环落地）。
@@ -103,15 +106,17 @@ type wireResumeItem struct {
 
 // wireAgent 对应 /agent 选择浮层的 Agent 摘要。
 type wireAgent struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+	Workspace string `json:"workspace"`
 }
 
 // wireBootstrap 对应网关启动态与默认寻址值。
 type wireBootstrap struct {
-	State        string      `json:"state"`
-	DefaultAgent string      `json:"defaultAgent"`
-	DefaultUser  string      `json:"defaultUser"`
-	Agents       []wireAgent `json:"agents"`
+	State          string      `json:"state"`
+	DefaultAgent   string      `json:"defaultAgent"`
+	DefaultUser    string      `json:"defaultUser"`
+	NeedsAgentPick bool        `json:"needsAgentPick"`
+	Agents         []wireAgent `json:"agents"`
 }

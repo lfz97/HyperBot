@@ -1,6 +1,6 @@
 ---
 name: hyperbot-guide
-description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md), read-only hyperbot.log troubleshooting, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
+description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md), read-only hyperbot.log troubleshooting, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
 ---
 
 # HyperBot Host & Runtime Guide
@@ -9,18 +9,23 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 
 ## 1. Host Management Tools & Boundaries
 
-- **Workflow**: Inspect first with `gateway_list_agents` (existing agent IDs and model preset names) and `mcp_list`. Create non-admin agents via `gateway_add_agent` (validates atomically before seeding persona files and starts the agent immediately). Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates, persists atomically, and hot-applies).
+- **Workflow**: Inspect first with `gateway_list_agents` (existing agent IDs and model preset names) and `mcp_list`. Create new agents via `gateway_add_agent` (validates atomically, writes `agents/<id>/agent.json` and optional persona files, and starts the agent immediately). Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates, persists atomically to `<config_dir>/agents/<agent-id>/agent.json`, and hot-applies). Host tools never modify `gateway.json`.
 - **MCP secrets & uniqueness**: `mcp_upsert` preserves stored values for omitted fields. **Omit `headers` entirely** when updating other fields so existing secret headers stay intact; passing the masked `***` placeholder is rejected. Server names must be unique across `http` and `stdin` for an agent.
 - **Next-turn activation**: MCP changes and newly created or edited skills take effect on the **next user turn**, never mid-turn. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and tell the user it applies on their next message.
 - **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers unless explicitly requested.
 - **Refusal boundaries**:
-  - **Never modify `gateway.json`** with file or shell tools.
-  - Model presets, API keys, `auth_header`, `observability`, deleting agents, granting/changing `admin`, and changing an agent's `workspace` / `data_dir` / `admin` (which rebuilds that agent's engine instance) are **human-only**. Politely refuse to perform them and direct the user to `/config` (core model fields) or manual `gateway.json` editing (note that `observability` changes require a full process restart).
+  - **Never modify `gateway.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `observability`, `default_agent`, `channels`, `bindings`).
+  - Editing model presets, API keys, `auth_header`, `observability`, `default_agent`, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/config` (core model fields) or manual `gateway.json` / filesystem editing (note that `observability` changes require a full process restart).
 
-## 2. Skills & Persona Files
+## 2. Agent Packages, Skills & Persona Files
+
+### Agent Packages (`agents/<agent-id>/`)
+Each agent lives in its own package directory under `<config_dir>/agents/<agent-id>/` and is discovered automatically when `<data_dir>/agent.json` exists (`name`, `model`, `http_mcp`, `stdin_mcp`):
+- `<data_dir>/agent.json` — manifest file; subdirs without `agent.json` are skipped silently, while malformed `agent.json` or unknown model presets are ignored with an `agent_ignored` warning rather than crashing the host.
+- `<data_dir>/session.db` & `memory.db` — auto-created by the runtime keyed by stable `<agent-id>` (never written into the business working directory), so changing display `name` never loses history.
 
 ### Creating & Maintaining Skills
-- **Layered priority**: `<data_dir>/skills/<skill-name>/SKILL.md` (agent-private) overrides shared `<config_dir>/skills/<skill-name>/SKILL.md` (or custom `skills_dir`). Optional `.md` / `.txt` docs may sit alongside `SKILL.md`.
+- **Layered priority**: `<data_dir>/skills/<skill-name>/SKILL.md` (agent-private) overrides shared `<config_dir>/skills/<skill-name>/SKILL.md`. Optional `.md` / `.txt` docs may sit alongside `SKILL.md`.
 - **Format**: YAML frontmatter (`name`, `description`) followed by Markdown instructions:
   ```markdown
   ---
@@ -35,18 +40,18 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 - **Discovery & override**: Skill directories are rescanned before each turn (and update the TUI `/` completion menu). A user skill named `hyperbot-guide` overrides this built-in guide.
 
 ### Persona Files
-Gateway hot-reloads `gateway.json` and persona files before each turn (including newly created files). Each file is capped at 16000 runes and the assembled prompt at 32000 runes:
+Gateway hot-reloads `gateway.json`, `agents/*/agent.json`, and persona files before each turn (including newly added files or agent packages). Each persona file is capped at 16000 runes and the assembled prompt at 32000 runes:
 - `<data_dir>/SOUL.md` — persona, voice, and tone.
 - `<data_dir>/AGENTS.md` — operating rules, boundaries, and delivery standards.
 - `<data_dir>/USER.md` (falls back to `<config_dir>/USER.md`) — stable facts and preferences about the user.
 
-Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user preferences into `AGENTS.md`). `<data_dir>` also holds `session.db` and `memory.db` keyed by stable `<agent-id>` (never written into the business workspace), so changing display `name` never loses history.
+Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user preferences into `AGENTS.md`).
 
 ## 3. Troubleshooting & TUI Commands
 
 - **Source Repository**: `https://github.com/lfz97/HyperBot`
 - **Read-only log troubleshooting** (inspect `<config_dir>/hyperbot.log` with `read_file` or `grep`):
-  - Check `config_reload_failed` warnings, model/API or Langfuse errors, and MCP connection/timeout failures.
+  - Check `config_reload_failed` or `agent_ignored` warnings, model/API or Langfuse errors, and MCP connection/timeout failures.
   - Check context compaction outcomes:
     `grep "Pre-LLM context compaction result" <config_dir>/hyperbot.log`
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).

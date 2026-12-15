@@ -18,8 +18,8 @@ func TestDefaultGatewayConfigValidates(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("DefaultGatewayConfig Validate: %v", err)
 	}
-	if cfg.Agents.Default != DefaultAgentID {
-		t.Fatalf("default agent = %q, want %q", cfg.Agents.Default, DefaultAgentID)
+	if cfg.DefaultAgent != DefaultAgentID {
+		t.Fatalf("default agent = %q, want %q", cfg.DefaultAgent, DefaultAgentID)
 	}
 	m := cfg.Models[DefaultModelPreset]
 	if m.MaxTokens != config.DefaultMaxTokens || m.MaxViewImagesLimit() != config.DefaultMaxViewImages {
@@ -52,22 +52,7 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
       "vision": true
     }
   },
-  "agents": {
-    "default": "main",
-    "items": {
-      "main": {
-        "name": "HyperBot",
-        "model": "default",
-        "http_mcp": [{"enabled": true, "name": "srv", "type": "streamable_http", "endpoint": "http://127.0.0.1:8080/mcp"}]
-      },
-      "ops": {
-        "name": "OpsBot",
-        "model": "claude",
-        "workspace": "/tmp/ops-ws",
-        "prompt": "Operate safely."
-      }
-    }
-  },
+  "default_agent": "main",
   "channels": {"dingtalk": {"enabled": true}},
   "bindings": [
     {"channel": "dingtalk", "chat_id": "ops-room", "agent": "ops"},
@@ -75,6 +60,19 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
   ]
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
+		Name:    "HyperBot",
+		Model:   "default",
+		HttpMcp: []config.HttpMCP{{Enabled: true, Name: "srv", Type: config.Streamable_HTTP, Endpoint: "http://127.0.0.1:8080/mcp"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{
+		Name:  "OpsBot",
+		Model: "claude",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,20 +89,18 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	if got := cfg.Models["claude"]; got.AuthHeader != "Authorization" || !got.Vision || got.MaxTokens != config.DefaultMaxTokens {
 		t.Fatalf("normalized claude model = %+v", got)
 	}
-	if len(cfg.Agents.Items) != 2 {
-		t.Fatalf("agents count = %d, want 2", len(cfg.Agents.Items))
+	if len(cfg.Agents) != 2 || cfg.DefaultAgent != "main" {
+		t.Fatalf("agents = (%d, default=%q), want 2 with main", len(cfg.Agents), cfg.DefaultAgent)
 	}
 
 	cases := []struct {
 		name string
 		edit func(*GatewayConfig)
 	}{
-		{"missing default agent", func(c *GatewayConfig) { c.Agents.Default = "" }},
-		{"unknown default agent", func(c *GatewayConfig) { c.Agents.Default = "missing" }},
 		{"unknown model preset", func(c *GatewayConfig) {
-			ag := c.Agents.Items["ops"]
+			ag := c.Agents["ops"]
 			ag.Model = "missing-model"
-			c.Agents.Items["ops"] = ag
+			c.Agents["ops"] = ag
 		}},
 		{"invalid apitype", func(c *GatewayConfig) {
 			m := c.Models["default"]
@@ -127,8 +123,8 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 			m.MaxViewImages = &neg
 			c.Models["default"] = m
 		}},
-		{"binding unknown agent", func(c *GatewayConfig) {
-			c.Bindings = append(c.Bindings, BindingConfig{Channel: "slack", Agent: "ghost"})
+		{"binding empty agent", func(c *GatewayConfig) {
+			c.Bindings = append(c.Bindings, BindingConfig{Channel: "slack", Agent: ""})
 		}},
 	}
 	for _, tc := range cases {
@@ -143,29 +139,28 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	}
 }
 
-func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testing.T) {
+func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfgDir := filepath.Join(dir, ".hyperbot")
-	if err := os.MkdirAll(filepath.Join(cfgDir, "prompts"), 0o755); err != nil {
+	opsDir := filepath.Join(cfgDir, DefaultAgentsFolder, "ops")
+	if err := os.MkdirAll(opsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "prompts", "ops.md"), []byte("From prompt file."), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(opsDir, PersonaSoulFile), []byte("Ops persona."), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	gwCfg := DefaultGatewayConfig("uid-1")
-	gwCfg.Agents.Items["ops"] = AgentConfig{
-		Model: "default",
-		ModelOverride: &config.Model{
-			Model:         "claude-sonnet-4-6",
-			BaseURL:       "https://api.anthropic.com",
-			APIKey:        "sk-override",
-			APIType:       config.APITypeAnthropic,
-			ContextWindow: 200000,
-			Vision:        true,
-		},
-		Prompt:     "Inline instruction.",
-		PromptFile: filepath.Join("prompts", "ops.md"),
+	gwCfg.Models["claude"] = config.Model{
+		Model:         "claude-sonnet-4-6",
+		BaseURL:       "https://api.anthropic.com",
+		APIKey:        "sk-claude",
+		APIType:       config.APITypeAnthropic,
+		ContextWindow: 200000,
+		Vision:        true,
+	}
+	gwCfg.Agents["ops"] = AgentConfig{
+		Model: "claude",
 	}
 	gwCfg.Normalize()
 
@@ -181,12 +176,12 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
-	if mainCfg.Workspace != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, "agents", "main") ||
+	if mainCfg.Workspace != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, DefaultAgentsFolder, "main") ||
 		mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
 	wantMainSkills := []string{
-		filepath.Join(cfgDir, "agents", "main", DefaultSkillsFolder),
+		filepath.Join(cfgDir, DefaultAgentsFolder, "main", DefaultSkillsFolder),
 		filepath.Join(cfgDir, DefaultSkillsFolder),
 	}
 	if !reflect.DeepEqual(mainCfg.SkillDirs, wantMainSkills) {
@@ -197,11 +192,12 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(ops): %v", err)
 	}
-	if opsCfg.AgentName != "ops" || opsCfg.Model.Model != "claude-sonnet-4-6" || !opsCfg.Model.Vision || opsCfg.Model.MaxTokens != config.DefaultMaxTokens {
-		t.Fatalf("unexpected ops model override: %+v", opsCfg.Model)
+	if opsCfg.AgentName != "ops" || opsCfg.Workspace != "/default/ws" ||
+		opsCfg.Model.Model != "claude-sonnet-4-6" || !opsCfg.Model.Vision || opsCfg.Model.MaxTokens != config.DefaultMaxTokens {
+		t.Fatalf("unexpected ops resolved config: %+v", opsCfg)
 	}
-	if !strings.Contains(opsCfg.AgentPrompt, "Inline instruction.") || !strings.Contains(opsCfg.AgentPrompt, "From prompt file.") {
-		t.Fatalf("ops AgentPrompt = %q, want inline + file content", opsCfg.AgentPrompt)
+	if !strings.Contains(opsCfg.AgentPrompt, "Ops persona.") {
+		t.Fatalf("ops AgentPrompt = %q, want SOUL.md content", opsCfg.AgentPrompt)
 	}
 }
 
@@ -237,7 +233,7 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		t.Fatalf("failed SaveModelFields must not create file, stat err = %v", err)
 	}
 
-	// 首次保存从模板新建并保留高级段
+	// 首次保存从模板新建 gateway.json 与默认 agents/main/agent.json，且 gateway.json 不落 agents 段
 	firstVals := map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.example.com",
@@ -256,14 +252,17 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		t.Fatal("first SaveModelFields must generate UserID")
 	}
 	uid := saved.User.UserID
+	if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); err != nil {
+		t.Fatalf("agents/main/agent.json must exist after SaveModelFields: %v", err)
+	}
+	rawSaved, _ := os.ReadFile(cfgPath)
+	if strings.Contains(string(rawSaved), `"agents"`) {
+		t.Fatalf("gateway.json must not serialize agents block: %s", rawSaved)
+	}
 
-	// 在磁盘上补充第二组 agent、channels、bindings、observability 与 MCP，随后验证局部覆写保留全部其余段
+	// 在磁盘上补充第二组 agent 包、channels、bindings、observability 与 main 的 MCP，随后验证局部覆写保留全部其余段
 	saved.Observability = config.Observability{Service: "langfuse", Host: "lf:4317", Enabled: true}
 	saved.Models["secondary"] = config.Model{Model: "gpt-4o", BaseURL: "https://oai", APIKey: "sk-2", APIType: config.APITypeOpenAI, ContextWindow: 128000}
-	agMain := saved.Agents.Items["main"]
-	agMain.HttpMcp = []config.HttpMCP{{Enabled: true, Name: "docs", Type: config.SSE, Endpoint: "http://127.0.0.1:8080/sse"}}
-	saved.Agents.Items["main"] = agMain
-	saved.Agents.Items["ops"] = AgentConfig{Name: "OpsBot", Model: "secondary", Workspace: "/ws/ops"}
 	saved.Channels = map[string]any{"slack": map[string]any{"token": "xoxb"}}
 	saved.Bindings = []BindingConfig{{Channel: "slack", Agent: "ops"}, {Default: true, Agent: "main"}}
 	raw, err := json.MarshalIndent(saved, "", "  ")
@@ -273,13 +272,25 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeAgentManifestAtomic(cfgDir, "main", AgentConfig{
+		Name:    "HyperBot",
+		Model:   DefaultModelPreset,
+		HttpMcp: []config.HttpMCP{{Enabled: true, Name: "docs", Type: config.SSE, Endpoint: "http://127.0.0.1:8080/sse"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{
+		Name:  "OpsBot",
+		Model: "secondary",
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	// 确保文件 mtime 变化可被 ReloadIfChanged 感知
 	future := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(cfgPath, future, future)
 
 	reloaded, changed, err := store.ReloadIfChanged()
-	if err != nil || !changed || reloaded == nil || len(reloaded.Agents.Items) != 2 {
+	if err != nil || !changed || reloaded == nil || len(reloaded.Agents) != 2 {
 		t.Fatalf("ReloadIfChanged = (%v, %v, %v)", reloaded, changed, err)
 	}
 	if _, unchanged, err := store.ReloadIfChanged(); err != nil || unchanged {
@@ -300,9 +311,9 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveModelFields(patch): %v", err)
 	}
-	if afterPatch.User.UserID != uid || !afterPatch.Observability.Enabled || len(afterPatch.Agents.Items) != 2 ||
+	if afterPatch.User.UserID != uid || !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
 		afterPatch.Models["default"].AuthHeader != "Authorization" ||
-		len(afterPatch.Agents.Items["main"].HttpMcp) != 1 ||
+		len(afterPatch.Agents["main"].HttpMcp) != 1 ||
 		afterPatch.Channels["slack"] == nil || len(afterPatch.Bindings) != 2 {
 		t.Fatalf("SaveModelFields clobbered preserved sections: %+v", afterPatch)
 	}
@@ -329,7 +340,6 @@ func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 	if HasValidCoreModelConfig(cfg) {
 		t.Fatal("placeholder apikey must not satisfy HasValidCoreModelConfig")
 	}
-	// 无任何模型或缺失 baseurl/model 均视为未配好
 	if HasValidCoreModelConfig(&GatewayConfig{}) {
 		t.Fatal("empty config must not satisfy HasValidCoreModelConfig")
 	}
@@ -357,7 +367,7 @@ func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 	if !EnsureDefaultAgent(partial) {
 		t.Fatal("EnsureDefaultAgent must populate default main agent when empty")
 	}
-	if partial.Agents.Default != DefaultAgentID || partial.Agents.Items[DefaultAgentID].Model != DefaultModelPreset || partial.User.UserID == "" {
+	if partial.DefaultAgent != DefaultAgentID || partial.Agents[DefaultAgentID].Model != DefaultModelPreset || partial.User.UserID == "" {
 		t.Fatalf("unexpected generated default agent: %+v", partial)
 	}
 	if err := partial.Validate(); err != nil {
@@ -369,26 +379,17 @@ func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 	}
 }
 
-func TestExplicitAdminFalseAndMCPValidation(t *testing.T) {
-	cfg := DefaultGatewayConfig("u-admin")
+func TestAgentMCPValidation(t *testing.T) {
+	cfg := DefaultGatewayConfig("u-mcp")
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	cfg.Models[DefaultModelPreset] = m
-	f := false
-	cfg.Agents.Items[DefaultAgentID] = AgentConfig{
-		Name:  "Restricted Main",
-		Admin: &f,
-		Model: DefaultModelPreset,
-	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
 	if _, err := cfg.ResolveAgentConfig(DefaultAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
 		t.Fatalf("ResolveAgentConfig: %v", err)
-	}
-	if IsAgentAdmin(DefaultAgentID, cfg.Agents.Items[DefaultAgentID]) {
-		t.Fatal("IsAgentAdmin must honor explicit false on main")
 	}
 
 	// MCP 校验：空名称、缺 endpoint/command、跨类型重名均须报错
@@ -412,9 +413,9 @@ func TestExplicitAdminFalseAndMCPValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := cfg.Clone()
-			ag := bad.Agents.Items[DefaultAgentID]
+			ag := bad.Agents[DefaultAgentID]
 			tc.edit(&ag)
-			bad.Agents.Items[DefaultAgentID] = ag
+			bad.Agents[DefaultAgentID] = ag
 			bad.Normalize()
 			if err := bad.Validate(); err == nil {
 				t.Fatalf("expected MCP validation error for %s", tc.name)

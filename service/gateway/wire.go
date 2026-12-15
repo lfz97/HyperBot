@@ -128,19 +128,17 @@ func (g *Gateway) BootstrapJSON() string {
 			summary.Workspace = info.CWD
 		}
 		if cfg != nil {
-			if ag, ok := cfg.Agents.Items[id]; ok {
+			if ag, ok := cfg.Agents[id]; ok {
 				summary.Name = cfg.AgentDisplayName(id)
 				if summary.Model == "" {
-					if ag.ModelOverride != nil && ag.ModelOverride.Model != "" {
-						summary.Model = ag.ModelOverride.Model
-					} else if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
+					if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
 						summary.Model = preset.Model
 					} else {
 						summary.Model = ag.Model
 					}
 				}
 				if summary.Workspace == "" {
-					summary.Workspace = resolveAgentPaths(id, ag, opts).workspace
+					summary.Workspace = resolveAgentPaths(id, opts).workspace
 				}
 			}
 		}

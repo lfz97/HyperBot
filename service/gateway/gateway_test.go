@@ -192,6 +192,11 @@ func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string)
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("invalid test GatewayConfig: %v", err)
 		}
+		for _, id := range sortedAgentIDs(cfg.Agents) {
+			if err := writeAgentManifestAtomic(cfgDir, id, cfg.Agents[id]); err != nil {
+				t.Fatal(err)
+			}
+		}
 		data, err := json.MarshalIndent(cfg, "", "  ")
 		if err != nil {
 			t.Fatal(err)
@@ -1142,13 +1147,15 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		APIType:       config.APITypeAnthropic,
 		ContextWindow: 200000,
 	}
-	cfg.Agents.Items["ops"] = AgentConfig{
-		Name:      "OpsBot",
-		Model:     "ops-model",
-		Workspace: "/tmp/ws-ops",
-		Prompt:    "Be conservative with infra.",
+	cfg.Agents["ops"] = AgentConfig{
+		Name:  "OpsBot",
+		Model: "ops-model",
 	}
 	store, _ := newTestConfigStore(t, cfg)
+	opsSoulPath := filepath.Join(store.configDir(), DefaultAgentsFolder, "ops", PersonaSoulFile)
+	if err := os.WriteFile(opsSoulPath, []byte("Be conservative with infra."), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	engines := map[string]*fakeEngine{
 		"main": newFakeEngine(),
@@ -1193,20 +1200,20 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		t.Fatalf("AgentIDs = %v, want [main ops]", ids)
 	}
 	if len(engines["main"].startedCfgs) != 1 || engines["main"].startedCfgs[0].AgentID != "main" ||
-		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].Workspace != "/tmp/ws-ops" ||
+		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].Workspace != store.Options().WorkDir ||
 		!strings.Contains(engines["ops"].startedCfgs[0].AgentPrompt, "Be conservative with infra.") {
 		t.Fatalf("injected configs mismatch: main=%+v ops=%+v", engines["main"].startedCfgs, engines["ops"].startedCfgs)
 	}
 
-	// 宿主管理工具与内置运维技能只注入管理型 Agent（main），普通业务 Agent 一个都拿不到
+	// 取消 admin 权限差异：所有主 Agent 均注入宿主管理工具与内置运维技能
 	optsMu.Lock()
 	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
 	optsMu.Unlock()
 	if len(mainOpts.HostTools) != 5 || mainOpts.BuiltinSkills == nil {
 		t.Fatalf("main options = %+v, want 5 host tools and non-nil BuiltinSkills", mainOpts)
 	}
-	if len(opsOpts.HostTools) != 0 || opsOpts.BuiltinSkills != nil {
-		t.Fatalf("non-admin ops options = %+v, want 0 host tools and nil BuiltinSkills", opsOpts)
+	if len(opsOpts.HostTools) != 5 || opsOpts.BuiltinSkills == nil {
+		t.Fatalf("ops options = %+v, want 5 host tools and non-nil BuiltinSkills", opsOpts)
 	}
 
 	keyMain := SessionKey{AgentID: "main", UserID: "alice", SessionID: "chat-1"}
@@ -1529,7 +1536,7 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-boot"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents.Items["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset, Workspace: "/ws/ops"}
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
 	store, _ := newTestConfigStore(t, cfg)
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	engines["ops"].startInfo.CWD = "/ws/ops"
@@ -1586,7 +1593,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 		t.Fatalf("unexpected partial ConfigJSON: %+v", cs)
 	}
 
-	// 通过 UpdateConfig 补全 apikey 后自动生成默认 main 并以 needsAgentPick=false 直接进入
+	// 通过 UpdateConfig 补全 apikey 后自动生成默认 main 包并以 needsAgentPick=false 直接进入
 	if err := gw1.UpdateConfig("", map[string]string{
 		"model":            "gpt-4o",
 		"baseurl":          "https://api.openai.com/v1",
@@ -1604,7 +1611,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 		t.Fatalf("after filling empty-agent config = %+v, want ready with needsAgentPick=false", bs1)
 	}
 
-	// 2. 磁盘模型已配全但 agents.items 为空：直接生成默认 main、写盘并就绪
+	// 2. 磁盘模型已配全但 agents/ 目录为空：直接生成默认 agents/main/agent.json、写盘并就绪
 	dir2 := t.TempDir()
 	cfgPath2 := filepath.Join(dir2, DefaultConfigFolder, DefaultConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
@@ -1627,8 +1634,15 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 		t.Fatalf("empty agents auto-default = %+v", bs2)
 	}
 	loadedDisk, err := LoadGatewayConfig(cfgPath2)
-	if err != nil || len(loadedDisk.Agents.Items) != 1 || loadedDisk.Agents.Default != DefaultAgentID {
+	if err != nil || len(loadedDisk.Agents) != 1 || loadedDisk.DefaultAgent != DefaultAgentID {
 		t.Fatalf("generated default agent must be persisted to disk: cfg=%+v err=%v", loadedDisk, err)
+	}
+	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), DefaultAgentID)); err != nil {
+		t.Fatalf("agents/main/agent.json must exist on disk: %v", err)
+	}
+	rawDisk, _ := os.ReadFile(cfgPath2)
+	if strings.Contains(string(rawDisk), `"agents"`) {
+		t.Fatalf("gateway.json must not contain agents block: %s", rawDisk)
 	}
 }
 
@@ -1674,8 +1688,8 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-sr"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents.Items[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset, Workspace: "/ws-1"}
-	store, cfgPath := newTestConfigStore(t, cfg)
+	cfg.Agents[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}
+	store, _ := newTestConfigStore(t, cfg)
 
 	idx := 0
 	list := []*fakeEngine{oldEng, newEng, thirdEng}
@@ -1692,17 +1706,13 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 修改磁盘 workspace 后直接 Submit：热重载先创建 newEng，本轮必须跑在 newEng 上
-	disk, _ := LoadGatewayConfig(cfgPath)
-	ag := disk.Agents.Items[DefaultAgentID]
-	ag.Workspace = "/ws-2"
-	disk.Agents.Items[DefaultAgentID] = ag
-	raw, _ := json.MarshalIndent(disk, "", "  ")
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+	// 修改 WorkDir 并触发磁盘清单 mtime 变更后直接 Submit：热重载先创建 newEng，本轮必须跑在 newEng 上
+	store.opts.WorkDir = "/ws-2"
+	mainManifest := agentManifestPath(store.configDir(), DefaultAgentID)
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(mainManifest, future, future); err != nil {
 		t.Fatal(err)
 	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future, future)
 
 	key := SessionKey{AgentID: DefaultAgentID, UserID: "uid-sr", SessionID: "s-reload"}
 	reqID, ok := gw.Submit(key, "hi")
@@ -1716,9 +1726,7 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 
 	// 场景 2：在途运行期间再次发生结构性重建把 newEng 退役成旧实例，此时 InterruptKey 必须打中 newEng.Cancel
 	disk2 := store.Snapshot()
-	ag2 := disk2.Agents.Items[DefaultAgentID]
-	ag2.Workspace = "/ws-3"
-	disk2.Agents.Items[DefaultAgentID] = ag2
+	store.opts.WorkDir = "/ws-3"
 	if err := gw.ApplyGatewayConfig(context.Background(), disk2); err != nil {
 		t.Fatalf("mid-turn structural ApplyGatewayConfig: %v", err)
 	}

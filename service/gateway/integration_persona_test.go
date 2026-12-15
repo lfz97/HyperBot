@@ -11,9 +11,9 @@ import (
 	"HyperBot/service/engine"
 )
 
-// TestRealEnginePersonaAndAdminIsolation 用真实 Engine（非桩）验证 Phase 2 的端到端装配：
-// 人设分层、admin 隔离、存储归口、技能优先级与改名不丢历史。不触发任何模型网络调用。
-func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
+// TestRealEnginePersonaAndAgentPackages 用真实 Engine（非桩）验证端到端装配：
+// 目录式 Agent 包、人设分层、全员宿主工具与内置运维技能注入、存储归口、技能优先级与改名不丢历史。不触发任何模型网络调用。
+func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	repo := filepath.Join(root, "repo")
@@ -27,10 +27,9 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	m.Model = "deepseek-chat"
 	m.APIKey = "sk-integration"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents.Items["reviewer"] = AgentConfig{
-		Name:      "Reviewer",
-		Model:     DefaultModelPreset,
-		Workspace: repo,
+	cfg.Agents["reviewer"] = AgentConfig{
+		Name:  "Reviewer",
+		Model: DefaultModelPreset,
 	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
@@ -44,8 +43,13 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range sortedAgentIDs(cfg.Agents) {
+		if err := writeAgentManifestAtomic(cfgDir, id, cfg.Agents[id]); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	reviewerData := filepath.Join(cfgDir, "agents", "reviewer")
+	reviewerData := agentDir(cfgDir, "reviewer")
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -66,7 +70,7 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
 		ConfigDir:  cfgDir,
-		WorkDir:    filepath.Join(root, "ws"),
+		WorkDir:    repo,
 		OutputDir:  filepath.Join(root, "output"),
 		LogFile:    DefaultLogFile,
 	})
@@ -82,16 +86,12 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
 		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) {
-		t.Fatal("admin main must receive the host management context")
+		t.Fatal("main must receive the host management context")
 	}
 	if !strings.Contains(reviewerCfg.AgentPrompt, "meticulous Go reviewer") ||
-		!strings.Contains(reviewerCfg.AgentPrompt, "concise Chinese replies") {
-		t.Fatalf("reviewer must get its SOUL.md and the global USER.md:\n%s", reviewerCfg.AgentPrompt)
-	}
-	for _, hostConcept := range []string{"# Host Management Context", DefaultConfigFile, DefaultLogFile} {
-		if strings.Contains(reviewerCfg.AgentPrompt, hostConcept) {
-			t.Errorf("non-admin reviewer must not see host concept %q", hostConcept)
-		}
+		!strings.Contains(reviewerCfg.AgentPrompt, "concise Chinese replies") ||
+		!strings.Contains(reviewerCfg.AgentPrompt, "# Host Management Context") {
+		t.Fatalf("reviewer must get its SOUL.md, global USER.md, and host management context:\n%s", reviewerCfg.AgentPrompt)
 	}
 
 	hostToolsByAgent := map[string]int{}
@@ -117,11 +117,11 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if hostToolsByAgent[DefaultAgentID] != 5 || hostToolsByAgent["reviewer"] != 0 {
-		t.Fatalf("host tool injection = %+v, want main:5 reviewer:0", hostToolsByAgent)
+	if hostToolsByAgent[DefaultAgentID] != 5 || hostToolsByAgent["reviewer"] != 5 {
+		t.Fatalf("host tool injection = %+v, want main:5 reviewer:5", hostToolsByAgent)
 	}
-	if !hasGuideByAgent[DefaultAgentID] || hasGuideByAgent["reviewer"] {
-		t.Fatalf("builtin guide injection = %+v, want main:true reviewer:false", hasGuideByAgent)
+	if !hasGuideByAgent[DefaultAgentID] || !hasGuideByAgent["reviewer"] {
+		t.Fatalf("builtin guide injection = %+v, want both true", hasGuideByAgent)
 	}
 
 	mainEng := gw.engineFor(DefaultAgentID).(*engine.Engine)
@@ -136,7 +136,7 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 
 	// 存储归口：两个 Agent 各自 DataDir 下的 session.db / memory.db，业务工作目录保持干净
 	for id, dir := range map[string]string{
-		DefaultAgentID: filepath.Join(cfgDir, "agents", DefaultAgentID),
+		DefaultAgentID: agentDir(cfgDir, DefaultAgentID),
 		"reviewer":     reviewerData,
 	} {
 		for _, name := range []string{"session.db", "memory.db"} {
@@ -161,7 +161,7 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	}
 
 	// 宿主工具经真实框架入口可调用且不泄密
-	res, err := callAdminTool(t, gw, DefaultAgentID, "gateway_list_agents", `{}`)
+	res, err := callHostTool(t, gw, "reviewer", "gateway_list_agents", `{}`)
 	if err != nil {
 		t.Fatalf("gateway_list_agents through real gateway: %v", err)
 	}
@@ -179,9 +179,9 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 		t.Fatalf("StartGoal: %v", err)
 	}
 	renamed := store.Snapshot()
-	ag := renamed.Agents.Items["reviewer"]
+	ag := renamed.Agents["reviewer"]
 	ag.Name = "代码审查员"
-	renamed.Agents.Items["reviewer"] = ag
+	renamed.Agents["reviewer"] = ag
 	if err := gw.ApplyGatewayConfig(ctx, renamed); err != nil {
 		t.Fatalf("ApplyGatewayConfig: %v", err)
 	}

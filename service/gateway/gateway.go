@@ -67,20 +67,17 @@ type retiredEngine struct {
 	agentID string
 }
 
-// structuralSignature 标识必须重建实例才能生效的字段：会话库/记忆库/工作目录与管理权限
-// 都在 Start 时绑定，原地 ApplyConfig 不会切换它们。
-func structuralSignature(cfg *config.Config, admin bool) string {
-	return fmt.Sprintf("%s|%s|%s|%t", cfg.AgentID, cfg.Workspace, cfg.DataDir, admin)
+// structuralSignature 标识必须重建实例才能生效的字段：会话库/记忆库与工作目录都在 Start 时绑定，原地 ApplyConfig 不会切换它们。
+func structuralSignature(cfg *config.Config) string {
+	return fmt.Sprintf("%s|%s|%s", cfg.AgentID, cfg.Workspace, cfg.DataDir)
 }
 
-// newEngine 按管理权限决定是否注入宿主工具与内置运维技能，再经工厂构造实例。
-func (g *Gateway) newEngine(agentID string, admin bool) Engine {
-	var opts EngineOptions
-	if admin {
-		opts.HostTools = g.adminTools(agentID)
-		opts.BuiltinSkills = adminBuiltinSkills
-	}
-	return g.factory(agentID, opts)
+// newEngine 为每个主 Agent 注入宿主工具与内置运维技能，再经工厂构造实例。
+func (g *Gateway) newEngine(agentID string) Engine {
+	return g.factory(agentID, EngineOptions{
+		HostTools:     g.hostTools(agentID),
+		BuiltinSkills: hostBuiltinSkills,
+	})
 }
 
 // New 构造 Gateway 实例，尚未探测配置或启动任何 Agent。
@@ -122,8 +119,8 @@ func (g *Gateway) Subscribe(fn EventHandler) func() {
 	return g.hub.Subscribe(fn)
 }
 
-// Init 检查 gateway.json：缺失或核心模型参数未配（如缺 apikey/占位符）时进入配置等待态；
-// 模型已就绪但未配置任何 Agent 时自动生成默认 main 并写盘；已有 Agent 时拉起全部并交由 UI 选择进入。
+// Init 检查 gateway.json 与 agents/ 目录：缺失或核心模型参数未配时进入配置等待态；
+// 模型已就绪但未发现任何 Agent 时自动生成默认 main 包并写盘；已有 Agent 时拉起全部并交由 UI 选择进入。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -146,9 +143,14 @@ func (g *Gateway) Init() error {
 	if err != nil {
 		return err
 	}
-	if !HasValidCoreModelConfig(rawCfg) {
+	checkCfg := rawCfg.Clone()
+	if agents, _ := scanAgentsDir(g.store.configDir(), checkCfg.Models, nil); len(agents) > 0 {
+		checkCfg.Agents = agents
+		checkCfg.DefaultAgent = resolveDefaultAgentID(checkCfg.DefaultAgent, agents)
+	}
+	if !HasValidCoreModelConfig(checkCfg) {
 		// 保留磁盘上已填的部分字段（如 model / baseurl）供 /config 表单预填
-		g.store.CachePartial(rawCfg)
+		g.store.CachePartial(checkCfg)
 		g.mu.Lock()
 		for _, n := range g.initialNotices {
 			g.applyGlobalNoticeLocked(n)
@@ -157,22 +159,19 @@ func (g *Gateway) Init() error {
 		g.mu.Unlock()
 		return nil
 	}
-
-	hadAgents := len(rawCfg.Agents.Items) > 0
-	if !hadAgents {
-		EnsureDefaultAgent(rawCfg)
-		saved, err := g.store.SaveGatewayConfig(rawCfg)
-		if err != nil {
-			return err
-		}
-		rawCfg = saved
-	} else {
-		if err := rawCfg.Validate(); err != nil {
-			return fmt.Errorf("invalid gateway config: %w", err)
-		}
-		g.store.CommitLoaded(rawCfg)
+	if err := rawCfg.Validate(); err != nil {
+		return fmt.Errorf("invalid gateway config: %w", err)
 	}
-	return g.startAllAgents(context.Background(), rawCfg, g.initialNotices, hadAgents)
+
+	cfg, warnings, hadAgents, err := g.store.LoadAndEnsureAgents(rawCfg)
+	if err != nil {
+		return err
+	}
+	notices := append([]engine.Notice(nil), g.initialNotices...)
+	if len(warnings) > 0 {
+		notices = append(notices, agentIgnoredNotice(warnings))
+	}
+	return g.startAllAgents(context.Background(), cfg, notices, hadAgents)
 }
 
 func sortedAgentIDs(items map[string]AgentConfig) []string {
@@ -199,7 +198,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 		return fmt.Errorf("gateway config is nil")
 	}
 	storeOpts := g.store.Options()
-	ids := sortedAgentIDs(cfg.Agents.Items)
+	ids := sortedAgentIDs(cfg.Agents)
 	engines := make(map[string]Engine, len(ids))
 	infos := make(map[string]engine.RuntimeInfo, len(ids))
 	sigs := make(map[string]string, len(ids))
@@ -212,8 +211,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 			shutdownEngines(startedList)
 			return err
 		}
-		admin := IsAgentAdmin(id, cfg.Agents.Items[id])
-		eng := g.newEngine(id, admin)
+		eng := g.newEngine(id)
 		if eng == nil {
 			shutdownEngines(startedList)
 			return fmt.Errorf("engine factory returned nil for agent %q", id)
@@ -229,7 +227,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 		startedList = append(startedList, eng)
 		engines[id] = eng
 		infos[id] = info
-		sigs[id] = structuralSignature(engCfg, admin)
+		sigs[id] = structuralSignature(engCfg)
 		notices = append(notices, startNotices...)
 	}
 
@@ -246,7 +244,7 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 	g.agents = engines
 	g.agentInfos = infos
 	g.agentSigs = sigs
-	g.defaultAgentID = cfg.Agents.Default
+	g.defaultAgentID = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	g.defaultUserID = cfg.User.UserID
 	g.needsAgentPick = needsAgentPick
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
@@ -494,7 +492,7 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 	g.mu.Unlock()
 
 	storeOpts := g.store.Options()
-	ids := sortedAgentIDs(cfg.Agents.Items)
+	ids := sortedAgentIDs(cfg.Agents)
 	nextEngines := make(map[string]Engine, len(ids))
 	nextInfos := make(map[string]engine.RuntimeInfo, len(ids))
 	nextSigs := make(map[string]string, len(ids))
@@ -507,9 +505,8 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 			shutdownEngines(newlyStarted)
 			return err
 		}
-		admin := IsAgentAdmin(id, cfg.Agents.Items[id])
-		sig := structuralSignature(engCfg, admin)
-		// 结构签名未变才走轻量热应用；变了必须重建实例（会话库/记忆库/工作目录/管理权限在 Start 绑定）
+		sig := structuralSignature(engCfg)
+		// 结构签名未变才走轻量热应用；变了必须重建实例（会话库/记忆库/工作目录在 Start 绑定）
 		if existing, ok := curEngines[id]; ok && existing != nil && curSigs[id] == sig {
 			info, err := existing.ApplyConfig(ctx, engCfg)
 			if err != nil {
@@ -521,7 +518,7 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 			nextSigs[id] = sig
 			continue
 		}
-		eng := g.newEngine(id, admin)
+		eng := g.newEngine(id)
 		if eng == nil {
 			shutdownEngines(newlyStarted)
 			return fmt.Errorf("engine factory returned nil for agent %q", id)
@@ -549,7 +546,7 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 		shutdownEngines(newlyStarted)
 		return fmt.Errorf("gateway is closing")
 	}
-	// 配置里被删掉的 Agent 同样退役，等在途会话收尾后回收，不强杀
+	// 目录中已被移除或不再有效的 Agent 退役，等在途会话收尾后回收，不强杀
 	for oldID, oldEng := range g.agents {
 		if _, kept := nextEngines[oldID]; kept || oldEng == nil {
 			continue
@@ -559,7 +556,7 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 	g.agents = nextEngines
 	g.agentInfos = nextInfos
 	g.agentSigs = nextSigs
-	g.defaultAgentID = cfg.Agents.Default
+	g.defaultAgentID = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	g.defaultUserID = cfg.User.UserID
 	g.retired = append(g.retired, replaced...)
 	toShutdown := g.takeIdleRetiredLocked()
@@ -639,6 +636,10 @@ func (g *Gateway) maybeReloadDiskConfig(ctx context.Context, key SessionKey) {
 			Code:   "config_reload_failed",
 			Params: map[string]string{"err": err.Error()},
 		})
+		return
+	}
+	if warnings := g.store.Warnings(); len(warnings) > 0 {
+		g.emitSessionNotice(key, agentIgnoredNotice(warnings))
 	}
 }
 
@@ -1057,25 +1058,32 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 
 	switch state {
 	case BootConfigNeeded:
-		hadAgents := g.store.HasConfiguredAgents()
-		cfg, err := g.store.SaveModelFields(agentID, vals)
+		cfg, hadAgents, err := g.store.saveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
-		return g.startAllAgents(context.Background(), cfg, g.initialNotices, hadAgents)
+		notices := append([]engine.Notice(nil), g.initialNotices...)
+		if warnings := g.store.Warnings(); len(warnings) > 0 {
+			notices = append(notices, agentIgnoredNotice(warnings))
+		}
+		return g.startAllAgents(context.Background(), cfg, notices, hadAgents)
 
 	case BootReady:
 		g.reloadMu.Lock()
 		defer g.reloadMu.Unlock()
 
-		cfg, err := g.store.SaveModelFields(agentID, vals)
+		cfg, _, err := g.store.saveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
 		if err := g.applyGatewayConfigLocked(context.Background(), cfg); err != nil {
 			return err
 		}
-		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: "config_updated"})
+		if warnings := g.store.Warnings(); len(warnings) > 0 {
+			g.setGlobalNotice(agentIgnoredNotice(warnings))
+		} else {
+			g.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: "config_updated"})
+		}
 		return nil
 
 	default:

@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-func TestAdminBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
-	if adminBuiltinSkills == nil {
-		t.Fatal("adminBuiltinSkills must not be nil")
+func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
+	if hostBuiltinSkills == nil {
+		t.Fatal("hostBuiltinSkills must not be nil")
 	}
-	sums := adminBuiltinSkills.Summaries()
+	sums := hostBuiltinSkills.Summaries()
 	if len(sums) == 0 {
-		t.Fatal("adminBuiltinSkills returned no skills")
+		t.Fatal("hostBuiltinSkills returned no skills")
 	}
 
 	var found bool
@@ -27,21 +27,21 @@ func TestAdminBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		t.Fatalf("hyperbot-guide not found in summaries: %+v", sums)
 	}
 
-	sk, err := adminBuiltinSkills.Get("hyperbot-guide")
+	sk, err := hostBuiltinSkills.Get("hyperbot-guide")
 	if err != nil {
 		t.Fatalf("Get(hyperbot-guide): %v", err)
 	}
 	if strings.TrimSpace(sk.Body) == "" {
 		t.Fatal("hyperbot-guide body must not be empty")
 	}
-	if p, err := adminBuiltinSkills.Path("hyperbot-guide"); err == nil {
+	if p, err := hostBuiltinSkills.Path("hyperbot-guide"); err == nil {
 		t.Fatalf("Path(hyperbot-guide) = %q, want error for in-memory skill", p)
 	}
 
 	if !strings.Contains(sk.Body, "https://github.com/lfz97/HyperBot") {
 		t.Fatal("hyperbot-guide must contain public GitHub repo URL")
 	}
-	for _, forbidden := range []string{"/mnt/", "/home/", `D:\`, `C:\`, "Complete Schema", "edit_file"} {
+	for _, forbidden := range []string{"/mnt/", "/home/", `D:\`, `C:\`, "Complete Schema", "edit_file", "admin", "model_override", "skills_dir"} {
 		if strings.Contains(sk.Body, forbidden) {
 			t.Fatalf("hyperbot-guide must not contain %q", forbidden)
 		}
@@ -53,6 +53,8 @@ func TestAdminBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"mcp_list",
 		"mcp_upsert",
 		"mcp_remove",
+		"agent.json",
+		"agent_ignored",
 		"headers",
 		"***",
 		"next user turn",

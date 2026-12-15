@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -15,8 +16,8 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// newAdminToolGateway 建一个已加载配置、按 agentID 返回独立 fakeEngine 的网关。
-func newAdminToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*fakeEngine) (*Gateway, map[string]EngineOptions) {
+// newHostToolGateway 建一个已加载配置、按 agentID 返回独立 fakeEngine 的网关。
+func newHostToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*fakeEngine) (*Gateway, map[string]EngineOptions) {
 	t.Helper()
 	store, _ := newTestConfigStore(t, cfg)
 	seenOpts := make(map[string]EngineOptions)
@@ -39,9 +40,9 @@ func newAdminToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*f
 	return gw, seenOpts
 }
 
-func callAdminTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, error) {
+func callHostTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, error) {
 	t.Helper()
-	for _, tl := range gw.adminTools(agentID) {
+	for _, tl := range gw.hostTools(agentID) {
 		decl := tl.Declaration()
 		if decl == nil || decl.Name != name {
 			continue
@@ -52,16 +53,16 @@ func callAdminTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, 
 		}
 		return callable.Call(context.Background(), []byte(args))
 	}
-	t.Fatalf("admin tool %q not found", name)
+	t.Fatalf("host tool %q not found", name)
 	return nil, nil
 }
 
-func adminToolConfig() *GatewayConfig {
-	cfg := DefaultGatewayConfig("uid-admin")
+func hostToolConfig() *GatewayConfig {
+	cfg := DefaultGatewayConfig("uid-host")
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-super-secret"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents.Items["ops"] = AgentConfig{
+	cfg.Agents["ops"] = AgentConfig{
 		Name:  "Reviewer",
 		Model: DefaultModelPreset,
 		HttpMcp: []config.HttpMCP{{
@@ -73,11 +74,11 @@ func adminToolConfig() *GatewayConfig {
 	return cfg
 }
 
-func TestAdminToolsNeverLeakCredentials(t *testing.T) {
+func TestHostToolsNeverLeakCredentials(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
 
-	res, err := callAdminTool(t, gw, "main", "gateway_list_agents", `{}`)
+	res, err := callHostTool(t, gw, "main", "gateway_list_agents", `{}`)
 	if err != nil {
 		t.Fatalf("gateway_list_agents: %v", err)
 	}
@@ -92,16 +93,8 @@ func TestAdminToolsNeverLeakCredentials(t *testing.T) {
 	if len(list.Agents) != 2 || len(list.Models) != 1 {
 		t.Fatalf("unexpected summary: %+v", list)
 	}
-	for _, a := range list.Agents {
-		if a.ID == "main" && !a.Admin {
-			t.Error("main must be reported as admin")
-		}
-		if a.ID == "ops" && a.Admin {
-			t.Error("ops must not be admin")
-		}
-	}
 
-	mcpRes, err := callAdminTool(t, gw, "main", "mcp_list", `{"agent_id":"ops"}`)
+	mcpRes, err := callHostTool(t, gw, "main", "mcp_list", `{"agent_id":"ops"}`)
 	if err != nil {
 		t.Fatalf("mcp_list: %v", err)
 	}
@@ -116,7 +109,12 @@ func TestAdminToolsNeverLeakCredentials(t *testing.T) {
 
 func TestAddAgentGuardrails(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw, seenOpts := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, seenOpts := newHostToolGateway(t, hostToolConfig(), engines)
+	cfgPath := gw.store.Options().ConfigPath
+	gwBytesBefore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, args := range []string{
 		`{"id":"../escape","model":"default"}`,
@@ -125,33 +123,46 @@ func TestAddAgentGuardrails(t *testing.T) {
 		`{"id":"reviewer","model":"no-such-preset"}`,
 		`{"id":"reviewer"}`,
 	} {
-		if _, err := callAdminTool(t, gw, "main", "gateway_add_agent", args); err == nil {
+		if _, err := callHostTool(t, gw, "main", "gateway_add_agent", args); err == nil {
 			t.Errorf("gateway_add_agent(%s) must be rejected", args)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(gw.store.Options().ConfigDir, "agents", "..", "escape")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(gw.store.Options().ConfigDir, DefaultAgentsFolder, "..", "escape")); !os.IsNotExist(err) {
 		t.Errorf("invalid id must not create directories, stat err = %v", err)
 	}
 
-	res, err := callAdminTool(t, gw, "main", "gateway_add_agent",
+	res, err := callHostTool(t, gw, "main", "gateway_add_agent",
 		`{"id":"reviewer","name":"Go Reviewer","model":"default","soul":"Be strict.","rules":"Cite files."}`)
 	if err != nil {
 		t.Fatalf("gateway_add_agent: %v", err)
 	}
 	out := res.(map[string]string)
-	if out["admin"] != "false" || out["status"] != "started" {
+	if out["status"] != "started" || out["id"] != "reviewer" {
 		t.Fatalf("unexpected add result: %+v", out)
 	}
-	dataDir := filepath.Join(gw.store.Options().ConfigDir, "agents", "reviewer")
+	if _, hasAdmin := out["admin"]; hasAdmin {
+		t.Fatalf("add result must not expose admin field: %+v", out)
+	}
+	if _, hasWS := out["workspace"]; hasWS {
+		t.Fatalf("add result must not expose workspace field: %+v", out)
+	}
+
+	dataDir := agentDir(gw.store.configDir(), "reviewer")
+	if _, err := os.Stat(agentManifestPath(gw.store.configDir(), "reviewer")); err != nil {
+		t.Fatalf("new agent must write agents/reviewer/agent.json: %v", err)
+	}
 	for name, want := range map[string]string{PersonaSoulFile: "Be strict.", PersonaAgentsFile: "Cite files."} {
 		raw, err := os.ReadFile(filepath.Join(dataDir, name))
 		if err != nil || !strings.Contains(string(raw), want) {
 			t.Errorf("%s = (%q, %v), want %q", name, raw, err, want)
 		}
 	}
-	cfg := gw.store.Snapshot()
-	if IsAgentAdmin("reviewer", cfg.Agents.Items["reviewer"]) {
-		t.Error("agents created via gateway_add_agent must never be admin")
+	gwBytesAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
+		t.Fatalf("gateway_add_agent must never modify gateway.json\nbefore: %s\nafter:  %s", gwBytesBefore, gwBytesAfter)
 	}
 	if engines["reviewer"] == nil {
 		t.Fatal("new agent must be started immediately")
@@ -159,68 +170,86 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 0 || revOpts.BuiltinSkills != nil {
-		t.Fatalf("new agent engine must not receive host tools or builtin skills: %+v", revOpts)
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 5 || revOpts.BuiltinSkills == nil {
+		t.Fatalf("new agent engine must also receive host tools and builtin skills: %+v", revOpts)
 	}
 
 	// 验证 invalid addAgent (如非法 MCP) 先校验失败，绝不留下孤儿 SOUL.md 目录
-	if _, err := callAdminTool(t, gw, "main", "gateway_add_agent",
+	if _, err := callHostTool(t, gw, "main", "gateway_add_agent",
 		`{"id":"broken","model":"default","soul":"Should never persist.","http_mcp":[{"enabled":true,"name":"bad"}]}`); err == nil {
 		t.Fatal("add_agent with invalid http_mcp must fail")
 	}
-	if _, err := os.Stat(filepath.Join(gw.store.Options().ConfigDir, "agents", "broken")); !os.IsNotExist(err) {
+	if _, err := os.Stat(agentDir(gw.store.configDir(), "broken")); !os.IsNotExist(err) {
 		t.Fatalf("failed add_agent must not leave orphan agent directory, stat err = %v", err)
 	}
 }
 
 func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
+	cfgPath := gw.store.Options().ConfigPath
+	gwBytesBefore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 不带 headers 的更新必须保留已存密钥
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","timeout":600}`); err != nil {
 		t.Fatalf("mcp_upsert: %v", err)
 	}
-	ag := gw.store.Snapshot().Agents.Items["ops"]
+	ag := gw.store.Snapshot().Agents["ops"]
 	if len(ag.HttpMcp) != 1 || ag.HttpMcp[0].Headers["Authorization"] != "Bearer super-secret" || ag.HttpMcp[0].Timeout != 600 {
 		t.Fatalf("upsert lost stored headers or timeout: %+v", ag.HttpMcp)
 	}
 
 	// 脱敏占位符不得被当成真实密钥写回
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","headers":{"Authorization":"***"}}`); err == nil {
 		t.Fatal("masked placeholder must be rejected")
 	}
 	// 跨 transport 撞名拒绝
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"stdin","name":"rea","command":"echo"}`); err == nil {
 		t.Fatal("cross-kind name collision must be rejected")
 	}
 	// 新建 http 缺 endpoint 拒绝
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"newone"}`); err == nil {
 		t.Fatal("http server without endpoint must be rejected")
 	}
 	// 非法 kind 拒绝
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"grpc","name":"x"}`); err == nil {
 		t.Fatal("invalid kind must be rejected")
 	}
 
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"stdin","name":"local","command":"npx","args":["-y","server"]}`); err != nil {
 		t.Fatalf("stdin upsert: %v", err)
 	}
-	if _, err := callAdminTool(t, gw, "main", "mcp_remove",
+	if _, err := callHostTool(t, gw, "main", "mcp_remove",
 		`{"agent_id":"ops","kind":"http","name":"rea"}`); err != nil {
 		t.Fatalf("mcp_remove: %v", err)
 	}
-	ag = gw.store.Snapshot().Agents.Items["ops"]
+	ag = gw.store.Snapshot().Agents["ops"]
 	if len(ag.HttpMcp) != 0 || len(ag.StdinMcp) != 1 || ag.StdinMcp[0].Name != "local" {
 		t.Fatalf("unexpected MCP state after remove: %+v", ag)
 	}
-	if _, err := callAdminTool(t, gw, "main", "mcp_remove",
+	// 确认变更写入 agents/ops/agent.json，且从未碰 gateway.json
+	diskOps, err := loadAgentManifest(agentManifestPath(gw.store.configDir(), "ops"))
+	if err != nil || len(diskOps.HttpMcp) != 0 || len(diskOps.StdinMcp) != 1 || diskOps.StdinMcp[0].Name != "local" {
+		t.Fatalf("ops/agent.json mismatch: (%+v, %v)", diskOps, err)
+	}
+	gwBytesAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
+		t.Fatalf("mcp_upsert/mcp_remove must never modify gateway.json")
+	}
+
+	if _, err := callHostTool(t, gw, "main", "mcp_remove",
 		`{"agent_id":"ops","kind":"http","name":"rea"}`); err == nil {
 		t.Fatal("removing a missing server must fail")
 	}
@@ -256,7 +285,7 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-rebuild"
 	cfg.Models[DefaultModelPreset] = m
-	cfg.Agents.Items[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset, Workspace: "/ws-a"}
+	cfg.Agents[DefaultAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}
 	store, _ := newTestConfigStore(t, cfg)
 	var factoryCalls int
 	gw := New(Options{
@@ -284,11 +313,9 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 		t.Fatal("turn did not start")
 	}
 
-	// 改 workspace：必须重建实例，且在途 turn 不被强杀
+	// 改 WorkDir：必须重建实例，且在途 turn 不被强杀
 	updated := store.Snapshot()
-	ag := updated.Agents.Items[DefaultAgentID]
-	ag.Workspace = "/ws-b"
-	updated.Agents.Items[DefaultAgentID] = ag
+	store.opts.WorkDir = "/ws-b"
 	if err := gw.ApplyGatewayConfig(context.Background(), updated); err != nil {
 		t.Fatalf("ApplyGatewayConfig: %v", err)
 	}
@@ -342,21 +369,20 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	}
 
 	updated := store.Snapshot()
-	ag := updated.Agents.Items[DefaultAgentID]
+	ag := updated.Agents[DefaultAgentID]
 	ag.Name = "Renamed"
-	ag.Prompt = "New persona."
-	updated.Agents.Items[DefaultAgentID] = ag
+	updated.Agents[DefaultAgentID] = ag
 	if err := gw.ApplyGatewayConfig(context.Background(), updated); err != nil {
 		t.Fatalf("ApplyGatewayConfig: %v", err)
 	}
 	if st, ap, sh := fakeStats(fe); st != 1 || ap != 1 || sh != 0 {
-		t.Fatalf("display-name/prompt change must hot-apply without rebuild: start=%d apply=%d shutdowns=%d", st, ap, sh)
+		t.Fatalf("display-name change must hot-apply without rebuild: start=%d apply=%d shutdowns=%d", st, ap, sh)
 	}
 }
 
 func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
 
 	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
 	cfgPath := gw.store.Options().ConfigPath
@@ -372,8 +398,8 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := callAdminTool(t, gw, "main", "gateway_add_agent",
-		`{"id":"analyst","model":"fresh","skills_dir":"custom-skills"}`); err != nil {
+	if _, err := callHostTool(t, gw, "main", "gateway_add_agent",
+		`{"id":"analyst","model":"fresh"}`); err != nil {
 		t.Fatalf("gateway_add_agent with freshly written preset: %v", err)
 	}
 	if engines["analyst"] == nil || len(engines["analyst"].startedCfgs) != 1 {
@@ -381,22 +407,22 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	}
 
 	// mcp_upsert 用 *string/*int 支持显式清空 description 与重置 timeout=0
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","description":"temp","timeout":120}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","description":"","timeout":0}`); err != nil {
 		t.Fatal(err)
 	}
-	ag := gw.store.Snapshot().Agents.Items["ops"]
+	ag := gw.store.Snapshot().Agents["ops"]
 	if ag.HttpMcp[0].Description != "" || ag.HttpMcp[0].Timeout != 0 {
 		t.Fatalf("explicit clear failed: %+v", ag.HttpMcp[0])
 	}
 
 	// 默认 EngineFactory 透传 EngineOptions
 	defGw := New(Options{Store: gw.store})
-	eng := defGw.newEngine(DefaultAgentID, true)
+	eng := defGw.newEngine(DefaultAgentID)
 	if eng == nil {
 		t.Fatal("default EngineFactory returned nil")
 	}

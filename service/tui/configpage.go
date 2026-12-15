@@ -17,7 +17,7 @@ const (
 	configTitleRuntime = "Model Config"
 	configHintFirst    = "←/→ toggle · tab/↑/↓ switch · enter save & start · esc quit"
 	configHintRuntime  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
-	configAdvancedHint = "advanced (auth_header / mcp / langfuse / agents / admin): .hyperbot/gateway.json"
+	configAdvancedHint = "advanced (models/langfuse/mcp): gateway.json & agents/<id>/agent.json"
 
 	configLabelW    = 15
 	configFieldW    = 2

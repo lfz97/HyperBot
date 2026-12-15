@@ -30,31 +30,41 @@ func buildMeasureEngine(t *testing.T) *Engine {
 		User struct {
 			UserID string `json:"userid"`
 		} `json:"user"`
-		Models map[string]config.Model `json:"models"`
-		Agents struct {
-			Default string `json:"default"`
-			Items   map[string]struct {
-				Name          string            `json:"name"`
-				Model         string            `json:"model"`
-				ModelOverride *config.Model     `json:"model_override"`
-				HttpMcp       []config.HttpMCP  `json:"http_mcp"`
-				StdinMcp      []config.StdinMCP `json:"stdin_mcp"`
-			} `json:"items"`
-		} `json:"agents"`
+		Models       map[string]config.Model `json:"models"`
+		DefaultAgent string                  `json:"default_agent"`
 	}
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		t.Fatalf("parse gateway.json: %v", err)
 	}
-	ag := disk.Agents.Items[disk.Agents.Default]
-	mdl := disk.Models[ag.Model]
-	if ag.ModelOverride != nil {
-		mdl = *ag.ModelOverride
+	agentID := disk.DefaultAgent
+	if agentID == "" {
+		agentID = "main"
 	}
+	var ag struct {
+		Name     string            `json:"name"`
+		Model    string            `json:"model"`
+		HttpMcp  []config.HttpMCP  `json:"http_mcp"`
+		StdinMcp []config.StdinMCP `json:"stdin_mcp"`
+	}
+	if agRaw, err := os.ReadFile(filepath.Join(realHyperbotDir, "agents", agentID, "agent.json")); err == nil {
+		if err := json.Unmarshal(agRaw, &ag); err != nil {
+			t.Fatalf("parse agent.json: %v", err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read agent.json: %v", err)
+	}
+	if ag.Model == "" {
+		ag.Model = "default"
+	}
+	if ag.Name == "" {
+		ag.Name = agentID
+	}
+	mdl := disk.Models[ag.Model]
 
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDst := filepath.Join(cfgDir, "skills")
-	dataDir := filepath.Join(cfgDir, "agents", "main")
+	dataDir := filepath.Join(cfgDir, "agents", agentID)
 	cwd := filepath.Join(root, "cwd")
 	for _, d := range []string{cfgDir, skillsDst, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -67,7 +77,7 @@ func buildMeasureEngine(t *testing.T) *Engine {
 
 	e := New()
 	cfg := &config.Config{
-		AgentID:       disk.Agents.Default,
+		AgentID:       agentID,
 		AgentName:     ag.Name,
 		DefaultUserID: disk.User.UserID,
 		Workspace:     cwd,

@@ -11,10 +11,9 @@ import (
 
 func personaTestConfig() *GatewayConfig {
 	cfg := DefaultGatewayConfig("uid-persona")
-	cfg.Agents.Items["ops"] = AgentConfig{
-		Name:   "Reviewer",
-		Model:  DefaultModelPreset,
-		Prompt: "Inline instruction.",
+	cfg.Agents["ops"] = AgentConfig{
+		Name:  "Reviewer",
+		Model: DefaultModelPreset,
 	}
 	return cfg
 }
@@ -39,9 +38,9 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatal("store must cache the written config")
 	}
 	opts := store.Options()
-	opsData := filepath.Join(opts.ConfigDir, "agents", "ops")
+	opsData := agentDir(opts.ConfigDir, "ops")
 
-	// 无任何 .md：main 用兜底人设 + 宿主管理段；ops 用兜底人设 + 内联 prompt，且不含宿主语境
+	// 无任何 .md：所有主 Agent（main 与 ops）均用兜底人设 + 宿主管理段，且不在系统提示词重复工具名
 	mainCfg, err := cfg.ResolveAgentConfig("main", opts)
 	if err != nil {
 		t.Fatalf("resolve main: %v", err)
@@ -49,32 +48,28 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if !strings.HasPrefix(mainCfg.AgentPrompt, "# Agent\nYou are HyperBot, an autonomous agent.") {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
-	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
-		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) ||
-		!strings.Contains(mainCfg.AgentPrompt, "hyperbot-guide") ||
-		!strings.Contains(mainCfg.AgentPrompt, opts.ConfigDir) ||
-		!strings.Contains(mainCfg.AgentPrompt, filepath.Join(opts.ConfigDir, "agents", "main")) {
-		t.Fatalf("admin main must receive slimmed host management context with paths and guide hint, got %q", mainCfg.AgentPrompt)
+	for _, want := range []string{"# Host Management Context", DefaultConfigFile, DefaultAgentFile, "hyperbot-guide", opts.ConfigDir, agentDir(opts.ConfigDir, "main")} {
+		if !strings.Contains(mainCfg.AgentPrompt, want) {
+			t.Fatalf("main host context missing %q: %q", want, mainCfg.AgentPrompt)
+		}
 	}
 	for _, repeatedTool := range []string{"gateway_add_agent", "mcp_upsert"} {
 		if strings.Contains(mainCfg.AgentPrompt, repeatedTool) {
-			t.Errorf("hostAdminContext should not repeat tool %q", repeatedTool)
+			t.Errorf("hostContext should not repeat tool %q", repeatedTool)
 		}
 	}
+
 	opsCfg, err := cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
 		t.Fatalf("resolve ops: %v", err)
 	}
-	for _, forbidden := range []string{"# Host Management Context", DefaultConfigFile, DefaultLogFile, "hyperbot-guide"} {
-		if strings.Contains(opsCfg.AgentPrompt, forbidden) {
-			t.Fatalf("non-admin ops must not see host concept %q, got %q", forbidden, opsCfg.AgentPrompt)
+	for _, want := range []string{"# Host Management Context", DefaultConfigFile, DefaultAgentFile, "hyperbot-guide", opsData} {
+		if !strings.Contains(opsCfg.AgentPrompt, want) {
+			t.Fatalf("ops must also receive host context %q, got %q", want, opsCfg.AgentPrompt)
 		}
 	}
-	if !strings.HasSuffix(opsCfg.AgentPrompt, "Inline instruction.") {
-		t.Fatalf("inline prompt must come after the persona, got %q", opsCfg.AgentPrompt)
-	}
 
-	// 写齐三层人设 + 全局 USER.md：顺序为 SOUL → AGENTS → 私有 USER → 内联
+	// 写齐三层人设 + 全局 USER.md：顺序为 SOUL → AGENTS → 私有 USER → Host Management Context
 	writePersona(t, filepath.Join(opsData, PersonaSoulFile), "# Soul\nBe terse.")
 	writePersona(t, filepath.Join(opsData, PersonaAgentsFile), "# Rules\nAlways cite files.")
 	writePersona(t, filepath.Join(opsData, PersonaUserFile), "# User\nPrivate profile.")
@@ -85,7 +80,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatalf("resolve ops with persona: %v", err)
 	}
 	p := opsCfg.AgentPrompt
-	for _, want := range []string{"Be terse.", "Always cite files.", "Private profile.", "Inline instruction."} {
+	for _, want := range []string{"Be terse.", "Always cite files.", "Private profile.", "# Host Management Context"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("AgentPrompt missing %q: %q", want, p)
 		}
@@ -93,8 +88,11 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if strings.Contains(p, "Global profile.") {
 		t.Fatal("private USER.md must take precedence over the global one")
 	}
-	if idxSoul, idxRules, idxUser, idxInline := strings.Index(p, "Be terse."), strings.Index(p, "Always cite files."),
-		strings.Index(p, "Private profile."), strings.Index(p, "Inline instruction."); !(idxSoul < idxRules && idxRules < idxUser && idxUser < idxInline) {
+	idxSoul := strings.Index(p, "Be terse.")
+	idxRules := strings.Index(p, "Always cite files.")
+	idxUser := strings.Index(p, "Private profile.")
+	idxHost := strings.Index(p, "# Host Management Context")
+	if !(idxSoul < idxRules && idxRules < idxUser && idxUser < idxHost) {
 		t.Fatalf("persona sections out of order: %q", p)
 	}
 
@@ -118,7 +116,7 @@ func TestAssembleAgentPromptEnforcesRuneBudget(t *testing.T) {
 	}
 	cfg := store.Snapshot()
 	opts := store.Options()
-	opsData := filepath.Join(opts.ConfigDir, "agents", "ops")
+	opsData := agentDir(opts.ConfigDir, "ops")
 
 	writePersona(t, filepath.Join(opsData, PersonaSoulFile), strings.Repeat("s", personaFileMaxRunes+500))
 	writePersona(t, filepath.Join(opsData, PersonaAgentsFile), strings.Repeat("r", personaFileMaxRunes+500))
@@ -146,10 +144,10 @@ func TestReloadIfChangedWatchesPersonaFiles(t *testing.T) {
 		t.Fatalf("unchanged store reported (%v, %v)", changed, err)
 	}
 
-	opsData := filepath.Join(store.Options().ConfigDir, "agents", "ops")
+	opsData := agentDir(store.configDir(), "ops")
 	soulPath := filepath.Join(opsData, PersonaSoulFile)
 
-	// 只改人设文件、不动 gateway.json：必须触发重载
+	// 只改人设文件、不动 gateway.json 或 agent.json：必须触发重载
 	writePersona(t, soulPath, "# Soul\nBe terse and direct.")
 	_, changed, err := store.ReloadIfChanged()
 	if err != nil || !changed {
@@ -190,20 +188,16 @@ func TestReloadIfChangedWatchesPersonaFiles(t *testing.T) {
 
 func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
 	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data"}
-	sig := structuralSignature(base, true)
-	for _, tc := range []struct {
-		admin bool
-		edit  func(*config.Config)
-	}{
-		{true, func(c *config.Config) { c.Workspace = "/other" }},
-		{true, func(c *config.Config) { c.DataDir = "/other" }},
-		{false, func(c *config.Config) {}},
-		{true, func(c *config.Config) { c.AgentID = "other" }},
+	sig := structuralSignature(base)
+	for _, edit := range []func(*config.Config){
+		func(c *config.Config) { c.Workspace = "/other" },
+		func(c *config.Config) { c.DataDir = "/other" },
+		func(c *config.Config) { c.AgentID = "other" },
 	} {
 		cp := *base
-		tc.edit(&cp)
-		if structuralSignature(&cp, tc.admin) == sig {
-			t.Errorf("structural change (admin=%v %+v) did not change the signature", tc.admin, cp)
+		edit(&cp)
+		if structuralSignature(&cp) == sig {
+			t.Errorf("structural change (%+v) did not change the signature", cp)
 		}
 	}
 	// 展示名与模型/人设属轻量热应用，不应触发重建
@@ -211,7 +205,7 @@ func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
 	cp.AgentName = "renamed"
 	cp.AgentPrompt = "new persona"
 	cp.Model.Model = "other-model"
-	if structuralSignature(&cp, true) != sig {
+	if structuralSignature(&cp) != sig {
 		t.Error("display name / prompt / model changes must not force a rebuild")
 	}
 }

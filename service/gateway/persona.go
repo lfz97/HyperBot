@@ -19,7 +19,7 @@ const (
 	personaTruncateMarker = "\n…[truncated]"
 )
 
-// agentPaths 是单个 Agent 解析后的目录基准，供配置解析与人设拼装满共用。
+// agentPaths 是单个 Agent 按约定解析后的目录基准，供配置解析与人设拼装共用。
 type agentPaths struct {
 	configDir string
 	workspace string
@@ -27,46 +27,35 @@ type agentPaths struct {
 	skillDirs []string
 }
 
-// resolveAgentPaths 解析配置目录、工作目录、数据目录与按优先级叠加的技能目录。
-func resolveAgentPaths(agentID string, ag AgentConfig, opts StoreOptions) agentPaths {
+// resolveAgentPaths 按约定解析配置目录、共享工作目录、Agent 私有数据目录与叠加技能目录。
+func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	configDir := strings.TrimSpace(opts.ConfigDir)
 	if configDir == "" && opts.ConfigPath != "" {
 		configDir = filepath.Dir(opts.ConfigPath)
 	}
-	resolveDir := func(p string) string {
-		if p != "" && !filepath.IsAbs(p) && configDir != "" {
-			return filepath.Join(configDir, p)
-		}
-		return p
+
+	workspace := strings.TrimSpace(opts.WorkDir)
+	var dataDir string
+	if configDir != "" {
+		dataDir = agentDir(configDir, agentID)
 	}
 
-	workspace := resolveDir(strings.TrimSpace(ag.Workspace))
-	if workspace == "" {
-		workspace = strings.TrimSpace(opts.WorkDir)
-	}
-	dataDir := resolveDir(strings.TrimSpace(ag.DataDir))
-	if dataDir == "" && configDir != "" {
-		dataDir = filepath.Join(configDir, "agents", agentID)
-	}
-
-	// 私有技能覆盖全局共享技能；显式 skills_dir 优先于默认全局目录
-	globalSkills := resolveDir(strings.TrimSpace(ag.SkillsDir))
-	if globalSkills == "" && configDir != "" {
-		globalSkills = filepath.Join(configDir, DefaultSkillsFolder)
-	}
+	// 私有技能目录优先于全局共享技能目录
 	var skillDirs []string
 	if dataDir != "" {
 		skillDirs = appendUniquePath(skillDirs, filepath.Join(dataDir, DefaultSkillsFolder))
 	}
-	skillDirs = appendUniquePath(skillDirs, globalSkills)
+	if configDir != "" {
+		skillDirs = appendUniquePath(skillDirs, filepath.Join(configDir, DefaultSkillsFolder))
+	}
 
 	return agentPaths{configDir: configDir, workspace: workspace, dataDir: dataDir, skillDirs: skillDirs}
 }
 
 // personaPaths 返回参与人设拼装的全部文件路径，含尚不存在的路径——
 // 热重载靠指纹表探测「文件从无到有」，只登记已存在的文件会漏掉新建人设。
-func personaPaths(agentID string, ag AgentConfig, opts StoreOptions) []string {
-	p := resolveAgentPaths(agentID, ag, opts)
+func personaPaths(agentID string, opts StoreOptions) []string {
+	p := resolveAgentPaths(agentID, opts)
 	var paths []string
 	if p.dataDir != "" {
 		paths = append(paths,
@@ -78,12 +67,6 @@ func personaPaths(agentID string, ag AgentConfig, opts StoreOptions) []string {
 	if p.configDir != "" {
 		paths = append(paths, filepath.Join(p.configDir, PersonaUserFile))
 	}
-	if pf := strings.TrimSpace(ag.PromptFile); pf != "" {
-		if !filepath.IsAbs(pf) && p.configDir != "" {
-			pf = filepath.Join(p.configDir, pf)
-		}
-		paths = append(paths, pf)
-	}
 	return paths
 }
 
@@ -93,9 +76,9 @@ func defaultPersona(name string) string {
 }
 
 // assembleAgentPrompt 按固定顺序拼装注入给 Engine 的 AgentPrompt：
-// 人设 → 作业规范 → 用户画像 → 内联 prompt/prompt_file → 宿主管理段（仅 admin）。
-// 人设在最前确立基调，其后是客观规范；与代码守卫强绑定的运行时协议仍由 Engine 内置。
-func assembleAgentPrompt(agentID, name string, ag AgentConfig, admin bool, p agentPaths) (string, error) {
+// 人设 → 作业规范 → 用户画像 → 宿主管理段。
+// 人设在最前确立基调，其后是客观规范与宿主上下文；与代码守卫强绑定的运行时协议仍由 Engine 内置。
+func assembleAgentPrompt(agentID, name string, p agentPaths) (string, error) {
 	var sections []string
 
 	soul, err := readPersonaFile(filepath.Join(p.dataDir, PersonaSoulFile))
@@ -130,24 +113,7 @@ func assembleAgentPrompt(agentID, name string, ag AgentConfig, admin bool, p age
 		sections = append(sections, user)
 	}
 
-	if inline := strings.TrimSpace(ag.Prompt); inline != "" {
-		sections = append(sections, inline)
-	}
-	if pf := strings.TrimSpace(ag.PromptFile); pf != "" {
-		if !filepath.IsAbs(pf) && p.configDir != "" {
-			pf = filepath.Join(p.configDir, pf)
-		}
-		raw, err := os.ReadFile(pf)
-		if err != nil {
-			return "", fmt.Errorf("agent %q read prompt_file %s: %w", agentID, pf, err)
-		}
-		if text := strings.TrimSpace(string(raw)); text != "" {
-			sections = append(sections, text)
-		}
-	}
-	if admin {
-		sections = append(sections, hostAdminContext(p))
-	}
+	sections = append(sections, hostContext(p))
 
 	var sb strings.Builder
 	for _, sec := range sections {
@@ -183,20 +149,20 @@ func capRunes(s string, max int) string {
 	return strings.TrimRight(string(r[:max]), " \t\n") + personaTruncateMarker
 }
 
-// hostAdminContext 是仅注入管理型 Agent 的宿主语境：只给解析路径、红线约束与 hyperbot-guide 加载提示，
+// hostContext 是注入全部主 Agent 的宿主语境：只给解析路径、红线约束与 hyperbot-guide 加载提示，
 // 不在系统提示词重复工具清单（由工具 schema 与 hyperbot-guide 按需承载）。
-func hostAdminContext(p agentPaths) string {
+func hostContext(p agentPaths) string {
 	var sb strings.Builder
 	sb.WriteString("# Host Management Context\n\n")
-	sb.WriteString("You are a management agent for this HyperBot host. Load the `hyperbot-guide` skill via `skill_load` before managing agents or MCP servers, authoring skills or persona files, troubleshooting logs, or answering HyperBot usage questions.\n\n")
+	sb.WriteString("You are running on this HyperBot host. Load the `hyperbot-guide` skill via `skill_load` before managing agents or MCP servers, authoring skills or persona files, troubleshooting logs, or answering HyperBot usage questions.\n\n")
 	if p.configDir != "" {
-		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `agents/<agent-id>/`).\n")
+		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
 	} else {
-		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `agents/<agent-id>/`.\n")
+		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
 	}
 	if p.dataDir != "" {
-		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
+		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNever edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for allowed changes, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, deleting agents, or changing `workspace` / `data_dir` / `admin`).\n")
+	sb.WriteString("\nNever edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, `default_agent`, or deleting agents).\n")
 	return sb.String()
 }

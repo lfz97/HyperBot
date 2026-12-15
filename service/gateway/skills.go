@@ -12,12 +12,12 @@ import (
 //go:embed builtinskills
 var builtinSkillsFS embed.FS
 
-var adminBuiltinSkills = mustLoadAdminBuiltinSkills()
+var hostBuiltinSkills = mustLoadHostBuiltinSkills()
 
-func mustLoadAdminBuiltinSkills() skill.Repository {
+func mustLoadHostBuiltinSkills() skill.Repository {
 	repo, err := engine.NewEmbedSkillRepo(builtinSkillsFS, "builtinskills")
 	if err != nil {
-		panic(fmt.Sprintf("load admin builtin skills: %v", err))
+		panic(fmt.Sprintf("load host builtin skills: %v", err))
 	}
 	return repo
 }

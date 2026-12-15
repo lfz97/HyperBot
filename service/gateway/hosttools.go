@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -15,19 +14,13 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-// agentIDPattern 约束新建 Agent 的主键：小写字母开头，仅字母/数字/下划线/短横，最长 32。
-// 这条校验同时是路径护栏——agentID 会拼进数据目录，必须排除分隔符与 ".."。
-var agentIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-
 // maskedSecret 是对外展示时替换敏感值的占位符；写回时拒收，避免把脱敏串当成真实密钥落盘。
 const maskedSecret = "***"
 
 type agentSummary struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Model     string `json:"model"`
-	Workspace string `json:"workspace"`
-	Admin     bool   `json:"admin"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
 }
 
 type modelPresetSummary struct {
@@ -46,15 +39,13 @@ type listAgentsResult struct {
 type listAgentsRequest struct{}
 
 type addAgentRequest struct {
-	ID        string            `json:"id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
-	Name      string            `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
-	Model     string            `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json. API keys and model_override cannot be supplied."`
-	Workspace string            `json:"workspace,omitempty" jsonschema:"description=Working directory for file and command tools. Relative paths resolve from the config directory. Defaults to the host working directory."`
-	SkillsDir string            `json:"skills_dir,omitempty" jsonschema:"description=Optional shared skills directory override for the new agent."`
-	Soul      string            `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
-	Rules     string            `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
-	HttpMcp   []config.HttpMCP  `json:"http_mcp,omitempty" jsonschema:"description=Optional HTTP MCP servers for the new agent."`
-	StdinMcp  []config.StdinMCP `json:"stdin_mcp,omitempty" jsonschema:"description=Optional stdin MCP servers for the new agent."`
+	ID       string            `json:"id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
+	Name     string            `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
+	Model    string            `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json."`
+	Soul     string            `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
+	Rules    string            `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
+	HttpMcp  []config.HttpMCP  `json:"http_mcp,omitempty" jsonschema:"description=Optional HTTP MCP servers for the new agent."`
+	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty" jsonschema:"description=Optional stdin MCP servers for the new agent."`
 }
 
 type mcpServerSummary struct {
@@ -99,24 +90,24 @@ type mcpRemoveRequest struct {
 	Name    string `json:"name" jsonschema:"description=Server name to remove."`
 }
 
-// adminTools 构造仅注入管理型 Agent 的宿主工具。
+// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 目录，不碰 gateway.json）。
 // 这些工具在 turn 内执行：只走 reloadMu 与 ConfigStore 自己的锁，绝不获取调用方会话的空闲锁，
 // 也不会 Shutdown 正在执行本次调用的 Engine（MCP 变更是非结构性的，下一轮即生效）。
-func (g *Gateway) adminTools(agentID string) []tool.Tool {
+func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return []tool.Tool{
 		function.NewFunctionTool(
 			func(_ context.Context, _ listAgentsRequest) (listAgentsResult, error) {
 				return g.toolListAgents()
 			},
 			function.WithName("gateway_list_agents"),
-			function.WithDescription("List every agent on this HyperBot host (id, display name, model preset, workspace, admin flag) and the available model presets. Credentials are never returned."),
+			function.WithDescription("List every agent on this HyperBot host (id, display name, model preset) and the available model presets. Credentials are never returned."),
 		),
 		function.NewFunctionTool(
 			func(ctx context.Context, req addAgentRequest) (map[string]string, error) {
 				return g.toolAddAgent(ctx, req)
 			},
 			function.WithName("gateway_add_agent"),
-			function.WithDescription("Create a new agent from an existing model preset, optionally seeding its SOUL.md persona and AGENTS.md rules, then start it immediately. Rejects an id that already exists. New agents are never administrators. Cannot delete agents or change model presets, API keys or global settings."),
+			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona and AGENTS.md rules, then start it immediately. Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -131,7 +122,7 @@ func (g *Gateway) adminTools(agentID string) []tool.Tool {
 				return g.toolUpsertMCP(ctx, agentID, req)
 			},
 			function.WithName("mcp_upsert"),
-			function.WithDescription("Add or update one MCP server for an agent, then validate, atomically persist and hot-apply. Omitted fields keep their stored values; omit headers entirely to preserve secrets. The change takes effect on the next turn."),
+			function.WithDescription("Add or update one MCP server in an agent's agent.json, then validate, atomically persist and hot-apply without touching gateway.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. The change takes effect on the next turn."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -139,7 +130,7 @@ func (g *Gateway) adminTools(agentID string) []tool.Tool {
 				return g.toolRemoveMCP(ctx, agentID, req)
 			},
 			function.WithName("mcp_remove"),
-			function.WithDescription("Remove one MCP server from an agent, then atomically persist and hot-apply. The change takes effect on the next turn."),
+			function.WithDescription("Remove one MCP server from an agent's agent.json, then atomically persist and hot-apply without touching gateway.json. The change takes effect on the next turn."),
 			function.WithConcurrencySafe(false),
 		),
 	}
@@ -151,17 +142,15 @@ func (g *Gateway) toolListAgents() (listAgentsResult, error) {
 		return listAgentsResult{}, fmt.Errorf("gateway config is not loaded")
 	}
 	res := listAgentsResult{
-		Agents: make([]agentSummary, 0, len(cfg.Agents.Items)),
+		Agents: make([]agentSummary, 0, len(cfg.Agents)),
 		Models: make([]modelPresetSummary, 0, len(cfg.Models)),
 	}
-	for _, id := range sortedAgentIDs(cfg.Agents.Items) {
-		ag := cfg.Agents.Items[id]
+	for _, id := range sortedAgentIDs(cfg.Agents) {
+		ag := cfg.Agents[id]
 		res.Agents = append(res.Agents, agentSummary{
-			ID:        id,
-			Name:      cfg.AgentDisplayName(id),
-			Model:     ag.Model,
-			Workspace: resolveAgentPaths(id, ag, g.store.Options()).workspace,
-			Admin:     IsAgentAdmin(id, ag),
+			ID:    id,
+			Name:  cfg.AgentDisplayName(id),
+			Model: ag.Model,
 		})
 	}
 	presets := make([]string, 0, len(cfg.Models))
@@ -192,41 +181,17 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
-	adminFalse := false
 	ag := AgentConfig{
-		Name:      strings.TrimSpace(req.Name),
-		Admin:     &adminFalse,
-		Model:     preset,
-		Workspace: strings.TrimSpace(req.Workspace),
-		SkillsDir: strings.TrimSpace(req.SkillsDir),
-		HttpMcp:   cloneHttpMCPs(req.HttpMcp),
-		StdinMcp:  cloneStdinMCPs(req.StdinMcp),
+		Name:     strings.TrimSpace(req.Name),
+		Model:    preset,
+		HttpMcp:  cloneHttpMCPs(req.HttpMcp),
+		StdinMcp: cloneStdinMCPs(req.StdinMcp),
 	}
 	if ag.Name == "" {
 		ag.Name = id
 	}
 
-	storeOpts := g.store.Options()
-	var paths agentPaths
-	updated, err := g.store.Patch(func(c *GatewayConfig) error {
-		if _, exists := c.Agents.Items[id]; exists {
-			return fmt.Errorf("agent %q already exists; pick a different id (agents cannot be overwritten or deleted)", id)
-		}
-		if _, ok := c.Models[preset]; !ok {
-			return fmt.Errorf("unknown model preset %q; use gateway_list_agents to see the available presets", preset)
-		}
-		if c.Agents.Items == nil {
-			c.Agents.Items = map[string]AgentConfig{}
-		}
-		c.Agents.Items[id] = ag
-		c.Normalize()
-		if err := c.Validate(); err != nil {
-			return err
-		}
-		paths = resolveAgentPaths(id, c.Agents.Items[id], storeOpts)
-		// 校验全部通过后再写人设文件，避免失败请求在磁盘留下孤儿目录
-		return writePersonaSeed(paths.dataDir, req.Soul, req.Rules)
-	})
+	updated, err := g.store.CreateAgent(id, ag, req.Soul, req.Rules)
 	if err != nil {
 		return nil, err
 	}
@@ -234,13 +199,11 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 		return nil, fmt.Errorf("agent %q persisted but failed to start: %w", id, err)
 	}
 	return map[string]string{
-		"id":        id,
-		"name":      ag.Name,
-		"model":     preset,
-		"workspace": paths.workspace,
-		"data_dir":  paths.dataDir,
-		"admin":     "false",
-		"status":    "started",
+		"id":       id,
+		"name":     ag.Name,
+		"model":    preset,
+		"data_dir": agentDir(g.store.configDir(), id),
+		"status":   "started",
 	}, nil
 }
 
@@ -272,9 +235,12 @@ func (g *Gateway) resolveToolAgentID(caller, requested string) (string, *Gateway
 	if cfg == nil {
 		return "", nil, fmt.Errorf("gateway config is not loaded")
 	}
-	id, err := resolveMCPTargetAgent(cfg, caller, requested)
-	if err != nil {
-		return "", nil, err
+	id := strings.TrimSpace(requested)
+	if id == "" {
+		id = caller
+	}
+	if _, ok := cfg.Agents[id]; !ok {
+		return "", nil, fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", id)
 	}
 	return id, cfg, nil
 }
@@ -284,7 +250,7 @@ func (g *Gateway) toolListMCP(caller, requested string) (mcpListResult, error) {
 	if err != nil {
 		return mcpListResult{}, err
 	}
-	ag := cfg.Agents.Items[id]
+	ag := cfg.Agents[id]
 	res := mcpListResult{AgentID: id, Servers: make([]mcpServerSummary, 0, len(ag.HttpMcp)+len(ag.StdinMcp))}
 	for _, h := range ag.HttpMcp {
 		res.Servers = append(res.Servers, mcpServerSummary{
@@ -313,17 +279,6 @@ func maskHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
-func resolveMCPTargetAgent(c *GatewayConfig, caller, requested string) (string, error) {
-	id := strings.TrimSpace(requested)
-	if id == "" {
-		id = caller
-	}
-	if _, ok := c.Agents.Items[id]; !ok {
-		return "", fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", id)
-	}
-	return id, nil
-}
-
 func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpsertRequest) (map[string]string, error) {
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	name := strings.TrimSpace(req.Name)
@@ -339,17 +294,15 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 		}
 	}
 
+	targetID := strings.TrimSpace(req.AgentID)
+	if targetID == "" {
+		targetID = caller
+	}
+
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
-	var targetID string
-	updated, err := g.store.Patch(func(c *GatewayConfig) error {
-		id, err := resolveMCPTargetAgent(c, caller, req.AgentID)
-		if err != nil {
-			return err
-		}
-		targetID = id
-		ag := c.Agents.Items[id]
+	updated, err := g.store.PatchAgent(targetID, func(ag *AgentConfig) error {
 		// 工具前缀按名字全局唯一，跨 transport 也不允许撞名
 		for _, h := range ag.HttpMcp {
 			if h.Name == name && kind != "http" {
@@ -362,16 +315,9 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 			}
 		}
 		if kind == "http" {
-			if err := upsertHTTPMCP(&ag, name, req); err != nil {
-				return err
-			}
-		} else {
-			if err := upsertStdinMCP(&ag, name, req); err != nil {
-				return err
-			}
+			return upsertHTTPMCP(ag, name, req)
 		}
-		c.Agents.Items[id] = ag
-		return nil
+		return upsertStdinMCP(ag, name, req)
 	})
 	if err != nil {
 		return nil, err
@@ -481,17 +427,15 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 		return nil, fmt.Errorf("server name is required")
 	}
 
+	targetID := strings.TrimSpace(req.AgentID)
+	if targetID == "" {
+		targetID = caller
+	}
+
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
-	var targetID string
-	updated, err := g.store.Patch(func(c *GatewayConfig) error {
-		id, err := resolveMCPTargetAgent(c, caller, req.AgentID)
-		if err != nil {
-			return err
-		}
-		targetID = id
-		ag := c.Agents.Items[id]
+	updated, err := g.store.PatchAgent(targetID, func(ag *AgentConfig) error {
 		found := false
 		if kind == "http" {
 			kept := ag.HttpMcp[:0]
@@ -515,9 +459,8 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 			ag.StdinMcp = kept
 		}
 		if !found {
-			return fmt.Errorf("%s MCP server %q not found on agent %q", kind, name, id)
+			return fmt.Errorf("%s MCP server %q not found on agent %q", kind, name, targetID)
 		}
-		c.Agents.Items[id] = ag
 		return nil
 	})
 	if err != nil {

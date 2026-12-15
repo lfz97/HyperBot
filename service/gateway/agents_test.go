@@ -1,0 +1,387 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"HyperBot/service/engine"
+	"HyperBot/service/engine/config"
+)
+
+func writeGatewayJSONForTest(t *testing.T, cfgPath string, cfg *GatewayConfig) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
+	cfg := DefaultGatewayConfig("uid-scan")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-scan"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents = nil
+
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, DefaultConfigFolder)
+	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+	writeGatewayJSONForTest(t, cfgPath, cfg)
+
+	agentsRoot := filepath.Join(cfgDir, DefaultAgentsFolder)
+	if err := os.MkdirAll(agentsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 普通非目录文件与没有 agent.json 的空目录必须静默跳过，不产生产物或告警
+	if err := os.WriteFile(filepath.Join(agentsRoot, "README.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(agentsRoot, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 空 JSON `{}` 的合法目录：Model 默认 "default"，展示名回退目录 ID
+	if err := os.MkdirAll(filepath.Join(agentsRoot, "helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsRoot, "helper", DefaultAgentFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 正常显式 main 包
+	if err := writeAgentManifestAtomic(cfgDir, "main", AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 各类无效目录：命名非法 / JSON 损坏 / 未知模型 / MCP 缺必填字段 -> 均记录告警并忽略，绝不阻断其余合法 Agent 启动
+	for id, body := range map[string]string{
+		"Bad Name": `{"model":"default"}`,
+		"123bad":   `{"model":"default"}`,
+		"badjson":  `{not-json`,
+		"badmodel": `{"model":"ghost-preset"}`,
+		"badmcp":   `{"model":"default","http_mcp":[{"enabled":true,"name":"srv"}]}`,
+	} {
+		p := filepath.Join(agentsRoot, id, DefaultAgentFile)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := NewConfigStore(StoreOptions{
+		ConfigPath: cfgPath,
+		ConfigDir:  cfgDir,
+		WorkDir:    filepath.Join(dir, "ws"),
+		OutputDir:  filepath.Join(dir, "out"),
+	})
+	engines := map[string]*fakeEngine{"main": newFakeEngine(), "helper": newFakeEngine()}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			return engines[agentID]
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init must succeed despite invalid sibling agent dirs: %v", err)
+	}
+
+	ids := gw.AgentIDs()
+	if len(ids) != 2 || ids[0] != "helper" || ids[1] != "main" {
+		t.Fatalf("AgentIDs = %v, want [helper main]", ids)
+	}
+	if len(engines["helper"].startedCfgs) != 1 ||
+		engines["helper"].startedCfgs[0].AgentName != "helper" ||
+		engines["helper"].startedCfgs[0].Model.APIKey != "sk-scan" {
+		t.Fatalf("empty {} manifest should inherit default preset & folder id, got %+v", engines["helper"].startedCfgs)
+	}
+
+	warnings := store.Warnings()
+	if len(warnings) != 5 {
+		t.Fatalf("warnings count = %d, want 5: %v", len(warnings), warnings)
+	}
+	v := newTestView(gw, "sess-warn")
+	if n := readNotice(t, v); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "badjson") {
+		t.Fatalf("Init notice = %+v, want agent_ignored listing invalid folders", n)
+	}
+
+	// 纯空目录 notes（无 agent.json）本身不触发任何 warning
+	for _, w := range warnings {
+		if strings.Contains(w, "notes") || strings.Contains(w, "README.txt") {
+			t.Fatalf("notes/README.txt must be silently skipped, got warning %q", w)
+		}
+	}
+}
+
+func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, DefaultConfigFolder)
+	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+
+	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 绝不覆盖用户损坏的文件，直接报错
+	brokenBody := `{"model":"default","http_mcp":[`
+	mainPath := agentManifestPath(cfgDir, DefaultAgentID)
+	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainPath, []byte(brokenBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultGatewayConfig("uid-broken-main")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-valid"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents = nil
+	writeGatewayJSONForTest(t, cfgPath, cfg)
+
+	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")})
+	gw := New(Options{Store: store, EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() }})
+	defer gw.Close()
+	if err := gw.Init(); err == nil {
+		t.Fatal("Init must fail rather than overwrite broken agents/main/agent.json when no valid agents exist")
+	}
+	afterInit, _ := os.ReadFile(mainPath)
+	if string(afterInit) != brokenBody {
+		t.Fatalf("Init overwrote user's broken agent.json: %q", afterInit)
+	}
+
+	// 2. BootConfigNeeded 场景下经 UpdateConfig(/config) 保存时同样不能覆盖已存在的损坏 main/agent.json
+	m.APIKey = PlaceholderAPIKey
+	cfg.Models[DefaultModelPreset] = m
+	writeGatewayJSONForTest(t, cfgPath, cfg)
+	gw2 := New(Options{
+		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")}),
+		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
+	})
+	defer gw2.Close()
+	if err := gw2.Init(); err != nil {
+		t.Fatalf("Init partial config: %v", err)
+	}
+	if err := gw2.UpdateConfig("", map[string]string{
+		"model": "gpt-4o", "baseurl": "https://api.openai.com/v1", "apikey": "sk-fill", "apitype": "openai",
+	}); err == nil {
+		t.Fatal("UpdateConfig must fail instead of overwriting existing broken agents/main/agent.json")
+	}
+	afterUpdate, _ := os.ReadFile(mainPath)
+	if string(afterUpdate) != brokenBody {
+		t.Fatalf("UpdateConfig overwrote user's broken agent.json: %q", afterUpdate)
+	}
+}
+
+func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
+	cfg := DefaultGatewayConfig("uid-hotdir")
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-hotdir"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Models["alt"] = config.Model{
+		Model: "alt-model", BaseURL: "https://alt.example", APIKey: "sk-alt", APIType: config.APITypeOpenAI,
+	}
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: "alt"}
+	store, cfgPath := newTestConfigStore(t, cfg)
+	cfgDir := store.configDir()
+
+	// 在 agents/ 下先放一个不含 agent.json 的空草稿目录
+	draftDir := agentDir(cfgDir, "draft")
+	if err := os.MkdirAll(draftDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	engines := make(map[string]*fakeEngine)
+	getOrCreateEng := func(id string) *fakeEngine {
+		mu.Lock()
+		defer mu.Unlock()
+		if e, ok := engines[id]; ok {
+			return e
+		}
+		e := newFakeEngine()
+		engines[id] = e
+		return e
+	}
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(id string, _ EngineOptions) Engine {
+			return getOrCreateEng(id)
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 磁盘新建 agents/fresh/agent.json：下一次 Submit 自动发现并拉起 fresh
+	if err := writeAgentManifestAtomic(cfgDir, "fresh", AgentConfig{Name: "Fresh", Model: DefaultModelPreset}); err != nil {
+		t.Fatal(err)
+	}
+	vMain := newTestView(gw, "s-hot")
+	if !vMain.SubmitInput("detect fresh") {
+		t.Fatal("Submit failed")
+	}
+	waitKeyIdle(t, gw, vMain.key)
+	if !containsString(gw.AgentIDs(), "fresh") {
+		t.Fatalf("expected fresh agent after directory add, got %v", gw.AgentIDs())
+	}
+
+	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：自动激活
+	if err := writeAgentManifestAtomic(cfgDir, "draft", AgentConfig{Name: "Draft", Model: DefaultModelPreset}); err != nil {
+		t.Fatal(err)
+	}
+	if !vMain.SubmitInput("detect draft") {
+		t.Fatal("Submit failed")
+	}
+	waitKeyIdle(t, gw, vMain.key)
+	if !containsString(gw.AgentIDs(), "draft") {
+		t.Fatalf("expected draft agent after adding agent.json, got %v", gw.AgentIDs())
+	}
+
+	// 3. 把运行中 ops 的 agent.json 改坏：发出 agent_ignored 告警，且 ops 保留上一份有效配置继续运行，不中断用户对话
+	opsManifest := agentManifestPath(cfgDir, "ops")
+	if err := os.WriteFile(opsManifest, []byte(`{"name":"Broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(opsManifest, future, future)
+
+	vOps := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "uid-hotdir", SessionID: "s-ops"}}
+	if !vOps.SubmitInput("ops still runs") {
+		t.Fatal("Submit on ops with broken edit must still run on previous valid config")
+	}
+	waitKeyIdle(t, gw, vOps.key)
+	if !containsString(gw.AgentIDs(), "ops") {
+		t.Fatalf("running ops must stay alive on broken agent.json, got %v", gw.AgentIDs())
+	}
+	if n := readNotice(t, vOps); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "ops") {
+		t.Fatalf("expected agent_ignored warning for ops, got %+v", n)
+	}
+
+	// 修复 ops/agent.json 后自动热应用新名字
+	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{Name: "FixedOps", Model: "alt"}); err != nil {
+		t.Fatal(err)
+	}
+	future = future.Add(2 * time.Second)
+	_ = os.Chtimes(opsManifest, future, future)
+	if !vOps.SubmitInput("ops fixed") {
+		t.Fatal("Submit after fixing ops failed")
+	}
+	waitKeyIdle(t, gw, vOps.key)
+	opsEng := getOrCreateEng("ops")
+	opsEng.mu.Lock()
+	var lastAppliedName string
+	if len(opsEng.appliedCfgs) > 0 {
+		lastAppliedName = opsEng.appliedCfgs[len(opsEng.appliedCfgs)-1].AgentName
+	}
+	opsEng.mu.Unlock()
+	if lastAppliedName != "FixedOps" {
+		t.Fatalf("ops last applied name = %q, want FixedOps", lastAppliedName)
+	}
+
+	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，ops 必须按失效淘汰退役，而不应靠 prev 硬保导致整次重载失败
+	diskCfg, err := LoadGatewayConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(diskCfg.Models, "alt")
+	writeGatewayJSONForTest(t, cfgPath, diskCfg)
+	future = future.Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+
+	if !vMain.SubmitInput("drop alt preset") {
+		t.Fatal("Submit after deleting alt preset failed")
+	}
+	waitKeyIdle(t, gw, vMain.key)
+	if containsString(gw.AgentIDs(), "ops") {
+		t.Fatalf("ops referencing deleted model preset must be retired, got %v", gw.AgentIDs())
+	}
+
+	// 5. 删掉在途运行的次级 Agent (fresh) 目录：等在途 turn 收尾后回收，不强杀；并验证只剩最后一个 Agent 时删光全部目录拒绝并告警
+	freshEng := getOrCreateEng("fresh")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	freshEng.mu.Lock()
+	freshEng.runHandler = func(ctx context.Context, _ engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		close(started)
+		select {
+		case <-release:
+			return engine.TurnOutcomeCompleted
+		case <-ctx.Done():
+			return engine.TurnOutcomeCancelled
+		}
+	}
+	freshEng.mu.Unlock()
+
+	freshKey := SessionKey{AgentID: "fresh", UserID: "uid-hotdir", SessionID: "s-fresh"}
+	if _, ok := gw.Submit(freshKey, "busy fresh"); !ok {
+		t.Fatal("Submit fresh failed")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fresh turn did not start")
+	}
+	if err := os.RemoveAll(agentDir(cfgDir, "fresh")); err != nil {
+		t.Fatal(err)
+	}
+	if !vMain.SubmitInput("retire busy fresh") {
+		t.Fatal("Submit main failed")
+	}
+	waitKeyIdle(t, gw, vMain.key)
+	if containsString(gw.AgentIDs(), "fresh") {
+		t.Fatalf("deleted fresh directory must be removed from active agents, got %v", gw.AgentIDs())
+	}
+	if _, _, sh := fakeStats(freshEng); sh != 0 {
+		t.Fatal("busy retired fresh engine must not be shut down mid-turn")
+	}
+	close(release)
+	waitKeyIdle(t, gw, freshKey)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, _, sh := fakeStats(freshEng); sh == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, _, sh := fakeStats(freshEng); sh != 1 {
+		t.Fatalf("retired fresh engine shutdowns = %d, want 1", sh)
+	}
+
+	// 删光最后剩余的有效 Agent：保留既有快照并发出 config_reload_failed 告警
+	for _, id := range []string{"draft", "main"} {
+		if err := os.RemoveAll(agentDir(cfgDir, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !vMain.SubmitInput("empty all agents") {
+		t.Fatal("Submit after deleting all agents failed")
+	}
+	waitKeyIdle(t, gw, vMain.key)
+	if !containsString(gw.AgentIDs(), "main") {
+		t.Fatalf("removing all agents must keep previous running agents, got %v", gw.AgentIDs())
+	}
+	if n := readNotice(t, vMain); n.Kind != engine.NoticeWarning || n.Code != "config_reload_failed" {
+		t.Fatalf("expected config_reload_failed when all agents removed, got %+v", n)
+	}
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

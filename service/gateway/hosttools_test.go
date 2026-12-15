@@ -16,12 +16,14 @@ import (
 )
 
 // newAdminToolGateway 建一个已加载配置、按 agentID 返回独立 fakeEngine 的网关。
-func newAdminToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*fakeEngine) *Gateway {
+func newAdminToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*fakeEngine) (*Gateway, map[string]EngineOptions) {
 	t.Helper()
 	store, _ := newTestConfigStore(t, cfg)
+	seenOpts := make(map[string]EngineOptions)
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(agentID string, _ []tool.Tool) Engine {
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			seenOpts[agentID] = opts
 			if fe, ok := engines[agentID]; ok {
 				return fe
 			}
@@ -34,7 +36,7 @@ func newAdminToolGateway(t *testing.T, cfg *GatewayConfig, engines map[string]*f
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	return gw
+	return gw, seenOpts
 }
 
 func callAdminTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, error) {
@@ -73,7 +75,7 @@ func adminToolConfig() *GatewayConfig {
 
 func TestAdminToolsNeverLeakCredentials(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
 
 	res, err := callAdminTool(t, gw, "main", "gateway_list_agents", `{}`)
 	if err != nil {
@@ -114,7 +116,7 @@ func TestAdminToolsNeverLeakCredentials(t *testing.T) {
 
 func TestAddAgentGuardrails(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, seenOpts := newAdminToolGateway(t, adminToolConfig(), engines)
 
 	for _, args := range []string{
 		`{"id":"../escape","model":"default"}`,
@@ -157,8 +159,8 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if len(engines["reviewer"].startedCfgs) != 1 || engines["reviewer"].startedCfgs[0].IncludeBuiltinGuide {
-		t.Fatal("new agent engine must not include builtin guide")
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 0 || revOpts.BuiltinSkills != nil {
+		t.Fatalf("new agent engine must not receive host tools or builtin skills: %+v", revOpts)
 	}
 
 	// 验证 invalid addAgent (如非法 MCP) 先校验失败，绝不留下孤儿 SOUL.md 目录
@@ -173,7 +175,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 
 func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
 
 	// 不带 headers 的更新必须保留已存密钥
 	if _, err := callAdminTool(t, gw, "main", "mcp_upsert",
@@ -259,7 +261,7 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 	var factoryCalls int
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(_ string, _ []tool.Tool) Engine {
+		EngineFactory: func(_ string, _ EngineOptions) Engine {
 			factoryCalls++
 			if factoryCalls == 1 {
 				return oldEng
@@ -332,7 +334,7 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	store, _ := newTestConfigStore(t, cfg)
 	gw := New(Options{
 		Store:         store,
-		EngineFactory: func(string, []tool.Tool) Engine { return fe },
+		EngineFactory: func(string, EngineOptions) Engine { return fe },
 	})
 	defer gw.Close()
 	if err := gw.Init(); err != nil {
@@ -354,7 +356,7 @@ func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 
 func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	gw := newAdminToolGateway(t, adminToolConfig(), engines)
+	gw, _ := newAdminToolGateway(t, adminToolConfig(), engines)
 
 	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
 	cfgPath := gw.store.Options().ConfigPath
@@ -392,7 +394,7 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		t.Fatalf("explicit clear failed: %+v", ag.HttpMcp[0])
 	}
 
-	// 默认 EngineFactory 透传 hostTools
+	// 默认 EngineFactory 透传 EngineOptions
 	defGw := New(Options{Store: gw.store})
 	eng := defGw.newEngine(DefaultAgentID, true)
 	if eng == nil {

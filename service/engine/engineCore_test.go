@@ -271,10 +271,9 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	}
 
 	initialCfg := &config.Config{
-		AgentID:             "main",
-		AgentName:           "HyperBot",
-		IncludeBuiltinGuide: true,
-		DefaultUserID:       "uid-1",
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		DefaultUserID: "uid-1",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},
@@ -343,10 +342,9 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	}
 
 	updatedCfg := &config.Config{
-		AgentID:             "main",
-		AgentName:           "HyperBot",
-		IncludeBuiltinGuide: true,
-		DefaultUserID:       "uid-1",
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		DefaultUserID: "uid-1",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},
@@ -433,10 +431,9 @@ func TestConcurrentApplyConfigRefreshAndAgentBuildIsRaceFree(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		AgentID:             "main",
-		AgentName:           "HyperBot",
-		IncludeBuiltinGuide: true,
-		DefaultUserID:       "uid-race",
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		DefaultUserID: "uid-race",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},

@@ -14,7 +14,6 @@ import (
 	"HyperBot/service/engine/config"
 
 	"github.com/google/uuid"
-	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 const turnShutdownTimeout = 2 * time.Second
@@ -71,24 +70,28 @@ type retiredEngine struct {
 // structuralSignature 标识必须重建实例才能生效的字段：会话库/记忆库/工作目录与管理权限
 // 都在 Start 时绑定，原地 ApplyConfig 不会切换它们。
 func structuralSignature(cfg *config.Config, admin bool) string {
-	return fmt.Sprintf("%s|%s|%s|%t|%t", cfg.AgentID, cfg.Workspace, cfg.DataDir, cfg.IncludeBuiltinGuide, admin)
+	return fmt.Sprintf("%s|%s|%s|%t", cfg.AgentID, cfg.Workspace, cfg.DataDir, admin)
 }
 
-// newEngine 按管理权限决定是否注入宿主工具，再经工厂构造实例。
+// newEngine 按管理权限决定是否注入宿主工具与内置运维技能，再经工厂构造实例。
 func (g *Gateway) newEngine(agentID string, admin bool) Engine {
-	var hostTools []tool.Tool
+	var opts EngineOptions
 	if admin {
-		hostTools = g.adminTools(agentID)
+		opts.HostTools = g.adminTools(agentID)
+		opts.BuiltinSkills = adminBuiltinSkills
 	}
-	return g.factory(agentID, hostTools)
+	return g.factory(agentID, opts)
 }
 
 // New 构造 Gateway 实例，尚未探测配置或启动任何 Agent。
 func New(opts Options) *Gateway {
 	factory := opts.EngineFactory
 	if factory == nil {
-		factory = func(_ string, hostTools []tool.Tool) Engine {
-			return engine.New(engine.WithHostTools(hostTools...))
+		factory = func(_ string, eo EngineOptions) Engine {
+			return engine.New(
+				engine.WithHostTools(eo.HostTools...),
+				engine.WithBuiltinSkills(eo.BuiltinSkills),
+			)
 		}
 	}
 	g := &Gateway{

@@ -12,6 +12,7 @@ import (
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -31,14 +32,21 @@ func WithHostTools(tools ...tool.Tool) Option {
 	}
 }
 
+// WithBuiltinSkills 注入纯内存内置技能仓库（由调用方按权限决定内容），仅挂载到主 agent，
+// 叠在用户技能目录之后（同名由用户技能覆盖），Worker 与 TUI 技能列表均不可见。
+func WithBuiltinSkills(repos ...skill.Repository) Option {
+	return func(e *Engine) {
+		e.runtime.builtinSkills = newCompositeSkillRepo(repos...)
+	}
+}
+
 // New 创建尚未启动的纯执行内核实例（默认不触盘、零进程全局副作用）。
 func New(opts ...Option) *Engine {
 	sink := &sinkHolder{}
 	runtime := &runtimeState{
-		agentID:       defaultAgentID,
-		agentName:     "HyperBot",
-		sink:          sink,
-		builtinSkills: mustLoadBuiltinSkills(),
+		agentID:   defaultAgentID,
+		agentName: "HyperBot",
+		sink:      sink,
 	}
 	runs := newRunRegistry()
 	e := &Engine{runtime: runtime, runs: runs, prepare: runtime.refreshSkills}
@@ -89,13 +97,12 @@ func (e *Engine) ApplyConfig(ctx context.Context, cfg *config.Config) (RuntimeIn
 	return e.runtime.runtimeInfo(), nil
 }
 
-// applyStartupConfigLocked 写入全部配置字段。结构性字段（agentID/includeBuiltinGuide/workspace/dataDir/outputDir）
+// applyStartupConfigLocked 写入全部配置字段。结构性字段（agentID/workspace/dataDir/outputDir）
 // 只在 Start 绑定：变更它们由 Gateway 重建实例负责，不在 ApplyConfig 里原地切换。
 func (r *runtimeState) applyStartupConfigLocked(cfg *config.Config) {
 	if id := strings.TrimSpace(cfg.AgentID); id != "" {
 		r.agentID = id
 	}
-	r.includeBuiltinGuide = cfg.IncludeBuiltinGuide
 	r.workspace = cfg.Workspace
 	r.dataDir = cfg.DataDir
 	r.outputDir = cfg.OutputDir

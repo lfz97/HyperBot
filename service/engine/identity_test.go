@@ -26,14 +26,13 @@ func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string, o
 		}
 	}
 	cfg := &config.Config{
-		AgentID:             "main",
-		AgentName:           agentName,
-		IncludeBuiltinGuide: true,
-		DefaultUserID:       "uid-1",
-		Workspace:           ws,
-		DataDir:             dataDir,
-		SkillDirs:           skillDirs,
-		OutputDir:           filepath.Join(root, "output"),
+		AgentID:       "main",
+		AgentName:     agentName,
+		DefaultUserID: "uid-1",
+		Workspace:     ws,
+		DataDir:       dataDir,
+		SkillDirs:     skillDirs,
+		OutputDir:     filepath.Join(root, "output"),
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",

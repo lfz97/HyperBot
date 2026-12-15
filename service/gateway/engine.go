@@ -6,6 +6,7 @@ import (
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 
+	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -24,6 +25,12 @@ type Engine interface {
 	Shutdown()
 }
 
-// EngineFactory 按 agentID 构造独立 Engine 实例；hostTools 由 Gateway 按管理权限决定，
-// 仅挂载到主 agent（Worker 不持有控制面能力）。
-type EngineFactory func(agentID string, hostTools []tool.Tool) Engine
+// EngineOptions 携带 Gateway 按管理权限为单个 Agent 装配的宿主注入项：
+// 宿主工具与纯内存内置技能均仅挂载到主 agent（Worker 不可见）。
+type EngineOptions struct {
+	HostTools     []tool.Tool
+	BuiltinSkills skill.Repository
+}
+
+// EngineFactory 按 agentID 与宿主注入项构造独立 Engine 实例。
+type EngineFactory func(agentID string, opts EngineOptions) Engine

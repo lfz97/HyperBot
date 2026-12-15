@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"embed"
 	"fmt"
 	iofs "io/fs"
 	"path"
@@ -11,9 +10,6 @@ import (
 	"gopkg.in/yaml.v2"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 )
-
-//go:embed builtinskills
-var builtinSkillsFS embed.FS
 
 // embedSkillRepo 基于只读 fs.FS（如 embed.FS）在内存中提供技能定义。
 type embedSkillRepo struct {
@@ -26,15 +22,8 @@ var (
 	_ skill.RootedRepository = (*compositeSkillRepo)(nil)
 )
 
-func mustLoadBuiltinSkills() skill.Repository {
-	repo, err := newEmbedSkillRepo(builtinSkillsFS, "builtinskills")
-	if err != nil {
-		panic(fmt.Sprintf("load builtin skills: %v", err))
-	}
-	return repo
-}
-
-func newEmbedSkillRepo(fsys iofs.FS, root string) (*embedSkillRepo, error) {
+// NewEmbedSkillRepo 从只读 fs.FS（如 embed.FS）加载纯内存技能仓库，无磁盘路径绑定。
+func NewEmbedSkillRepo(fsys iofs.FS, root string) (skill.Repository, error) {
 	if fsys == nil {
 		return nil, fmt.Errorf("skill fs is nil")
 	}

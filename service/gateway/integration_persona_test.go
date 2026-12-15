@@ -9,8 +9,6 @@ import (
 	"testing"
 
 	"HyperBot/service/engine"
-
-	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // TestRealEnginePersonaAndAdminIsolation 用真实 Engine（非桩）验证 Phase 2 的端到端装配：
@@ -95,16 +93,24 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 			t.Errorf("non-admin reviewer must not see host concept %q", hostConcept)
 		}
 	}
-	if reviewerCfg.IncludeBuiltinGuide || !mainCfg.IncludeBuiltinGuide {
-		t.Fatalf("includeBuiltinGuide flags: main=%v reviewer=%v", mainCfg.IncludeBuiltinGuide, reviewerCfg.IncludeBuiltinGuide)
-	}
 
 	hostToolsByAgent := map[string]int{}
+	hasGuideByAgent := map[string]bool{}
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(agentID string, hostTools []tool.Tool) Engine {
-			hostToolsByAgent[agentID] = len(hostTools)
-			return engine.New(engine.WithHostTools(hostTools...))
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			hostToolsByAgent[agentID] = len(opts.HostTools)
+			if opts.BuiltinSkills != nil {
+				for _, s := range opts.BuiltinSkills.Summaries() {
+					if s.Name == "hyperbot-guide" {
+						hasGuideByAgent[agentID] = true
+					}
+				}
+			}
+			return engine.New(
+				engine.WithHostTools(opts.HostTools...),
+				engine.WithBuiltinSkills(opts.BuiltinSkills),
+			)
 		},
 	})
 	defer gw.Close()
@@ -114,9 +120,19 @@ func TestRealEnginePersonaAndAdminIsolation(t *testing.T) {
 	if hostToolsByAgent[DefaultAgentID] != 5 || hostToolsByAgent["reviewer"] != 0 {
 		t.Fatalf("host tool injection = %+v, want main:5 reviewer:0", hostToolsByAgent)
 	}
+	if !hasGuideByAgent[DefaultAgentID] || hasGuideByAgent["reviewer"] {
+		t.Fatalf("builtin guide injection = %+v, want main:true reviewer:false", hasGuideByAgent)
+	}
 
 	mainEng := gw.engineFor(DefaultAgentID).(*engine.Engine)
 	reviewerEng := gw.engineFor("reviewer").(*engine.Engine)
+	for id, eng := range map[string]*engine.Engine{DefaultAgentID: mainEng, "reviewer": reviewerEng} {
+		for _, it := range eng.SkillItems() {
+			if it.Cmd == "hyperbot-guide" {
+				t.Errorf("%s SkillItems() must not expose builtin hyperbot-guide", id)
+			}
+		}
+	}
 
 	// 存储归口：两个 Agent 各自 DataDir 下的 session.db / memory.db，业务工作目录保持干净
 	for id, dir := range map[string]string{

@@ -15,7 +15,6 @@ import (
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/model"
-	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
@@ -224,7 +223,7 @@ func newSingleFakeGateway(t *testing.T, fe *fakeEngine, withConfig bool, opts ..
 	store, cfgPath := newTestConfigStore(t, diskCfg)
 	gwOpts := Options{
 		Store:         store,
-		EngineFactory: func(string, []tool.Tool) Engine { return fe },
+		EngineFactory: func(string, EngineOptions) Engine { return fe },
 	}
 	for _, fn := range opts {
 		fn(&gwOpts)
@@ -810,7 +809,7 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	store, _ := newTestConfigStore(t, nil)
 	gw := New(Options{
 		Store:         store,
-		EngineFactory: func(string, []tool.Tool) Engine { return eng },
+		EngineFactory: func(string, EngineOptions) Engine { return eng },
 	})
 	defer gw.Close()
 
@@ -1173,14 +1172,14 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		}
 	}
 
-	hostToolsByAgent := make(map[string][]tool.Tool)
-	var hostToolsMu sync.Mutex
+	optsByAgent := make(map[string]EngineOptions)
+	var optsMu sync.Mutex
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(agentID string, hostTools []tool.Tool) Engine {
-			hostToolsMu.Lock()
-			hostToolsByAgent[agentID] = hostTools
-			hostToolsMu.Unlock()
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			optsMu.Lock()
+			optsByAgent[agentID] = opts
+			optsMu.Unlock()
 			return engines[agentID]
 		},
 	})
@@ -1199,15 +1198,15 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		t.Fatalf("injected configs mismatch: main=%+v ops=%+v", engines["main"].startedCfgs, engines["ops"].startedCfgs)
 	}
 
-	// 宿主管理工具只注入管理型 Agent（main），普通业务 Agent 一个都拿不到
-	hostToolsMu.Lock()
-	mainTools, opsTools := hostToolsByAgent["main"], hostToolsByAgent["ops"]
-	hostToolsMu.Unlock()
-	if len(mainTools) != 5 {
-		t.Fatalf("main host tools = %d, want 5", len(mainTools))
+	// 宿主管理工具与内置运维技能只注入管理型 Agent（main），普通业务 Agent 一个都拿不到
+	optsMu.Lock()
+	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
+	optsMu.Unlock()
+	if len(mainOpts.HostTools) != 5 || mainOpts.BuiltinSkills == nil {
+		t.Fatalf("main options = %+v, want 5 host tools and non-nil BuiltinSkills", mainOpts)
 	}
-	if len(opsTools) != 0 {
-		t.Fatalf("non-admin ops host tools = %d, want 0", len(opsTools))
+	if len(opsOpts.HostTools) != 0 || opsOpts.BuiltinSkills != nil {
+		t.Fatalf("non-admin ops options = %+v, want 0 host tools and nil BuiltinSkills", opsOpts)
 	}
 
 	keyMain := SessionKey{AgentID: "main", UserID: "alice", SessionID: "chat-1"}
@@ -1536,7 +1535,7 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	engines["ops"].startInfo.CWD = "/ws/ops"
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(agentID string, _ []tool.Tool) Engine {
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
 			return engines[agentID]
 		},
 	})
@@ -1570,7 +1569,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 	}
 	gw1 := New(Options{
 		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath1, WorkDir: dir1}),
-		EngineFactory: func(string, []tool.Tool) Engine { return newFakeEngine() },
+		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
 	})
 	defer gw1.Close()
 	if err := gw1.Init(); err != nil {
@@ -1616,7 +1615,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 	}
 	gw2 := New(Options{
 		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath2, WorkDir: dir2}),
-		EngineFactory: func(string, []tool.Tool) Engine { return newFakeEngine() },
+		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
 	})
 	defer gw2.Close()
 	if err := gw2.Init(); err != nil {
@@ -1682,7 +1681,7 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	list := []*fakeEngine{oldEng, newEng, thirdEng}
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(string, []tool.Tool) Engine {
+		EngineFactory: func(string, EngineOptions) Engine {
 			fe := list[idx]
 			idx++
 			return fe

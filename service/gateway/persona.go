@@ -146,7 +146,7 @@ func assembleAgentPrompt(agentID, name string, ag AgentConfig, admin bool, p age
 		}
 	}
 	if admin {
-		sections = append(sections, hostAdminContext(p.configDir))
+		sections = append(sections, hostAdminContext(p))
 	}
 
 	var sb strings.Builder
@@ -183,24 +183,20 @@ func capRunes(s string, max int) string {
 	return strings.TrimRight(string(r[:max]), " \t\n") + personaTruncateMarker
 }
 
-// hostAdminContext 是仅注入管理型 Agent 的宿主语境：普通业务 Bot 不该知道宿主配置在哪。
-func hostAdminContext(configDir string) string {
+// hostAdminContext 是仅注入管理型 Agent 的宿主语境：只给解析路径、红线约束与 hyperbot-guide 加载提示，
+// 不在系统提示词重复工具清单（由工具 schema 与 hyperbot-guide 按需承载）。
+func hostAdminContext(p agentPaths) string {
 	var sb strings.Builder
 	sb.WriteString("# Host Management Context\n\n")
-	sb.WriteString("You are a management agent for this HyperBot host. ")
-	if configDir != "" {
-		sb.WriteString("Host configuration directory: `" + configDir + "`.\n\n")
+	sb.WriteString("You are a management agent for this HyperBot host. Load the `hyperbot-guide` skill via `skill_load` before managing agents or MCP servers, authoring skills or persona files, troubleshooting logs, or answering HyperBot usage questions.\n\n")
+	if p.configDir != "" {
+		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `agents/<agent-id>/`).\n")
 	} else {
-		sb.WriteString("\n")
+		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `agents/<agent-id>/`.\n")
 	}
-	sb.WriteString("- `" + DefaultConfigFile + "` — gateway configuration: `user`, `observability`, `models` presets, `agents`, `channels`, `bindings`.\n")
-	sb.WriteString("- `" + DefaultSkillsFolder + "/` — shared skill packages; each agent also has a private `skills/` under its data directory.\n")
-	sb.WriteString("- `" + DefaultLogFile + "` — framework, MCP and compaction log.\n")
-	sb.WriteString("- `agents/<agent-id>/` — per-agent assets: `" + PersonaSoulFile + "` (persona), `" + PersonaAgentsFile + "` (rules), `" + PersonaUserFile + "` (user profile), `memory.db`, `session.db`, private `skills/`.\n\n")
-	sb.WriteString("Use the host tools instead of editing `" + DefaultConfigFile + "` with file or shell tools — they validate, write atomically and hot-apply:\n")
-	sb.WriteString("- `gateway_list_agents` — inspect agents and available model presets (credentials are redacted).\n")
-	sb.WriteString("- `gateway_add_agent` — create a new agent from an existing model preset; optionally seed its `" + PersonaSoulFile + "` / `" + PersonaAgentsFile + "`.\n")
-	sb.WriteString("- `mcp_list` / `mcp_upsert` / `mcp_remove` — manage an agent's MCP servers.\n\n")
-	sb.WriteString("Hard limits: model presets, API keys, `observability` and global settings are human-only (use `/config` or edit the file yourself); agents cannot be deleted; new agents are never administrators. Changes to an agent's `workspace` / `data_dir` / `admin` rebuild that agent instance, so never point them at a directory another running agent owns.\n")
+	if p.dataDir != "" {
+		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
+	}
+	sb.WriteString("\nNever edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for allowed changes, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, deleting agents, or changing `workspace` / `data_dir` / `admin`).\n")
 	return sb.String()
 }

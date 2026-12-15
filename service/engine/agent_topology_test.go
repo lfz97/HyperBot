@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"HyperBot/service/engine/config"
 	hyperbotsession "HyperBot/service/engine/session"
@@ -26,7 +27,6 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	r := e.runtime
 	r.agentID = "main"
 	r.agentName = "HyperBot"
-	r.includeBuiltinGuide = true
 	r.systemPrompt = "MAIN PROMPT"
 	r.workerPrompt = "WORKER PROMPT"
 	r.config.replace(&config.Config{Model: m})
@@ -275,7 +275,6 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	hostTool := functionTools.GetTodoTools()[0]
 	e := New(WithHostTools(hostTool))
 	e.runtime.agentID = "main"
-	e.runtime.includeBuiltinGuide = true
 	e.runtime.config.replace(&config.Config{Model: config.Model{
 		APIType: "openai", Model: "test-model", MaxTokens: 1024, ContextWindow: 8192,
 	}})
@@ -304,21 +303,43 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	}
 }
 
-func TestBuiltinGuideOnlyVisibleWhenEnabled(t *testing.T) {
-	for _, include := range []bool{true, false} {
-		e := New()
-		e.runtime.includeBuiltinGuide = include
-		repo := e.runtime.mainSkillRepoSnapshot()
-		hasGuide := false
-		if repo != nil {
-			for _, s := range repo.Summaries() {
-				if s.Name == "hyperbot-guide" {
-					hasGuide = true
+func TestBuiltinSkillsOnlyVisibleWhenInjected(t *testing.T) {
+	builtin, err := NewEmbedSkillRepo(fstest.MapFS{
+		"b/host-guide/SKILL.md": {Data: []byte("---\nname: host-guide\ndescription: injected\n---\nbody\n")},
+	}, "b")
+	if err != nil {
+		t.Fatalf("NewEmbedSkillRepo: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		opts    []Option
+		wantHas bool
+	}{
+		{name: "without WithBuiltinSkills", opts: nil, wantHas: false},
+		{name: "with WithBuiltinSkills", opts: []Option{WithBuiltinSkills(builtin)}, wantHas: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New(tc.opts...)
+			repo := e.runtime.mainSkillRepoSnapshot()
+			hasGuide := false
+			if repo != nil {
+				for _, s := range repo.Summaries() {
+					if s.Name == "host-guide" {
+						hasGuide = true
+					}
 				}
 			}
-		}
-		if hasGuide != include {
-			t.Errorf("IncludeBuiltinGuide=%v: hyperbot-guide visible=%v, want %v", include, hasGuide, include)
-		}
+			if hasGuide != tc.wantHas {
+				t.Errorf("mainSkillRepoSnapshot has host-guide=%v, want %v", hasGuide, tc.wantHas)
+			}
+			if workerRepo := e.runtime.skillRepoSnapshot(); workerRepo != nil {
+				for _, s := range workerRepo.Summaries() {
+					if s.Name == "host-guide" {
+						t.Errorf("worker skillRepoSnapshot must never expose injected builtin skill")
+					}
+				}
+			}
+		})
 	}
 }

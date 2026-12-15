@@ -496,18 +496,17 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	}
 
 	return &config.Config{
-		AgentID:             agentID,
-		AgentName:           name,
-		IncludeBuiltinGuide: admin,
-		DefaultUserID:       c.User.UserID,
-		Workspace:           p.workspace,
-		DataDir:             p.dataDir,
-		SkillDirs:           p.skillDirs,
-		OutputDir:           strings.TrimSpace(opts.OutputDir),
-		AgentPrompt:         agentPrompt,
-		Model:               mdl,
-		HttpMcp:             cloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:            cloneStdinMCPs(ag.StdinMcp),
+		AgentID:       agentID,
+		AgentName:     name,
+		DefaultUserID: c.User.UserID,
+		Workspace:     p.workspace,
+		DataDir:       p.dataDir,
+		SkillDirs:     p.skillDirs,
+		OutputDir:     strings.TrimSpace(opts.OutputDir),
+		AgentPrompt:   agentPrompt,
+		Model:         mdl,
+		HttpMcp:       cloneHttpMCPs(ag.HttpMcp),
+		StdinMcp:      cloneStdinMCPs(ag.StdinMcp),
 	}, nil
 }
 

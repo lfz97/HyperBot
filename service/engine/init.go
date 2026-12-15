@@ -73,16 +73,15 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 
 // runtimeState 拥有配置快照、Agent、工具、存储及其生命周期。
 type runtimeState struct {
-	config              configStore
-	agentID             string
-	agentName           string
-	includeBuiltinGuide bool
-	workspace           string
-	dataDir             string
-	skillDirs           []string
-	outputDir           string
-	agentPrompt         string
-	hostTools           []tool.Tool
+	config      configStore
+	agentID     string
+	agentName   string
+	workspace   string
+	dataDir     string
+	skillDirs   []string
+	outputDir   string
+	agentPrompt string
+	hostTools   []tool.Tool
 
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository
@@ -139,20 +138,13 @@ func (r *runtimeState) setDisplayName(name string) {
 	r.assetsMu.Unlock()
 }
 
-// mainSkillRepoSnapshot 叠加用户技能与内置运维技能；内置 hyperbot-guide 仅在 IncludeBuiltinGuide 开启时暴露。
+// mainSkillRepoSnapshot 叠加用户技能与构造期注入的内置技能（同名由用户技能覆盖）。
 func (r *runtimeState) mainSkillRepoSnapshot() skill.Repository {
 	r.assetsMu.RLock()
 	userRepo := r.skillRepo
 	builtin := r.builtinSkills
 	r.assetsMu.RUnlock()
-	var repos []skill.Repository
-	if userRepo != nil {
-		repos = append(repos, userRepo)
-	}
-	if builtin != nil && r.includeBuiltinGuide {
-		repos = append(repos, builtin)
-	}
-	return newCompositeSkillRepo(repos...)
+	return newCompositeSkillRepo(userRepo, builtin)
 }
 
 // Agentrunner 持有底层 ManagedRunner 实例（不再持有全局单一 sessionID）。

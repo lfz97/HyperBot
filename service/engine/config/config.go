@@ -4,18 +4,17 @@ package config
 // Engine 不读写配置文件、不执行配置校验。
 // AgentID 是稳定配置主键（会话/记忆/待办的存储键），AgentName 仅用于提示词自称与 UI 展示。
 type Config struct {
-	AgentID             string
-	AgentName           string
-	IncludeBuiltinGuide bool
-	DefaultUserID       string
-	Workspace           string
-	DataDir             string
-	SkillDirs           []string
-	OutputDir           string
-	AgentPrompt         string
-	Model               Model
-	HttpMcp             []HttpMCP
-	StdinMcp            []StdinMCP
+	AgentID       string
+	AgentName     string
+	DefaultUserID string
+	Workspace     string
+	DataDir       string
+	SkillDirs     []string
+	OutputDir     string
+	AgentPrompt   string
+	Model         Model
+	HttpMcp       []HttpMCP
+	StdinMcp      []StdinMCP
 }
 
 // Clone 返回 Config 的深拷贝，防止调用方后续修改底层切片/map/指针影响已发布的快照。

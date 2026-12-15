@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -13,92 +12,6 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
-
-func collectConfigJSONKeys(t reflect.Type, visited map[reflect.Type]bool, out map[string]struct{}) {
-	for t.Kind() == reflect.Ptr || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return
-	}
-	if visited[t] {
-		return
-	}
-	visited[t] = true
-
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		parts := strings.Split(tag, ",")
-		name := strings.TrimSpace(parts[0])
-		if name != "" {
-			out[name] = struct{}{}
-		}
-		collectConfigJSONKeys(f.Type, visited, out)
-	}
-}
-
-func TestBuiltinSkillsLoadAndCoverAllConfigFields(t *testing.T) {
-	repo := mustLoadBuiltinSkills()
-	sums := repo.Summaries()
-	if len(sums) == 0 {
-		t.Fatal("mustLoadBuiltinSkills returned no skills")
-	}
-
-	var found bool
-	for _, s := range sums {
-		if s.Name == "hyperbot-guide" {
-			found = true
-			if strings.TrimSpace(s.Description) == "" {
-				t.Fatal("hyperbot-guide description must not be empty")
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("hyperbot-guide not found in summaries: %+v", sums)
-	}
-
-	sk, err := repo.Get("hyperbot-guide")
-	if err != nil {
-		t.Fatalf("Get(hyperbot-guide): %v", err)
-	}
-	if strings.TrimSpace(sk.Body) == "" {
-		t.Fatal("hyperbot-guide body must not be empty")
-	}
-
-	if p, err := repo.Path("hyperbot-guide"); err == nil {
-		t.Fatalf("Path(hyperbot-guide) = %q, want error for in-memory skill", p)
-	}
-
-	if !strings.Contains(sk.Body, "https://github.com/lfz97/HyperBot") {
-		t.Fatal("hyperbot-guide must contain public GitHub repo URL")
-	}
-	for _, forbidden := range []string{"/mnt/", "/home/", `D:\`, `C:\`} {
-		if strings.Contains(sk.Body, forbidden) {
-			t.Fatalf("hyperbot-guide must not contain local checkout path %q", forbidden)
-		}
-	}
-
-	keys := make(map[string]struct{})
-	visited := make(map[reflect.Type]bool)
-	for _, sample := range []any{config.Model{}, config.HttpMCP{}, config.StdinMCP{}, config.Observability{}} {
-		collectConfigJSONKeys(reflect.TypeOf(sample), visited, keys)
-	}
-	if len(keys) == 0 {
-		t.Fatal("failed to collect JSON keys from engine config structs")
-	}
-	for k := range keys {
-		if !strings.Contains(sk.Body, "`"+k+"`") {
-			t.Errorf("hyperbot-guide is missing documentation for config JSON field `%s`", k)
-		}
-	}
-}
 
 func TestEmbedSkillRepoDocsAndFrontMatter(t *testing.T) {
 	fsys := fstest.MapFS{
@@ -117,9 +30,9 @@ func TestEmbedSkillRepoDocsAndFrontMatter(t *testing.T) {
 		},
 	}
 
-	repo, err := newEmbedSkillRepo(fsys, "root")
+	repo, err := NewEmbedSkillRepo(fsys, "root")
 	if err != nil {
-		t.Fatalf("newEmbedSkillRepo: %v", err)
+		t.Fatalf("NewEmbedSkillRepo: %v", err)
 	}
 
 	sums := repo.Summaries()
@@ -173,7 +86,7 @@ func TestEmbedSkillRepoDocsAndFrontMatter(t *testing.T) {
 		"root/one/SKILL.md": {Data: []byte("---\nname: same\n---\na\n")},
 		"root/two/SKILL.md": {Data: []byte("---\nname: same\n---\nb\n")},
 	}
-	if _, err := newEmbedSkillRepo(dupFS, "root"); err == nil {
+	if _, err := NewEmbedSkillRepo(dupFS, "root"); err == nil {
 		t.Fatal("duplicate skill name must return error")
 	}
 }
@@ -197,19 +110,19 @@ func TestCompositeSkillRepoPrecedenceAndRoots(t *testing.T) {
 		t.Fatalf("NewFSRepository: %v", err)
 	}
 
-	builtin, err := newEmbedSkillRepo(fstest.MapFS{
+	builtin, err := NewEmbedSkillRepo(fstest.MapFS{
 		"b/shared/SKILL.md":       {Data: []byte("---\nname: shared\ndescription: builtin shared\n---\nbuiltin body\n")},
 		"b/builtin-only/SKILL.md": {Data: []byte("---\nname: builtin-only\ndescription: only in embed\n---\nembed body\n")},
 	}, "b")
 	if err != nil {
-		t.Fatalf("newEmbedSkillRepo: %v", err)
+		t.Fatalf("NewEmbedSkillRepo: %v", err)
 	}
 
 	// nil 处理
 	if got := newCompositeSkillRepo(nil, nil); got != nil {
 		t.Fatalf("all-nil composite = %v, want nil", got)
 	}
-	if got := newCompositeSkillRepo(nil, builtin); got != skill.Repository(builtin) {
+	if got := newCompositeSkillRepo(nil, builtin); got != builtin {
 		t.Fatalf("single non-nil composite should unwrap directly")
 	}
 
@@ -293,13 +206,17 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		}
 	}
 
-	e := New()
-	r := e.runtime
-	cfg := &config.Config{
-		AgentID:             "main",
-		AgentName:           "HyperBot",
-		IncludeBuiltinGuide: true,
-		DefaultUserID:       "uid-skill-test",
+	builtin, err := NewEmbedSkillRepo(fstest.MapFS{
+		"b/host-guide/SKILL.md": {Data: []byte("---\nname: host-guide\ndescription: injected guide\n---\nbuiltin guide body\n")},
+	}, "b")
+	if err != nil {
+		t.Fatalf("NewEmbedSkillRepo: %v", err)
+	}
+
+	plainCfg := &config.Config{
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		DefaultUserID: "uid-skill-test",
 		Workspace:     cwd,
 		DataDir:       dataDir,
 		SkillDirs:     []string{skillsDir},
@@ -313,6 +230,18 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 			MaxTokens:     16384,
 		},
 	}
+	plainEng := New()
+	if _, _, err := plainEng.Start(context.Background(), plainCfg); err != nil {
+		t.Fatalf("plain Start: %v", err)
+	}
+	if repo := plainEng.runtime.mainSkillRepoSnapshot(); repo != nil && len(repo.Summaries()) != 0 {
+		t.Fatalf("plain engine without WithBuiltinSkills exposed unexpected skills: %+v", repo.Summaries())
+	}
+	plainEng.Shutdown()
+
+	e := New(WithBuiltinSkills(builtin))
+	r := e.runtime
+	cfg := plainCfg.Clone()
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -331,19 +260,19 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("initMainAgent: %v", err)
 	}
 	mainLoad := findTool(mainAgent.Tools(), "skill_load")
-	if !skillEnumHas(mainLoad, "hyperbot-guide") {
-		t.Fatal("main agent skill_load schema must include hyperbot-guide")
+	if !skillEnumHas(mainLoad, "host-guide") {
+		t.Fatal("main agent skill_load schema must include host-guide")
 	}
 	callableMain, ok := mainLoad.(tool.CallableTool)
 	if !ok {
 		t.Fatalf("main skill_load is %T, want tool.CallableTool", mainLoad)
 	}
-	res, err := callableMain.Call(context.Background(), []byte(`{"skill":"hyperbot-guide"}`))
+	res, err := callableMain.Call(context.Background(), []byte(`{"skill":"host-guide"}`))
 	if err != nil {
-		t.Fatalf("main skill_load(hyperbot-guide) failed: %v", err)
+		t.Fatalf("main skill_load(host-guide) failed: %v", err)
 	}
-	if res != "loaded: hyperbot-guide" {
-		t.Fatalf("main skill_load result = %v, want %q", res, "loaded: hyperbot-guide")
+	if res != "loaded: host-guide" {
+		t.Fatalf("main skill_load result = %v, want %q", res, "loaded: host-guide")
 	}
 
 	workerAgent, err := r.initWorker()
@@ -351,23 +280,23 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("initWorker: %v", err)
 	}
 	workerLoad := findTool(workerAgent.Tools(), "skill_load")
-	if skillEnumHas(workerLoad, "hyperbot-guide") {
-		t.Fatal("worker skill_load schema must not include hyperbot-guide")
+	if skillEnumHas(workerLoad, "host-guide") {
+		t.Fatal("worker skill_load schema must not include host-guide")
 	}
 	callableWorker, ok := workerLoad.(tool.CallableTool)
 	if !ok {
 		t.Fatalf("worker skill_load is %T, want tool.CallableTool", workerLoad)
 	}
-	if _, err := callableWorker.Call(context.Background(), []byte(`{"skill":"hyperbot-guide"}`)); err == nil {
-		t.Fatal("worker skill_load(hyperbot-guide) must return error")
+	if _, err := callableWorker.Call(context.Background(), []byte(`{"skill":"host-guide"}`)); err == nil {
+		t.Fatal("worker skill_load(host-guide) must return error")
 	}
 
-	// 新增用户技能 + 覆盖同名 hyperbot-guide：下轮 refresh 后两者均按预期生效。
+	// 新增用户技能 + 覆盖同名 host-guide：下轮 refresh 后两者均按预期生效。
 	customDir := filepath.Join(skillsDir, "custom-tool")
-	overrideDir := filepath.Join(skillsDir, "hyperbot-guide")
+	overrideDir := filepath.Join(skillsDir, "host-guide")
 	for dir, body := range map[string]string{
 		customDir:   "---\nname: custom-tool\ndescription: user custom\n---\ncustom body\n",
-		overrideDir: "---\nname: hyperbot-guide\ndescription: user override\n---\noverridden guide body\n",
+		overrideDir: "---\nname: host-guide\ndescription: user override\n---\noverridden guide body\n",
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -393,12 +322,12 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("initMainAgent after refresh: %v", err)
 	}
 	mainLoad2 := findTool(mainAgent2.Tools(), "skill_load")
-	if !skillEnumHas(mainLoad2, "custom-tool") || !skillEnumHas(mainLoad2, "hyperbot-guide") {
-		t.Fatal("main agent must see both custom-tool and hyperbot-guide after refresh")
+	if !skillEnumHas(mainLoad2, "custom-tool") || !skillEnumHas(mainLoad2, "host-guide") {
+		t.Fatal("main agent must see both custom-tool and host-guide after refresh")
 	}
-	skGuide, err := r.mainSkillRepoSnapshot().Get("hyperbot-guide")
+	skGuide, err := r.mainSkillRepoSnapshot().Get("host-guide")
 	if err != nil || !strings.Contains(skGuide.Body, "overridden guide body") {
-		t.Fatalf("user skill did not override hyperbot-guide: sk=%+v err=%v", skGuide, err)
+		t.Fatalf("user skill did not override host-guide: sk=%+v err=%v", skGuide, err)
 	}
 
 	workerAgent2, err := r.initWorker()

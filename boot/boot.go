@@ -8,7 +8,6 @@ import (
 	"HyperBot/service/tui"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
-	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // Boot 按单向依赖顺序装配进程环境、配置存储、多 Agent 网关与 TUI，Init 失败直接返回错误。
@@ -38,8 +37,11 @@ func Boot() error {
 
 	gw := gateway.New(gateway.Options{
 		Store: store,
-		EngineFactory: func(_ string, hostTools []tool.Tool) gateway.Engine {
-			return engine.New(engine.WithHostTools(hostTools...))
+		EngineFactory: func(_ string, opts gateway.EngineOptions) gateway.Engine {
+			return engine.New(
+				engine.WithHostTools(opts.HostTools...),
+				engine.WithBuiltinSkills(opts.BuiltinSkills),
+			)
 		},
 		InitialNotices: env.Notices,
 		OnObservability: func(obs config.Observability) []engine.Notice {

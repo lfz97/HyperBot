@@ -182,7 +182,7 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
 	if mainCfg.Workspace != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, "agents", "main") ||
-		!mainCfg.IncludeBuiltinGuide || mainCfg.AgentID != "main" {
+		mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
 	wantMainSkills := []string{
@@ -199,9 +199,6 @@ func TestResolveAgentConfigHandlesPresetsOverridesPromptFileAndDefaults(t *testi
 	}
 	if opsCfg.AgentName != "ops" || opsCfg.Model.Model != "claude-sonnet-4-6" || !opsCfg.Model.Vision || opsCfg.Model.MaxTokens != config.DefaultMaxTokens {
 		t.Fatalf("unexpected ops model override: %+v", opsCfg.Model)
-	}
-	if opsCfg.IncludeBuiltinGuide {
-		t.Fatal("non-default agent without admin flag must not enable builtin guide")
 	}
 	if !strings.Contains(opsCfg.AgentPrompt, "Inline instruction.") || !strings.Contains(opsCfg.AgentPrompt, "From prompt file.") {
 		t.Fatalf("ops AgentPrompt = %q, want inline + file content", opsCfg.AgentPrompt)
@@ -387,12 +384,8 @@ func TestExplicitAdminFalseAndMCPValidation(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	resolved, err := cfg.ResolveAgentConfig(DefaultAgentID, StoreOptions{WorkDir: "/ws"})
-	if err != nil {
+	if _, err := cfg.ResolveAgentConfig(DefaultAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
 		t.Fatalf("ResolveAgentConfig: %v", err)
-	}
-	if resolved.IncludeBuiltinGuide {
-		t.Fatal("explicit admin=false on main must disable builtin guide")
 	}
 	if IsAgentAdmin(DefaultAgentID, cfg.Agents.Items[DefaultAgentID]) {
 		t.Fatal("IsAgentAdmin must honor explicit false on main")
@@ -427,54 +420,5 @@ func TestExplicitAdminFalseAndMCPValidation(t *testing.T) {
 				t.Fatalf("expected MCP validation error for %s", tc.name)
 			}
 		})
-	}
-}
-
-func collectStructJSONKeys(t reflect.Type, visited map[reflect.Type]bool, out map[string]struct{}) {
-	for t.Kind() == reflect.Ptr || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return
-	}
-	if visited[t] {
-		return
-	}
-	visited[t] = true
-
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		parts := strings.Split(tag, ",")
-		name := strings.TrimSpace(parts[0])
-		if name != "" {
-			out[name] = struct{}{}
-		}
-		collectStructJSONKeys(f.Type, visited, out)
-	}
-}
-
-func TestBuiltinGuideCoversAllGatewayConfigJSONFields(t *testing.T) {
-	bodyBytes, err := os.ReadFile(filepath.Join("..", "engine", "builtinskills", "hyperbot-guide", "SKILL.md"))
-	if err != nil {
-		t.Fatalf("read hyperbot-guide: %v", err)
-	}
-	body := string(bodyBytes)
-
-	keys := make(map[string]struct{})
-	collectStructJSONKeys(reflect.TypeOf(GatewayConfig{}), make(map[reflect.Type]bool), keys)
-	if len(keys) == 0 {
-		t.Fatal("failed to collect JSON keys from GatewayConfig")
-	}
-	for k := range keys {
-		if !strings.Contains(body, "`"+k+"`") {
-			t.Errorf("hyperbot-guide SKILL.md is missing documentation for gateway.json field `%s`", k)
-		}
 	}
 }

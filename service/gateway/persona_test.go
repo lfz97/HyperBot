@@ -50,17 +50,25 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
-		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) {
-		t.Fatal("admin main must receive the host management context")
+		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) ||
+		!strings.Contains(mainCfg.AgentPrompt, "hyperbot-guide") ||
+		!strings.Contains(mainCfg.AgentPrompt, opts.ConfigDir) ||
+		!strings.Contains(mainCfg.AgentPrompt, filepath.Join(opts.ConfigDir, "agents", "main")) {
+		t.Fatalf("admin main must receive slimmed host management context with paths and guide hint, got %q", mainCfg.AgentPrompt)
+	}
+	for _, repeatedTool := range []string{"gateway_add_agent", "mcp_upsert"} {
+		if strings.Contains(mainCfg.AgentPrompt, repeatedTool) {
+			t.Errorf("hostAdminContext should not repeat tool %q", repeatedTool)
+		}
 	}
 	opsCfg, err := cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
 		t.Fatalf("resolve ops: %v", err)
 	}
-	if strings.Contains(opsCfg.AgentPrompt, "# Host Management Context") ||
-		strings.Contains(opsCfg.AgentPrompt, DefaultConfigFile) ||
-		strings.Contains(opsCfg.AgentPrompt, DefaultLogFile) {
-		t.Fatalf("non-admin ops must not see host paths, got %q", opsCfg.AgentPrompt)
+	for _, forbidden := range []string{"# Host Management Context", DefaultConfigFile, DefaultLogFile, "hyperbot-guide"} {
+		if strings.Contains(opsCfg.AgentPrompt, forbidden) {
+			t.Fatalf("non-admin ops must not see host concept %q, got %q", forbidden, opsCfg.AgentPrompt)
+		}
 	}
 	if !strings.HasSuffix(opsCfg.AgentPrompt, "Inline instruction.") {
 		t.Fatalf("inline prompt must come after the persona, got %q", opsCfg.AgentPrompt)
@@ -181,7 +189,7 @@ func TestReloadIfChangedWatchesPersonaFiles(t *testing.T) {
 }
 
 func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
-	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data", IncludeBuiltinGuide: true}
+	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data"}
 	sig := structuralSignature(base, true)
 	for _, tc := range []struct {
 		admin bool
@@ -189,7 +197,6 @@ func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
 	}{
 		{true, func(c *config.Config) { c.Workspace = "/other" }},
 		{true, func(c *config.Config) { c.DataDir = "/other" }},
-		{true, func(c *config.Config) { c.IncludeBuiltinGuide = false }},
 		{false, func(c *config.Config) {}},
 		{true, func(c *config.Config) { c.AgentID = "other" }},
 	} {

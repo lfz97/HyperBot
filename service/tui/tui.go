@@ -27,7 +27,14 @@ type TUI struct {
 	slashPopup *slashPopup
 	bottom     *bottom
 	resume     *resumeList
+	agentList  *agentList
 	cfgPage    *configPage
+
+	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
+	target atomic.Pointer[sessionTarget]
+	// cursor/agents 仅在事件循环内读写。
+	cursor map[string]string
+	agents []wireAgent
 
 	// expand 跨事件循环与 pull goroutine 并发访问（互斥锁保护），spans/anchor 仅在事件循环读写。
 	expand       *expandState
@@ -60,6 +67,7 @@ func NewTui(view EngineView) *TUI {
 		},
 		engine:     view,
 		resume:     newResumeList(),
+		agentList:  newAgentList(),
 		cfgPage:    newConfigPage(),
 		pull:       newPullState(),
 		expand:     newExpandState(),
@@ -132,7 +140,10 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionCheckedOutMsg:
 		t.resume.busy = false
 		t.resume.visible = false
-		if m.err == nil {
+		t.agentList.busy = false
+		t.agentList.visible = false
+		if m.err == nil && m.target.valid() {
+			t.setTarget(m.target)
 			t.resetExpand() // 换会话后历史已替换，须同步作废展开态并强制重组
 		}
 		t.vp.GotoBottom()

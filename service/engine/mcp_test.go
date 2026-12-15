@@ -51,7 +51,7 @@ func equalStrings(a, b []string) bool {
 }
 
 func engineWith(running []tool.ToolSet) *Engine {
-	e := GetEngineService("test")
+	e := New()
 	e.runtime.mcpToolsets = running
 	return e
 }
@@ -276,7 +276,7 @@ func TestDiffRealMCPToolSetsRebuildsOnConfigChange(t *testing.T) {
 }
 
 func TestLoadMCPFromConfig(t *testing.T) {
-	e := GetEngineService("test")
+	e := New()
 	e.runtime.config.replace(&config.Config{
 		HttpMcp: []config.HttpMCP{
 			{Name: "http1", Enabled: true, Type: config.Streamable_HTTP, Endpoint: "http://x"},
@@ -299,65 +299,73 @@ func TestFlushPopulatesMCPCountForStartupBanner(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDir := filepath.Join(cfgDir, "skills")
+	dataDir := filepath.Join(cfgDir, "agents", "main")
 	cwd := filepath.Join(root, "cwd")
-	for _, d := range []string{cfgDir, skillsDir, cwd} {
+	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cfgPath := filepath.Join(cfgDir, "hyperbot.yaml")
-	yamlBody := `user:
-  userid: "uid-test"
-model:
-  model: "deepseek-chat"
-  baseurl: "https://api.deepseek.com"
-  apikey: "sk-test"
-  apitype: "openai"
-  contextwindow: 64000
-http_mcp:
-  - name: "http1"
-    enabled: true
-    type: "streamable_http"
-    endpoint: "http://127.0.0.1:19999/mcp"
-  - name: "http_off"
-    enabled: false
-    type: "streamable_http"
-    endpoint: "http://127.0.0.1:19998/mcp"
-stdin_mcp:
-  - name: "stdio1"
-    enabled: true
-    command: "definitely-not-invoked-at-flush"
-    args: ["--flag"]
-`
-	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
-		t.Fatal(err)
+
+	cfg := &config.Config{
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		Admin:         true,
+		DefaultUserID: "uid-test",
+		Workspace:     cwd,
+		DataDir:       dataDir,
+		SkillDirs:     []string{skillsDir},
+		OutputDir:     filepath.Join(root, "output"),
+		Model: config.Model{
+			Model:         "deepseek-chat",
+			BaseURL:       "https://api.deepseek.com",
+			APIKey:        "sk-test",
+			APIType:       config.APITypeOpenAI,
+			ContextWindow: 64000,
+			MaxTokens:     16384,
+		},
+		HttpMcp: []config.HttpMCP{
+			{
+				Name:     "http1",
+				Enabled:  true,
+				Type:     config.Streamable_HTTP,
+				Endpoint: "http://127.0.0.1:19999/mcp",
+			},
+			{
+				Name:     "http_off",
+				Enabled:  false,
+				Type:     config.Streamable_HTTP,
+				Endpoint: "http://127.0.0.1:19998/mcp",
+			},
+		},
+		StdinMcp: []config.StdinMCP{
+			{
+				Name:    "stdio1",
+				Enabled: true,
+				Command: "definitely-not-invoked-at-flush",
+				Args:    []string{"--flag"},
+			},
+		},
 	}
 
-	e := GetEngineService("HyperBot")
-	r := e.runtime
-	r.agentName = "HyperBot"
-	r.cwd = cwd
-	r.exeDir = root
-	r.configFolderPath = cfgDir
-	r.hyperBotConfigPath = cfgPath
-	r.skillFolderPath = skillsDir
-	if _, err := e.flush(); err != nil {
-		t.Fatalf("flush failed: %v", err)
+	e := New()
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
+		t.Fatalf("Start failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
 
 	if len(e.runtime.mcpToolsets) != 2 {
-		t.Fatalf("flush 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.runtime.mcpToolsets), namesOf(e.runtime.mcpToolsets))
+		t.Fatalf("Start 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.runtime.mcpToolsets), namesOf(e.runtime.mcpToolsets))
 	}
 	info := e.StartupInfo()
 	if info.MCP != 2 {
 		t.Fatalf("StartupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
 	}
 
-	if _, err := e.flush(); err != nil {
-		t.Fatalf("second flush failed: %v", err)
+	if _, err := e.ApplyConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("ApplyConfig failed: %v", err)
 	}
 	if len(e.runtime.mcpToolsets) != 2 {
-		t.Fatalf("second flush 应保留 2 个启用的 MCP，实际 %d", len(e.runtime.mcpToolsets))
+		t.Fatalf("ApplyConfig 应保留 2 个启用的 MCP，实际 %d", len(e.runtime.mcpToolsets))
 	}
 }

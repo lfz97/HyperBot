@@ -8,7 +8,7 @@ import (
 )
 
 func TestSummarizerResolverUsesLatestModelConfig(t *testing.T) {
-	e := GetEngineService("test")
+	e := New()
 	e.runtime.config.replace(&config.Config{Model: config.Model{APIType: "openai", Model: "first"}})
 	resolve := e.runtime.summarizerResolver()
 

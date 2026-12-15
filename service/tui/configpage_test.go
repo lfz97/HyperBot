@@ -121,3 +121,144 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 		t.Fatalf("Esc must dismiss cfgPage and clear errText, visible=%v err=%q", tu.cfgPage.isVisible(), tu.cfgPage.errText)
 	}
 }
+
+// 首次启动的配置页必须扛住 pull 链的后续帧：bootField 是「打开页面」的一次性指令，
+// 不是幂等状态——每帧重发会让 open() 把焦点与用户输入重置回预填值。
+func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
+	fv := &fakeView{
+		bootstrapJSON: `{"state":"config","defaultAgent":"","defaultUser":"","agents":[]}`,
+		configJSON:    `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`,
+	}
+	tu := NewTui(fv)
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	frame, ok := tu.pullOnce(100)
+	if !ok {
+		t.Fatal("first pullOnce failed")
+	}
+	m, _ := tu.applyFrame(frame)
+	tu = m.(*TUI)
+	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
+		t.Fatalf("first startup must open the non-dismissible config page, visible=%v dismissible=%v",
+			tu.cfgPage.isVisible(), tu.cfgPage.dismissible)
+	}
+
+	// 用户切到第二个字段并输入
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'X', Text: "X"})
+	focusBefore := tu.cfgPage.focus
+	valueBefore := tu.cfgPage.values()["baseurl"]
+	if focusBefore != 1 || !strings.HasSuffix(valueBefore, "X") {
+		t.Fatalf("setup: focus=%d baseurl=%q, want focus 1 and a typed suffix", focusBefore, valueBefore)
+	}
+
+	// 后续帧（真实场景每 30ms 一帧）不得重置焦点与已输入内容
+	for i := 0; i < 3; i++ {
+		next, ok := tu.pullOnce(100)
+		if !ok {
+			t.Fatalf("pullOnce %d failed", i)
+		}
+		m, _ := tu.applyFrame(next)
+		tu = m.(*TUI)
+		if got := tu.cfgPage.focus; got != focusBefore {
+			t.Fatalf("frame %d reset focus to %d, want %d", i, got, focusBefore)
+		}
+		if got := tu.cfgPage.values()["baseurl"]; got != valueBefore {
+			t.Fatalf("frame %d reset baseurl to %q, want %q", i, got, valueBefore)
+		}
+	}
+}
+
+// firstRunView 模拟首次启动：config 态 -> 保存成功后转 ready 态。
+type firstRunView struct {
+	fakeView
+	saved map[string]string
+}
+
+func (v *firstRunView) BootstrapJSON() string {
+	if v.saved == nil {
+		return `{"state":"config","defaultAgent":"","defaultUser":"","agents":[]}`
+	}
+	return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-new","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+}
+
+func (v *firstRunView) ConfigJSON(agentID string) string {
+	if v.saved == nil {
+		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+	}
+	return `{"state":"ready"}`
+}
+
+func (v *firstRunView) UpdateConfig(agentID string, vals map[string]string) error {
+	v.saved = vals
+	return nil
+}
+
+// 首次启动完整走通：开页 -> 改字段 -> 提交 -> 关页 -> 建立目标 -> 能提交对话。
+func TestFirstRunConfigToChatFlow(t *testing.T) {
+	fv := &firstRunView{}
+	tu := NewTui(fv)
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	pull := func() {
+		t.Helper()
+		frame, ok := tu.pullOnce(100)
+		if !ok {
+			t.Fatal("pullOnce failed")
+		}
+		m, _ := tu.applyFrame(frame)
+		tu = m.(*TUI)
+	}
+
+	pull()
+	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
+		t.Fatal("first run must open the non-dismissible config page")
+	}
+
+	// 逐字段输入：焦点移动与文本都必须在后续帧中存活
+	// （预填值是可编辑文本，键入追加在光标处；只有粘贴才清空预填，见 tui.go 的 PasteMsg 分支）
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // baseurl
+	for _, r := range "https://aigw.example/v1" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	typed := tu.cfgPage.values()["baseurl"]
+	if !strings.HasSuffix(typed, "https://aigw.example/v1") {
+		t.Fatalf("typed text not accepted: %q", typed)
+	}
+	pull()
+	if got := tu.cfgPage.values()["baseurl"]; got != typed {
+		t.Fatalf("typed baseurl lost across frames: %q, want %q", got, typed)
+	}
+	if tu.cfgPage.focus != 1 {
+		t.Fatalf("focus lost across frames: %d", tu.cfgPage.focus)
+	}
+
+	// 提交保存
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("enter must return the async save cmd")
+	}
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if tu.cfgPage.isVisible() {
+		t.Fatal("config page must close after a successful save")
+	}
+	if fv.saved["baseurl"] != typed {
+		t.Fatalf("saved values = %+v, want baseurl %q", fv.saved, typed)
+	}
+
+	// 网关转 ready 后，TUI 建立自己的三元组并能提交对话
+	pull()
+	tgt := tu.currentTarget()
+	if !tgt.valid() || tgt.agentID != "main" || tgt.userID != "uid-new" {
+		t.Fatalf("target after first run = %+v", tgt)
+	}
+	if !tu.submitInput("hello") {
+		t.Fatal("submitInput after first run failed")
+	}
+	if fv.lastKey != tgt {
+		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
+	}
+}

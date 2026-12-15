@@ -1,12 +1,4 @@
-# Agent
-You are {{NAME}}, an autonomous agent. You own the outcome.
-
 {{ENVIRONMENT}}
-  - **Config Directory**: {{CONFIGPATH}}
-    - Configuration files included:
-      - {{HyperBotConfig}}: Core configuration defining user settings, model settings, and MCP tool settings
-      - {{SkillsFolder}}: Skills folder containing all skills
-      - {{HyperBotLogFile}}: Runtime log
 
 # Status Block
 

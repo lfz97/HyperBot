@@ -48,6 +48,18 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootField != nil {
 		t.cfgPage.open(m.bootField, false)
 	}
+	if len(m.agents) > 0 {
+		t.agents = m.agents
+	}
+	// 网关就绪后由 TUI 生成首个会话 ID 并建立自己的视图目标（Gateway 不再预建焦点房间）
+	if m.bootAgent != "" && !t.currentTarget().valid() {
+		t.setTarget(sessionTarget{
+			agentID:   m.bootAgent,
+			userID:    m.bootUser,
+			sessionID: newSessionID(),
+		})
+		t.resetExpand()
+	}
 
 	return t, tea.Batch(cmds...)
 }

@@ -23,6 +23,9 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if t.resume.isVisible() {
 		return t.resumeKeyHandler(m)
 	}
+	if t.agentList.isVisible() {
+		return t.agentKeyHandler(m)
+	}
 	return t.mainKeyHandler(m, input)
 }
 

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"HyperBot/service/engine/config"
 	m "HyperBot/service/engine/memory"
 	s "HyperBot/service/engine/session"
 	functionTools "HyperBot/service/engine/tools/functions"
@@ -21,45 +20,42 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
+const (
+	sessionDBFileName = "session.db"
+	memoryDBFileName  = "memory.db"
+)
+
 //go:embed prompt/*
 var fs embed.FS
-
-// assembleConfig 加载并校验配置文件到引擎。
-func (r *runtimeState) assembleConfig() error {
-	cfg, err := config.LoadConfig(r.hyperBotConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to load config file: %w", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return fmt.Errorf("invalid config: %w", err)
-	}
-	r.config.replace(cfg)
-	return nil
-}
 
 type summaryFunc func(string)
 
 func (f summaryFunc) AppendSummary(text string) { f(text) }
 
-// summarizerResolver 返回按当前配置快照构造摘要器的函数，支持热重载后生效。
+// summarizerResolver 返回按当前配置快照构造摘要器的函数，支持配置热应用后生效。
 func (r *runtimeState) summarizerResolver() func(context.Context, *session.Session) (summary.SessionSummarizer, error) {
 	return func(_ context.Context, sess *session.Session) (summary.SessionSummarizer, error) {
-		sid := ""
+		var scope EventScope
 		if sess != nil {
-			sid = sess.ID
+			scope.UserID = sess.UserID
+			scope.SessionID = sess.ID
 		}
 		sink := summaryFunc(func(text string) {
-			r.sink.emitTyped(sid, RecSummary, text)
+			r.sink.emitTyped(scope, RecSummary, text)
 		})
 		return s.NewSummarizer(r.config.snapshot().Model, sink), nil
 	}
 }
 
-// buildSessionService 构建按 CWD 隔离的 SQLite 会话服务，初始化失败时降级为内存服务并返回告警通知。
+// buildSessionService 构建按 DataDir 隔离的 SQLite 会话服务，失败时降级为内存服务并返回告警通知。
+// 会话与记忆同归口到 Agent 自己的数据目录，不再往业务工作目录写 .hyperbot/。
 func (r *runtimeState) buildSessionService() (session.Service, []Notice) {
-	dbPath := filepath.Join(r.cwd, HyperBotConfigFolder, sessionDBFileName)
 	summarizer := summary.NewDynamicSummarizer(r.summarizerResolver())
+	if strings.TrimSpace(r.dataDir) == "" {
+		return s.NewMemorySessionService(summarizer), nil
+	}
 
+	dbPath := filepath.Join(r.dataDir, sessionDBFileName)
 	svc, err := s.NewSQLiteSessionService(dbPath, summarizer)
 	if err == nil {
 		return svc, nil
@@ -89,9 +85,15 @@ func (r *runtimeState) buildSessionService() (session.Service, []Notice) {
 	}}
 }
 
-// buildMemoryService 初始化 SQLite 记忆服务。
+// buildMemoryService 初始化按 DataDir 隔离的 SQLite 记忆服务。
 func (r *runtimeState) buildMemoryService() error {
-	memoryService, err := m.NewSQLiteMemoryService(filepath.Join(r.configFolderPath, memoryDBFileName))
+	if strings.TrimSpace(r.dataDir) == "" {
+		return fmt.Errorf("failed to initialize sqlite memory service: dataDir is required")
+	}
+	if err := os.MkdirAll(r.dataDir, 0o755); err != nil {
+		return fmt.Errorf("failed to create memory data directory: %w", err)
+	}
+	memoryService, err := m.NewSQLiteMemoryService(filepath.Join(r.dataDir, memoryDBFileName))
 	if err != nil {
 		return fmt.Errorf("failed to initialize sqlite memory service: %w", err)
 	}
@@ -99,17 +101,17 @@ func (r *runtimeState) buildMemoryService() error {
 	return nil
 }
 
-// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具；localexec 各自持有独立作业表。
+// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具；按各自工作目录与输出目录隔离。
 func (r *runtimeState) buildBuiltinAssets() error {
 	var tools []tool.Tool
 	var sets []tool.ToolSet
 
-	sets = append(sets, localexec.LocalExec())
+	sets = append(sets, localexec.LocalExecWithOptions(r.workspace, r.outputDir))
 	// Worker 使用独立实例：两边 command_* 的作业表互不可见
-	workerSets := []tool.ToolSet{localexec.LocalExec()}
+	workerSets := []tool.ToolSet{localexec.LocalExecWithOptions(r.workspace, r.outputDir)}
 
-	fileopsTools := functionTools.GetFileOperationsTools()
-	fileSystemTools := functionTools.GetFileSystemTools()
+	fileopsTools := functionTools.GetFileOperationsToolsInDir(r.workspace)
+	fileSystemTools := functionTools.GetFileSystemToolsInDir(r.workspace)
 	tools = append(tools, fileopsTools...)
 	tools = append(tools, fileSystemTools...)
 
@@ -128,14 +130,24 @@ func mustReadPrompt(name string) string {
 	return string(b)
 }
 
-// buildSystemPrompt 加载并渲染主 agent 的系统提示词。
+// buildSystemPrompt 把 Gateway 注入的 AgentPrompt（人设/规范/宿主语境）拼在引擎内置运行时协议之前。
+// 人设在最前确立基调，协议段与代码守卫同源演进，不暴露给用户覆盖。
 func (r *runtimeState) buildSystemPrompt() {
-	r.systemPrompt = r.applyPromptPlaceholders(mustReadPrompt("prompt/systemprompt.md"))
+	p := r.applyPromptPlaceholders(mustReadPrompt("prompt/runtime_protocol.md"))
+	if extra := strings.TrimSpace(r.agentPrompt); extra != "" {
+		p = extra + "\n\n" + p
+	}
+	r.assetsMu.Lock()
+	r.systemPrompt = p
+	r.assetsMu.Unlock()
 }
 
 // buildWorkerPrompt 加载并渲染 Worker 的系统提示词。
 func (r *runtimeState) buildWorkerPrompt() {
-	r.workerPrompt = r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
+	p := r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
+	r.assetsMu.Lock()
+	r.workerPrompt = p
+	r.assetsMu.Unlock()
 }
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。
@@ -144,7 +156,7 @@ func (r *runtimeState) applyPromptPlaceholders(prompt string) string {
 	env := mustReadPrompt("prompt/environment.md")
 	prompt = strings.ReplaceAll(prompt, "{{ENVIRONMENT}}", strings.TrimRight(env, "\n"))
 
-	prompt = strings.ReplaceAll(prompt, "{{NAME}}", r.agentName)
+	prompt = strings.ReplaceAll(prompt, "{{NAME}}", r.displayName())
 	// {{DATE}} 与 {{CWD}} 由 BeforeModel 状态栏动态注入，此处不静态替换
 	zone, _ := time.Now().Zone()
 	prompt = strings.ReplaceAll(prompt, "{{TIMEZONE}}", fmt.Sprintf("%s (%s)", time.Now().Location().String(), zone))
@@ -165,13 +177,7 @@ func (r *runtimeState) applyPromptPlaceholders(prompt string) string {
 	hostName, _ := os.Hostname()
 	prompt = strings.ReplaceAll(prompt, "{{HOSTNAME}}", hostName)
 
-	prompt = strings.ReplaceAll(prompt, "{{CONFIGPATH}}", r.configFolderPath)
-	prompt = strings.ReplaceAll(prompt, "{{HyperBotConfig}}", HyperBotConfig)
-	prompt = strings.ReplaceAll(prompt, "{{SkillsFolder}}", SkillsFolder)
-	prompt = strings.ReplaceAll(prompt, "{{HyperBotLogFile}}", HyperBotLogFile)
-	// 锚定 ExeDir，与工具输出落盘目录保持一致
-	outputPath := filepath.Join(r.exeDir, outputDir)
-	prompt = strings.ReplaceAll(prompt, "{{OUTPUTDIR}}", outputPath)
+	prompt = strings.ReplaceAll(prompt, "{{OUTPUTDIR}}", r.outputDir)
 
 	prompt = strings.ReplaceAll(prompt, "{{TODO_PROMPT}}", functionTools.GetTodoToolPrompt())
 

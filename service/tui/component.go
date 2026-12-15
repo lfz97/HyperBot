@@ -112,6 +112,9 @@ func (t *TUI) draw() string {
 	if t.resume.isVisible() {
 		content = t.overlayCentered(resumeBoxWidth, resumeBoxHeight, content, t.resume.View(t.width, t.height))
 	}
+	if t.agentList.isVisible() {
+		content = t.overlayCentered(agentBoxWidth, agentBoxHeight, content, t.agentList.View(t.width, t.height))
+	}
 	if cfg != "" {
 		content = t.overlayCentered(configBoxWidth, configBoxHeight, content, cfg)
 	}

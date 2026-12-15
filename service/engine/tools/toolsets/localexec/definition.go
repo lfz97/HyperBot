@@ -33,8 +33,17 @@ func (l *LocalExecToolSet) Name() string {
 }
 
 func LocalExec() tool.ToolSet {
+	return LocalExecWithOptions("", "")
+}
+
+// LocalExecWithOptions 创建绑定了命令工作目录 workDir 与超限输出目录 outputDir 的本地命令工具集。
+func LocalExecWithOptions(workDir, outputDir string) tool.ToolSet {
 	return &LocalExecToolSet{
 		name: "",
-		mgr:  &Manager{jobs: map[string]*Job{}},
+		mgr: &Manager{
+			jobs:      map[string]*Job{},
+			workDir:   workDir,
+			outputDir: outputDir,
+		},
 	}
 }

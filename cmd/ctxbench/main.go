@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/gateway"
 	"HyperBot/service/engine/models"
 	hypersess "HyperBot/service/engine/session"
 
@@ -495,7 +496,7 @@ func runBaselineArm(tr *Transcript, counter model.TokenCounter) ArmResult {
 func pct(x float64) string { return fmt.Sprintf("%.0f%%", x*100) }
 
 func main() {
-	configPath := flag.String("config", "/home/lfz/hyperbot/.hyperbot/hyperbot.yaml", "hyperbot yaml 配置路径")
+	configPath := flag.String("config", "/home/lfz/hyperbot/.hyperbot/gateway.json", "gateway json 配置路径")
 	modelName := flag.String("model", "", "覆盖模型名（默认取配置）")
 	target := flag.Int("target", 450000, "转录目标 token 数（tiktoken 估计空间）")
 	thresholds := flag.String("thresholds", "0.15,0.25,0.40", "摘要阈值实验组（逗号分隔，相对 contextwindow）")
@@ -512,9 +513,14 @@ func main() {
 		*combos = ""
 	}
 
-	cfg, err := config.LoadConfig(*configPath)
+	gwCfg, err := gateway.LoadGatewayConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
+		os.Exit(1)
+	}
+	cfg, err := gwCfg.ResolveAgentConfig("", gateway.StoreOptions{ConfigPath: *configPath})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "解析默认 Agent 配置失败: %v\n", err)
 		os.Exit(1)
 	}
 	if *modelName != "" {

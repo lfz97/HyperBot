@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
@@ -19,37 +21,66 @@ const realHyperbotDir = "/home/lfz/hyperbot/.hyperbot"
 
 // buildMeasureEngine 按生产配置构造隔离临时目录的测试引擎。
 func buildMeasureEngine(t *testing.T) *Engine {
-	if _, err := os.Stat(realHyperbotDir); err != nil {
-		t.Skipf("真实配置目录不存在: %v", err)
+	gwPath := filepath.Join(realHyperbotDir, "gateway.json")
+	raw, err := os.ReadFile(gwPath)
+	if err != nil {
+		t.Skipf("真实配置不存在: %v", err)
 	}
+	var disk struct {
+		User struct {
+			UserID string `json:"userid"`
+		} `json:"user"`
+		Models map[string]config.Model `json:"models"`
+		Agents struct {
+			Default string `json:"default"`
+			Items   map[string]struct {
+				Name          string            `json:"name"`
+				Model         string            `json:"model"`
+				ModelOverride *config.Model     `json:"model_override"`
+				HttpMcp       []config.HttpMCP  `json:"http_mcp"`
+				StdinMcp      []config.StdinMCP `json:"stdin_mcp"`
+			} `json:"items"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("parse gateway.json: %v", err)
+	}
+	ag := disk.Agents.Items[disk.Agents.Default]
+	mdl := disk.Models[ag.Model]
+	if ag.ModelOverride != nil {
+		mdl = *ag.ModelOverride
+	}
+
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDst := filepath.Join(cfgDir, "skills")
-	for _, d := range []string{cfgDir, skillsDst, filepath.Join(root, "cwd")} {
+	dataDir := filepath.Join(cfgDir, "agents", "main")
+	cwd := filepath.Join(root, "cwd")
+	for _, d := range []string{cfgDir, skillsDst, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-	}
-	if err := copyMeasureFile(
-		filepath.Join(realHyperbotDir, "hyperbot.yaml"),
-		filepath.Join(cfgDir, "hyperbot.yaml"),
-	); err != nil {
-		t.Fatalf("copy config: %v", err)
 	}
 	if err := copyMeasureDir(filepath.Join(realHyperbotDir, "skills"), skillsDst); err != nil {
 		t.Fatalf("copy skills: %v", err)
 	}
 
-	e := GetEngineService("HyperBot")
-	r := e.runtime
-	r.agentName = "HyperBot"
-	r.cwd = filepath.Join(root, "cwd")
-	r.exeDir = root
-	r.configFolderPath = cfgDir
-	r.hyperBotConfigPath = filepath.Join(cfgDir, "hyperbot.yaml")
-	r.skillFolderPath = skillsDst
-	if _, err := e.flush(); err != nil {
-		t.Fatalf("flush: %v", err)
+	e := New()
+	cfg := &config.Config{
+		AgentID:       disk.Agents.Default,
+		AgentName:     ag.Name,
+		Admin:         true,
+		DefaultUserID: disk.User.UserID,
+		Workspace:     cwd,
+		DataDir:       dataDir,
+		SkillDirs:     []string{skillsDst},
+		OutputDir:     filepath.Join(root, "output"),
+		Model:         mdl,
+		HttpMcp:       ag.HttpMcp,
+		StdinMcp:      ag.StdinMcp,
+	}
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
 	return e
@@ -83,7 +114,7 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 
 	ch, err := e.runtime.agentRunner.Runner.Run(
 		context.Background(),
-		e.runtime.config.snapshot().User.UserID,
+		e.runtime.config.snapshot().DefaultUserID,
 		sessionID,
 		model.NewUserMessage("measurement probe"),
 		agent.WithRequestID(reqID),
@@ -107,15 +138,15 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 	}
 
 	t0 := time.Now()
-	if err := e.runtime.refresh(context.Background()); err != nil {
-		t.Fatalf("refresh(冷): %v", err)
+	if err := e.runtime.refreshSkills(context.Background()); err != nil {
+		t.Fatalf("refreshSkills(冷): %v", err)
 	}
 	coldRefresh := time.Since(t0)
 	warmRefresh := []time.Duration{}
 	for i := 0; i < 6; i++ {
 		t0 = time.Now()
-		if err := e.runtime.refresh(context.Background()); err != nil {
-			t.Fatalf("refresh(热%d): %v", i, err)
+		if err := e.runtime.refreshSkills(context.Background()); err != nil {
+			t.Fatalf("refreshSkills(热%d): %v", i, err)
 		}
 		warmRefresh = append(warmRefresh, time.Since(t0))
 	}

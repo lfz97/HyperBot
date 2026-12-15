@@ -19,12 +19,13 @@ const (
 	runOnceFailed
 )
 
-// RunTurn 同步执行一轮对话：先刷新运行时资产，再驱动单轮 run 与可中断的失败重试。
-// 支持多个不同会话并发执行；同会话串行与运行期门禁由上层（Gateway）控制。
+// RunTurn 同步执行一轮对话：先刷新技能，再驱动单轮 run 与可中断的失败重试。
+// 支持多用户与多会话并发执行；同会话串行与运行期门禁由上层（Gateway）控制。
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
+	userID := e.resolveUserID(req.UserID)
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
-		e.runtime.sink.emitTyped("", RecError, "AgentRunner.Run failed: session id is required")
+		e.runtime.sink.emitTyped(EventScope{UserID: userID, RequestID: req.RequestID}, RecError, "AgentRunner.Run failed: session id is required")
 		return TurnOutcomeFailed
 	}
 	if ctx == nil {
@@ -43,13 +44,19 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 		e.runs.finish(ar)
 	}()
 
+	scope := EventScope{
+		UserID:    userID,
+		SessionID: sessionID,
+		RequestID: ar.reqID,
+	}
+
 	if e.prepare != nil {
 		if err := e.prepare(ar.ctx); err != nil {
 			if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
 				return TurnOutcomeCancelled
 			}
 			// prepare 失败时用户消息尚未入库，直接结束本轮；重试空 prompt 会丢输入。
-			e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("runtime prepare failed: %v", err))
+			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("runtime prepare failed: %v", err))
 			return TurnOutcomeFailed
 		}
 	}
@@ -60,7 +67,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			return TurnOutcomeCancelled
 		}
 		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销。
-		switch e.agentRunOnce(ar, sessionID, prompt) {
+		switch e.agentRunOnce(ar, scope, prompt) {
 		case runOnceCancelled:
 			return TurnOutcomeCancelled
 		case runOnceCompleted:
@@ -74,11 +81,11 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 
 		n, exhausted := ar.retryFail()
 		if exhausted {
-			e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
+			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
 			return TurnOutcomeFailed
 		}
 		backoff := ar.retryBackoff()
-		e.runtime.sink.emitTyped(sessionID, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, n, ar.retryLimit()))
+		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, n, ar.retryLimit()))
 		if !e.retrySleep(ar, backoff) {
 			return TurnOutcomeCancelled
 		}
@@ -123,20 +130,16 @@ func (e *Engine) retrySleep(ar *activeRun, d time.Duration) bool {
 }
 
 // agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件。
-func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOnceStatus {
+func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string) runOnceStatus {
 	runner := e.runtime.agentRunner
 	if runner == nil || runner.Runner == nil {
-		e.runtime.sink.emitTyped(sessionID, RecError, "AgentRunner.Run failed: runner is not ready")
+		e.runtime.sink.emitTyped(scope, RecError, "AgentRunner.Run failed: runner is not ready")
 		return runOnceFailed
-	}
-	userID := ""
-	if cfg := e.runtime.config.snapshot(); cfg != nil {
-		userID = cfg.User.UserID
 	}
 	eventChan, err := runner.Runner.Run(
 		ar.ctx,
-		userID,
-		sessionID,
+		scope.UserID,
+		scope.SessionID,
 		model.Message{
 			Role:    model.RoleUser,
 			Content: userPrompt,
@@ -150,7 +153,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOn
 		if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
 			return runOnceCancelled
 		}
-		e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
+		e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
 		return runOnceFailed
 	}
 
@@ -164,7 +167,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOn
 				continue
 			}
 			if event.IsTerminalError() {
-				e.runtime.sink.emitTyped(sessionID, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
+				e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
 				return runOnceFailed
 			}
 			log.Warnf("non-terminal event error (reqID=%s): %v", ar.reqID, event.Error)
@@ -173,7 +176,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOn
 		if event.Response != nil && len(event.Response.Choices) > 0 {
 			ar.retryRecharge() // 收到流式响应即重置连续失败计数
 			for _, choice := range event.Response.Choices {
-				e.emitChoice(sessionID, choice, event.Response.IsPartial)
+				e.emitChoice(scope, choice, event.Response.IsPartial)
 			}
 		}
 		if event.IsRunnerCompletion() {
@@ -189,10 +192,10 @@ func (e *Engine) agentRunOnce(ar *activeRun, sessionID, userPrompt string) runOn
 	return runOnceCompleted
 }
 
-func (e *Engine) emitChoice(sessionID string, choice model.Choice, isPartial bool) {
+func (e *Engine) emitChoice(scope EventScope, choice model.Choice, isPartial bool) {
 	stream := false
 	if cfg := e.runtime.config.snapshot(); cfg != nil {
 		stream = cfg.Model.Stream
 	}
-	e.runtime.sink.emitChoice(sessionID, choice, isPartial, stream)
+	e.runtime.sink.emitChoice(scope, choice, isPartial, stream)
 }

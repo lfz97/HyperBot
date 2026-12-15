@@ -17,12 +17,13 @@ import (
 )
 
 type recordedRunCall struct {
+	userID    string
 	sessionID string
 	requestID string
 	prompt    string
 }
 
-// fakeManagedRunner 模拟受管 Runner，记录各次 Run 的 sessionID/requestID/prompt 并允许按 requestID 控制事件通道。
+// fakeManagedRunner 模拟受管 Runner，记录各次 Run 的 userID/sessionID/requestID/prompt 并允许按 requestID 控制事件通道。
 type fakeManagedRunner struct {
 	mu        sync.Mutex
 	calls     []recordedRunCall
@@ -39,7 +40,7 @@ func newFakeManagedRunner() *fakeManagedRunner {
 }
 
 func (f *fakeManagedRunner) Run(
-	_ context.Context, _ string, sessionID string, msg model.Message, opts ...agent.RunOption,
+	_ context.Context, userID string, sessionID string, msg model.Message, opts ...agent.RunOption,
 ) (<-chan *event.Event, error) {
 	var ro agent.RunOptions
 	for _, o := range opts {
@@ -48,6 +49,7 @@ func (f *fakeManagedRunner) Run(
 	ch := make(chan *event.Event)
 	f.mu.Lock()
 	f.calls = append(f.calls, recordedRunCall{
+		userID:    userID,
 		sessionID: sessionID,
 		requestID: ro.RequestID,
 		prompt:    msg.Content,
@@ -69,15 +71,6 @@ func (f *fakeManagedRunner) Cancel(id string) bool {
 
 func (f *fakeManagedRunner) RunStatus(string) (runner.RunStatus, bool) {
 	return runner.RunStatus{}, false
-}
-
-func (f *fakeManagedRunner) lastRunID() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.calls) == 0 {
-		return ""
-	}
-	return f.calls[len(f.calls)-1].requestID
 }
 
 func (f *fakeManagedRunner) cancelIDs() []string {
@@ -120,10 +113,10 @@ func (f *fakeManagedRunner) sendAndClose(reqID string, evt *event.Event) {
 }
 
 func newTestRunEngine(fake *fakeManagedRunner) (*Engine, *recordingSink) {
-	e := GetEngineService("test")
+	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{})
+	e.runtime.config.replace(&config.Config{DefaultUserID: "default-user"})
 	e.runtime.agentRunner = &Agentrunner{Runner: fake}
 	e.prepare = nil
 	return e, sink
@@ -163,7 +156,7 @@ func TestPrepareFailureEndsTurnWithoutRun(t *testing.T) {
 	e, sink := newTestRunEngine(fake)
 	e.prepare = func(context.Context) error { return errors.New("boom") }
 
-	out := e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+	out := e.RunTurn(context.Background(), TurnRequest{UserID: "u-prep", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
 	if out != TurnOutcomeFailed {
 		t.Fatalf("outcome = %q, want failed", out)
 	}
@@ -175,7 +168,8 @@ func TestPrepareFailureEndsTurnWithoutRun(t *testing.T) {
 		t.Fatal("prepare 失败必须留下错误记录")
 	}
 	last := recs[len(recs)-1]
-	if last.sessionID != "s1" || last.rec.Type != RecError ||
+	wantScope := EventScope{UserID: "u-prep", SessionID: "s1", RequestID: "r1"}
+	if last.scope != wantScope || last.rec.Type != RecError ||
 		!strings.Contains(last.rec.Text, "runtime prepare failed") || !strings.Contains(last.rec.Text, "boom") {
 		t.Fatalf("错误记录内容不符: %+v", last)
 	}
@@ -211,6 +205,55 @@ func TestRunTurnEmptySessionRejected(t *testing.T) {
 	}
 	if recs := sink.snapshotRecords(); len(recs) == 0 || recs[0].rec.Type != RecError {
 		t.Fatalf("empty session must emit error record, got %+v", recs)
+	}
+}
+
+func TestRunTurnPropagatesExplicitAndFallbackUserID(t *testing.T) {
+	fake := newFakeManagedRunner()
+	e, sink := newTestRunEngine(fake)
+
+	done1 := make(chan TurnOutcome, 1)
+	go func() {
+		done1 <- e.RunTurn(context.Background(), TurnRequest{
+			UserID:    "im-user-42",
+			SessionID: "s1",
+			RequestID: "r-explicit",
+			Prompt:    "hi",
+		})
+	}()
+	reqID1 := <-fake.runCalled
+	fake.sendAndClose(reqID1, &event.Event{Response: &model.Response{
+		Choices: []model.Choice{{Message: model.NewAssistantMessage("ok-explicit")}},
+	}})
+	if out := <-done1; out != TurnOutcomeCompleted {
+		t.Fatalf("explicit user outcome = %q", out)
+	}
+
+	done2 := make(chan TurnOutcome, 1)
+	go func() {
+		done2 <- e.RunTurn(context.Background(), TurnRequest{
+			SessionID: "s2",
+			RequestID: "r-fallback",
+			Prompt:    "hi2",
+		})
+	}()
+	reqID2 := <-fake.runCalled
+	fake.sendAndClose(reqID2, &event.Event{Response: &model.Response{
+		Choices: []model.Choice{{Message: model.NewAssistantMessage("ok-fallback")}},
+	}})
+	if out := <-done2; out != TurnOutcomeCompleted {
+		t.Fatalf("fallback user outcome = %q", out)
+	}
+
+	calls := fake.recordedCalls()
+	if len(calls) != 2 || calls[0].userID != "im-user-42" || calls[1].userID != "default-user" {
+		t.Fatalf("recorded Run userIDs mismatch: %+v", calls)
+	}
+	recs := sink.snapshotRecords()
+	if len(recs) != 2 ||
+		recs[0].scope != (EventScope{UserID: "im-user-42", SessionID: "s1", RequestID: "r-explicit"}) ||
+		recs[1].scope != (EventScope{UserID: "default-user", SessionID: "s2", RequestID: "r-fallback"}) {
+		t.Fatalf("sink scopes mismatch: %+v", recs)
 	}
 }
 
@@ -359,10 +402,10 @@ func TestRunTurnConcurrentDifferentSessions(t *testing.T) {
 	done1 := make(chan TurnOutcome, 1)
 	done2 := make(chan TurnOutcome, 1)
 	go func() {
-		done1 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hi-1"})
+		done1 <- e.RunTurn(context.Background(), TurnRequest{UserID: "u1", SessionID: "s1", RequestID: "r1", Prompt: "hi-1"})
 	}()
 	go func() {
-		done2 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s2", RequestID: "r2", Prompt: "hi-2"})
+		done2 <- e.RunTurn(context.Background(), TurnRequest{UserID: "u2", SessionID: "s2", RequestID: "r2", Prompt: "hi-2"})
 	}()
 
 	// 两个会话同时在飞，均已进入 Runner.Run
@@ -387,13 +430,14 @@ func TestRunTurnConcurrentDifferentSessions(t *testing.T) {
 		t.Fatalf("s2 outcome = %q, want completed", out)
 	}
 
-	bySession := map[string]string{}
+	byScope := map[EventScope]string{}
 	for _, entry := range sink.snapshotRecords() {
 		if entry.rec.Msg != nil {
-			bySession[entry.sessionID] = entry.rec.Msg.Content
+			byScope[entry.scope] = entry.rec.Msg.Content
 		}
 	}
-	if bySession["s1"] != "reply-1" || bySession["s2"] != "reply-2" {
-		t.Fatalf("session records mixed up: %+v", bySession)
+	if byScope[EventScope{UserID: "u1", SessionID: "s1", RequestID: "r1"}] != "reply-1" ||
+		byScope[EventScope{UserID: "u2", SessionID: "s2", RequestID: "r2"}] != "reply-2" {
+		t.Fatalf("session records mixed up: %+v", byScope)
 	}
 }

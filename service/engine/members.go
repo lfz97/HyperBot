@@ -112,13 +112,17 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 	}
 	// 仅主 agent 注册 view_image，Worker 无可延续的用户对话流接收图片
 	if modelConfig.Vision {
-		extra = append(extra, functionTools.GetViewImageTools()...)
+		extra = append(extra, functionTools.GetViewImageToolsInDir(r.workspace)...)
 	}
 
+	sysPrompt, _ := r.promptsSnapshot()
+	name := r.displayName()
+	// 宿主级工具只挂主 agent：Worker 是无状态后台执行体，不持有控制面能力
+	extra = append(extra, r.hostTools...)
 	return r.buildAgent(agentRole{
-		name:        r.agentName,
-		prompt:      r.systemPrompt,
-		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.agentName),
+		name:        r.agentID,
+		prompt:      sysPrompt,
+		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", name),
 		extraTools:  extra,
 		skillRepo:   r.mainSkillRepoSnapshot(),
 		withGoal:    true,
@@ -133,9 +137,10 @@ func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
 	if userRepo := r.skillRepoSnapshot(); userRepo != nil {
 		workerSkills = userRepo
 	}
+	_, wkPrompt := r.promptsSnapshot()
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
-		prompt:      r.workerPrompt,
+		prompt:      wkPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
 		toolsets:    r.workerToolsets,
 		skillRepo:   workerSkills,

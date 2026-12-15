@@ -16,12 +16,14 @@ type recordingView struct {
 	goalErr       error
 }
 
-func (r *recordingView) SubmitInput(line string) bool {
+func (r *recordingView) SubmitInput(agentID, userID, sessionID, line string) bool {
+	r.key(agentID, userID, sessionID)
 	r.submitted = line
 	return true
 }
 
-func (r *recordingView) StartGoal(objective string) error {
+func (r *recordingView) StartGoal(agentID, userID, sessionID, objective string) error {
+	r.key(agentID, userID, sessionID)
 	r.goalObjective = objective
 	if r.goalErr != nil {
 		return r.goalErr
@@ -36,15 +38,18 @@ func (r *recordingView) StartGoal(objective string) error {
 func newSlashTestTUI() (*TUI, *recordingView) {
 	e := &recordingView{}
 	ta, _ := NewPrettyTextArea(0, 1, 0)
-	return &TUI{
+	tu := &TUI{
 		engine:     e,
 		ta:         ta,
 		vp:         NewPrettyViewport(0, 1),
 		slashPopup: newSlashPopup(),
 		resume:     newResumeList(),
+		agentList:  newAgentList(),
 		cfgPage:    newConfigPage(),
 		expand:     newExpandState(),
-	}, e
+	}
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-test"})
+	return tu, e
 }
 
 func specialKey(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code} }
@@ -66,10 +71,106 @@ func TestDispatchSlashGoal(t *testing.T) {
 			res.handled, res.prompt, res.keepInput)
 	}
 
-	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "hello", "/", ""} {
+	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/resumeall", "/agentops", "hello", "/", ""} {
 		if res := tt.dispatchSlash(in); res.handled {
 			t.Errorf("dispatchSlash(%q) handled=true, want false", in)
 		}
+	}
+}
+
+func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
+	tt, e := newSlashTestTUI()
+
+	res := tt.dispatchSlash("/resume")
+	if !res.handled || res.cmd == nil {
+		t.Fatal("/resume must be handled and return a load cmd")
+	}
+	res.cmd()
+	if e.resumeAll {
+		t.Error("bare /resume must default to the current workspace")
+	}
+
+	res = tt.dispatchSlash("/resume all")
+	if !res.handled || res.cmd == nil {
+		t.Fatal("/resume all must be handled")
+	}
+	res.cmd()
+	if !e.resumeAll {
+		t.Error("/resume all must request every workspace")
+	}
+}
+
+func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.agents = []wireAgent{{ID: "main", Name: "HyperBot"}, {ID: "ops", Name: "OpsBot"}}
+
+	// 裸 /agent 打开选择浮层
+	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() {
+		t.Fatal("bare /agent must open the picker")
+	}
+	tt.agentList.visible = false
+
+	// 带参直接切换：目标 Agent + 该 Agent 的会话游标
+	res := tt.dispatchSlash("/agent ops")
+	if !res.handled || res.cmd == nil {
+		t.Fatal("/agent ops must be handled and return a switch cmd")
+	}
+	msg := res.cmd()
+	checked, ok := msg.(sessionCheckedOutMsg)
+	if !ok {
+		t.Fatalf("cmd returned %T, want sessionCheckedOutMsg", msg)
+	}
+	if checked.target.agentID != "ops" || checked.target.userID != "uid-test" || checked.target.sessionID == "" {
+		t.Fatalf("switch target = %+v", checked.target)
+	}
+	if len(e.openedKeys) != 1 || e.openedKeys[0].agentID != "ops" {
+		t.Fatalf("OpenSession must be addressed to ops: %+v", e.openedKeys)
+	}
+	updated, _ := tt.Update(checked)
+	tt = updated.(*TUI)
+	if got := tt.currentTarget().agentID; got != "ops" {
+		t.Fatalf("target agent = %q, want ops", got)
+	}
+
+	// 切回 main 沿用原会话游标，无缝续上
+	back := tt.dispatchSlash("/agent main")
+	backMsg := back.cmd().(sessionCheckedOutMsg)
+	if backMsg.target.sessionID != "sess-test" {
+		t.Fatalf("switching back must reuse the cursor, got %q", backMsg.target.sessionID)
+	}
+}
+
+func TestNewConversationGeneratesClientOwnedSessionID(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	before := tt.currentTarget().sessionID
+
+	if res := tt.dispatchSlash("/new"); !res.handled {
+		t.Fatal("/new must be handled")
+	}
+	after := tt.currentTarget()
+	if after.sessionID == "" || after.sessionID == before {
+		t.Fatalf("/new must move to a fresh client-generated session: %q -> %q", before, after.sessionID)
+	}
+	if after.agentID != "main" || after.userID != "uid-test" {
+		t.Fatalf("/new must keep agent and user: %+v", after)
+	}
+	if e.newCalls != 1 || e.clearCalls != 0 {
+		t.Fatalf("NewSession owns the fresh room; TUI must not call ClearRecords: new=%d clear=%d", e.newCalls, e.clearCalls)
+	}
+	if e.lastKey.sessionID != after.sessionID {
+		t.Fatalf("NewSession addressed %q, want %q", e.lastKey.sessionID, after.sessionID)
+	}
+}
+
+func TestSubmitAddressesClientOwnedTriple(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.setTarget(sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"})
+
+	if !tt.submitInput("hello") {
+		t.Fatal("submitInput failed")
+	}
+	if e.lastKey != (sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"}) {
+		t.Fatalf("submit addressed %+v, want the TUI-owned triple", e.lastKey)
 	}
 }
 

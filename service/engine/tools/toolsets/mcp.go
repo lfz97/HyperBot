@@ -12,7 +12,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/mcp"
 )
 
-// defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在 yaml 中通过 timeout（秒）覆盖。
+// defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在 gateway.json 中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
 
 type httpMCPFingerprint struct {
@@ -142,7 +142,7 @@ func (t *friendlyTool) Call(ctx context.Context, jsonArgs []byte) (any, error) {
 		return res, fmt.Errorf(
 			"MCP server call timed out after %s (context deadline exceeded); the operation did not complete. "+
 				"Retrying the same call will time out again: use a narrower task, "+
-				"or raise the 'timeout' field of this MCP server in hyperbot.yaml",
+				"or raise the 'timeout' field of this MCP server in gateway.json",
 			t.timeout)
 	}
 	return res, err

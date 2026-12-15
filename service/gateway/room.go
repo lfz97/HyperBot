@@ -10,11 +10,18 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
+// SessionKey 唯一标识网关内一个隔离的对话房间：(AgentID, UserID, SessionID)。
+type SessionKey struct {
+	AgentID   string
+	UserID    string
+	SessionID string
+}
+
 // sessionRoom 持有单个会话的纯内存运行态与展示投影（不读写持久化存储）。
 // 锁序约束：任何同时持有 Gateway.mu 与 sessionRoom.mu 的路径必须先锁 Gateway.mu，再锁 sessionRoom.mu。
 type sessionRoom struct {
-	mu sync.Mutex
-	id string
+	mu  sync.Mutex
+	key SessionKey
 
 	records       []engine.Record
 	version       uint64
@@ -27,9 +34,9 @@ type sessionRoom struct {
 	sessionOp    bool
 }
 
-func newSessionRoom(id string, ver uint64) *sessionRoom {
+func newSessionRoom(key SessionKey, ver uint64) *sessionRoom {
 	return &sessionRoom{
-		id:      id,
+		key:     key,
 		version: ver,
 		records: []engine.Record{},
 		notice:  engine.Notice{Kind: engine.NoticeNone},

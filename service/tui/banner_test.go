@@ -13,7 +13,7 @@ type bannerPullView struct {
 	info wireStartupInfo
 }
 
-func (v *bannerPullView) StartupInfoJSON() (string, bool) {
+func (v *bannerPullView) StartupInfoJSON(agentID, sessionID string) (string, bool) {
 	if v.info.Model == "" {
 		return "", false
 	}
@@ -30,6 +30,7 @@ func sampleBannerInfo() wireStartupInfo {
 		Tools:         10,
 		Skills:        3,
 		MCP:           2,
+		Agent:         "main",
 		Session:       "9f31c0a2",
 	}
 }
@@ -91,6 +92,7 @@ func TestPullOnceRecomposesBannerOnResize(t *testing.T) {
 		info:     sampleBannerInfo(),
 	}
 	tu := NewTui(eng)
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "9f31c0a2-0000"})
 
 	narrow, ok := tu.pullOnce(40)
 	if !ok {

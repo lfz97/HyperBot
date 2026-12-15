@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"strings"
 
 	"charm.land/bubbles/v2/viewport"
@@ -61,7 +62,8 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if id, ok := t.resume.selectedID(); ok {
 			t.resume.busy = true
-			return t, t.checkoutSessionCmd(id)
+			cur := t.currentTarget()
+			return t, t.openSessionCmd(sessionTarget{agentID: cur.agentID, userID: cur.userID, sessionID: id})
 		}
 		return t, nil
 	}
@@ -119,6 +121,10 @@ func (r *resumeList) renderItems(textW int) string {
 	var b strings.Builder
 	for i, it := range r.items {
 		meta := it.UpdatedAt
+		// 跨 workspace 列表（/resume all）时标出所属目录，便于区分同名项目历史
+		if it.Workspace != "" {
+			meta += " · " + filepath.Base(it.Workspace)
+		}
 		if it.Current {
 			meta += currentSuffix
 		}

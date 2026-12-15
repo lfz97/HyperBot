@@ -13,7 +13,7 @@ import (
 
 // composeView 全量重放消息日志，生成整屏视图文本与可折叠块行号索引。
 func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
-	recs := t.fetchRecords()
+	recs := t.fetchRecords(st.target)
 	var blocks []viewBlock
 	if st.bannerDone {
 		blocks = append(blocks, viewBlock{text: strings.Trim(st.banner, "\n")})
@@ -89,7 +89,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	if st.lastFatal != nil && st.lastFatal.Text != "" {
 		blocks = append(blocks, viewBlock{text: renderFatal(st.lastFatal.Text, w)})
 	}
-	st.todo = renderTodoBar(t.fetchTodo(), w)
+	st.todo = renderTodoBar(t.fetchTodo(st.target), w)
 	return composeBlocks(blocks)
 }
 
@@ -233,8 +233,8 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try again later"
 	case "busy_resume":
 		return "agent is running, try /resume later"
-	case "busy_config":
-		return "agent is running, try /config later"
+	case "agent_unknown":
+		return "unknown agent " + p("id") + ", use /agent to list them"
 	case "config_updated":
 		return "config updated"
 	case "goal_usage":
@@ -246,7 +246,9 @@ func noticeText(code string, params map[string]string) string {
 	case "engine_not_ready":
 		return "engine is not ready"
 	case "resume_empty":
-		return "no previous sessions in this directory"
+		return "no previous sessions in this workspace, try /resume all"
+	case "resume_failed":
+		return "failed to read session list: " + p("err")
 	case "resumed":
 		return "resumed session " + p("id")
 	case "obs_unsupported":

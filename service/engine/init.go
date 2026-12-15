@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"HyperBot/service/engine/observability"
 	"HyperBot/service/engine/taskrun"
 	ag "trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -40,14 +39,13 @@ func (s *configStore) snapshot() *config.Config {
 	return s.current
 }
 
-// Engine 编排纯 Agent 运行时、多会话并发执行登记与回调出口；零 UI 投影状态。
+// Engine 编排纯 Agent 运行时、多会话并发执行登记与回调出口；零配置 I/O、零 UI 投影状态。
 type Engine struct {
-	runtime  *runtimeState
-	runs     *runRegistry
-	prepared atomic.Bool
-	ready    atomic.Bool
+	runtime *runtimeState
+	runs    *runRegistry
+	ready   atomic.Bool
 
-	// prepare 在每轮 run 前刷新运行时资产，默认指向 runtime.refresh；测试可置空。
+	// prepare 在每轮 run 前刷新技能与 Worker，默认指向 runtime.refreshSkills；测试可置空。
 	prepare func(context.Context) error
 
 	shutdownOnce sync.Once
@@ -73,36 +71,38 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 	return e.runtime.runtimeInfo()
 }
 
-// runtimeState 拥有配置、Agent、工具、存储及其生命周期。
+// runtimeState 拥有配置快照、Agent、工具、存储及其生命周期。
 type runtimeState struct {
-	config             configStore
-	agentName          string
-	cwd                string
-	exeDir             string // 资产根目录（可执行文件所在目录）
-	configFolderPath   string
-	hyperBotConfigPath string
-	skillFolderPath    string
-	skillRepo          *skill.FSRepository
-	builtinSkills      skill.Repository
-	agentRunner        *Agentrunner
-	sessionService     session.Service
-	frameworkLogFile   *os.File
-	memoryService      memory.Service
-	observer           observability.ObserverService
-	systemPrompt       string
-	workerPrompt       string
-	mcpToolsets        []tool.ToolSet // 按轮增量更新的 MCP 工具集
-	builtinTools       []tool.Tool
-	builtinToolsets    []tool.ToolSet
-	workerToolsets     []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
-	tasks              *taskrun.Manager
-	worker             atomic.Pointer[llmagent.LLMAgent]
-	sink               *sinkHolder
-	viewSteer          viewSteer
-	skillsMu           sync.RWMutex
-	skillItems         []SkillItem
-	refreshMu          sync.Mutex
-	assetsMu           sync.RWMutex
+	config      configStore
+	agentID     string
+	agentName   string
+	admin       bool
+	workspace   string
+	dataDir     string
+	skillDirs   []string
+	outputDir   string
+	agentPrompt string
+	hostTools   []tool.Tool
+
+	skillRepo       skill.Repository
+	builtinSkills   skill.Repository
+	agentRunner     *Agentrunner
+	sessionService  session.Service
+	memoryService   memory.Service
+	systemPrompt    string
+	workerPrompt    string
+	mcpToolsets     []tool.ToolSet // 按配置变更增量更新的 MCP 工具集
+	builtinTools    []tool.Tool
+	builtinToolsets []tool.ToolSet
+	workerToolsets  []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
+	tasks           *taskrun.Manager
+	worker          atomic.Pointer[llmagent.LLMAgent]
+	sink            *sinkHolder
+	viewSteer       viewSteer
+	skillsMu        sync.RWMutex
+	skillItems      []SkillItem
+	refreshMu       sync.Mutex
+	assetsMu        sync.RWMutex
 }
 
 func (r *runtimeState) mcpToolsetsSnapshot() []tool.ToolSet {
@@ -114,12 +114,32 @@ func (r *runtimeState) mcpToolsetsSnapshot() []tool.ToolSet {
 	return append([]tool.ToolSet(nil), r.mcpToolsets...)
 }
 
-func (r *runtimeState) skillRepoSnapshot() *skill.FSRepository {
+func (r *runtimeState) skillRepoSnapshot() skill.Repository {
 	r.assetsMu.RLock()
 	defer r.assetsMu.RUnlock()
 	return r.skillRepo
 }
 
+func (r *runtimeState) promptsSnapshot() (string, string) {
+	r.assetsMu.RLock()
+	defer r.assetsMu.RUnlock()
+	return r.systemPrompt, r.workerPrompt
+}
+
+// displayName 返回展示名（仅用于提示词自称与描述），与存储主键 agentID 解耦。
+func (r *runtimeState) displayName() string {
+	r.assetsMu.RLock()
+	defer r.assetsMu.RUnlock()
+	return r.agentName
+}
+
+func (r *runtimeState) setDisplayName(name string) {
+	r.assetsMu.Lock()
+	r.agentName = name
+	r.assetsMu.Unlock()
+}
+
+// mainSkillRepoSnapshot 叠加用户技能与内置运维技能；内置 hyperbot-guide 仅对管理型 Agent 可见。
 func (r *runtimeState) mainSkillRepoSnapshot() skill.Repository {
 	r.assetsMu.RLock()
 	userRepo := r.skillRepo
@@ -129,7 +149,7 @@ func (r *runtimeState) mainSkillRepoSnapshot() skill.Repository {
 	if userRepo != nil {
 		repos = append(repos, userRepo)
 	}
-	if builtin != nil {
+	if builtin != nil && r.admin {
 		repos = append(repos, builtin)
 	}
 	return newCompositeSkillRepo(repos...)
@@ -141,15 +161,15 @@ type Agentrunner struct {
 }
 
 // newRunner 创建包含主 agent 与 Worker 的 Runner 及后台任务服务。
-// 配置刷新由 Engine 在每轮 Runner.Run 前显式执行，工厂只负责装配 Agent。
+// 技能与 Worker 刷新由 Engine 在每轮 Runner.Run 前显式执行，工厂只负责装配 Agent。
 func (r *runtimeState) newRunner() error {
 	Runner := runner.NewRunnerWithAgentFactory(
-		r.agentName,
-		r.agentName,
+		r.agentID,
+		r.agentID,
 		func(ctx context.Context, ro ag.RunOptions) (ag.Agent, error) {
 			return r.initMainAgent()
 		},
-		// 复用 refresh 发布的 Worker 实例，避免并发 spawn 重复刷新配置
+		// 复用已发布的 Worker 实例，避免并发 spawn 重复装配
 		runner.WithAgentFactory(workerAgentName, func(ctx context.Context, ro ag.RunOptions) (ag.Agent, error) {
 			worker := r.worker.Load()
 			if worker == nil {
@@ -175,22 +195,16 @@ func (r *runtimeState) newRunner() error {
 	return nil
 }
 
-// refresh 刷新配置、MCP 工具集与技能仓库，并原子更新 Worker 实例。
-// 持 refreshMu 串行化多会话并发刷新，并在步骤间检查 ctx，避免与 Shutdown 并发。
-func (r *runtimeState) refresh(ctx context.Context) error {
+// refreshSkills 在每轮 run 前重新扫描技能目录并原子更新 Worker 实例，不读写配置文件也不触碰 MCP。
+func (r *runtimeState) refreshSkills(ctx context.Context) error {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 
-	r.loadConfig()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if r.config.snapshot() == nil {
 		return ErrEngineNotReady
-	}
-	r.refreshMCPFromConfig()
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	r.loadSkills()
 	if err := ctx.Err(); err != nil {
@@ -205,23 +219,6 @@ func (r *runtimeState) refresh(ctx context.Context) error {
 	}
 	r.worker.Store(worker)
 	return nil
-}
-
-// loadConfig 热重载配置文件，解析或校验失败时保留旧配置并发送警告通知。
-func (r *runtimeState) loadConfig() {
-	c, err := config.LoadConfig(r.hyperBotConfigPath)
-	if err == nil {
-		err = c.Validate()
-	}
-	if err != nil {
-		r.sink.emitNotice("", Notice{
-			Kind:   NoticeWarning,
-			Code:   "config_reload_failed",
-			Params: map[string]string{"err": err.Error()},
-		})
-		return
-	}
-	r.config.replace(c)
 }
 
 func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
@@ -320,9 +317,23 @@ func (r *runtimeState) refreshMCPFromConfig() {
 	r.diffMCPtoolsets(r.loadMCPFromConfig())
 }
 
-// loadSkills 重新加载技能目录并更新技能列表。
+// loadSkills 按优先级顺序叠加多个技能目录（先出现者覆盖同名），并更新技能列表。
 func (r *runtimeState) loadSkills() {
-	repo, _ := skill.NewFSRepository(r.skillFolderPath)
+	var repos []skill.Repository
+	for _, dir := range r.skillDirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		// 不存在的目录直接跳过，避免把无效路径带进 Roots() 的技能路径提示
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		if repo, err := skill.NewFSRepository(dir); err == nil && repo != nil {
+			repos = append(repos, repo)
+		}
+	}
+	repo := newCompositeSkillRepo(repos...)
 	r.assetsMu.Lock()
 	r.skillRepo = repo
 	r.assetsMu.Unlock()
@@ -330,7 +341,7 @@ func (r *runtimeState) loadSkills() {
 }
 
 // publishSkillItems 提取技能摘要并存入运行时缓存。
-func (r *runtimeState) publishSkillItems(repo *skill.FSRepository) {
+func (r *runtimeState) publishSkillItems(repo skill.Repository) {
 	if repo == nil {
 		r.skillsMu.Lock()
 		r.skillItems = nil

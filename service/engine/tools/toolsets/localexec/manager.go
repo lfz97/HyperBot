@@ -408,5 +408,9 @@ func randomID() string {
 }
 
 func buildCmd(opts SubmitOptions) *exec.Cmd {
-	return exec.Command(opts.Command, opts.Args...)
+	cmd := exec.Command(opts.Command, opts.Args...)
+	if opts.WorkDir != "" {
+		cmd.Dir = opts.WorkDir
+	}
+	return cmd
 }

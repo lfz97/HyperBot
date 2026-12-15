@@ -54,6 +54,9 @@ type frameMsg struct {
 	running   bool
 	fatal     *wireFatal
 	bootField map[string]string // 非 nil 表示首次启动待配置，触发一次开页
+	bootAgent string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
+	bootUser  string
+	agents    []wireAgent // 网关 Agent 列表，供 /agent 选择浮层使用
 }
 
 // resumeLoadedMsg 携带异步拉取的 /resume 候选列表。
@@ -62,9 +65,10 @@ type resumeLoadedMsg struct {
 	err   error
 }
 
-// sessionCheckedOutMsg 携带异步会话切换结果。
+// sessionCheckedOutMsg 携带异步会话切换结果与目标三元组（成功时由事件循环落地）。
 type sessionCheckedOutMsg struct {
-	err error
+	err    error
+	target sessionTarget
 }
 
 // configAppliedMsg 携带配置保存与引擎装配/热重载结果。
@@ -75,7 +79,7 @@ type configAppliedMsg struct {
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}
 
-// wireStartupInfo 对应引擎侧启动横幅数据（排版由 TUI 决定）。
+// wireStartupInfo 对应网关侧启动横幅数据（排版由 TUI 决定）。
 type wireStartupInfo struct {
 	Model         string `json:"model"`
 	ContextWindow int    `json:"contextWindow"`
@@ -84,6 +88,7 @@ type wireStartupInfo struct {
 	Tools         int    `json:"tools"`
 	Skills        int    `json:"skills"`
 	MCP           int    `json:"mcp"`
+	Agent         string `json:"agent"`
 	Session       string `json:"session"`
 }
 
@@ -93,4 +98,20 @@ type wireResumeItem struct {
 	Title     string `json:"title"`
 	UpdatedAt string `json:"updatedAt"`
 	Current   bool   `json:"current"`
+	Workspace string `json:"workspace"`
+}
+
+// wireAgent 对应 /agent 选择浮层的 Agent 摘要。
+type wireAgent struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
+}
+
+// wireBootstrap 对应网关启动态与默认寻址值。
+type wireBootstrap struct {
+	State        string      `json:"state"`
+	DefaultAgent string      `json:"defaultAgent"`
+	DefaultUser  string      `json:"defaultUser"`
+	Agents       []wireAgent `json:"agents"`
 }

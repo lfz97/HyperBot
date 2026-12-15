@@ -14,7 +14,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-func collectConfigYAMLKeys(t reflect.Type, visited map[reflect.Type]bool, out map[string]struct{}) {
+func collectConfigJSONKeys(t reflect.Type, visited map[reflect.Type]bool, out map[string]struct{}) {
 	for t.Kind() == reflect.Ptr || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
 		t = t.Elem()
 	}
@@ -31,25 +31,16 @@ func collectConfigYAMLKeys(t reflect.Type, visited map[reflect.Type]bool, out ma
 		if !f.IsExported() {
 			continue
 		}
-		tag := f.Tag.Get("yaml")
+		tag := f.Tag.Get("json")
 		if tag == "-" {
 			continue
 		}
 		parts := strings.Split(tag, ",")
 		name := strings.TrimSpace(parts[0])
-		inline := false
-		for _, opt := range parts[1:] {
-			if strings.TrimSpace(opt) == "inline" {
-				inline = true
-			}
-		}
-		if !inline {
-			if name == "" {
-				name = strings.ToLower(f.Name)
-			}
+		if name != "" {
 			out[name] = struct{}{}
 		}
-		collectConfigYAMLKeys(f.Type, visited, out)
+		collectConfigJSONKeys(f.Type, visited, out)
 	}
 }
 
@@ -95,13 +86,16 @@ func TestBuiltinSkillsLoadAndCoverAllConfigFields(t *testing.T) {
 	}
 
 	keys := make(map[string]struct{})
-	collectConfigYAMLKeys(reflect.TypeOf(config.Config{}), make(map[reflect.Type]bool), keys)
+	visited := make(map[reflect.Type]bool)
+	for _, sample := range []any{config.Model{}, config.HttpMCP{}, config.StdinMCP{}, config.Observability{}} {
+		collectConfigJSONKeys(reflect.TypeOf(sample), visited, keys)
+	}
 	if len(keys) == 0 {
-		t.Fatal("failed to collect YAML keys from config.Config")
+		t.Fatal("failed to collect JSON keys from engine config structs")
 	}
 	for k := range keys {
 		if !strings.Contains(sk.Body, "`"+k+"`") {
-			t.Errorf("hyperbot-guide is missing documentation for config YAML field `%s`", k)
+			t.Errorf("hyperbot-guide is missing documentation for config JSON field `%s`", k)
 		}
 	}
 }
@@ -291,35 +285,36 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDir := filepath.Join(cfgDir, "skills")
+	dataDir := filepath.Join(cfgDir, "agents", "main")
 	cwd := filepath.Join(root, "cwd")
-	for _, d := range []string{cfgDir, skillsDir, cwd} {
+	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cfgPath := filepath.Join(cfgDir, "hyperbot.yaml")
-	yamlBody := `user:
-  userid: "uid-skill-test"
-model:
-  model: "deepseek-chat"
-  baseurl: "https://api.deepseek.com"
-  apikey: "sk-test"
-  apitype: "openai"
-  contextwindow: 64000
-`
-	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	e := GetEngineService("HyperBot")
+	e := New()
 	r := e.runtime
-	r.cwd = cwd
-	r.exeDir = root
-	r.configFolderPath = cfgDir
-	r.hyperBotConfigPath = cfgPath
-	r.skillFolderPath = skillsDir
-	if _, err := e.flush(); err != nil {
-		t.Fatalf("flush: %v", err)
+	cfg := &config.Config{
+		AgentID:       "main",
+		AgentName:     "HyperBot",
+		Admin:         true,
+		DefaultUserID: "uid-skill-test",
+		Workspace:     cwd,
+		DataDir:       dataDir,
+		SkillDirs:     []string{skillsDir},
+		OutputDir:     filepath.Join(root, "output"),
+		Model: config.Model{
+			Model:         "deepseek-chat",
+			BaseURL:       "https://api.deepseek.com",
+			APIKey:        "sk-test",
+			APIType:       config.APITypeOpenAI,
+			ContextWindow: 64000,
+			MaxTokens:     16384,
+		},
+	}
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(e.Shutdown)
 
@@ -382,8 +377,8 @@ model:
 		}
 	}
 
-	if err := r.refresh(context.Background()); err != nil {
-		t.Fatalf("refresh: %v", err)
+	if err := r.refreshSkills(context.Background()); err != nil {
+		t.Fatalf("refreshSkills: %v", err)
 	}
 
 	if got := e.StartupInfo().Skills; got != 2 {

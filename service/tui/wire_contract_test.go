@@ -47,7 +47,7 @@ func TestWireStartupFixture(t *testing.T) {
 	if err := json.Unmarshal(readWireFixture(t, "startup.json"), &info); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if info.Model == "" || info.ContextWindow != 128000 || info.Session != "abcd1234" || info.MCP != 1 {
+	if info.Model == "" || info.ContextWindow != 128000 || info.Session != "abcd1234" || info.MCP != 1 || info.Agent != "main" {
 		t.Fatalf("startup=%+v, want all fields parsed", info)
 	}
 	if lines := newBanner(info).infoLines(); len(lines) != 5 {
@@ -60,7 +60,20 @@ func TestWireResumeItemFixture(t *testing.T) {
 	if err := json.Unmarshal(readWireFixture(t, "resumeitem.json"), &item); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if item.ID != "s-1" || item.Title != "hello" || !item.Current || item.UpdatedAt == "" {
+	if item.ID != "s-1" || item.Title != "hello" || !item.Current || item.UpdatedAt == "" || item.Workspace != "/tmp/ws" {
 		t.Fatalf("resume item=%+v, want all fields parsed", item)
+	}
+}
+
+func TestWireBootstrapFixture(t *testing.T) {
+	var bs wireBootstrap
+	if err := json.Unmarshal(readWireFixture(t, "bootstrap.json"), &bs); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if bs.State != "ready" || bs.DefaultAgent != "main" || bs.DefaultUser != "uid-1" {
+		t.Fatalf("bootstrap=%+v, want state and defaults parsed", bs)
+	}
+	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" {
+		t.Fatalf("bootstrap agents=%+v, want one fully parsed agent", bs.Agents)
 	}
 }

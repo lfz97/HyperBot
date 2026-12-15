@@ -21,30 +21,32 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-func WriteFile(ctx context.Context, req struct {
+type writeFileRequest struct {
 	Path    string `json:"Path" jsonschema:"description=Path of the file to write."`
 	Content string `json:"Content" jsonschema:"description=Content to write into the file."`
 	Append  bool   `json:"Append" jsonschema:"description=Enable append mode. Defaults to false which overwrites the whole file; true appends to the end of the file."`
-}) (map[string]string, error) {
+}
 
+func WriteFile(ctx context.Context, req writeFileRequest) (map[string]string, error) {
+	return writeFileInDir(ctx, "", req)
+}
+
+func writeFileInDir(_ context.Context, workDir string, req writeFileRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
+	target := resolvePath(workDir, req.Path)
 	var fd *os.File
 	var err error
 	if req.Append {
-		fd, err = os.OpenFile(req.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			return nil, err
-		}
-		defer fd.Close()
+		fd, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	} else {
-		fd, err = os.OpenFile(req.Path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-		if err != nil {
-			return nil, err
-		}
-		defer fd.Close()
+		fd, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer fd.Close()
 
 	length, err := fd.WriteString(req.Content)
 	if err != nil {
@@ -65,6 +67,10 @@ type readFileRequest struct {
 }
 
 func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, error) {
+	return readFileInDir(ctx, "", req)
+}
+
+func readFileInDir(_ context.Context, workDir string, req readFileRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
@@ -86,16 +92,16 @@ func ReadFile(ctx context.Context, req readFileRequest) (map[string]string, erro
 		return nil, errors.New("cannot combine StartLine/Limit with Offset/Bytes")
 	}
 	if byteMode {
-		return readFileBytes(req)
+		return readFileBytes(workDir, req)
 	}
-	return readFileLines(req)
+	return readFileLines(workDir, req)
 }
 
-func readFileBytes(req readFileRequest) (map[string]string, error) {
+func readFileBytes(workDir string, req readFileRequest) (map[string]string, error) {
 	if req.Bytes == 0 {
 		req.Bytes = 1024
 	}
-	fd, err := os.OpenFile(req.Path, os.O_RDONLY, 0644)
+	fd, err := os.OpenFile(resolvePath(workDir, req.Path), os.O_RDONLY, 0644)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +151,8 @@ func readFileBytes(req readFileRequest) (map[string]string, error) {
 	}, nil
 }
 
-func readFileLines(req readFileRequest) (map[string]string, error) {
-	fd, err := os.OpenFile(req.Path, os.O_RDONLY, 0644)
+func readFileLines(workDir string, req readFileRequest) (map[string]string, error) {
+	fd, err := os.OpenFile(resolvePath(workDir, req.Path), os.O_RDONLY, 0644)
 	if err != nil {
 		return nil, err
 	}
@@ -281,20 +287,27 @@ func readFileLines(req readFileRequest) (map[string]string, error) {
 	return res, nil
 }
 
-// EditFile 替换文件中的指定内容，默认仅允许唯一匹配，ReplaceAll 为 true 时全量替换。
-func EditFile(ctx context.Context, req struct {
+type editFileRequest struct {
 	Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
 	Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
 	New        string `json:"New" jsonschema:"description=The new content to replace it with."`
 	ReplaceAll bool   `json:"ReplaceAll" jsonschema:"description=Replace every match in the file. Defaults to false which only allows a unique match (multiple matches return an error); set true to replace all occurrences."`
-}) (map[string]string, error) {
+}
+
+// EditFile 替换文件中的指定内容，默认仅允许唯一匹配，ReplaceAll 为 true 时全量替换。
+func EditFile(ctx context.Context, req editFileRequest) (map[string]string, error) {
+	return editFileInDir(ctx, "", req)
+}
+
+func editFileInDir(_ context.Context, workDir string, req editFileRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
 	if req.Old == "" {
 		return nil, errors.New("`Old` cannot be empty")
 	}
-	oldBytes, err := os.ReadFile(req.Path)
+	target := resolvePath(workDir, req.Path)
+	oldBytes, err := os.ReadFile(target)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +332,7 @@ func EditFile(ctx context.Context, req struct {
 	}
 
 	newContent := strings.ReplaceAll(oldContent, req.Old, req.New)
-	err = os.WriteFile(req.Path, []byte(newContent), 0644)
+	err = os.WriteFile(target, []byte(newContent), 0644)
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +457,10 @@ func expandMatchWindow(content []byte, startOff, endOff int) grepWindow {
 }
 
 func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
+	return grepInDir(ctx, "", req)
+}
+
+func grepInDir(_ context.Context, workDir string, req grepRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
@@ -454,7 +471,7 @@ func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 	if err != nil {
 		return nil, errors.New("invalid regex pattern")
 	}
-	contentBytes, err := os.ReadFile(req.Path)
+	contentBytes, err := os.ReadFile(resolvePath(workDir, req.Path))
 	if err != nil {
 		return nil, err
 	}
@@ -530,13 +547,19 @@ func Grep(ctx context.Context, req grepRequest) (map[string]string, error) {
 	return m, nil
 }
 
-func DeleteFile(ctx context.Context, req struct {
+type deleteFileRequest struct {
 	Path string `json:"Path" jsonschema:"description=Path of the file or directory to delete."`
-}) (map[string]string, error) {
+}
+
+func DeleteFile(ctx context.Context, req deleteFileRequest) (map[string]string, error) {
+	return deleteFileInDir(ctx, "", req)
+}
+
+func deleteFileInDir(_ context.Context, workDir string, req deleteFileRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
-	err := os.RemoveAll(req.Path)
+	err := os.RemoveAll(resolvePath(workDir, req.Path))
 	if err != nil {
 		return nil, err
 	}
@@ -545,13 +568,19 @@ func DeleteFile(ctx context.Context, req struct {
 	}, nil
 }
 
-func FileStat(ctx context.Context, req struct {
+type fileStatRequest struct {
 	Path string `json:"Path" jsonschema:"description=Path of the file or directory to inspect."`
-}) (map[string]string, error) {
+}
+
+func FileStat(ctx context.Context, req fileStatRequest) (map[string]string, error) {
+	return fileStatInDir(ctx, "", req)
+}
+
+func fileStatInDir(_ context.Context, workDir string, req fileStatRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
-	info, err := os.Stat(req.Path)
+	info, err := os.Stat(resolvePath(workDir, req.Path))
 	if err != nil {
 		return nil, err
 	}
@@ -564,23 +593,31 @@ func FileStat(ctx context.Context, req struct {
 	}, nil
 }
 
-func DiffFiles(ctx context.Context, req struct {
+type diffFilesRequest struct {
 	PathA string `json:"PathA" jsonschema:"description=Path of the first file to compare."`
 	PathB string `json:"PathB" jsonschema:"description=Path of the second file to compare."`
-}) (map[string]string, error) {
+}
+
+func DiffFiles(ctx context.Context, req diffFilesRequest) (map[string]string, error) {
+	return diffFilesInDir(ctx, "", req)
+}
+
+func diffFilesInDir(_ context.Context, workDir string, req diffFilesRequest) (map[string]string, error) {
 	if req.PathA == "" || req.PathB == "" {
 		return nil, errors.New("`PathA` and `PathB` cannot be empty")
 	}
-	if req.PathA == req.PathB {
+	pathA := resolvePath(workDir, req.PathA)
+	pathB := resolvePath(workDir, req.PathB)
+	if pathA == pathB {
 		return map[string]string{
 			"Message": "The two paths are the same, no differences.",
 		}, nil
 	}
-	fileA_bytes, err := os.ReadFile(req.PathA)
+	fileA_bytes, err := os.ReadFile(pathA)
 	if err != nil {
 		return nil, err
 	}
-	fileB_bytes, err := os.ReadFile(req.PathB)
+	fileB_bytes, err := os.ReadFile(pathB)
 	if err != nil {
 		return nil, err
 	}
@@ -611,40 +648,59 @@ const (
 	diffFilesToolName  string = "diff_files"
 )
 
-// GetFileOperationsTools 返回文件操作工具列表。
+// GetFileOperationsTools 返回默认工作目录下的文件操作工具列表。
 func GetFileOperationsTools() []tool.Tool {
+	return GetFileOperationsToolsInDir("")
+}
+
+// GetFileOperationsToolsInDir 返回绑定了相对路径工作目录 workDir 的文件操作工具列表。
+func GetFileOperationsToolsInDir(workDir string) []tool.Tool {
 	writeFileTool := function.NewFunctionTool(
-		WriteFile,
+		func(ctx context.Context, req writeFileRequest) (map[string]string, error) {
+			return writeFileInDir(ctx, workDir, req)
+		},
 		function.WithName(writeFileToolName),
 		function.WithDescription("Write content to the specified file. The file is created if it does not exist and overwritten if it does."),
 	)
 	readFileTool := function.NewFunctionTool(
-		ReadFile,
+		func(ctx context.Context, req readFileRequest) (map[string]string, error) {
+			return readFileInDir(ctx, workDir, req)
+		},
 		function.WithName(readFileToolName),
 		function.WithDescription("Read content from the specified file. Supports two modes: (1) line-range mode (default, or with 1-based StartLine and optional Limit), returning line-numbered Content and NextLine; (2) byte-pagination mode (with Offset/Bytes, e.g. for reading large command output tails), returning raw Content and NextOffset. Both modes enforce the 64KB inline JSON budget."),
 	)
 	editFileTool := function.NewFunctionTool(
-		EditFile,
+		func(ctx context.Context, req editFileRequest) (map[string]string, error) {
+			return editFileInDir(ctx, workDir, req)
+		},
 		function.WithName(editFileToolName),
 		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set `ReplaceAll` to true to replace every occurrence."),
 	)
 	grepTool := function.NewFunctionTool(
-		Grep,
+		func(ctx context.Context, req grepRequest) (map[string]string, error) {
+			return grepInDir(ctx, workDir, req)
+		},
 		function.WithName(grepToolName),
 		function.WithDescription("Search the specified file with a regular expression and return the line numbers and full matching lines (overly long lines are truncated around the match with '…'). Uses Go RE2 syntax: lookahead, lookbehind and backreference are not supported. `.` does not match newlines by default; use `(?s)` to match across lines. `^` and `$` match the start and end of the whole text by default; use `(?m)` to match line starts and ends. The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
 	)
 	deleteFileTool := function.NewFunctionTool(
-		DeleteFile,
+		func(ctx context.Context, req deleteFileRequest) (map[string]string, error) {
+			return deleteFileInDir(ctx, workDir, req)
+		},
 		function.WithName(deleteFileToolName),
 		function.WithDescription("Delete the specified file or directory. Directories are removed recursively, so use this with caution."),
 	)
 	fileStatTool := function.NewFunctionTool(
-		FileStat,
+		func(ctx context.Context, req fileStatRequest) (map[string]string, error) {
+			return fileStatInDir(ctx, workDir, req)
+		},
 		function.WithName(fileStatToolName),
 		function.WithDescription("Get information about the specified file or directory, including name, size, whether it is a directory, permission mode and modification time."),
 	)
 	diffFilesTool := function.NewFunctionTool(
-		DiffFiles,
+		func(ctx context.Context, req diffFilesRequest) (map[string]string, error) {
+			return diffFilesInDir(ctx, workDir, req)
+		},
 		function.WithName(diffFilesToolName),
 		function.WithDescription("Compare two files and return the differences in unified diff format."),
 	)

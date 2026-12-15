@@ -16,44 +16,103 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// fakeView 提供单测与基准使用的假引擎实现。
+// fakeView 提供单测与基准使用的假网关实现。
 type fakeView struct {
-	records      []string
-	todoJSON     string
-	configJSON   string
-	updateConfig func(vals map[string]string) error
-	denyNew      bool
-	denyClear    bool
-	newCalls     int
-	clearCalls   int
+	records       []string
+	todoJSON      string
+	configJSON    string
+	bootstrapJSON string
+	resumeJSON    string
+	updateConfig  func(vals map[string]string) error
+	denyNew       bool
+	denyClear     bool
+	newCalls      int
+	clearCalls    int
+	openErr       error
+	lastKey       sessionTarget
+	openedKeys    []sessionTarget
+	resumeAll     bool
 }
 
-func (f *fakeView) Version() uint64                 { return 1 }
-func (f *fakeView) Records() []string               { return f.records }
-func (f *fakeView) RunStateJSON() string            { return `{"running":false}` }
-func (f *fakeView) NoticeJSON() string              { return `{"kind":"none"}` }
-func (f *fakeView) StartupInfoJSON() (string, bool) { return "", false }
-func (f *fakeView) TodoJSON() string {
+func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
+	k := sessionTarget{agentID: agentID, userID: userID, sessionID: sessionID}
+	f.lastKey = k
+	return k
+}
+
+func (f *fakeView) BootstrapJSON() string {
+	if f.bootstrapJSON == "" {
+		return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	}
+	return f.bootstrapJSON
+}
+func (f *fakeView) Version(agentID, userID, sessionID string) uint64 {
+	f.key(agentID, userID, sessionID)
+	return 1
+}
+func (f *fakeView) Records(agentID, userID, sessionID string) []string {
+	f.key(agentID, userID, sessionID)
+	return f.records
+}
+func (f *fakeView) RunStateJSON(agentID, userID, sessionID string) string {
+	f.key(agentID, userID, sessionID)
+	return `{"running":false}`
+}
+func (f *fakeView) NoticeJSON(agentID, userID, sessionID string) string {
+	f.key(agentID, userID, sessionID)
+	return `{"kind":"none"}`
+}
+func (f *fakeView) StartupInfoJSON(agentID, sessionID string) (string, bool) { return "", false }
+func (f *fakeView) TodoJSON(agentID, userID, sessionID string) string {
+	f.key(agentID, userID, sessionID)
 	if f.todoJSON == "" {
 		return "[]"
 	}
 	return f.todoJSON
 }
-func (f *fakeView) SkillItemsJSON() string           { return "[]" }
-func (f *fakeView) SubmitInput(line string) bool     { return true }
-func (f *fakeView) Interrupt() bool                  { return true }
-func (f *fakeView) NewConversation() bool            { f.newCalls++; return !f.denyNew }
-func (f *fakeView) ClearRecords() bool               { f.clearCalls++; return !f.denyClear }
-func (f *fakeView) ListResumeItems() string          { return "[]" }
-func (f *fakeView) CheckoutSession(id string) error  { return nil }
-func (f *fakeView) StartGoal(objective string) error { return nil }
-func (f *fakeView) ConfigJSON() string {
+func (f *fakeView) SkillItemsJSON(agentID string) string { return "[]" }
+func (f *fakeView) SubmitInput(agentID, userID, sessionID, line string) bool {
+	f.key(agentID, userID, sessionID)
+	return true
+}
+func (f *fakeView) Interrupt(agentID, userID, sessionID string) bool {
+	f.key(agentID, userID, sessionID)
+	return true
+}
+func (f *fakeView) NewSession(agentID, userID, sessionID string) bool {
+	f.key(agentID, userID, sessionID)
+	f.newCalls++
+	return !f.denyNew
+}
+func (f *fakeView) ClearRecords(agentID, userID, sessionID string) bool {
+	f.key(agentID, userID, sessionID)
+	f.clearCalls++
+	return !f.denyClear
+}
+func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID string, includeAllWorkspaces bool) string {
+	f.key(agentID, userID, currentSessionID)
+	f.resumeAll = includeAllWorkspaces
+	if f.resumeJSON == "" {
+		return "[]"
+	}
+	return f.resumeJSON
+}
+func (f *fakeView) OpenSession(agentID, userID, sessionID string) error {
+	k := f.key(agentID, userID, sessionID)
+	f.openedKeys = append(f.openedKeys, k)
+	return f.openErr
+}
+func (f *fakeView) StartGoal(agentID, userID, sessionID, objective string) error {
+	f.key(agentID, userID, sessionID)
+	return nil
+}
+func (f *fakeView) ConfigJSON(agentID string) string {
 	if f.configJSON == "" {
 		return `{"state":"ready"}`
 	}
 	return f.configJSON
 }
-func (f *fakeView) UpdateConfig(vals map[string]string) error {
+func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
 	if f.updateConfig != nil {
 		return f.updateConfig(vals)
 	}

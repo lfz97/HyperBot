@@ -25,6 +25,7 @@ type pullState struct {
 	bootDone       bool   // 离开 booting 态后停拉首次启动状态
 	bootConfigSent bool   // 首次配置页只开一次：bootField 是命令而非幂等状态，重发会重置用户输入
 	bootPickSent   bool   // 启动多 Agent 选择只触发一次，避免后续帧覆盖光标
+	bootCreateSent bool   // 0-Agent 引导创建页只触发一次，避免后续帧重置用户输入
 	lastRunning    bool   // 上一帧运行态，用于运行结束（running -> idle）时刷新横幅
 	seenBannerGen  uint64 // 已应用的横幅代次（如 /config 保存后触发刷新）
 	lastFatal      *wireFatal
@@ -127,6 +128,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	var bootField map[string]string
 	var bootAgent string
 	var bootNeedsPick bool
+	var bootCreateAgent bool
 	var agents []wireAgent
 	if !st.bootDone || !st.target.valid() {
 		if bs, ok := t.fetchBootstrap(); ok && bs.State != "booting" {
@@ -143,29 +145,36 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 					}
 				}
 			case "ready":
-				if bs.NeedsAgentPick && len(bs.Agents) > 0 {
+				switch len(bs.Agents) {
+				case 0:
+					if !st.bootCreateSent {
+						bootCreateAgent = true
+						st.bootCreateSent = true
+					}
+				case 1:
+					bootAgent = bs.Agents[0].ID
+				default:
 					if !st.bootPickSent {
 						bootNeedsPick = true
 						st.bootPickSent = true
 					}
-				} else {
-					bootAgent = bs.DefaultAgent
 				}
 			}
 		}
 	}
 
 	return frameMsg{
-		view:          st.view,
-		spans:         st.spans,
-		expandVer:     st.expandVer,
-		todo:          st.todo,
-		notice:        notice,
-		running:       rs.Running,
-		fatal:         rs.Fatal,
-		bootField:     bootField,
-		bootAgent:     bootAgent,
-		bootNeedsPick: bootNeedsPick,
-		agents:        agents,
+		view:            st.view,
+		spans:           st.spans,
+		expandVer:       st.expandVer,
+		todo:            st.todo,
+		notice:          notice,
+		running:         rs.Running,
+		fatal:           rs.Fatal,
+		bootField:       bootField,
+		bootAgent:       bootAgent,
+		bootNeedsPick:   bootNeedsPick,
+		bootCreateAgent: bootCreateAgent,
+		agents:          agents,
 	}, true
 }

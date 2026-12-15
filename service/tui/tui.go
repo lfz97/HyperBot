@@ -36,11 +36,12 @@ type TUI struct {
 	leftPadding  int
 	rightPadding int
 
-	slashPopup *slashPopup
-	bottom     *bottom
-	resume     *resumeList
-	agentList  *agentList
-	cfgPage    *configPage
+	slashPopup  *slashPopup
+	bottom      *bottom
+	resume      *resumeList
+	agentList   *agentList
+	agentCreate *agentCreatePage
+	cfgPage     *configPage
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
 	target atomic.Pointer[sessionTarget]
@@ -82,13 +83,14 @@ func NewTui(view EngineView, opts ...Option) *TUI {
 			spinner: NewSpinner(defaultDynamicSpinner, defaultStaticSpinner,
 				60*time.Millisecond),
 		},
-		engine:     view,
-		resume:     newResumeList(),
-		agentList:  newAgentList(),
-		cfgPage:    newConfigPage(),
-		pull:       newPullState(),
-		expand:     newExpandState(),
-		toolRender: newToolRenderer(paramMappers),
+		engine:      view,
+		resume:      newResumeList(),
+		agentList:   newAgentList(),
+		agentCreate: newAgentCreatePage(),
+		cfgPage:     newConfigPage(),
+		pull:        newPullState(),
+		expand:      newExpandState(),
+		toolRender:  newToolRenderer(paramMappers),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -128,6 +130,13 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if f := t.cfgPage.fields[t.cfgPage.focus]; !f.isChoice() {
 				f.input.Reset()
 				f.input, cmd = f.input.Update(m)
+			}
+			return t, cmd
+		}
+		if t.agentCreate != nil && t.agentCreate.isVisible() {
+			if !t.agentCreate.busy {
+				t.agentCreate.input.Reset()
+				t.agentCreate.input, cmd = t.agentCreate.input.Update(m)
 			}
 			return t, cmd
 		}
@@ -199,6 +208,35 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.vp.GotoBottom()
 			t.recalcComponentSize()
 		}
+		return t, nil
+
+	case agentCreatedMsg:
+		wasModal := false
+		if p := t.agentCreate; p != nil {
+			wasModal = p.isVisible()
+			p.busy = false
+			if m.err != nil {
+				if wasModal {
+					p.errText = m.err.Error()
+				} else {
+					t.setLocalNotice("warning", "agent_create_failed", map[string]string{"err": m.err.Error()})
+				}
+				return t, nil
+			}
+			p.visible = false
+			p.errText = ""
+			p.input.Blur()
+		} else if m.err != nil {
+			t.setLocalNotice("warning", "agent_create_failed", map[string]string{"err": m.err.Error()})
+			return t, nil
+		}
+		t.syncBootstrapMeta()
+		t.enterAgent(m.agentID)
+		t.setLocalNotice("success", "agent_created", map[string]string{"id": m.agentID})
+		t.bannerGen.Add(1)
+		t.forceCompose.Store(true)
+		t.vp.GotoBottom()
+		t.recalcComponentSize()
 		return t, nil
 
 	case pullSkipMsg: // 坏帧保活，仅续拉取链

@@ -52,7 +52,6 @@ type Gateway struct {
 	startFailed    map[string]string
 	retired        []retiredEngine
 	defaultAgentID string
-	needsAgentPick bool
 
 	rooms map[SessionKey]*sessionRoom
 
@@ -124,17 +123,17 @@ func (g *Gateway) nextVersion() uint64 {
 	return g.ver.Add(1)
 }
 
-// Init 检查 gateway.json 与 agents/ 目录：缺失或核心模型参数未配时进入配置等待态；
-// 模型已就绪但未发现任何 Agent 时自动生成默认 main 包并写盘；登记全部合法 Agent 清单后就绪，Engine 实例按需惰性启动。
+// Init 经 ConfigStore.Bootstrap 完成配置加载、目录扫描与默认 main 补齐：
+// 缺失或核心模型参数未配时置 BootConfigNeeded 等待 /config；就绪时登记有效 Agent 清单，Engine 实例按需惰性启动。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
 	}
-	exists, err := g.store.Exists()
+	res, err := g.store.Bootstrap()
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if res.NeedsConfig {
 		g.mu.Lock()
 		for _, n := range g.initialNotices {
 			g.applyGlobalNoticeLocked(n)
@@ -142,41 +141,12 @@ func (g *Gateway) Init() error {
 		g.bootState = BootConfigNeeded
 		g.mu.Unlock()
 		return nil
-	}
-
-	rawCfg, err := LoadGatewayConfigRaw(g.store.Options().ConfigPath)
-	if err != nil {
-		return err
-	}
-	checkCfg := rawCfg.Clone()
-	if agents, _ := scanAgentsDir(g.store.configDir(), checkCfg.Models, nil); len(agents) > 0 {
-		checkCfg.Agents = agents
-		checkCfg.DefaultAgent = resolveDefaultAgentID(checkCfg.DefaultAgent, agents)
-	}
-	if !HasValidCoreModelConfig(checkCfg) {
-		// 保留磁盘上已填的部分字段（如 model / baseurl）供 /config 表单预填
-		g.store.CachePartial(checkCfg)
-		g.mu.Lock()
-		for _, n := range g.initialNotices {
-			g.applyGlobalNoticeLocked(n)
-		}
-		g.bootState = BootConfigNeeded
-		g.mu.Unlock()
-		return nil
-	}
-	if err := rawCfg.Validate(); err != nil {
-		return fmt.Errorf("invalid gateway config: %w", err)
-	}
-
-	cfg, warnings, hadAgents, err := g.store.LoadAndEnsureAgents(rawCfg)
-	if err != nil {
-		return err
 	}
 	notices := append([]engine.Notice(nil), g.initialNotices...)
-	if len(warnings) > 0 {
-		notices = append(notices, agentIgnoredNotice(warnings))
+	if len(res.Warnings) > 0 {
+		notices = append(notices, agentIgnoredNotice(res.Warnings))
 	}
-	return g.loadAgents(cfg, notices, hadAgents)
+	return g.loadAgents(res.Config, notices)
 }
 
 func sortedAgentIDs(items map[string]AgentConfig) []string {
@@ -199,13 +169,10 @@ func shutdownEngines(engines []Engine) {
 }
 
 // loadAgents 只登记有效 Agent 清单与默认目标并初始化可观测性，不在启动期预拉起 Engine 实例；
-// 真正使用或切换到某个 Agent 时再通过 ensureAgent 单飞惰性启动。
-func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice, needsAgentPick bool) error {
+// 真正使用或切换到某个 Agent 时再通过 ensureAgent 单飞惰性启动；无 Agent 时允许进入 Ready 由客户端引导创建。
+func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) error {
 	if cfg == nil {
 		return fmt.Errorf("gateway config is nil")
-	}
-	if len(cfg.Agents) == 0 {
-		return fmt.Errorf("no valid agents configured")
 	}
 	notices := append([]engine.Notice(nil), baseNotices...)
 	if g.onObservability != nil {
@@ -223,7 +190,6 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice, ne
 	}
 	g.startFailed = make(map[string]string)
 	g.defaultAgentID = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
-	g.needsAgentPick = needsAgentPick
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
 	for _, n := range notices {
 		g.applyGlobalNoticeLocked(n)
@@ -1198,7 +1164,7 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 
 	switch state {
 	case BootConfigNeeded:
-		cfg, hadAgents, err := g.store.saveModelFields(agentID, vals)
+		cfg, err := g.store.saveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
@@ -1206,7 +1172,7 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 		if warnings := g.store.Warnings(); len(warnings) > 0 {
 			notices = append(notices, agentIgnoredNotice(warnings))
 		}
-		return g.loadAgents(cfg, notices, hadAgents)
+		return g.loadAgents(cfg, notices)
 
 	case BootReady:
 		g.reloadMu.Lock()
@@ -1216,7 +1182,7 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 		oldCfg := g.catalog.Clone()
 		g.mu.Unlock()
 
-		cfg, _, err := g.store.saveModelFields(agentID, vals)
+		cfg, err := g.store.saveModelFields(agentID, vals)
 		if err != nil {
 			return err
 		}
@@ -1234,6 +1200,69 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 	default:
 		return fmt.Errorf("engine is not ready for config update (state=%q)", state)
 	}
+}
+
+// CreateAgent 按名称派生合法 ID、校验并在 agents/<id>/agent.json 原子落盘后更新网关目录（永不覆盖已存在文件）。
+func (g *Gateway) CreateAgent(name string) (string, error) {
+	if g == nil || g.store == nil {
+		return "", engine.ErrEngineNotReady
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("agent name is required")
+	}
+
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	g.mu.Lock()
+	if g.closing {
+		g.mu.Unlock()
+		return "", fmt.Errorf("gateway is closing")
+	}
+	state := g.bootState
+	catalog := g.catalog.Clone()
+	g.mu.Unlock()
+
+	if state != BootReady || catalog == nil {
+		return "", fmt.Errorf("engine is not ready to create agent (state=%q)", state)
+	}
+
+	preset := defaultModelPresetFor(catalog.Models)
+	id := deriveAgentID(name)
+	updated, err := g.store.CreateAgent(id, AgentConfig{Name: name, Model: preset}, "", "")
+	if err != nil {
+		return "", err
+	}
+	if err := g.updateCatalogLocked(updated, nil, false); err != nil {
+		return "", fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
+	}
+	return id, nil
+}
+
+func deriveAgentID(name string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == ' ' || r == '\t' || r == '.' || r == '/':
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	id := strings.Trim(b.String(), "-_")
+	if len(id) > 32 {
+		id = strings.Trim(id[:32], "-_")
+	}
+	if !agentIDPattern.MatchString(id) {
+		return "agent-" + uuid.NewString()[:8]
+	}
+	return id
 }
 
 func diffModelAffectedAgents(oldCfg, newCfg *GatewayConfig) ([]string, bool) {

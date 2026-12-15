@@ -60,10 +60,9 @@ type AgentSummary struct {
 
 // BootstrapState 描述网关启动态、默认 Agent 与可选 Agent 列表。
 type BootstrapState struct {
-	State          string         `json:"state"`
-	DefaultAgent   string         `json:"defaultAgent"`
-	NeedsAgentPick bool           `json:"needsAgentPick,omitempty"`
-	Agents         []AgentSummary `json:"agents"`
+	State        string         `json:"state"`
+	DefaultAgent string         `json:"defaultAgent"`
+	Agents       []AgentSummary `json:"agents"`
 }
 
 // wireRecord 是 EngineView 的消息日志 JSON 协议。
@@ -92,7 +91,6 @@ func (g *Gateway) BootstrapJSON() string {
 	g.mu.Lock()
 	state := g.bootState
 	defaultAgent := g.defaultAgentID
-	needsPick := g.needsAgentPick
 	cfg := g.catalog.Clone()
 	infos := make(map[string]engine.RuntimeInfo, len(g.agentInfos))
 	for id, info := range g.agentInfos {
@@ -108,10 +106,9 @@ func (g *Gateway) BootstrapJSON() string {
 		ids = sortedAgentIDs(cfg.Agents)
 	}
 	bs := BootstrapState{
-		State:          state,
-		DefaultAgent:   defaultAgent,
-		NeedsAgentPick: needsPick,
-		Agents:         make([]AgentSummary, 0, len(ids)),
+		State:        state,
+		DefaultAgent: defaultAgent,
+		Agents:       make([]AgentSummary, 0, len(ids)),
 	}
 	for _, id := range ids {
 		summary := AgentSummary{ID: id, Name: id}

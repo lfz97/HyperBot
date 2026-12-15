@@ -46,17 +46,18 @@ type slashItem struct {
 
 // frameMsg 携带 pull 链产出的整帧渲染结果。
 type frameMsg struct {
-	view          string
-	spans         []blockSpan
-	expandVer     uint64 // 视图重组起点展开版本，供锚点判定新旧
-	todo          string
-	notice        string
-	running       bool
-	fatal         *wireFatal
-	bootField     map[string]string // 非 nil 表示首次启动待配置，触发一次开页
-	bootAgent     string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
-	bootNeedsPick bool              // true 表示启动就绪后应先展示 Agent 选择浮层
-	agents        []wireAgent       // 网关 Agent 列表，供 /agent 选择浮层使用
+	view            string
+	spans           []blockSpan
+	expandVer       uint64 // 视图重组起点展开版本，供锚点判定新旧
+	todo            string
+	notice          string
+	running         bool
+	fatal           *wireFatal
+	bootField       map[string]string // 非 nil 表示首次启动待配置，触发一次开页
+	bootAgent       string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
+	bootNeedsPick   bool              // true 表示启动就绪后应先展示 Agent 选择浮层
+	bootCreateAgent bool              // true 表示磁盘尚无任何 Agent，启动后引导创建
+	agents          []wireAgent       // 网关 Agent 列表，供 /agent 选择浮层使用
 }
 
 // resumeLoadedMsg 携带异步拉取的 /resume 候选列表。
@@ -80,6 +81,12 @@ type configAppliedMsg struct {
 
 // reloadDoneMsg 携带显式 /reload 执行结果。
 type reloadDoneMsg struct {
+	agentID string
+	err     error
+}
+
+// agentCreatedMsg 携带引导创建 Agent 的执行结果。
+type agentCreatedMsg struct {
 	agentID string
 	err     error
 }
@@ -118,8 +125,7 @@ type wireAgent struct {
 
 // wireBootstrap 对应网关启动态与默认 Agent 摘要。
 type wireBootstrap struct {
-	State          string      `json:"state"`
-	DefaultAgent   string      `json:"defaultAgent"`
-	NeedsAgentPick bool        `json:"needsAgentPick"`
-	Agents         []wireAgent `json:"agents"`
+	State        string      `json:"state"`
+	DefaultAgent string      `json:"defaultAgent"`
+	Agents       []wireAgent `json:"agents"`
 }

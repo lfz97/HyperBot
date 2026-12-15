@@ -34,6 +34,8 @@ type fakeView struct {
 	resumeAllWorkspaces bool
 	reloadCalls         []string
 	reloadErr           error
+	createAgentCalls    []string
+	createAgent         func(name string) (string, error)
 }
 
 func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
@@ -123,6 +125,13 @@ func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
 func (f *fakeView) Reload(agentID string) error {
 	f.reloadCalls = append(f.reloadCalls, agentID)
 	return f.reloadErr
+}
+func (f *fakeView) CreateAgent(name string) (string, error) {
+	f.createAgentCalls = append(f.createAgentCalls, name)
+	if f.createAgent != nil {
+		return f.createAgent(name)
+	}
+	return "agent-new", nil
 }
 
 // buildSession 构造用于基准测试的模拟多轮对话记录。

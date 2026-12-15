@@ -67,6 +67,7 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"/config",
 		"/reload",
 		"/agent",
+		"/add-agent",
 		"/resume",
 	}
 	for _, token := range required {

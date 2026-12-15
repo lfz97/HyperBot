@@ -272,7 +272,7 @@ func (v *configToPickerView) BootstrapJSON() string {
 	if v.saved == nil {
 		return `{"state":"config","defaultAgent":"","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 	}
-	return `{"state":"ready","defaultAgent":"main","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	return `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 }
 
 func (v *configToPickerView) ConfigJSON(agentID string) string {
@@ -340,6 +340,105 @@ func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
 	}
 	if !tu.submitInput("hello ops") {
 		t.Fatal("submitInput failed after picking agent")
+	}
+	if fv.lastKey != tgt {
+		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
+	}
+}
+
+type configToCreateView struct {
+	fakeView
+	saved   map[string]string
+	created string
+}
+
+func (v *configToCreateView) BootstrapJSON() string {
+	if v.saved == nil {
+		return `{"state":"config","defaultAgent":"","agents":[]}`
+	}
+	if v.created == "" {
+		return `{"state":"ready","defaultAgent":"","agents":[]}`
+	}
+	return `{"state":"ready","defaultAgent":"ops-bot","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+}
+
+func (v *configToCreateView) ConfigJSON(agentID string) string {
+	if v.saved == nil {
+		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+	}
+	return `{"state":"ready"}`
+}
+
+func (v *configToCreateView) UpdateConfig(agentID string, vals map[string]string) error {
+	v.saved = vals
+	return nil
+}
+
+func (v *configToCreateView) CreateAgent(name string) (string, error) {
+	v.created = name
+	return "ops-bot", nil
+}
+
+// 启动时模型未配且无 Agent：先填 /config -> 保存 -> 再弹空白画布创建 Agent -> 创建后进入对话。
+func TestFirstRunConfigToCreateAgentFlow(t *testing.T) {
+	fv := &configToCreateView{}
+	tu := NewTui(fv, WithUserID("uid-zero"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	pull := func() {
+		t.Helper()
+		frame, ok := tu.pullOnce(100)
+		if !ok {
+			t.Fatal("pullOnce failed")
+		}
+		m, _ := tu.applyFrame(frame)
+		tu = m.(*TUI)
+	}
+
+	pull()
+	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
+		t.Fatal("must open config page first when core model fields are incomplete")
+	}
+
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	for _, r := range "sk-real-key" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if tu.cfgPage.isVisible() {
+		t.Fatal("config page must close after save")
+	}
+
+	pull()
+	if tu.currentTarget().valid() {
+		t.Fatalf("must wait for agent creation, got %+v", tu.currentTarget())
+	}
+	if !tu.agentCreate.isVisible() {
+		t.Fatal("must open agent creation modal when no agents exist")
+	}
+
+	for _, r := range "Ops Bot" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, createCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if createCmd == nil {
+		t.Fatal("expected createAgentCmd on enter")
+	}
+	m, _ = tu.Update(createCmd())
+	tu = m.(*TUI)
+	if tu.agentCreate.isVisible() {
+		t.Fatal("create modal must close after creation")
+	}
+	tgt := tu.currentTarget()
+	if !tgt.valid() || tgt.agentID != "ops-bot" || tgt.userID != "uid-zero" {
+		t.Fatalf("target after creating agent = %+v", tgt)
+	}
+	if !tu.submitInput("hello created") {
+		t.Fatal("submitInput failed after creating agent")
 	}
 	if fv.lastKey != tgt {
 		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)

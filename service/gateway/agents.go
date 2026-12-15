@@ -222,9 +222,6 @@ func resolveDefaultAgentID(configured string, agents map[string]AgentConfig) str
 			return configured
 		}
 	}
-	if _, ok := agents[DefaultAgentID]; ok {
-		return DefaultAgentID
-	}
 	if ids := sortedAgentIDs(agents); len(ids) > 0 {
 		return ids[0]
 	}

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 
 func TestPullStartupAgentPickerFlow(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","defaultAgent":"main","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
+		bootstrapJSON: `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
 	}
 	tu := NewTui(fake, WithUserID("uid-boot"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
@@ -140,7 +141,7 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 		t.Fatal("pullOnce failed")
 	}
 	if !frame.bootNeedsPick || frame.bootAgent != "" {
-		t.Fatalf("startup with existing agents must require pick before setting target: %+v", frame)
+		t.Fatalf("startup with >=2 agents must open picker before setting target: %+v", frame)
 	}
 	updated, _ := tu.applyFrame(frame)
 	tu = updated.(*TUI)
@@ -191,6 +192,120 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 	third, ok := tu.pullOnce(100)
 	if !ok || third.bootNeedsPick || third.bootAgent != "" {
 		t.Fatalf("after entering chosen agent, boot polling must stop: %+v", third)
+	}
+}
+
+func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
+	fake := &fakeView{
+		bootstrapJSON: `{"state":"ready","defaultAgent":"ops","agents":[{"id":"ops","name":"OpsBot","model":"default"}]}`,
+	}
+	tu := NewTui(fake, WithUserID("uid-single"))
+	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu.width, tu.height = 100, 30
+
+	frame, ok := tu.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce failed")
+	}
+	if frame.bootAgent != "ops" || frame.bootNeedsPick || frame.bootCreateAgent {
+		t.Fatalf("single agent startup must set bootAgent=ops directly: %+v", frame)
+	}
+	updated, _ := tu.applyFrame(frame)
+	tu = updated.(*TUI)
+	if tu.agentList.isVisible() || tu.agentCreate.isVisible() {
+		t.Fatal("single agent startup must not open picker or create modal")
+	}
+	if tgt := tu.currentTarget(); !tgt.valid() || tgt.agentID != "ops" || tgt.userID != "uid-single" {
+		t.Fatalf("entered target = %+v, want ops/uid-single", tgt)
+	}
+}
+
+func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
+	created := false
+	fake := &fakeView{
+		bootstrapJSON: `{"state":"ready","defaultAgent":"","agents":[]}`,
+	}
+	fake.createAgent = func(name string) (string, error) {
+		if name == "dup" {
+			return "", errors.New(`agent "dup" already exists`)
+		}
+		created = true
+		fake.bootstrapJSON = `{"state":"ready","defaultAgent":"ops-bot","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+		return "ops-bot", nil
+	}
+	tu := NewTui(fake, WithUserID("uid-create"))
+	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu.width, tu.height = 100, 30
+
+	frame, ok := tu.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce failed")
+	}
+	if !frame.bootCreateAgent || frame.bootAgent != "" || frame.bootNeedsPick {
+		t.Fatalf("0-agent startup must emit bootCreateAgent: %+v", frame)
+	}
+	updated, _ := tu.applyFrame(frame)
+	tu = updated.(*TUI)
+	if !tu.agentCreate.isVisible() || tu.agentCreate.dismissible || tu.currentTarget().valid() {
+		t.Fatalf("expected non-dismissible visible create modal without active target")
+	}
+	if plain := ansi.Strip(tu.draw()); !strings.Contains(plain, agentCreateTitle) {
+		t.Fatalf("blank canvas missing create modal:\n%s", plain)
+	}
+	_, quitCmd := tu.keyMsgHandler(specialKey(tea.KeyEscape))
+	if quitCmd == nil {
+		t.Fatal("esc on non-dismissible startup create modal must return quit cmd")
+	}
+	if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
+		t.Fatal("esc cmd on startup create modal must yield tea.QuitMsg")
+	}
+
+	// 空名称提交不触发 Gateway，直接在本地提示必填
+	_, emptyCmd := tu.keyMsgHandler(specialKey(tea.KeyEnter))
+	if emptyCmd != nil || tu.agentCreate.errText == "" {
+		t.Fatalf("empty submit must stay local with validation error, got cmd=%v err=%q", emptyCmd, tu.agentCreate.errText)
+	}
+
+	// 输入名称后后续 pullOnce 不得重发 bootCreateAgent 清空输入
+	for _, r := range "dup" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	second, ok := tu.pullOnce(100)
+	if !ok || second.bootCreateAgent {
+		t.Fatalf("subsequent frames must not re-send bootCreateAgent: %+v", second)
+	}
+	updated, _ = tu.applyFrame(second)
+	tu = updated.(*TUI)
+	if got := tu.agentCreate.input.Value(); got != "dup" {
+		t.Fatalf("user input lost across pull frame: %q", got)
+	}
+
+	// 后端返回冲突错误时停留在创建页展示错误并可改名重试
+	_, cmd := tu.keyMsgHandler(specialKey(tea.KeyEnter))
+	if cmd == nil {
+		t.Fatal("expected createAgentCmd on non-empty submit")
+	}
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if !tu.agentCreate.isVisible() || tu.agentCreate.busy || !strings.Contains(tu.agentCreate.errText, "already exists") {
+		t.Fatalf("expected error displayed cleanly on create modal: visible=%v busy=%v err=%q", tu.agentCreate.isVisible(), tu.agentCreate.busy, tu.agentCreate.errText)
+	}
+
+	// 清空并重填有效名称，创建成功后自动进入新 Agent
+	for range "dup" {
+		tu.keyMsgHandler(specialKey(tea.KeyBackspace))
+	}
+	for _, r := range "Ops Bot" {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd = tu.keyMsgHandler(specialKey(tea.KeyEnter))
+	m, _ = tu.Update(cmd())
+	tu = m.(*TUI)
+	if !created || tu.agentCreate.isVisible() {
+		t.Fatalf("create must succeed and close modal: created=%v visible=%v", created, tu.agentCreate.isVisible())
+	}
+	if tgt := tu.currentTarget(); !tgt.valid() || tgt.agentID != "ops-bot" || tgt.userID != "uid-create" {
+		t.Fatalf("target after creating first agent = %+v, want ops-bot/uid-create", tgt)
 	}
 }
 

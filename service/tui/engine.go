@@ -30,6 +30,7 @@ type EngineView interface {
 	ConfigJSON(agentID string) string
 	UpdateConfig(agentID string, vals map[string]string) error
 	Reload(agentID string) error
+	CreateAgent(name string) (string, error)
 }
 
 const noticeTTL = 4 * time.Second
@@ -218,6 +219,14 @@ func (t *TUI) updateConfigCmd(agentID string, vals map[string]string) tea.Cmd {
 func (t *TUI) reloadCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
 		return reloadDoneMsg{agentID: agentID, err: t.engine.Reload(agentID)}
+	}
+}
+
+// createAgentCmd 异步按名称创建首个 Agent 并登记到网关目录。
+func (t *TUI) createAgentCmd(name string) tea.Cmd {
+	return func() tea.Msg {
+		id, err := t.engine.CreateAgent(name)
+		return agentCreatedMsg{agentID: id, err: err}
 	}
 }
 

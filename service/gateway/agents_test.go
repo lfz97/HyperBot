@@ -132,12 +132,12 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 	}
 }
 
-func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
+func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	dir := t.TempDir()
 	cfgDir := filepath.Join(dir, DefaultConfigFolder)
 	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
 
-	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 绝不覆盖用户损坏的文件，直接报错
+	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 允许以 0 Agent Ready 进入并绝不覆盖损坏文件
 	brokenBody := `{"model":"default","http_mcp":[`
 	mainPath := agentManifestPath(cfgDir, DefaultAgentID)
 	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
@@ -156,18 +156,33 @@ func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
 	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")})
 	gw := New(Options{Store: store, EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() }})
 	defer gw.Close()
-	if err := gw.Init(); err == nil {
-		t.Fatal("Init must fail rather than overwrite broken agents/main/agent.json when no valid agents exist")
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init with broken manifest must enter BootReady with empty catalog: %v", err)
 	}
 	afterInit, _ := os.ReadFile(mainPath)
 	if string(afterInit) != brokenBody {
 		t.Fatalf("Init overwrote user's broken agent.json: %q", afterInit)
+	}
+	if _, err := gw.CreateAgent("main"); err == nil {
+		t.Fatal("CreateAgent(\"main\") must fail rather than overwrite existing broken agents/main/agent.json")
+	}
+	afterCreateErr, _ := os.ReadFile(mainPath)
+	if string(afterCreateErr) != brokenBody {
+		t.Fatalf("CreateAgent overwrote user's broken agent.json: %q", afterCreateErr)
+	}
+	createdID, err := gw.CreateAgent("Ops Bot")
+	if err != nil || createdID != "ops-bot" {
+		t.Fatalf("CreateAgent(\"Ops Bot\") = (%q, %v), want ops-bot", createdID, err)
+	}
+	if afterValidCreate, _ := os.ReadFile(mainPath); string(afterValidCreate) != brokenBody {
+		t.Fatalf("CreateAgent sibling touched broken main/agent.json: %q", afterValidCreate)
 	}
 
 	// 2. BootConfigNeeded 场景下经 UpdateConfig(/config) 保存时同样不能覆盖已存在的损坏 main/agent.json
 	m.APIKey = PlaceholderAPIKey
 	cfg.Models[DefaultModelPreset] = m
 	writeGatewayJSONForTest(t, cfgPath, cfg)
+
 	gw2 := New(Options{
 		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")}),
 		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
@@ -178,12 +193,15 @@ func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
 	}
 	if err := gw2.UpdateConfig("", map[string]string{
 		"model": "gpt-4o", "baseurl": "https://api.openai.com/v1", "apikey": "sk-fill", "apitype": "openai",
-	}); err == nil {
-		t.Fatal("UpdateConfig must fail instead of overwriting existing broken agents/main/agent.json")
+	}); err != nil {
+		t.Fatalf("UpdateConfig with broken manifest must enter BootReady with warning: %v", err)
 	}
 	afterUpdate, _ := os.ReadFile(mainPath)
 	if string(afterUpdate) != brokenBody {
 		t.Fatalf("UpdateConfig overwrote user's broken agent.json: %q", afterUpdate)
+	}
+	if _, err := gw2.CreateAgent("Main"); err == nil {
+		t.Fatal("CreateAgent(\"Main\") must fail rather than overwrite existing broken agents/main/agent.json")
 	}
 }
 

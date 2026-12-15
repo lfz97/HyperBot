@@ -60,5 +60,6 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - `/config` — interactive form for 7 core model fields (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`).
   - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas for the current agent or all agents without stopping active turns.
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns.
+  - `/add-agent` / `/add-agent <name>` — create a new agent interactively or by name and switch to it.
   - `/resume` / `/resume all` — switch/restore sessions (`Tab` toggles current vs. all workspaces).
   - `/new` (new session; rejected while a turn is running), `/clear` (clear screen only), `/goal <objective>` (goal mode), `/exit` (quit).

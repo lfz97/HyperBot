@@ -94,6 +94,9 @@ func (t *TUI) draw() string {
 	if cfg != "" && !t.cfgPage.dismissible {
 		return t.overlayCentered(configBoxWidth, configBoxHeight, t.blankCanvas(), cfg)
 	}
+	if t.agentCreate != nil && t.agentCreate.isVisible() && !t.agentCreate.dismissible {
+		return t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, t.blankCanvas(), t.agentCreate.View(t.width, t.height))
+	}
 	// 首次启动多 Agent 选择时同样以空白画布承载，未选定前隐藏主界面组件。
 	if t.agentList != nil && t.agentList.isVisible() && !t.agentList.dismissible {
 		return t.overlayCentered(agentBoxWidth, agentBoxHeight, t.blankCanvas(), t.agentList.View(t.width, t.height))
@@ -121,6 +124,9 @@ func (t *TUI) draw() string {
 	}
 	if t.agentList.isVisible() {
 		content = t.overlayCentered(agentBoxWidth, agentBoxHeight, content, t.agentList.View(t.width, t.height))
+	}
+	if t.agentCreate != nil && t.agentCreate.isVisible() {
+		content = t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, content, t.agentCreate.View(t.width, t.height))
 	}
 	if cfg != "" {
 		content = t.overlayCentered(configBoxWidth, configBoxHeight, content, cfg)

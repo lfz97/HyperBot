@@ -137,9 +137,6 @@ func (a *agentList) open(items []wireAgent, currentID string, dismissible bool) 
 	a.dismissible = dismissible
 	a.index = 0
 	focusID := currentID
-	if focusID == "" {
-		focusID = "main"
-	}
 	for i, it := range a.items {
 		if it.ID == focusID {
 			a.index = i

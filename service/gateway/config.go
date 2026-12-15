@@ -391,22 +391,6 @@ func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
 	return cfg.Models[defaultModelPresetFor(cfg.Models)], true
 }
 
-// EnsureDefaultAgent 在模型已配好但未加载任何 Agent 时生成默认 main Agent 并补齐 DefaultAgent，返回是否发生了补齐。
-func EnsureDefaultAgent(cfg *GatewayConfig) bool {
-	if cfg == nil || len(cfg.Agents) > 0 || len(cfg.Models) == 0 {
-		return false
-	}
-	preset := defaultModelPresetFor(cfg.Models)
-	cfg.DefaultAgent = DefaultAgentID
-	cfg.Agents = map[string]AgentConfig{
-		DefaultAgentID: {
-			Name:  "HyperBot",
-			Model: preset,
-		},
-	}
-	return true
-}
-
 // appendUniquePath 追加非空且不重复的路径，保持优先级顺序。
 func appendUniquePath(list []string, p string) []string {
 	if strings.TrimSpace(p) == "" {
@@ -476,83 +460,50 @@ func (s *ConfigStore) Warnings() []string {
 	return append([]string(nil), s.warnings...)
 }
 
-// Exists 探测 gateway.json 是否已存在。
-func (s *ConfigStore) Exists() (bool, error) {
-	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return false, fmt.Errorf("gateway config path is not configured")
-	}
-	_, err := os.Stat(s.opts.ConfigPath)
-	if err == nil {
-		return true, nil
-	}
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return false, fmt.Errorf("stat gateway config: %w", err)
+// BootstrapLoadResult 描述启动探测与首次目录扫描结果。
+type BootstrapLoadResult struct {
+	Config      *GatewayConfig
+	Warnings    []string
+	NeedsConfig bool
 }
 
-// LoadAndEnsureAgents 扫描 agents/ 目录；若没有任何有效 Agent 且 agents/main/agent.json 不存在，
-// 自动生成默认 main 包与完整 gateway.json；若 main/agent.json 已存在但损坏，绝不覆盖直接返回错误。
-func (s *ConfigStore) LoadAndEnsureAgents(rawCfg *GatewayConfig) (*GatewayConfig, []string, bool, error) {
+// Bootstrap 一次性探测 gateway.json、单次扫描 agents/ 目录，并区分未配模型（保留部分草稿供 /config 预填）与语法/结构错误。
+func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, nil, false, fmt.Errorf("gateway config path is not configured")
-	}
-	if rawCfg == nil {
-		return nil, nil, false, fmt.Errorf("gateway config is nil")
+		return BootstrapLoadResult{}, fmt.Errorf("gateway config path is not configured")
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cfg := rawCfg.Clone()
-	cfg.Normalize()
-	if err := cfg.Validate(); err != nil {
-		return nil, nil, false, fmt.Errorf("invalid gateway config: %w", err)
+	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
+		if os.IsNotExist(err) {
+			return BootstrapLoadResult{NeedsConfig: true}, nil
+		}
+		return BootstrapLoadResult{}, fmt.Errorf("stat gateway config: %w", err)
 	}
 
+	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
+	if err != nil {
+		return BootstrapLoadResult{}, err
+	}
 	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, nil)
-	hadAgents := len(agents) > 0
-	cfg.Agents = agents
-	if !hadAgents {
-		if _, err := s.ensureDefaultAgentOnDiskLocked(cfg, warnings); err != nil {
-			return nil, warnings, false, err
-		}
-		cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
-		saved, err := s.persistLocked(cfg, warnings)
-		if err != nil {
-			return nil, warnings, false, err
-		}
-		return saved, warnings, false, nil
+	if len(agents) > 0 {
+		cfg.Agents = agents
+	}
+	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
+	if !HasValidCoreModelConfig(cfg) {
+		// 保留磁盘上已填的部分字段（如 model / baseurl）供 /config 表单预填
+		s.current = cfg.Clone()
+		return BootstrapLoadResult{NeedsConfig: true}, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return BootstrapLoadResult{}, fmt.Errorf("invalid gateway config: %w", err)
 	}
 
-	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	return cfg.Clone(), warnings, true, nil
-}
-
-func (s *ConfigStore) ensureDefaultAgentOnDiskLocked(cfg *GatewayConfig, warnings []string) (bool, error) {
-	if len(cfg.Agents) > 0 {
-		return false, nil
-	}
-	configDir := s.configDir()
-	mainPath := agentManifestPath(configDir, DefaultAgentID)
-	if _, err := os.Stat(mainPath); err == nil {
-		reason := strings.Join(warnings, "; ")
-		if reason == "" {
-			reason = "manifest validation failed"
-		}
-		return false, fmt.Errorf("no valid agents found (%s); fix %s and retry", reason, mainPath)
-	} else if !os.IsNotExist(err) {
-		return false, fmt.Errorf("stat %s: %w", mainPath, err)
-	}
-	if !EnsureDefaultAgent(cfg) {
-		return false, fmt.Errorf("no models configured to initialize default agent")
-	}
-	if err := writeAgentManifestAtomic(configDir, DefaultAgentID, cfg.Agents[DefaultAgentID]); err != nil {
-		return false, err
-	}
-	return true, nil
+	return BootstrapLoadResult{Config: cfg.Clone(), Warnings: warnings}, nil
 }
 
 // Reload 无条件重读磁盘上的 gateway.json 与 agents/ 目录，校验通过后更新内存快照与告警列表；
@@ -607,16 +558,6 @@ func (s *ConfigStore) Snapshot() *GatewayConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current.Clone()
-}
-
-// CachePartial 缓存尚未通过完整启动校验的配置草稿，供 /config 预填已配置的模型字段。
-func (s *ConfigStore) CachePartial(cfg *GatewayConfig) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.current = cfg.Clone()
-	s.mu.Unlock()
 }
 
 func defaultModelTemplate() config.Model {
@@ -710,22 +651,21 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	}
 }
 
-// saveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设；
-// 当磁盘没有任何 Agent 包时同步生成默认 agents/main/agent.json，完整保留其余宿主段与各 Agent 清单。
-func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*GatewayConfig, bool, error) {
+// saveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设，完整保留其余宿主段与各 Agent 清单。
+func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, false, fmt.Errorf("gateway config path is not configured")
+		return nil, fmt.Errorf("gateway config path is not configured")
 	}
 	for _, k := range []string{"model", "baseurl", "apikey", "apitype"} {
 		if strings.TrimSpace(vals[k]) == "" {
-			return nil, false, fmt.Errorf("model config field %q is required", k)
+			return nil, fmt.Errorf("model config field %q is required", k)
 		}
 	}
 	if strings.TrimSpace(vals["apikey"]) == PlaceholderAPIKey {
-		return nil, false, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
+		return nil, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
 	}
 	if err := ValidateAPIType(vals["apitype"]); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	var parsedCtxWindow *int
@@ -733,7 +673,7 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 		raw = strings.TrimSpace(raw)
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
-			return nil, false, fmt.Errorf("model.contextwindow must be a positive integer, got %q", raw)
+			return nil, fmt.Errorf("model.contextwindow must be a positive integer, got %q", raw)
 		}
 		parsedCtxWindow = &n
 	}
@@ -750,7 +690,7 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 			v := false
 			parsedVision = &v
 		default:
-			return nil, false, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals["vision"])
+			return nil, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals["vision"])
 		}
 	}
 
@@ -759,7 +699,7 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 
 	cfg, err := s.loadForModelSaveLocked()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	cfg.Agents = nil
 
@@ -768,7 +708,7 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 	targetID := strings.TrimSpace(agentID)
 	if len(preAgents) > 0 && targetID != "" {
 		if _, ok := preAgents[targetID]; !ok {
-			return nil, false, fmt.Errorf("agent %q not found", targetID)
+			return nil, fmt.Errorf("agent %q not found", targetID)
 		}
 	}
 
@@ -800,24 +740,20 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	agents, warnings := scanAgentsDir(configDir, cfg.Models, s.currentAgentsLocked())
-	hadAgents := len(agents) > 0
-	cfg.Agents = agents
-	if !hadAgents {
-		if _, err := s.ensureDefaultAgentOnDiskLocked(cfg, warnings); err != nil {
-			return nil, false, err
-		}
+	if len(agents) > 0 {
+		cfg.Agents = agents
 	}
 	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 
 	saved, err := s.persistLocked(cfg, warnings)
 	if err != nil {
-		return nil, hadAgents, err
+		return nil, err
 	}
-	return saved, hadAgents, nil
+	return saved, nil
 }
 
 func (s *ConfigStore) targetPresetForModelSaveLocked(configDir string, cfg *GatewayConfig, targetID string, preAgents map[string]AgentConfig) string {
@@ -827,11 +763,6 @@ func (s *ConfigStore) targetPresetForModelSaveLocked(configDir string, cfg *Gate
 	}
 	if id == "" && len(preAgents) > 0 {
 		id = resolveDefaultAgentID(cfg.DefaultAgent, preAgents)
-	}
-	if id == "" && configDir != "" {
-		if _, err := os.Stat(agentManifestPath(configDir, DefaultAgentID)); err == nil {
-			id = DefaultAgentID
-		}
 	}
 	if id != "" {
 		if configDir != "" {

@@ -48,6 +48,15 @@ var slashRegistry = []slashCmd{
 		t.switchAgentByID(args)
 		return slashResult{handled: true}
 	}},
+	{"/add-agent", "create a new agent (usage: /add-agent [name])", true, func(t *TUI, args string) slashResult {
+		if args == "" {
+			if t.agentCreate != nil {
+				t.agentCreate.open(true)
+			}
+			return slashResult{handled: true}
+		}
+		return slashResult{handled: true, cmd: t.createAgentCmd(args)}
+	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.startGoal(args); err != nil {
 			// 已识别命令须返回 handled=true 并保留输入，防止命令原文被当成普通对话提交。

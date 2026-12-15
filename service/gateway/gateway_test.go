@@ -493,7 +493,20 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] != "fixed-model" {
 		t.Fatalf("state after retry = (%q, %+v)", state, fields)
 	}
-	// 网关就绪后由客户端建立会话，首次轮询 StartupInfoJSON 触发懒启动
+	var bs BootstrapState
+	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
+		t.Fatalf("BootstrapJSON unmarshal: %v", err)
+	}
+	if len(bs.Agents) != 0 || bs.DefaultAgent != "" {
+		t.Fatalf("after first config save must wait for explicit agent creation, got %+v", bs)
+	}
+	if createdID, err := gw.CreateAgent("Main"); err != nil || createdID != DefaultAgentID {
+		t.Fatalf("CreateAgent(\"Main\") = (%q, %v), want %q", createdID, err, DefaultAgentID)
+	}
+	if fe.startCalls != 0 {
+		t.Fatalf("CreateAgent must register lazily without starting engine, got %d calls", fe.startCalls)
+	}
+	// 创建首个 Agent 后由客户端建立会话，首次轮询 StartupInfoJSON 触发懒启动
 	v = v.newSession("sess-first")
 	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "fixed-model") {
 		t.Fatalf("StartupInfoJSON = (%q, %v)", raw, ok)
@@ -1627,8 +1640,8 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &bs); err != nil {
 		t.Fatalf("BootstrapJSON unmarshal: %v", err)
 	}
-	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID || !bs.NeedsAgentPick {
-		t.Fatalf("bootstrap = %+v, want needsAgentPick=true", bs)
+	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID {
+		t.Fatalf("bootstrap = %+v, want ready with defaultAgent=%q", bs, DefaultAgentID)
 	}
 	if len(bs.Agents) != 2 || bs.Agents[0].ID != DefaultAgentID || bs.Agents[0].Name != "HyperBot" ||
 		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" {
@@ -1636,7 +1649,7 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	}
 }
 
-func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
+func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	// 1. 磁盘已有 gateway.json 但缺少 apikey：进 BootConfigNeeded 并预填已有字段（apikey 留空防误提交）
 	dir1 := t.TempDir()
 	cfgPath1 := filepath.Join(dir1, DefaultConfigFolder, DefaultConfigFile)
@@ -1665,7 +1678,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 		t.Fatalf("unexpected partial ConfigJSON: %+v", cs)
 	}
 
-	// 通过 UpdateConfig 补全 apikey 后自动生成默认 main 包并以 needsAgentPick=false 直接进入
+	// 通过 UpdateConfig 补全 apikey 后以空 Agent 清单进入 BootReady，待客户端显式 CreateAgent
 	if err := gw1.UpdateConfig("", map[string]string{
 		"model":            "gpt-4o",
 		"baseurl":          "https://api.openai.com/v1",
@@ -1679,11 +1692,19 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 	}
 	var bs1 BootstrapState
 	_ = json.Unmarshal([]byte(gw1.BootstrapJSON()), &bs1)
-	if bs1.State != BootReady || bs1.DefaultAgent != DefaultAgentID || bs1.NeedsAgentPick {
-		t.Fatalf("after filling empty-agent config = %+v, want ready with needsAgentPick=false", bs1)
+	if bs1.State != BootReady || bs1.DefaultAgent != "" || len(bs1.Agents) != 0 {
+		t.Fatalf("after filling empty-agent config = %+v, want ready with 0 agents", bs1)
+	}
+	createdID, err := gw1.CreateAgent("Research Bot")
+	if err != nil || createdID != "research-bot" {
+		t.Fatalf("CreateAgent(\"Research Bot\") = (%q, %v), want research-bot", createdID, err)
+	}
+	_ = json.Unmarshal([]byte(gw1.BootstrapJSON()), &bs1)
+	if bs1.DefaultAgent != "research-bot" || len(bs1.Agents) != 1 || bs1.Agents[0].Name != "Research Bot" {
+		t.Fatalf("after CreateAgent bootstrap = %+v", bs1)
 	}
 
-	// 2. 磁盘模型已配全但 agents/ 目录为空：直接生成默认 agents/main/agent.json、写盘并就绪
+	// 2. 磁盘模型已配全但 agents/ 目录为空：保持 0 Agent Ready（不写 main），随后用非 ASCII 名称创建兜底 ID 且保持惰性
 	dir2 := t.TempDir()
 	cfgPath2 := filepath.Join(dir2, DefaultConfigFolder, DefaultConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
@@ -1692,9 +1713,10 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 	if err := os.WriteFile(cfgPath2, []byte(`{"models":{"default":{"model":"deepseek-chat","baseurl":"https://api.deepseek.com","apikey":"sk-direct","apitype":"openai"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	fe2 := newFakeEngine()
 	gw2 := New(Options{
 		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath2, WorkDir: dir2}),
-		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
+		EngineFactory: func(string, EngineOptions) Engine { return fe2 },
 	})
 	defer gw2.Close()
 	if err := gw2.Init(); err != nil {
@@ -1702,15 +1724,21 @@ func TestGatewayInitPartialModelAndEmptyAgentsAutoDefaults(t *testing.T) {
 	}
 	var bs2 BootstrapState
 	_ = json.Unmarshal([]byte(gw2.BootstrapJSON()), &bs2)
-	if bs2.State != BootReady || bs2.NeedsAgentPick || len(bs2.Agents) != 1 || bs2.Agents[0].ID != DefaultAgentID {
-		t.Fatalf("empty agents auto-default = %+v", bs2)
+	if bs2.State != BootReady || bs2.DefaultAgent != "" || len(bs2.Agents) != 0 {
+		t.Fatalf("empty agents boot = %+v, want ready with empty agents", bs2)
 	}
-	loadedDisk, err := LoadGatewayConfig(cfgPath2)
-	if err != nil || len(loadedDisk.Agents) != 1 || loadedDisk.DefaultAgent != DefaultAgentID {
-		t.Fatalf("generated default agent must be persisted to disk: cfg=%+v err=%v", loadedDisk, err)
+	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), DefaultAgentID)); !os.IsNotExist(err) {
+		t.Fatalf("agents/main/agent.json must NOT be auto-created on disk: stat err=%v", err)
 	}
-	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), DefaultAgentID)); err != nil {
-		t.Fatalf("agents/main/agent.json must exist on disk: %v", err)
+	id2, err := gw2.CreateAgent("研究助手")
+	if err != nil || !agentIDPattern.MatchString(id2) || !strings.HasPrefix(id2, "agent-") {
+		t.Fatalf("CreateAgent(\"研究助手\") = (%q, %v), want agent-<hex>", id2, err)
+	}
+	if fe2.startCalls != 0 {
+		t.Fatalf("CreateAgent must register lazily without starting engine, got %d starts", fe2.startCalls)
+	}
+	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), id2)); err != nil {
+		t.Fatalf("created agent manifest missing on disk: %v", err)
 	}
 	rawDisk, _ := os.ReadFile(cfgPath2)
 	if strings.Contains(string(rawDisk), `"agents"`) {

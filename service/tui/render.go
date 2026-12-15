@@ -237,6 +237,10 @@ func noticeText(code string, params map[string]string) string {
 		return "unknown agent " + p("id") + ", use /agent to list them"
 	case "agent_switched":
 		return "switched to agent " + p("id")
+	case "agent_created":
+		return "created agent " + p("id")
+	case "agent_create_failed":
+		return "failed to create agent: " + p("err")
 	case "config_updated":
 		return "config updated"
 	case "config_reloaded":

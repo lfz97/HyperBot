@@ -354,7 +354,7 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 		t.Fatalf("/rel selected=%q ok=%v, want /reload", sel, ok)
 	}
 
-	// 运行期亦允许 /reload
+	// 运行期亦允许裸 /reload，默认仅重载当前激活 Agent ("main")
 	tt.running = true
 	res := tt.dispatchSlash("/reload")
 	if !res.handled || res.keepInput || res.cmd == nil {
@@ -364,21 +364,46 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	msg := res.cmd()
 	m, _ := tt.Update(msg)
 	tt = m.(*TUI)
-	if len(e.reloadCalls) != 1 || e.reloadCalls[0] != "" {
-		t.Fatalf("bare /reload reloadCalls = %+v, want [\"\"]", e.reloadCalls)
+	if len(e.reloadCalls) != 1 || e.reloadCalls[0] != "main" {
+		t.Fatalf("bare /reload on main reloadCalls = %+v, want [\"main\"]", e.reloadCalls)
 	}
 	if tt.bannerGen.Load() != genBefore+1 || !tt.forceCompose.Load() {
 		t.Fatalf("reloadDoneMsg must bump bannerGen and forceCompose")
 	}
 
-	// 带参数 /reload   ops：去空白透传给 EngineView.Reload
-	res = tt.dispatchSlash("/reload   ops  ")
-	if !res.handled || res.cmd == nil {
-		t.Fatalf("/reload ops dispatch = %+v", res)
+	// 切换当前 Agent 为 ops 后再运行裸 /reload，应仅重载 ops
+	tt.switchAgentByID("ops")
+	res = tt.dispatchSlash("/reload")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/reload on ops dispatch = %+v", res)
 	}
 	res.cmd()
 	if len(e.reloadCalls) != 2 || e.reloadCalls[1] != "ops" {
-		t.Fatalf("targeted /reload reloadCalls = %+v, want [\"\", \"ops\"]", e.reloadCalls)
+		t.Fatalf("bare /reload on ops reloadCalls = %+v, want [\"main\", \"ops\"]", e.reloadCalls)
+	}
+
+	// /reload all 与 /reload ALL：透传 "" 重载全部 Agent
+	for _, cmdLine := range []string{"/reload all", "/reload  ALL "} {
+		res = tt.dispatchSlash(cmdLine)
+		if !res.handled || res.keepInput || res.cmd == nil {
+			t.Fatalf("%q dispatch = %+v", cmdLine, res)
+		}
+		res.cmd()
+	}
+	if len(e.reloadCalls) != 4 || e.reloadCalls[2] != "" || e.reloadCalls[3] != "" {
+		t.Fatalf("/reload all reloadCalls = %+v, want [\"main\", \"ops\", \"\", \"\"]", e.reloadCalls)
+	}
+
+	// 非 all 的多余参数按 reload_usage 警告保留输入且不调用网关 Reload
+	res = tt.dispatchSlash("/reload ops")
+	if !res.handled || !res.keepInput || res.cmd != nil {
+		t.Fatalf("/reload ops dispatch = %+v, want handled=true keepInput=true cmd=nil", res)
+	}
+	if len(e.reloadCalls) != 4 {
+		t.Fatalf("invalid /reload arg must not call EngineView.Reload, got %+v", e.reloadCalls)
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "reload_usage" {
+		t.Fatalf("local notice after /reload ops = %+v, want warning reload_usage", ln)
 	}
 
 	// 若当前激活 Agent 在重载后被移除，自动切回 defaultAgent
@@ -404,5 +429,8 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 	if got := noticeText("agent_reloaded", map[string]string{"id": "ops"}); got != "agent ops reloaded" {
 		t.Fatalf("noticeText(agent_reloaded) = %q", got)
+	}
+	if got := noticeText("reload_usage", nil); got != "usage: /reload [all]" {
+		t.Fatalf("noticeText(reload_usage) = %q", got)
 	}
 }

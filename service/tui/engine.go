@@ -214,7 +214,7 @@ func (t *TUI) updateConfigCmd(agentID string, vals map[string]string) tea.Cmd {
 	}
 }
 
-// reloadCmd 异步执行网关配置与目录显式重载（/reload 或 /reload <agent-id>）。
+// reloadCmd 异步执行网关配置与目录显式重载（/reload 重载当前 Agent，/reload all 传空串重载全部 Agent）。
 func (t *TUI) reloadCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
 		return reloadDoneMsg{agentID: agentID, err: t.engine.Reload(agentID)}

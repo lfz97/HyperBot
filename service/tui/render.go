@@ -243,6 +243,8 @@ func noticeText(code string, params map[string]string) string {
 		return "config reloaded"
 	case "agent_reloaded":
 		return "agent " + p("id") + " reloaded"
+	case "reload_usage":
+		return "usage: /reload [all]"
 	case "goal_usage":
 		return "usage: /goal <objective>"
 	case "goal_started":

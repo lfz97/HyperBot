@@ -52,24 +52,6 @@ func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	return agentPaths{configDir: configDir, workspace: workspace, dataDir: dataDir, skillDirs: skillDirs}
 }
 
-// personaPaths 返回参与人设拼装的全部文件路径，含尚不存在的路径——
-// 热重载靠指纹表探测「文件从无到有」，只登记已存在的文件会漏掉新建人设。
-func personaPaths(agentID string, opts StoreOptions) []string {
-	p := resolveAgentPaths(agentID, opts)
-	var paths []string
-	if p.dataDir != "" {
-		paths = append(paths,
-			filepath.Join(p.dataDir, PersonaSoulFile),
-			filepath.Join(p.dataDir, PersonaAgentsFile),
-			filepath.Join(p.dataDir, PersonaUserFile),
-		)
-	}
-	if p.configDir != "" {
-		paths = append(paths, filepath.Join(p.configDir, PersonaUserFile))
-	}
-	return paths
-}
-
 // defaultPersona 是未提供 SOUL.md 时的兜底人设。
 func defaultPersona(name string) string {
 	return "# Agent\nYou are " + name + ", an autonomous agent. You own the outcome."

@@ -103,10 +103,19 @@ type closeTrackMemory struct {
 
 func (m *closeTrackMemory) Close() error { m.closes++; return nil }
 
+type closeTrackToolset struct {
+	name   string
+	closed bool
+}
+
+func (f *closeTrackToolset) Tools(context.Context) []tool.Tool { return nil }
+func (f *closeTrackToolset) Close() error                      { f.closed = true; return nil }
+func (f *closeTrackToolset) Name() string                      { return f.name }
+
 func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
-	mcpTS := &fakeToolset{name: "mcp"}
-	builtinTS := &fakeToolset{name: "builtin"}
-	workerTS := &fakeToolset{name: "worker"}
+	mcpTS := &closeTrackToolset{name: "mcp"}
+	builtinTS := &closeTrackToolset{name: "builtin"}
+	workerTS := &closeTrackToolset{name: "worker"}
 	r := &closeTrackRunner{fakeManagedRunner: newFakeManagedRunner()}
 	mem := &closeTrackMemory{}
 	sess := inmemory.NewSessionService()
@@ -249,25 +258,29 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 	}
 }
 
-func TestStartAndApplyConfigLifecycle(t *testing.T) {
+func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	e := New()
 	if _, _, err := e.Start(context.Background(), nil); err == nil {
 		t.Fatal("Start with nil config must fail")
 	}
-	if _, err := e.ApplyConfig(context.Background(), &config.Config{}); !errors.Is(err, ErrEngineNotReady) {
-		t.Fatalf("ApplyConfig before Start = %v, want ErrEngineNotReady", err)
+	if info := e.StartupInfo(); info.Model != "" || e.SkillItems() != nil {
+		t.Fatalf("unstarted engine must report zero StartupInfo/SkillItems, got (%+v, %+v)", info, e.SkillItems())
 	}
 
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDir := filepath.Join(cfgDir, "skills")
+	skillDir := filepath.Join(skillsDir, "ops-check")
 	dataDir := filepath.Join(cfgDir, "agents", "main")
 	cwd := filepath.Join(root, "cwd")
 	outDir := filepath.Join(root, "output")
-	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {
+	for _, d := range []string{cfgDir, skillDir, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: ops-check\ndescription: check ops\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	initialCfg := &config.Config{
@@ -308,7 +321,7 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	initialCfg.HttpMcp[0].Headers["Authorization"] = "mutated"
 	initialCfg.SkillDirs[0] = "mutated-dir"
 
-	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.CWD != cwd {
+	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.CWD != cwd {
 		t.Fatalf("unexpected RuntimeInfo: %+v", info)
 	}
 	if snap := e.runtime.config.snapshot(); snap == nil || snap.Model.Model != "claude-opus-4-6" || snap.HttpMcp[0].Headers["Authorization"] != "Bearer secret" {
@@ -317,61 +330,17 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	if snap := e.runtime.config.snapshot(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
 		t.Fatalf("Start did not deep-clone SkillDirs: %+v", snap.SkillDirs)
 	}
-	if e.runtime.worker.Load() == nil {
-		t.Fatal("Start must initialize Worker atomically")
+	if e.runtime.mainAgent == nil || e.runtime.worker == nil {
+		t.Fatalf("Start must initialize both mainAgent (%v) and worker (%v)", e.runtime.mainAgent, e.runtime.worker)
 	}
-
-	sessBefore := e.runtime.sessionService
-	memBefore := e.runtime.memoryService
-	if sessBefore == nil || memBefore == nil {
+	if e.runtime.sessionService == nil || e.runtime.memoryService == nil {
 		t.Fatal("sessionService and memoryService must be initialized after Start")
 	}
-
-	if _, err := e.ApplyConfig(context.Background(), nil); err == nil {
-		t.Fatal("ApplyConfig with nil config must fail")
+	if !strings.Contains(e.runtime.systemPrompt, "initial role extra") {
+		t.Fatalf("Start did not prepend AgentPrompt in systemPrompt")
 	}
-
-	// 新增用户技能并通过 ApplyConfig 热更新模型、AgentPrompt 与 MCP
-	skillDir := filepath.Join(skillsDir, "ops-check")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: ops-check\ndescription: check ops\n---\nbody\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	updatedCfg := &config.Config{
-		AgentID:     "main",
-		AgentName:   "HyperBot",
-		Workspace:   cwd,
-		DataDir:     dataDir,
-		SkillDirs:   []string{skillsDir},
-		OutputDir:   outDir,
-		AgentPrompt: "updated role extra",
-		Model: config.Model{
-			Model:         "gpt-4o",
-			BaseURL:       "https://api.openai.com/v1",
-			APIKey:        "sk-updated",
-			APIType:       config.APITypeOpenAI,
-			ContextWindow: 128000,
-			MaxTokens:     16384,
-		},
-	}
-	refreshedInfo, err := e.ApplyConfig(context.Background(), updatedCfg)
-	if err != nil {
-		t.Fatalf("ApplyConfig: %v", err)
-	}
-	if refreshedInfo.Model != "gpt-4o" || refreshedInfo.ContextWindow != 128000 ||
-		!strings.Contains(refreshedInfo.Endpoint, "api.openai.com") ||
-		refreshedInfo.MCP != 0 || refreshedInfo.Skills != 1 {
-		t.Fatalf("unexpected refreshed RuntimeInfo: %+v", refreshedInfo)
-	}
-	if e.runtime.sessionService != sessBefore || e.runtime.memoryService != memBefore {
-		t.Fatal("ApplyConfig must preserve existing sessionService and memoryService")
-	}
-	sysPrompt, _ := e.runtime.promptsSnapshot()
-	if !strings.Contains(sysPrompt, "updated role extra") {
-		t.Fatalf("ApplyConfig did not refresh AgentPrompt in systemPrompt")
+	if _, _, err := e.Start(context.Background(), initialCfg); err == nil {
+		t.Fatal("second Start on an already started engine must fail")
 	}
 }
 
@@ -411,7 +380,7 @@ func TestBuildGenerationConfigAnthropicThinking(t *testing.T) {
 	}
 }
 
-func TestConcurrentApplyConfigRefreshAndAgentBuildIsRaceFree(t *testing.T) {
+func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDir := filepath.Join(cfgDir, "skills")
@@ -458,44 +427,31 @@ func TestConcurrentApplyConfigRefreshAndAgentBuildIsRaceFree(t *testing.T) {
 	t.Cleanup(e.Shutdown)
 
 	const workers = 6
-	const iters = 8
-	errs := make(chan error, workers*iters*5)
+	const iters = 16
+	errs := make(chan error, workers*iters*2)
 	var wg sync.WaitGroup
 
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
-		go func(id int) {
+		go func() {
 			defer wg.Done()
 			for i := 0; i < iters; i++ {
-				if id%2 == 0 {
-					if _, err := e.ApplyConfig(context.Background(), cfg); err != nil {
-						errs <- err
-						return
-					}
-				} else if err := e.runtime.refreshSkills(context.Background()); err != nil {
-					errs <- err
-					return
-				}
-				if _, err := e.runtime.initMainAgent(); err != nil {
-					errs <- err
-					return
-				}
 				info := e.StartupInfo()
 				if info.MCP != 1 || info.Skills != 1 {
-					errs <- errors.New("unexpected runtimeInfo counts during concurrent refresh")
+					errs <- errors.New("unexpected runtimeInfo counts during concurrent reads")
 					return
 				}
 				if items := e.SkillItems(); len(items) != 1 {
-					errs <- errors.New("unexpected skillItems count during concurrent refresh")
+					errs <- errors.New("unexpected skillItems count during concurrent reads")
 					return
 				}
 			}
-		}(w)
+		}()
 	}
 
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("concurrent refresh/build error: %v", err)
+		t.Fatalf("concurrent read error: %v", err)
 	}
 }

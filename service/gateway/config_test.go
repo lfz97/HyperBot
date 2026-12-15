@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"HyperBot/service/engine/config"
 )
@@ -51,12 +50,7 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
       "vision": true
     }
   },
-  "default_agent": "main",
-  "channels": {"dingtalk": {"enabled": true}},
-  "bindings": [
-    {"channel": "dingtalk", "chat_id": "ops-room", "agent": "ops"},
-    {"default": true, "agent": "main"}
-  ]
+  "default_agent": "main"
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -119,9 +113,6 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 			m.MaxViewImages = &neg
 			c.Models["default"] = m
 		}},
-		{"binding empty agent", func(c *GatewayConfig) {
-			c.Bindings = append(c.Bindings, BindingConfig{Channel: "slack", Agent: ""})
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,7 +156,6 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 		ConfigDir:  cfgDir,
 		WorkDir:    "/default/ws",
 		OutputDir:  filepath.Join(dir, "output"),
-		LogFile:    DefaultLogFile,
 	}
 
 	mainCfg, err := gwCfg.ResolveAgentConfig("main", opts)
@@ -197,7 +187,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
+func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	dir := t.TempDir()
 	cfgDir := filepath.Join(dir, ".hyperbot")
 	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
@@ -222,11 +212,11 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	}
 
 	// 校验失败不写盘
-	if _, err := store.SaveModelFields("main", map[string]string{"model": ""}); err == nil {
-		t.Fatal("invalid SaveModelFields must fail")
+	if _, _, err := store.saveModelFields("main", map[string]string{"model": ""}); err == nil {
+		t.Fatal("invalid saveModelFields must fail")
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("failed SaveModelFields must not create file, stat err = %v", err)
+		t.Fatalf("failed saveModelFields must not create file, stat err = %v", err)
 	}
 
 	// 首次保存从模板新建 gateway.json 与默认 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
@@ -240,23 +230,21 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		"reasoning_effort": "high",
 		"vision":           "true",
 	}
-	saved, err := store.SaveModelFields("main", firstVals)
+	saved, _, err := store.saveModelFields("main", firstVals)
 	if err != nil {
-		t.Fatalf("SaveModelFields(create): %v", err)
+		t.Fatalf("saveModelFields(create): %v", err)
 	}
 	if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); err != nil {
-		t.Fatalf("agents/main/agent.json must exist after SaveModelFields: %v", err)
+		t.Fatalf("agents/main/agent.json must exist after saveModelFields: %v", err)
 	}
 	rawSaved, _ := os.ReadFile(cfgPath)
 	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
 		t.Fatalf("gateway.json must not serialize agents or user block: %s", rawSaved)
 	}
 
-	// 在磁盘上补充第二组 agent 包、channels、bindings、observability 与 main 的 MCP，随后验证局部覆写保留全部其余段
+	// 在磁盘上补充第二组 agent 包、observability 与 main 的 MCP，随后验证局部覆写保留全部其余段
 	saved.Observability = config.Observability{Service: "langfuse", Host: "lf:4317", Enabled: true}
 	saved.Models["secondary"] = config.Model{Model: "gpt-4o", BaseURL: "https://oai", APIKey: "sk-2", APIType: config.APITypeOpenAI, ContextWindow: 128000}
-	saved.Channels = map[string]any{"slack": map[string]any{"token": "xoxb"}}
-	saved.Bindings = []BindingConfig{{Channel: "slack", Agent: "ops"}, {Default: true, Agent: "main"}}
 	raw, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -278,18 +266,15 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future, future)
-
-	reloaded, changed, err := store.ReloadIfChanged()
-	if err != nil || !changed || reloaded == nil || len(reloaded.Agents) != 2 {
-		t.Fatalf("ReloadIfChanged = (%v, %v, %v)", reloaded, changed, err)
+	reloaded, err := store.Reload()
+	if err != nil || reloaded == nil || len(reloaded.Agents) != 2 {
+		t.Fatalf("Reload = (%v, %v)", reloaded, err)
 	}
-	if _, unchanged, err := store.ReloadIfChanged(); err != nil || unchanged {
-		t.Fatalf("second ReloadIfChanged = (%v, %v), want unchanged", unchanged, err)
+	if _, err := store.Reload(); err != nil {
+		t.Fatalf("second Reload failed: %v", err)
 	}
 
-	// 局部更新 main 模型，不得破坏 auth_header/maxtokens/mcp/observability/ops/channels/bindings
+	// 局部更新 main 模型，不得破坏 auth_header/maxtokens/mcp/observability/ops
 	updatedVals := map[string]string{
 		"model":            "deepseek-chat",
 		"baseurl":          "https://api.deepseek.com",
@@ -299,27 +284,23 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		"reasoning_effort": "",
 		"vision":           "false",
 	}
-	afterPatch, err := store.SaveModelFields("main", updatedVals)
+	afterPatch, _, err := store.saveModelFields("main", updatedVals)
 	if err != nil {
-		t.Fatalf("SaveModelFields(patch): %v", err)
+		t.Fatalf("saveModelFields(patch): %v", err)
 	}
 	if !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
 		afterPatch.Models["default"].AuthHeader != "Authorization" ||
-		len(afterPatch.Agents["main"].HttpMcp) != 1 ||
-		afterPatch.Channels["slack"] == nil || len(afterPatch.Bindings) != 2 {
-		t.Fatalf("SaveModelFields clobbered preserved sections: %+v", afterPatch)
+		len(afterPatch.Agents["main"].HttpMcp) != 1 {
+		t.Fatalf("saveModelFields clobbered preserved sections: %+v", afterPatch)
 	}
 
-	// 写入非法 JSON 时 ReloadIfChanged 报错但保留原快照
+	// 写入非法 JSON 时 Reload 报错但保留原快照
 	if err := os.WriteFile(cfgPath, []byte(`{"models":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	future2 := future.Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future2, future2)
-
-	badReload, badChanged, badErr := store.ReloadIfChanged()
-	if badErr == nil || !badChanged || badReload != nil {
-		t.Fatalf("invalid ReloadIfChanged = (%v, %v, %v), want error", badReload, badChanged, badErr)
+	badReload, badErr := store.Reload()
+	if badErr == nil || badReload != nil {
+		t.Fatalf("invalid Reload = (%v, %v), want error", badReload, badErr)
 	}
 	if snap := store.Snapshot(); snap == nil || snap.Models["default"].Model != "deepseek-chat" {
 		t.Fatalf("invalid reload must keep previous valid snapshot, got %+v", snap)

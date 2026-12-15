@@ -84,20 +84,23 @@ func TestRenameAgentKeepsSessionHistory(t *testing.T) {
 		t.Fatalf("SessionMeta.Workspace = %q, want %q", metas[0].Workspace, e.runtime.workspace)
 	}
 
-	// 改展示名后热应用：存储主键仍是 agentID，历史必须照常可见
+	// 改展示名重载（重建新 Engine）：存储主键仍是 agentID，历史必须照常可见
 	renamed := e.runtime.config.snapshot().Clone()
 	renamed.AgentName = "代码审查员"
-	if _, err := e.ApplyConfig(ctx, renamed); err != nil {
-		t.Fatalf("ApplyConfig: %v", err)
+	e.Shutdown()
+	e2 := New()
+	if _, _, err := e2.Start(ctx, renamed); err != nil {
+		t.Fatalf("Start renamed: %v", err)
 	}
-	if got := e.runtime.displayName(); got != "代码审查员" {
+	t.Cleanup(e2.Shutdown)
+	if got := e2.runtime.displayName(); got != "代码审查员" {
 		t.Fatalf("displayName = %q, want the renamed value", got)
 	}
-	metas, err = e.ListSessions(ctx, "uid-1")
+	metas, err = e2.ListSessions(ctx, "uid-1")
 	if err != nil || len(metas) != 1 || metas[0].ID != "chat-1" {
 		t.Fatalf("ListSessions after rename = (%+v, %v), want history preserved", metas, err)
 	}
-	if _, err := e.LoadSession(ctx, "uid-1", "chat-1"); err != nil {
+	if _, err := e2.LoadSession(ctx, "uid-1", "chat-1"); err != nil {
 		t.Fatalf("LoadSession after rename: %v", err)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"HyperBot/service/engine/config"
 )
@@ -32,8 +31,6 @@ type GatewayConfig struct {
 	Observability config.Observability    `json:"observability"`
 	Models        map[string]config.Model `json:"models"`
 	DefaultAgent  string                  `json:"default_agent,omitempty"`
-	Channels      map[string]any          `json:"channels,omitempty"`
-	Bindings      []BindingConfig         `json:"bindings,omitempty"`
 
 	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
@@ -47,23 +44,12 @@ type AgentConfig struct {
 	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty"`
 }
 
-// BindingConfig 描述渠道入站消息到目标 Agent 的路由规则。
-type BindingConfig struct {
-	Channel string `json:"channel,omitempty"`
-	Account string `json:"account,omitempty"`
-	ChatID  string `json:"chat_id,omitempty"`
-	PeerID  string `json:"peer_id,omitempty"`
-	Agent   string `json:"agent"`
-	Default bool   `json:"default,omitempty"`
-}
-
 // StoreOptions 描述宿主向 ConfigStore 注入的路径基准。
 type StoreOptions struct {
 	ConfigPath string
 	ConfigDir  string
 	WorkDir    string
 	OutputDir  string
-	LogFile    string
 }
 
 // DefaultGatewayConfig 返回用于首次初始化或表单预填的内存默认网关配置。
@@ -100,10 +86,6 @@ func DefaultGatewayConfig() *GatewayConfig {
 				Name:  "HyperBot",
 				Model: DefaultModelPreset,
 			},
-		},
-		Channels: map[string]any{},
-		Bindings: []BindingConfig{
-			{Default: true, Agent: DefaultAgentID},
 		},
 	}
 }
@@ -215,17 +197,9 @@ func (c *GatewayConfig) Normalize() {
 		NormalizeAgentConfig(&ag)
 		c.Agents[id] = ag
 	}
-
-	for i := range c.Bindings {
-		c.Bindings[i].Channel = strings.TrimSpace(c.Bindings[i].Channel)
-		c.Bindings[i].Account = strings.TrimSpace(c.Bindings[i].Account)
-		c.Bindings[i].ChatID = strings.TrimSpace(c.Bindings[i].ChatID)
-		c.Bindings[i].PeerID = strings.TrimSpace(c.Bindings[i].PeerID)
-		c.Bindings[i].Agent = strings.TrimSpace(c.Bindings[i].Agent)
-	}
 }
 
-// Validate 校验宿主模型、绑定规则以及（当内存映射非空时）各 Agent 配置的语义一致性。
+// Validate 校验宿主模型以及（当内存映射非空时）各 Agent 配置的语义一致性。
 func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
@@ -249,12 +223,6 @@ func (c *GatewayConfig) Validate() error {
 			return err
 		}
 	}
-
-	for i, b := range c.Bindings {
-		if b.Agent == "" {
-			return fmt.Errorf("bindings[%d]: agent is required", i)
-		}
-	}
 	return nil
 }
 
@@ -275,14 +243,6 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 		for id, ag := range c.Agents {
 			cp.Agents[id] = cloneAgentConfig(ag)
 		}
-	}
-	if c.Channels != nil {
-		cp.Channels = cloneAnyMap(c.Channels)
-	}
-	if len(c.Bindings) > 0 {
-		cp.Bindings = append([]BindingConfig(nil), c.Bindings...)
-	} else if c.Bindings != nil {
-		cp.Bindings = []BindingConfig{}
 	}
 	return &cp
 }
@@ -328,25 +288,6 @@ func cloneStdinMCPs(src []config.StdinMCP) []config.StdinMCP {
 		}
 	}
 	return out
-}
-
-func cloneAnyMap(src map[string]any) map[string]any {
-	b, err := json.Marshal(src)
-	if err != nil {
-		cp := make(map[string]any, len(src))
-		for k, v := range src {
-			cp[k] = v
-		}
-		return cp
-	}
-	var cp map[string]any
-	if err := json.Unmarshal(b, &cp); err != nil {
-		cp = make(map[string]any, len(src))
-		for k, v := range src {
-			cp[k] = v
-		}
-	}
-	return cp
 }
 
 // AgentDisplayName 返回 Agent 的展示名（缺省 main 为 HyperBot，其余为 id 本身）。
@@ -486,23 +427,6 @@ type ConfigStore struct {
 	mu       sync.Mutex
 	current  *GatewayConfig
 	warnings []string
-	stamps   map[string]fileStamp
-	loaded   bool
-}
-
-// fileStamp 是被监听文件的指纹。exists=false 也登记，这样「文件从无到有」同样能触发热重载。
-type fileStamp struct {
-	exists  bool
-	modTime time.Time
-	size    int64
-}
-
-func statStamp(path string) fileStamp {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fileStamp{}
-	}
-	return fileStamp{exists: true, modTime: info.ModTime(), size: info.Size()}
 }
 
 func (s *ConfigStore) configDir() string {
@@ -511,55 +435,6 @@ func (s *ConfigStore) configDir() string {
 		dir = filepath.Dir(s.opts.ConfigPath)
 	}
 	return dir
-}
-
-func agentWatchFiles(dir string) []string {
-	if strings.TrimSpace(dir) == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(dir, DefaultAgentFile),
-		filepath.Join(dir, PersonaSoulFile),
-		filepath.Join(dir, PersonaAgentsFile),
-		filepath.Join(dir, PersonaUserFile),
-	}
-}
-
-func (s *ConfigStore) collectStamps(cfg *GatewayConfig) map[string]fileStamp {
-	stamps := make(map[string]fileStamp)
-	if p := strings.TrimSpace(s.opts.ConfigPath); p != "" {
-		stamps[p] = statStamp(p)
-	}
-	configDir := s.configDir()
-	if configDir != "" {
-		globalUser := filepath.Join(configDir, PersonaUserFile)
-		stamps[globalUser] = statStamp(globalUser)
-
-		agentsRoot := filepath.Join(configDir, DefaultAgentsFolder)
-		if entries, err := os.ReadDir(agentsRoot); err == nil {
-			for _, entry := range entries {
-				dirPath := filepath.Join(agentsRoot, entry.Name())
-				if info, statErr := os.Stat(dirPath); statErr == nil && info.IsDir() {
-					for _, p := range agentWatchFiles(dirPath) {
-						stamps[p] = statStamp(p)
-					}
-				}
-			}
-		}
-	}
-	if cfg != nil && configDir != "" {
-		for _, id := range sortedAgentIDs(cfg.Agents) {
-			for _, p := range agentWatchFiles(agentDir(configDir, id)) {
-				stamps[p] = statStamp(p)
-			}
-		}
-	}
-	return stamps
-}
-
-// refreshStampsLocked 重建指纹表，调用方须持 s.mu。
-func (s *ConfigStore) refreshStampsLocked(cfg *GatewayConfig) {
-	s.stamps = s.collectStamps(cfg)
 }
 
 func (s *ConfigStore) currentAgentsLocked() map[string]AgentConfig {
@@ -616,27 +491,6 @@ func (s *ConfigStore) Exists() (bool, error) {
 	return false, fmt.Errorf("stat gateway config: %w", err)
 }
 
-// Load 读取、校验并缓存 gateway.json 与 agents/<id>/agent.json，同时登记全部被监听文件指纹。
-func (s *ConfigStore) Load() (*GatewayConfig, error) {
-	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, fmt.Errorf("gateway config path is not configured")
-	}
-	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
-		return nil, fmt.Errorf("stat gateway config: %w", err)
-	}
-	cfg, warnings, err := loadGatewayAndScan(s.opts.ConfigPath, nil)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
-	s.mu.Unlock()
-	return cfg, nil
-}
-
 // LoadAndEnsureAgents 扫描 agents/ 目录；若没有任何有效 Agent 且 agents/main/agent.json 不存在，
 // 自动生成默认 main 包与完整 gateway.json；若 main/agent.json 已存在但损坏，绝不覆盖直接返回错误。
 func (s *ConfigStore) LoadAndEnsureAgents(rawCfg *GatewayConfig) (*GatewayConfig, []string, bool, error) {
@@ -674,8 +528,6 @@ func (s *ConfigStore) LoadAndEnsureAgents(rawCfg *GatewayConfig) (*GatewayConfig
 	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
 	return cfg.Clone(), warnings, true, nil
 }
 
@@ -703,64 +555,48 @@ func (s *ConfigStore) ensureDefaultAgentOnDiskLocked(cfg *GatewayConfig, warning
 	return true, nil
 }
 
-// ReloadIfChanged 在任一被监听文件（gateway.json、agents/*/{agent.json,人设} 或全局 USER.md）变更时重载并校验配置；
-// gateway.json 解析失败或全部 Agent 均不可用时保留已有快照与旧指纹，返回 changed=true, err!=nil 供下一轮重试。
-func (s *ConfigStore) ReloadIfChanged() (*GatewayConfig, bool, error) {
+// Reload 无条件重读磁盘上的 gateway.json 与 agents/ 目录，校验通过后更新内存快照与告警列表；
+// gateway.json 解析/校验失败或全部 Agent 均不可用时保留已有快照，直接返回错误。
+func (s *ConfigStore) Reload() (*GatewayConfig, error) {
+	return s.reloadFromDisk(nil)
+}
+
+func (s *ConfigStore) reloadFromDisk(accept func(*GatewayConfig) error) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, false, nil
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
+		return nil, fmt.Errorf("stat gateway config: %w", err)
 	}
 
 	s.mu.Lock()
-	loaded := s.loaded
-	prev := s.stamps
-	cur := s.current
 	var prevAgents map[string]AgentConfig
-	if cur != nil && len(cur.Agents) > 0 {
-		prevAgents = make(map[string]AgentConfig, len(cur.Agents))
-		for id, ag := range cur.Agents {
+	if s.current != nil && len(s.current.Agents) > 0 {
+		prevAgents = make(map[string]AgentConfig, len(s.current.Agents))
+		for id, ag := range s.current.Agents {
 			prevAgents[id] = cloneAgentConfig(ag)
 		}
 	}
 	s.mu.Unlock()
 
-	if !loaded {
-		if _, err := os.Stat(s.opts.ConfigPath); err != nil {
-			if os.IsNotExist(err) {
-				return nil, false, nil
-			}
-			return nil, true, fmt.Errorf("stat gateway config: %w", err)
-		}
-	} else {
-		nowStamps := s.collectStamps(cur)
-		changed := len(nowStamps) != len(prev)
-		if !changed {
-			for p, st := range nowStamps {
-				if prev[p] != st {
-					changed = true
-					break
-				}
-			}
-		}
-		if !changed {
-			return nil, false, nil
-		}
-	}
-
 	cfg, warnings, err := loadGatewayAndScan(s.opts.ConfigPath, prevAgents)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
 	if len(cfg.Agents) == 0 {
-		return nil, true, fmt.Errorf("no valid agents found in %s", filepath.Join(s.configDir(), DefaultAgentsFolder))
+		return nil, fmt.Errorf("no valid agents found in %s", filepath.Join(s.configDir(), DefaultAgentsFolder))
+	}
+	if accept != nil {
+		if err := accept(cfg); err != nil {
+			return nil, err
+		}
 	}
 
 	s.mu.Lock()
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
 	s.mu.Unlock()
-	return cfg, true, nil
+	return cfg, nil
 }
 
 // Snapshot 返回当前内存缓存的网关配置快照副本。
@@ -780,44 +616,7 @@ func (s *ConfigStore) CachePartial(cfg *GatewayConfig) {
 	}
 	s.mu.Lock()
 	s.current = cfg.Clone()
-	s.loaded = false
 	s.mu.Unlock()
-}
-
-// CommitLoaded 提交已校验通过的配置并登记所有监听文件指纹。
-func (s *ConfigStore) CommitLoaded(cfg *GatewayConfig) {
-	if s == nil || cfg == nil {
-		return
-	}
-	s.mu.Lock()
-	s.current = cfg.Clone()
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
-	s.mu.Unlock()
-}
-
-// SaveGatewayConfig 归一化、校验并原子写盘宿主配置（agents/ 按磁盘目录状态同步）。
-func (s *ConfigStore) SaveGatewayConfig(cfg *GatewayConfig) (*GatewayConfig, error) {
-	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, fmt.Errorf("gateway config path is not configured")
-	}
-	if cfg == nil {
-		return nil, fmt.Errorf("gateway config is nil")
-	}
-	cloned := cfg.Clone()
-	cloned.Normalize()
-	if err := cloned.Validate(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(cloned.Agents) == 0 {
-		agents, warnings := scanAgentsDir(s.configDir(), cloned.Models, s.currentAgentsLocked())
-		cloned.Agents = agents
-		cloned.DefaultAgent = resolveDefaultAgentID(cloned.DefaultAgent, cloned.Agents)
-		return s.persistLocked(cloned, warnings)
-	}
-	return s.persistLocked(cloned, s.warnings)
 }
 
 func defaultModelTemplate() config.Model {
@@ -911,13 +710,8 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	}
 }
 
-// SaveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设；
+// saveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设；
 // 当磁盘没有任何 Agent 包时同步生成默认 agents/main/agent.json，完整保留其余宿主段与各 Agent 清单。
-func (s *ConfigStore) SaveModelFields(agentID string, vals map[string]string) (*GatewayConfig, error) {
-	cfg, _, err := s.saveModelFields(agentID, vals)
-	return cfg, err
-}
-
 func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*GatewayConfig, bool, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, false, fmt.Errorf("gateway config path is not configured")
@@ -1119,8 +913,6 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules st
 	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
 	return cfg.Clone(), nil
 }
 
@@ -1168,8 +960,6 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	cfg.DefaultAgent = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
 	return cfg.Clone(), nil
 }
 
@@ -1228,8 +1018,6 @@ func (s *ConfigStore) persistLocked(cfg *GatewayConfig, warnings []string) (*Gat
 	}
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
-	s.refreshStampsLocked(cfg)
-	s.loaded = true
 	return cfg.Clone(), nil
 }
 

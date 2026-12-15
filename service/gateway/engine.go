@@ -14,14 +14,12 @@ import (
 type Engine interface {
 	SetSink(s engine.EngineSink)
 	Start(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
-	ApplyConfig(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, error)
 	RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome
 	Cancel(requestID string) bool
 	StartGoal(ctx context.Context, userID, sessionID, objective string) error
 	ListSessions(ctx context.Context, userID string) ([]engine.SessionMeta, error)
 	LoadSession(ctx context.Context, userID, sessionID string) (*engine.SessionSnapshot, error)
 	SkillItems() []engine.SkillItem
-	StartupInfo() engine.RuntimeInfo
 	Shutdown()
 }
 

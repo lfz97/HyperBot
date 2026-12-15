@@ -188,6 +188,19 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.recalcComponentSize()
 		return t, nil
 
+	case reloadDoneMsg:
+		if m.err == nil {
+			cur := t.currentTarget().agentID
+			if bs, ok := t.syncBootstrapMeta(); ok && cur != "" && !t.hasAgent(cur) && bs.DefaultAgent != "" {
+				t.enterAgent(bs.DefaultAgent)
+			}
+			t.bannerGen.Add(1)
+			t.forceCompose.Store(true)
+			t.vp.GotoBottom()
+			t.recalcComponentSize()
+		}
+		return t, nil
+
 	case pullSkipMsg: // 坏帧保活，仅续拉取链
 		return t, t.pullCmd()
 

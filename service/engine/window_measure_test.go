@@ -142,23 +142,9 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 		t.Fatal("runner 未实现 ManagedRunner")
 	}
 
-	t0 := time.Now()
-	if err := e.runtime.refreshSkills(context.Background()); err != nil {
-		t.Fatalf("refreshSkills(冷): %v", err)
-	}
-	coldRefresh := time.Since(t0)
-	warmRefresh := []time.Duration{}
-	for i := 0; i < 6; i++ {
-		t0 = time.Now()
-		if err := e.runtime.refreshSkills(context.Background()); err != nil {
-			t.Fatalf("refreshSkills(热%d): %v", i, err)
-		}
-		warmRefresh = append(warmRefresh, time.Since(t0))
-	}
-
 	agentDur := []time.Duration{}
 	for i := 0; i < 6; i++ {
-		t0 = time.Now()
+		t0 := time.Now()
 		if _, err := e.runtime.initMainAgent(); err != nil {
 			t.Fatalf("initMainAgent(%d): %v", i, err)
 		}
@@ -173,19 +159,17 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 			t, e, mr, fmt.Sprintf("measure-warm-%d", i), sessionID))
 	}
 
-	rd := measureStats(warmRefresh)
 	ad := measureStats(agentDur)
 	regD := measureStats(warmMeasureReg(warmWindows))
 	retD := measureStats(warmMeasureRet(warmWindows))
 
 	t.Log("\n========== 注册前窗口测量（真实装配）==========")
-	t.Logf("refresh()        冷=%v   热 p50=%v max=%v", coldRefresh, rd.p50, rd.max)
 	t.Logf("initMainAgent()  热 p50=%v max=%v", ad.p50, ad.max)
 	t.Logf("注册窗口(冷)     reg=%v  run返回=%v", coldWindow.regDur, coldWindow.retDur)
 	t.Logf("注册窗口(热)     reg p50=%v max=%v   run返回 p50=%v max=%v",
 		regD.p50, regD.max, retD.p50, retD.max)
-	t.Logf("分解(热): refresh p50=%v + initAgent p50=%v + 框架/session开销 ≈ %v",
-		rd.p50, ad.p50, regD.p50-rd.p50-ad.p50)
+	t.Logf("分解(热): initAgent p50=%v + 框架/session开销 ≈ %v",
+		ad.p50, regD.p50-ad.p50)
 	t.Log("判读: reg p50/max 即 Esc 丢失区时长（Cancel 查不到 run 的窗口）")
 }
 

@@ -32,7 +32,7 @@ type summaryFunc func(string)
 
 func (f summaryFunc) AppendSummary(text string) { f(text) }
 
-// summarizerResolver 返回按当前配置快照构造摘要器的函数，支持配置热应用后生效。
+// summarizerResolver 返回按当前会话作用域构造摘要器的函数。
 func (r *runtimeState) summarizerResolver() func(context.Context, *session.Session) (summary.SessionSummarizer, error) {
 	return func(_ context.Context, sess *session.Session) (summary.SessionSummarizer, error) {
 		var scope EventScope
@@ -137,17 +137,12 @@ func (r *runtimeState) buildSystemPrompt() {
 	if extra := strings.TrimSpace(r.agentPrompt); extra != "" {
 		p = extra + "\n\n" + p
 	}
-	r.assetsMu.Lock()
 	r.systemPrompt = p
-	r.assetsMu.Unlock()
 }
 
 // buildWorkerPrompt 加载并渲染 Worker 的系统提示词。
 func (r *runtimeState) buildWorkerPrompt() {
-	p := r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
-	r.assetsMu.Lock()
-	r.workerPrompt = p
-	r.assetsMu.Unlock()
+	r.workerPrompt = r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
 }
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。

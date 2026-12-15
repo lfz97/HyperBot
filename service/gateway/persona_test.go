@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"HyperBot/service/engine/config"
 )
 
 func personaTestConfig() *GatewayConfig {
@@ -30,8 +28,8 @@ func writePersona(t *testing.T, path, body string) {
 
 func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	store, _ := newTestConfigStore(t, personaTestConfig())
-	if _, err := store.Load(); err != nil {
-		t.Fatalf("Load: %v", err)
+	if _, err := store.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
 	cfg := store.Snapshot()
 	if cfg == nil {
@@ -111,8 +109,8 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 
 func TestAssembleAgentPromptEnforcesRuneBudget(t *testing.T) {
 	store, _ := newTestConfigStore(t, personaTestConfig())
-	if _, err := store.Load(); err != nil {
-		t.Fatalf("Load: %v", err)
+	if _, err := store.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
 	cfg := store.Snapshot()
 	opts := store.Options()
@@ -135,77 +133,67 @@ func TestAssembleAgentPromptEnforcesRuneBudget(t *testing.T) {
 	}
 }
 
-func TestReloadIfChangedWatchesPersonaFiles(t *testing.T) {
+func TestReloadPicksUpPersonaFilesAndPreservesSnapshotOnInvalidJSON(t *testing.T) {
 	store, cfgPath := newTestConfigStore(t, personaTestConfig())
-	if _, err := store.Load(); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, changed, err := store.ReloadIfChanged(); changed || err != nil {
-		t.Fatalf("unchanged store reported (%v, %v)", changed, err)
+	if _, err := store.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
 
+	opts := store.Options()
 	opsData := agentDir(store.configDir(), "ops")
 	soulPath := filepath.Join(opsData, PersonaSoulFile)
 
-	// 只改人设文件、不动 gateway.json 或 agent.json：必须触发重载
+	// 修改 / 新增 / 删除人设文件后，显式 Reload 均可重新拼装出最新提示词
 	writePersona(t, soulPath, "# Soul\nBe terse and direct.")
-	_, changed, err := store.ReloadIfChanged()
-	if err != nil || !changed {
-		t.Fatalf("persona edit not detected: changed=%v err=%v", changed, err)
+	cfg, err := store.Reload()
+	if err != nil {
+		t.Fatalf("Reload after adding SOUL.md: %v", err)
 	}
-	if _, changed, _ := store.ReloadIfChanged(); changed {
-		t.Fatal("second reload must be a no-op")
+	opsCfg, err := cfg.ResolveAgentConfig("ops", opts)
+	if err != nil || !strings.Contains(opsCfg.AgentPrompt, "Be terse and direct.") {
+		t.Fatalf("opsCfg after SOUL edit = (%+v, %v)", opsCfg, err)
 	}
 
-	// 从「不存在」到「存在」同样要触发（指纹表登记了缺失路径）
 	writePersona(t, filepath.Join(opsData, PersonaAgentsFile), "# Rules\nCite every file you touch.")
-	if _, changed, err := store.ReloadIfChanged(); !changed || err != nil {
-		t.Fatalf("newly created persona file not detected: changed=%v err=%v", changed, err)
+	cfg, err = store.Reload()
+	if err != nil {
+		t.Fatalf("Reload after adding AGENTS.md: %v", err)
+	}
+	opsCfg, err = cfg.ResolveAgentConfig("ops", opts)
+	if err != nil || !strings.Contains(opsCfg.AgentPrompt, "Cite every file you touch.") {
+		t.Fatalf("opsCfg after AGENTS add = (%+v, %v)", opsCfg, err)
 	}
 
-	// 删除人设文件也算变更
 	if err := os.Remove(soulPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, changed, err := store.ReloadIfChanged(); !changed || err != nil {
-		t.Fatalf("persona deletion not detected: changed=%v err=%v", changed, err)
+	cfg, err = store.Reload()
+	if err != nil {
+		t.Fatalf("Reload after removing SOUL.md: %v", err)
+	}
+	opsCfg, err = cfg.ResolveAgentConfig("ops", opts)
+	if err != nil || strings.Contains(opsCfg.AgentPrompt, "Be terse and direct.") {
+		t.Fatalf("opsCfg after SOUL removal still contained old soul: (%+v, %v)", opsCfg, err)
 	}
 
-	// gateway.json 改坏：保留旧快照与旧指纹，返回 changed=true + err，下一轮继续重试
+	// gateway.json 改坏：返回错误且保留原快照，修好后 Reload 恢复
+	origRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(cfgPath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, changed, err := store.ReloadIfChanged(); !changed || err == nil {
-		t.Fatalf("invalid config must report changed+err, got (%v, %v)", changed, err)
+	if _, err := store.Reload(); err == nil {
+		t.Fatal("invalid config Reload must fail")
 	}
-	if store.Snapshot() == nil {
-		t.Fatal("invalid edit must preserve the previous snapshot")
+	if snap := store.Snapshot(); snap == nil || snap.Models[DefaultModelPreset].APIKey == "" {
+		t.Fatalf("invalid Reload must preserve previous snapshot, got %+v", snap)
 	}
-	if _, changed, err := store.ReloadIfChanged(); !changed || err == nil {
-		t.Fatal("invalid config must keep retrying on the next turn")
+	if err := os.WriteFile(cfgPath, origRaw, 0o600); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestStructuralSignatureCoversRebuildFields(t *testing.T) {
-	base := &config.Config{AgentID: "main", Workspace: "/ws", DataDir: "/data"}
-	sig := structuralSignature(base)
-	for _, edit := range []func(*config.Config){
-		func(c *config.Config) { c.Workspace = "/other" },
-		func(c *config.Config) { c.DataDir = "/other" },
-		func(c *config.Config) { c.AgentID = "other" },
-	} {
-		cp := *base
-		edit(&cp)
-		if structuralSignature(&cp) == sig {
-			t.Errorf("structural change (%+v) did not change the signature", cp)
-		}
-	}
-	// 展示名与模型/人设属轻量热应用，不应触发重建
-	cp := *base
-	cp.AgentName = "renamed"
-	cp.AgentPrompt = "new persona"
-	cp.Model.Model = "other-model"
-	if structuralSignature(&cp) != sig {
-		t.Error("display name / prompt / model changes must not force a rebuild")
+	if _, err := store.Reload(); err != nil {
+		t.Fatalf("Reload after fixing config: %v", err)
 	}
 }

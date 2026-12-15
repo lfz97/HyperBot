@@ -39,7 +39,6 @@ func Boot() error {
 		ConfigDir:  env.ConfigDir,
 		WorkDir:    env.CWD,
 		OutputDir:  env.OutputDir,
-		LogFile:    gateway.DefaultLogFile,
 	})
 
 	gw := gateway.New(gateway.Options{

@@ -72,7 +72,6 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		ConfigDir:  cfgDir,
 		WorkDir:    repo,
 		OutputDir:  filepath.Join(root, "output"),
-		LogFile:    DefaultLogFile,
 	})
 
 	// 人设分层：Gateway 负责拼装，Engine 只消费注入结果
@@ -179,21 +178,27 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		t.Fatalf("agent list must include reviewer: %s", raw)
 	}
 
-	// 改展示名热应用后，真实引擎的会话历史仍按 agentID 可查，且带 workspace 标签
+	// 改展示名并执行 /reload 后，退役旧实例并重建，真实引擎的会话历史仍按 agentID 可查且带 workspace 标签
 	ctx := context.Background()
 	if err := reviewerEng.StartGoal(ctx, "uid-integration", "rev-chat", "review the diff"); err != nil {
 		t.Fatalf("StartGoal: %v", err)
 	}
-	renamed := store.Snapshot()
-	ag := renamed.Agents["reviewer"]
+	ag := store.Snapshot().Agents["reviewer"]
 	ag.Name = "代码审查员"
-	renamed.Agents["reviewer"] = ag
-	if err := gw.ApplyGatewayConfig(ctx, renamed); err != nil {
-		t.Fatalf("ApplyGatewayConfig: %v", err)
+	if err := writeAgentManifestAtomic(cfgDir, "reviewer", ag); err != nil {
+		t.Fatalf("writeAgentManifestAtomic: %v", err)
 	}
-	if gw.engineFor("reviewer") != reviewerEng {
-		t.Fatal("a display-name change must hot-apply, not rebuild the instance")
+	if err := gw.Reload("reviewer"); err != nil {
+		t.Fatalf("Reload(reviewer): %v", err)
 	}
+	rebuiltReviewer, err := gw.ensureAgent(ctx, "reviewer")
+	if err != nil {
+		t.Fatalf("ensureAgent(reviewer) after reload: %v", err)
+	}
+	if rebuiltReviewer == reviewerEng {
+		t.Fatal("Reload must rebuild engine instance for renamed agent")
+	}
+	reviewerEng = rebuiltReviewer.(*engine.Engine)
 	metas, err := reviewerEng.ListSessions(ctx, "uid-integration")
 	if err != nil {
 		t.Fatalf("ListSessions: %v", err)

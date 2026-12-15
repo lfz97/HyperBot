@@ -27,10 +27,6 @@ type fakeEngine struct {
 	startErr     error
 	startCalls   int
 	startedCfgs  []*config.Config
-	applyInfo    engine.RuntimeInfo
-	applyErr     error
-	applyCalls   int
-	appliedCfgs  []*config.Config
 	skills       []engine.SkillItem
 	sessions     []engine.SessionMeta
 	listErr      error
@@ -52,15 +48,6 @@ func newFakeEngine() *fakeEngine {
 			Model:         "test-model",
 			ContextWindow: 64000,
 			Endpoint:      "api.example.com",
-			CWD:           "/tmp/ws",
-			Tools:         5,
-			Skills:        1,
-			MCP:           2,
-		},
-		applyInfo: engine.RuntimeInfo{
-			Model:         "refreshed-model",
-			ContextWindow: 128000,
-			Endpoint:      "refreshed.example.com",
 			CWD:           "/tmp/ws",
 			Tools:         5,
 			Skills:        1,
@@ -100,17 +87,6 @@ func (f *fakeEngine) Start(ctx context.Context, cfg *config.Config) (engine.Runt
 		info.Model = cfg.Model.Model
 	}
 	return info, notices, nil
-}
-
-func (f *fakeEngine) ApplyConfig(_ context.Context, cfg *config.Config) (engine.RuntimeInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.applyCalls++
-	f.appliedCfgs = append(f.appliedCfgs, cfg.Clone())
-	if f.applyErr != nil {
-		return engine.RuntimeInfo{}, f.applyErr
-	}
-	return f.applyInfo, nil
 }
 
 func (f *fakeEngine) RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome {
@@ -174,12 +150,6 @@ func (f *fakeEngine) SkillItems() []engine.SkillItem {
 	return append([]engine.SkillItem(nil), f.skills...)
 }
 
-func (f *fakeEngine) StartupInfo() engine.RuntimeInfo {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.startInfo
-}
-
 func (f *fakeEngine) Shutdown() {
 	f.mu.Lock()
 	f.shutdowns++
@@ -217,7 +187,6 @@ func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string)
 		ConfigDir:  cfgDir,
 		WorkDir:    filepath.Join(root, "ws"),
 		OutputDir:  filepath.Join(root, "output"),
-		LogFile:    DefaultLogFile,
 	})
 	return store, cfgPath
 }
@@ -369,6 +338,15 @@ func mustEnsureAgent(t *testing.T, gw *Gateway, agentID string) Engine {
 		t.Fatalf("ensureAgent(%q): %v", agentID, err)
 	}
 	return eng
+}
+
+func testAgentIDs(gw *Gateway) []string {
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if gw.catalog == nil {
+		return nil
+	}
+	return sortedAgentIDs(gw.catalog.Agents)
 }
 
 func waitStartupInfo(t *testing.T, v testView) (string, bool) {
@@ -525,17 +503,42 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	}
 }
 
-func TestGatewayRuntimeConfigUpdateHotAppliesAndPreservesSession(t *testing.T) {
-	fe := newFakeEngine()
+func TestGatewayRuntimeConfigUpdateRetiresBusyEngineAndPreservesSession(t *testing.T) {
+	fe1 := newFakeEngine()
+	fe2 := newFakeEngine()
+	fe2.startInfo = engine.RuntimeInfo{
+		Model:         "refreshed-model",
+		ContextWindow: 128000,
+		Endpoint:      "refreshed.example.com",
+		CWD:           "/tmp/ws",
+		Tools:         5,
+		Skills:        1,
+		MCP:           2,
+	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	fe.runHandler = func(context.Context, engine.TurnRequest, engine.EngineSink) engine.TurnOutcome {
+	fe1.runHandler = func(context.Context, engine.TurnRequest, engine.EngineSink) engine.TurnOutcome {
 		close(entered)
 		<-release
 		return engine.TurnOutcomeCompleted
 	}
 
-	gw, _ := newSingleFakeGateway(t, fe, true)
+	cfg := DefaultGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[DefaultModelPreset] = m
+	store, _ := newTestConfigStore(t, cfg)
+	var idx int
+	engines := []*fakeEngine{fe1, fe2}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(string, EngineOptions) Engine {
+			fe := engines[min(idx, len(engines)-1)]
+			idx++
+			return fe
+		},
+	})
+	defer gw.Close()
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -547,8 +550,7 @@ func TestGatewayRuntimeConfigUpdateHotAppliesAndPreservesSession(t *testing.T) {
 	}
 	<-entered
 
-	// 运行期 /config 与磁盘热重载同路径：ApplyConfig 对在途 turn 安全，不再需要忙守卫
-	applyBefore := fe.applyCalls
+	// 运行期 /config 写盘并驱逐受影响 Agent：在途 fe1 优雅退役而不被强杀，结束本轮后销毁
 	updated := map[string]string{
 		"model":            "refreshed-model",
 		"baseurl":          "https://refreshed.example.com",
@@ -561,8 +563,11 @@ func TestGatewayRuntimeConfigUpdateHotAppliesAndPreservesSession(t *testing.T) {
 	if err := v.UpdateConfig(updated); err != nil {
 		t.Fatalf("runtime UpdateConfig: %v", err)
 	}
-	if fe.applyCalls != applyBefore+1 {
-		t.Fatalf("runtime UpdateConfig applyCalls = %d, want %d", fe.applyCalls, applyBefore+1)
+	if _, sh1 := fakeStats(fe1); sh1 != 0 {
+		t.Fatalf("busy fe1 must not shut down mid-turn, got shutdowns=%d", sh1)
+	}
+	if st2, _ := fakeStats(fe2); st2 != 0 {
+		t.Fatalf("fe2 must stay lazily unstarted before next demand, got %d", st2)
 	}
 	if v.key.SessionID != sidBefore || len(v.Records()) != 1 {
 		t.Fatalf("runtime UpdateConfig must preserve session & records: sid=%s recs=%d", v.key.SessionID, len(v.Records()))
@@ -570,15 +575,29 @@ func TestGatewayRuntimeConfigUpdateHotAppliesAndPreservesSession(t *testing.T) {
 	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] != "refreshed-model" || fields["vision"] != "true" {
 		t.Fatalf("ConfigJSON after runtime update = (%q, %+v)", state, fields)
 	}
-	if raw, ok := v.StartupInfoJSON(); !ok || !strings.Contains(raw, "refreshed-model") || !strings.Contains(raw, shortID(sidBefore)) {
-		t.Fatalf("StartupInfoJSON after refresh = (%q, %v)", raw, ok)
-	}
 	if n := readNotice(t, v); n.Code != "config_updated" || n.Kind != engine.NoticeSuccess {
 		t.Fatalf("notice after UpdateConfig = %+v, want success config_updated", n)
 	}
 
 	close(release)
 	waitRoomIdle(t, gw, sidBefore)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, sh1 := fakeStats(fe1); sh1 == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, sh1 := fakeStats(fe1); sh1 != 1 {
+		t.Fatalf("retired fe1 shutdowns = %d, want 1", sh1)
+	}
+
+	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "refreshed-model") || !strings.Contains(raw, shortID(sidBefore)) {
+		t.Fatalf("StartupInfoJSON after rebuild = (%q, %v)", raw, ok)
+	}
+	if st2, _ := fakeStats(fe2); st2 != 1 || len(fe2.startedCfgs) != 1 || fe2.startedCfgs[0].Model.Model != "refreshed-model" {
+		t.Fatalf("fe2 startCalls=%d cfgs=%+v", st2, fe2.startedCfgs)
+	}
 }
 
 func TestGatewaySubmitInputAndInterruptLifecycle(t *testing.T) {
@@ -863,7 +882,7 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	key := SessionKey{AgentID: DefaultAgentID, UserID: "u-smoke", SessionID: "smoke-sid"}
 	gw.mu.Lock()
 	gw.defaultAgentID = DefaultAgentID
-	gw.rooms[key] = newSessionRoom(key, gw.nextVersion())
+	gw.rooms[key] = newSessionRoom(gw.nextVersion())
 	gw.mu.Unlock()
 	v := testView{gw: gw, key: key}
 
@@ -884,7 +903,7 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	}); outcome != engine.TurnOutcomeFailed {
 		t.Fatalf("RunTurn without init = %q, want failed", outcome)
 	}
-	if recs := v.Records(); len(recs) == 0 || !strings.Contains(recs[len(recs)-1], "runtime prepare failed") {
+	if recs := v.Records(); len(recs) == 0 || !strings.Contains(recs[0], "runner is not ready") {
 		t.Fatalf("EngineSink did not route error record into Gateway room: %v", recs)
 	}
 
@@ -1241,7 +1260,7 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	ids := gw.AgentIDs()
+	ids := testAgentIDs(gw)
 	if len(ids) != 2 || ids[0] != "main" || ids[1] != "ops" {
 		t.Fatalf("AgentIDs = %v, want [main ops]", ids)
 	}
@@ -1343,96 +1362,51 @@ func TestGatewayMultiUserIsolationOnSameAgent(t *testing.T) {
 	}
 }
 
-func TestGatewaySubscribeEventsAndTurnDone(t *testing.T) {
-	fe := newFakeEngine()
-	fe.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
-		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
-		sink.OnTodoSnapshot(scope, []todo.Item{{Content: "step 1", Status: todo.StatusInProgress}})
-		sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeSuccess, Code: "custom_ok"})
-		sink.OnRecord(scope, engine.Record{
-			Type: engine.RecMessage,
-			Msg:  &model.Message{Role: model.RoleAssistant, Content: "pushed reply"},
-		})
-		return engine.TurnOutcomeCompleted
-	}
+func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
+	fe1 := newFakeEngine()
+	fe2 := newFakeEngine()
+	ops1 := newFakeEngine()
+	ops2 := newFakeEngine()
 
-	gw, _ := newSingleFakeGateway(t, fe, true)
-	if err := gw.Init(); err != nil {
-		t.Fatal(err)
-	}
+	cfg := DefaultGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
+	store, cfgPath := newTestConfigStore(t, cfg)
 
-	var mu sync.Mutex
-	var events []Event
-	doneCh := make(chan Event, 1)
-	unsub := gw.Subscribe(func(ev Event) {
-		mu.Lock()
-		events = append(events, ev)
-		mu.Unlock()
-		if ev.Kind == EventTurnDone {
-			doneCh <- ev
-		}
+	mainIdx, opsIdx := 0, 0
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "ops" {
+				list := []*fakeEngine{ops1, ops2}
+				fe := list[min(opsIdx, len(list)-1)]
+				opsIdx++
+				return fe
+			}
+			list := []*fakeEngine{fe1, fe2}
+			fe := list[min(mainIdx, len(list)-1)]
+			mainIdx++
+			return fe
+		},
 	})
-
-	key := SessionKey{AgentID: "main", UserID: "im-u1", SessionID: "im-chat-9"}
-	reqID, ok := gw.Submit(key, "ping")
-	if !ok {
-		t.Fatal("Submit failed")
-	}
-
-	select {
-	case doneEv := <-doneCh:
-		if doneEv.Key != key || doneEv.RequestID != reqID || doneEv.Outcome != engine.TurnOutcomeCompleted {
-			t.Fatalf("unexpected TurnDone event: %+v", doneEv)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for EventTurnDone")
-	}
-
-	mu.Lock()
-	kinds := map[EventKind]int{}
-	for _, ev := range events {
-		if ev.Key != key || ev.RequestID != reqID {
-			t.Fatalf("event scope mismatch: got (%+v, %q), want (%+v, %q)", ev.Key, ev.RequestID, key, reqID)
-		}
-		kinds[ev.Kind]++
-	}
-	mu.Unlock()
-
-	if kinds[EventTodoSnapshot] != 1 || kinds[EventNotice] != 1 || kinds[EventRecord] != 1 || kinds[EventTurnDone] != 1 {
-		t.Fatalf("unexpected subscribed event counts: %+v", kinds)
-	}
-
-	// 取消订阅后不再收到后续事件
-	unsub()
-	if _, ok := gw.Submit(SessionKey{AgentID: "main", UserID: "im-u1", SessionID: "im-chat-10"}, "after unsub"); !ok {
-		t.Fatal("second Submit failed")
-	}
-	waitKeyIdle(t, gw, SessionKey{AgentID: "main", UserID: "im-u1", SessionID: "im-chat-10"})
-	mu.Lock()
-	countAfterUnsub := len(events)
-	mu.Unlock()
-	if countAfterUnsub != 4 {
-		t.Fatalf("received %d events after unsubscribe, want 4", countAfterUnsub)
-	}
-}
-
-func TestGatewayDiskHotReloadOnSubmit(t *testing.T) {
-	fe := newFakeEngine()
-	gw, cfgPath := newSingleFakeGateway(t, fe, true)
+	defer gw.Close()
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
 	mustEnsureAgent(t, gw, DefaultAgentID)
+	mustEnsureAgent(t, gw, "ops")
 	v := openTestView(gw, "sess-reload")
 
-	// 手动修改磁盘 gateway.json，下一次 Submit 应触发 ApplyConfig
+	// 手动修改磁盘 gateway.json，Submit 不得自动重载，需显式调用 Reload("")
 	disk, err := LoadGatewayConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := disk.Models[DefaultModelPreset]
-	m.Model = "disk-edited-model"
-	disk.Models[DefaultModelPreset] = m
+	dm := disk.Models[DefaultModelPreset]
+	dm.Model = "disk-edited-model"
+	disk.Models[DefaultModelPreset] = dm
 	raw, err := json.MarshalIndent(disk, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -1440,39 +1414,80 @@ func TestGatewayDiskHotReloadOnSubmit(t *testing.T) {
 	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future, future)
 
-	if !v.SubmitInput("trigger reload") {
+	if !v.SubmitInput("before reload") {
 		t.Fatal("SubmitInput failed")
 	}
 	waitRoomIdle(t, gw, v.key.SessionID)
-
-	if fe.applyCalls != 1 || len(fe.appliedCfgs) != 1 || fe.appliedCfgs[0].Model.Model != "disk-edited-model" {
-		t.Fatalf("disk edit was not hot-applied to engine: calls=%d cfgs=%+v", fe.applyCalls, fe.appliedCfgs)
+	if _, sh1 := fakeStats(fe1); sh1 != 0 {
+		t.Fatalf("Submit must not auto-reload fe1, shutdowns=%d", sh1)
+	}
+	if st2, _ := fakeStats(fe2); st2 != 0 {
+		t.Fatalf("fe2 must stay unstarted before Reload, startCalls=%d", st2)
 	}
 
-	// 磁盘写入非法 JSON 时发 config_reload_failed 告警并保留原有效配置继续执行
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if _, sh1 := fakeStats(fe1); sh1 != 1 {
+		t.Fatalf("Reload must shut down idle fe1, shutdowns=%d", sh1)
+	}
+	if _, shOps := fakeStats(ops1); shOps != 1 {
+		t.Fatalf("Reload must shut down idle ops1, shutdowns=%d", shOps)
+	}
+	if n := readNotice(t, v); n.Code != "config_reloaded" || n.Kind != engine.NoticeSuccess {
+		t.Fatalf("expected config_reloaded notice, got %+v", n)
+	}
+
+	if !v.SubmitInput("after reload") {
+		t.Fatal("SubmitInput after Reload failed")
+	}
+	waitRoomIdle(t, gw, v.key.SessionID)
+	if st2, _ := fakeStats(fe2); st2 != 1 || len(fe2.startedCfgs) != 1 || fe2.startedCfgs[0].Model.Model != "disk-edited-model" {
+		t.Fatalf("Reload did not rebuild main with disk model: startCalls=%d cfgs=%+v", st2, fe2.startedCfgs)
+	}
+
+	// 磁盘写入非法 JSON 时 Reload 返回错误、发出 config_reload_failed 告警并保留在跑实例
 	if err := os.WriteFile(cfgPath, []byte(`{invalid`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	future2 := future.Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future2, future2)
-
-	if !v.SubmitInput("trigger bad reload") {
-		t.Fatal("SubmitInput with bad disk json failed")
+	if err := gw.Reload(""); err == nil {
+		t.Fatal("Reload with invalid json must fail")
 	}
-	waitRoomIdle(t, gw, v.key.SessionID)
-
-	if fe.applyCalls != 1 {
-		t.Fatalf("invalid disk json must not call ApplyConfig, got %d calls", fe.applyCalls)
+	if _, sh2 := fakeStats(fe2); sh2 != 0 {
+		t.Fatalf("invalid Reload must not shut down fe2, shutdowns=%d", sh2)
 	}
 	if n := readNotice(t, v); n.Code != "config_reload_failed" || n.Kind != engine.NoticeWarning {
 		t.Fatalf("expected config_reload_failed warning notice, got %+v", n)
 	}
+	if !v.SubmitInput("continue after bad reload") {
+		t.Fatal("SubmitInput after failed Reload failed")
+	}
+	waitRoomIdle(t, gw, v.key.SessionID)
+
+	// 恢复合法磁盘文件并启动 ops2，验证不存在的目标 Agent 重载不改快照、不驱逐已有实例
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustEnsureAgent(t, gw, "ops")
+	if err := gw.Reload("nonexistent"); err == nil {
+		t.Fatal("Reload(nonexistent) must return error")
+	}
+	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params["id"] != "nonexistent" {
+		t.Fatalf("expected agent_unknown(nonexistent), got %+v", n)
+	}
+	if _, sh2 := fakeStats(fe2); sh2 != 0 {
+		t.Fatal("unknown agent reload must not shut down fe2")
+	}
+	if _, shOps2 := fakeStats(ops2); shOps2 != 0 {
+		t.Fatal("unknown agent reload must not shut down ops2")
+	}
+	if snap := store.Snapshot(); snap == nil || snap.Models[DefaultModelPreset].Model != "disk-edited-model" {
+		t.Fatalf("unknown agent reload must preserve store snapshot, got %+v", snap)
+	}
 }
 
-func TestGatewayStartGoalForDoesNotDisturbOtherSessions(t *testing.T) {
+func TestGatewayStartGoalDoesNotDisturbOtherSessions(t *testing.T) {
 	fe := newFakeEngine()
 	gw, _ := newSingleFakeGateway(t, fe, true)
 	if err := gw.Init(); err != nil {
@@ -1484,8 +1499,8 @@ func TestGatewayStartGoalForDoesNotDisturbOtherSessions(t *testing.T) {
 	fgVersion := fg.Version()
 
 	bgKey := SessionKey{AgentID: "main", UserID: "im-u2", SessionID: "bg-sess"}
-	if err := gw.StartGoalFor(bgKey, "  monitor service health "); err != nil {
-		t.Fatalf("StartGoalFor: %v", err)
+	if err := gw.StartGoal(bgKey.AgentID, bgKey.UserID, bgKey.SessionID, "  monitor service health "); err != nil {
+		t.Fatalf("StartGoal: %v", err)
 	}
 	if got := len(fg.Records()); got != fgRecs {
 		t.Fatalf("background goal disturbed the foreground room: %d records, want %d", got, fgRecs)
@@ -1719,8 +1734,8 @@ func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.
 	}
 }
 
-func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
-	// 场景 1：Submit 内部的磁盘热重载触发结构性重建时，本轮必须跑在新实例上
+func TestReloadDuringActiveTurnAllowsInterruptOnRetiredEngine(t *testing.T) {
+	// 场景 1：显式 Reload 后，下一轮 Submit 惰性拉起并运行在 newEng 上
 	oldEng := newFakeEngine()
 	newEng := newFakeEngine()
 	oldRuns, newRuns := 0, 0
@@ -1765,12 +1780,12 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	}
 	mustEnsureAgent(t, gw, DefaultAgentID)
 
-	// 修改 WorkDir 并触发磁盘清单 mtime 变更后直接 Submit：热重载先创建 newEng，本轮必须跑在 newEng 上
 	store.opts.WorkDir = "/ws-2"
-	mainManifest := agentManifestPath(store.configDir(), DefaultAgentID)
-	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(mainManifest, future, future); err != nil {
-		t.Fatal(err)
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if _, shOld := fakeStats(oldEng); shOld != 1 {
+		t.Fatalf("idle oldEng must shut down on Reload, shutdowns=%d", shOld)
 	}
 
 	key := SessionKey{AgentID: DefaultAgentID, UserID: "uid-sr", SessionID: "s-reload"}
@@ -1783,17 +1798,30 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 		t.Fatalf("expected run on rebuilt engine, got oldRuns=%d newRuns=%d", oldRuns, newRuns)
 	}
 
-	// 场景 2：在途运行期间再次发生结构性重建把 newEng 退役成旧实例，此时 InterruptKey 必须打中 newEng.Cancel
-	disk2 := store.Snapshot()
+	// 场景 2：在途运行期间显式 Reload 把 newEng 退役成旧实例，此时 InterruptKey 必须打中 newEng.Cancel，且收尾后回收 newEng
 	store.opts.WorkDir = "/ws-3"
-	if err := gw.ApplyGatewayConfig(context.Background(), disk2); err != nil {
-		t.Fatalf("mid-turn structural ApplyGatewayConfig: %v", err)
+	if err := gw.Reload(DefaultAgentID); err != nil {
+		t.Fatalf("mid-turn Reload(%s): %v", DefaultAgentID, err)
+	}
+	if _, shNew := fakeStats(newEng); shNew != 0 {
+		t.Fatalf("busy retired newEng must not shut down before turn ends, got %d", shNew)
 	}
 	if !gw.InterruptKey(key) {
 		t.Fatal("InterruptKey must succeed on retired running engine")
 	}
 	close(newRelease)
 	waitKeyIdle(t, gw, key)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, shNew := fakeStats(newEng); shNew == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, shNew := fakeStats(newEng); shNew != 1 {
+		t.Fatalf("retired newEng must shut down after interrupted turn finishes, got %d", shNew)
+	}
 
 	newEng.mu.Lock()
 	cancelled := append([]string(nil), newEng.cancelledIDs...)
@@ -1829,14 +1857,8 @@ func TestGatewayRejectsEmptyUserID(t *testing.T) {
 	if err := gw.StartGoal(DefaultAgentID, " ", "s-1", "do work"); err == nil {
 		t.Fatal("StartGoal with empty userID must return error")
 	}
-	if err := gw.StartGoalFor(SessionKey{AgentID: DefaultAgentID, UserID: "", SessionID: "s-1"}, "do work"); err == nil {
-		t.Fatal("StartGoalFor with empty userID must return error")
-	}
 	if _, err := gw.ListSessionsFor(context.Background(), DefaultAgentID, "", ""); err == nil {
 		t.Fatal("ListSessionsFor with empty userID must return error")
-	}
-	if _, err := gw.LoadSessionFor(context.Background(), SessionKey{AgentID: DefaultAgentID, UserID: " ", SessionID: "s-1"}); err == nil {
-		t.Fatal("LoadSessionFor with empty userID must return error")
 	}
 	if raw := gw.ListResumeItems(DefaultAgentID, "", "s-1", false); raw != "[]" {
 		t.Fatalf("ListResumeItems with empty userID = %q, want []", raw)
@@ -1904,7 +1926,7 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	ids := gw.AgentIDs()
+	ids := testAgentIDs(gw)
 	if len(ids) != 3 || ids[0] != "broken" || ids[1] != "main" || ids[2] != "ops" {
 		t.Fatalf("AgentIDs = %v, want [broken main ops]", ids)
 	}

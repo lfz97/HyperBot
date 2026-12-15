@@ -195,7 +195,7 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 	if err != nil {
 		return nil, err
 	}
-	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
+	if err := g.updateCatalogLocked(updated, nil, false); err != nil {
 		return nil, fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
 	}
 	return map[string]string{
@@ -322,7 +322,7 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 	if err != nil {
 		return nil, err
 	}
-	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
+	if err := g.updateCatalogLocked(updated, []string{targetID}, false); err != nil {
 		return nil, fmt.Errorf("MCP change persisted but failed to apply: %w", err)
 	}
 	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "applied"}, nil
@@ -466,7 +466,7 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 	if err != nil {
 		return nil, err
 	}
-	if err := g.applyGatewayConfigLocked(ctx, updated); err != nil {
+	if err := g.updateCatalogLocked(updated, []string{targetID}, false); err != nil {
 		return nil, fmt.Errorf("MCP removal persisted but failed to apply: %w", err)
 	}
 	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "removed"}, nil

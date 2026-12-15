@@ -244,7 +244,7 @@ func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 	e.runtime.buildSystemPrompt()
 	e.runtime.buildWorkerPrompt()
 
-	sysPrompt, wkPrompt := e.runtime.promptsSnapshot()
+	sysPrompt, wkPrompt := e.runtime.systemPrompt, e.runtime.workerPrompt
 	for name, prompt := range map[string]string{
 		"runtime_protocol.md": sysPrompt,
 		"workerprompt.md":     wkPrompt,
@@ -321,7 +321,7 @@ func TestBuiltinSkillsOnlyVisibleWhenInjected(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := New(tc.opts...)
-			repo := e.runtime.mainSkillRepoSnapshot()
+			repo := e.runtime.mainSkillRepo()
 			hasGuide := false
 			if repo != nil {
 				for _, s := range repo.Summaries() {
@@ -331,12 +331,12 @@ func TestBuiltinSkillsOnlyVisibleWhenInjected(t *testing.T) {
 				}
 			}
 			if hasGuide != tc.wantHas {
-				t.Errorf("mainSkillRepoSnapshot has host-guide=%v, want %v", hasGuide, tc.wantHas)
+				t.Errorf("mainSkillRepo has host-guide=%v, want %v", hasGuide, tc.wantHas)
 			}
-			if workerRepo := e.runtime.skillRepoSnapshot(); workerRepo != nil {
+			if workerRepo := e.runtime.skillRepo; workerRepo != nil {
 				for _, s := range workerRepo.Summaries() {
 					if s.Name == "host-guide" {
-						t.Errorf("worker skillRepoSnapshot must never expose injected builtin skill")
+						t.Errorf("worker skillRepo must never expose injected builtin skill")
 					}
 				}
 			}

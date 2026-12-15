@@ -78,6 +78,12 @@ type configAppliedMsg struct {
 	err error
 }
 
+// reloadDoneMsg 携带显式 /reload 执行结果。
+type reloadDoneMsg struct {
+	agentID string
+	err     error
+}
+
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}
 

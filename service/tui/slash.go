@@ -62,6 +62,9 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true}
 	}},
+	{"/reload", "reload config, MCP, skills & personas (/reload [agent-id])", true, func(t *TUI, args string) slashResult {
+		return slashResult{handled: true, cmd: t.reloadCmd(args)}
+	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}
 	}},

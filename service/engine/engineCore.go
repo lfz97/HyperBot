@@ -49,7 +49,7 @@ func New(opts ...Option) *Engine {
 		sink:      sink,
 	}
 	runs := newRunRegistry()
-	e := &Engine{runtime: runtime, runs: runs, prepare: runtime.refreshSkills}
+	e := &Engine{runtime: runtime, runs: runs}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(e)
@@ -58,8 +58,11 @@ func New(opts ...Option) *Engine {
 	return e
 }
 
-// Start 使用注入的配置快照装配完整运行时资产并置就绪态。
+// Start 使用注入的配置快照一次性装配完整运行时资产并置就绪态；运行期不再热改，变更由上层重建新 Engine。
 func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []Notice, error) {
+	if e.ready.Load() {
+		return RuntimeInfo{}, nil, fmt.Errorf("engine already started")
+	}
 	if cfg == nil {
 		return RuntimeInfo{}, nil, fmt.Errorf("engine config is required")
 	}
@@ -79,54 +82,25 @@ func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []
 	return e.runtime.runtimeInfo(), notices, nil
 }
 
-// ApplyConfig 在就绪态下热应用新注入的配置快照（更新模型/提示词/MCP/技能并重建 Worker，保留会话与记忆服务）。
-func (e *Engine) ApplyConfig(ctx context.Context, cfg *config.Config) (RuntimeInfo, error) {
-	if !e.ready.Load() {
-		return RuntimeInfo{}, ErrEngineNotReady
-	}
-	if cfg == nil {
-		return RuntimeInfo{}, fmt.Errorf("engine config is required")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	if err := e.runtime.applyConfig(ctx, cfg.Clone()); err != nil {
-		return RuntimeInfo{}, err
-	}
-	return e.runtime.runtimeInfo(), nil
-}
-
-// applyStartupConfigLocked 写入全部配置字段。结构性字段（agentID/workspace/dataDir/outputDir）
-// 只在 Start 绑定：变更它们由 Gateway 重建实例负责，不在 ApplyConfig 里原地切换。
-func (r *runtimeState) applyStartupConfigLocked(cfg *config.Config) {
+func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	if id := strings.TrimSpace(cfg.AgentID); id != "" {
 		r.agentID = id
 	}
-	r.workspace = cfg.Workspace
-	r.dataDir = cfg.DataDir
-	r.outputDir = cfg.OutputDir
-	r.applyMutableConfigLocked(cfg)
-	r.config.replace(cfg)
-}
-
-// applyMutableConfigLocked 写入可热应用字段（展示名/技能目录/人设），调用方须持 refreshMu。
-func (r *runtimeState) applyMutableConfigLocked(cfg *config.Config) {
 	name := strings.TrimSpace(cfg.AgentName)
 	if name == "" {
 		name = "HyperBot"
 	}
-	r.setDisplayName(name)
+	r.agentName = name
+	r.workspace = cfg.Workspace
+	r.dataDir = cfg.DataDir
+	r.outputDir = cfg.OutputDir
 	r.skillDirs = append([]string(nil), cfg.SkillDirs...)
 	r.agentPrompt = cfg.AgentPrompt
+	r.config.replace(cfg)
 }
 
 func (r *runtimeState) flushWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
-	r.refreshMu.Lock()
-	defer r.refreshMu.Unlock()
-
-	r.releaseRuntime()
-	r.applyStartupConfigLocked(cfg)
+	r.applyStartupConfig(cfg)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -142,48 +116,21 @@ func (r *runtimeState) flushWithConfig(ctx context.Context, cfg *config.Config) 
 		return notices, err
 	}
 	r.loadSkills()
-	r.refreshMCPFromConfig()
+	r.mcpToolsets = r.loadMCPFromConfig()
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
+	mainAgent, err := r.initMainAgent()
+	if err != nil {
+		return notices, err
+	}
+	r.mainAgent = mainAgent
 	worker, err := r.initWorker()
 	if err != nil {
 		return notices, err
 	}
-	r.worker.Store(worker)
+	r.worker = worker
 	return notices, nil
-}
-
-func (r *runtimeState) applyConfig(ctx context.Context, cfg *config.Config) error {
-	r.refreshMu.Lock()
-	defer r.refreshMu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	r.config.replace(cfg)
-	r.applyMutableConfigLocked(cfg)
-
-	r.buildSystemPrompt()
-	r.buildWorkerPrompt()
-	r.refreshMCPFromConfig()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.loadSkills()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	worker, err := r.initWorker()
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.worker.Store(worker)
-	return nil
 }
 
 // close 按依赖逆序关闭当前运行时资产，但不置空字段。
@@ -197,7 +144,7 @@ func (r *runtimeState) close() {
 	if r.agentRunner != nil && r.agentRunner.Runner != nil {
 		r.agentRunner.Runner.Close()
 	}
-	for _, ts := range r.mcpToolsetsSnapshot() {
+	for _, ts := range r.mcpToolsets {
 		ts.Close()
 	}
 	for _, ts := range r.builtinToolsets {
@@ -212,24 +159,6 @@ func (r *runtimeState) close() {
 	if r.memoryService != nil {
 		_ = r.memoryService.Close()
 	}
-}
-
-// releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产（仅用于空闲期的重装）。
-func (r *runtimeState) releaseRuntime() {
-	r.close()
-	r.worker.Store(nil)
-	r.agentRunner = nil
-	r.assetsMu.Lock()
-	r.mcpToolsets = nil
-	r.skillRepo = nil
-	r.systemPrompt = ""
-	r.workerPrompt = ""
-	r.assetsMu.Unlock()
-	r.builtinToolsets = nil
-	r.workerToolsets = nil
-	r.builtinTools = nil
-	r.sessionService = nil
-	r.memoryService = nil
 }
 
 // Shutdown 幂等：先取消并等待全部在途 run，再关闭运行时服务。
@@ -292,10 +221,9 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		modelCfg = cfg.Model
 	}
 	skills := 0
-	if repo := r.skillRepoSnapshot(); repo != nil {
-		skills = len(repo.Summaries())
+	if r.skillRepo != nil {
+		skills = len(r.skillRepo.Summaries())
 	}
-	mcps := r.mcpToolsetsSnapshot()
 	host, err := url.Parse(modelCfg.BaseURL)
 	if err != nil || host == nil {
 		host = &url.URL{}
@@ -307,6 +235,6 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		CWD:           r.workspace,
 		Tools:         len(r.builtinTools) + len(r.builtinToolsets) + len(r.hostTools),
 		Skills:        skills,
-		MCP:           len(mcps),
+		MCP:           len(r.mcpToolsets),
 	}
 }

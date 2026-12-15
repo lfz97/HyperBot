@@ -72,7 +72,7 @@ func TestDispatchSlashGoal(t *testing.T) {
 			res.handled, res.prompt, res.keepInput)
 	}
 
-	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/resumeall", "/agentops", "hello", "/", ""} {
+	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/resumeall", "/agentops", "/reloadx", "hello", "/", ""} {
 		if res := tt.dispatchSlash(in); res.handled {
 			t.Errorf("dispatchSlash(%q) handled=true, want false", in)
 		}
@@ -334,5 +334,75 @@ func TestDispatchSlashConfigAndPopup(t *testing.T) {
 	if !tt.cfgPage.isVisible() || !tt.cfgPage.dismissible {
 		t.Fatalf("/config must open dismissible configPage, got visible=%v dismissible=%v",
 			tt.cfgPage.isVisible(), tt.cfgPage.dismissible)
+	}
+}
+
+func TestDispatchSlashReloadAndStateSync(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	tt.syncBootstrapMeta()
+
+	// /re 仍优先命中 /resume，/rel 唯一命中 /reload
+	tt.ta.SetValue("/re")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/resume" {
+		t.Fatalf("/re selected=%q ok=%v, want /resume", sel, ok)
+	}
+	tt.ta.SetValue("/rel")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/reload" {
+		t.Fatalf("/rel selected=%q ok=%v, want /reload", sel, ok)
+	}
+
+	// 运行期亦允许 /reload
+	tt.running = true
+	res := tt.dispatchSlash("/reload")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/reload dispatch = %+v, want handled=true keepInput=false non-nil cmd", res)
+	}
+	genBefore := tt.bannerGen.Load()
+	msg := res.cmd()
+	m, _ := tt.Update(msg)
+	tt = m.(*TUI)
+	if len(e.reloadCalls) != 1 || e.reloadCalls[0] != "" {
+		t.Fatalf("bare /reload reloadCalls = %+v, want [\"\"]", e.reloadCalls)
+	}
+	if tt.bannerGen.Load() != genBefore+1 || !tt.forceCompose.Load() {
+		t.Fatalf("reloadDoneMsg must bump bannerGen and forceCompose")
+	}
+
+	// 带参数 /reload   ops：去空白透传给 EngineView.Reload
+	res = tt.dispatchSlash("/reload   ops  ")
+	if !res.handled || res.cmd == nil {
+		t.Fatalf("/reload ops dispatch = %+v", res)
+	}
+	res.cmd()
+	if len(e.reloadCalls) != 2 || e.reloadCalls[1] != "ops" {
+		t.Fatalf("targeted /reload reloadCalls = %+v, want [\"\", \"ops\"]", e.reloadCalls)
+	}
+
+	// 若当前激活 Agent 在重载后被移除，自动切回 defaultAgent
+	tt.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
+	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	m, _ = tt.Update(reloadDoneMsg{agentID: ""})
+	tt = m.(*TUI)
+	if got := tt.currentTarget().agentID; got != "main" {
+		t.Fatalf("current agent after disappearing on reload = %q, want main", got)
+	}
+
+	// 重载失败时不递增 bannerGen、不破坏已有 agents
+	genErrBefore := tt.bannerGen.Load()
+	tt.forceCompose.Store(false)
+	m, _ = tt.Update(reloadDoneMsg{err: errors.New("reload failed")})
+	tt = m.(*TUI)
+	if tt.bannerGen.Load() != genErrBefore || tt.forceCompose.Load() {
+		t.Fatal("failed reload must not bump bannerGen or forceCompose")
+	}
+
+	if got := noticeText("config_reloaded", nil); got != "config reloaded" {
+		t.Fatalf("noticeText(config_reloaded) = %q", got)
+	}
+	if got := noticeText("agent_reloaded", map[string]string{"id": "ops"}); got != "agent ops reloaded" {
+		t.Fatalf("noticeText(agent_reloaded) = %q", got)
 	}
 }

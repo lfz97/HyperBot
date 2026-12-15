@@ -36,7 +36,7 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
 
-	mcps := r.mcpToolsetsSnapshot()
+	mcps := r.mcpToolsets
 	toolsets := make([]tool.ToolSet, 0, 1+len(mcps)+len(role.toolsets))
 	toolsets = append(toolsets, r.builtinToolsets...)
 	toolsets = append(toolsets, role.toolsets...)
@@ -115,16 +115,14 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 		extra = append(extra, functionTools.GetViewImageToolsInDir(r.workspace)...)
 	}
 
-	sysPrompt, _ := r.promptsSnapshot()
-	name := r.displayName()
 	// 宿主级工具只挂主 agent：Worker 是无状态后台执行体，不持有控制面能力
 	extra = append(extra, r.hostTools...)
 	return r.buildAgent(agentRole{
 		name:        r.agentID,
-		prompt:      sysPrompt,
-		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", name),
+		prompt:      r.systemPrompt,
+		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.displayName()),
 		extraTools:  extra,
-		skillRepo:   r.mainSkillRepoSnapshot(),
+		skillRepo:   r.mainSkillRepo(),
 		withGoal:    true,
 		callbacks:   r.mainCallbacks(),
 	}, modelConfig)
@@ -133,17 +131,12 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 // initWorker 装配无状态后台执行 Worker agent。
 func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
 	modelConfig := r.config.snapshot().Model
-	var workerSkills skill.Repository
-	if userRepo := r.skillRepoSnapshot(); userRepo != nil {
-		workerSkills = userRepo
-	}
-	_, wkPrompt := r.promptsSnapshot()
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
-		prompt:      wkPrompt,
+		prompt:      r.workerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
 		toolsets:    r.workerToolsets,
-		skillRepo:   workerSkills,
+		skillRepo:   r.skillRepo,
 		callbacks:   r.workerCallbacks(),
 	}, modelConfig)
 }

@@ -29,6 +29,7 @@ type EngineView interface {
 	StartGoal(agentID, userID, sessionID, objective string) error
 	ConfigJSON(agentID string) string
 	UpdateConfig(agentID string, vals map[string]string) error
+	Reload(agentID string) error
 }
 
 const noticeTTL = 4 * time.Second
@@ -206,10 +207,17 @@ func (t *TUI) checkoutSessionCmd(tgt sessionTarget) tea.Cmd {
 	}
 }
 
-// updateConfigCmd 异步保存配置并触发网关启动或热重载（属于慢操作）。
+// updateConfigCmd 异步保存配置并触发网关启动或受影响 Agent 重建（属于慢操作）。
 func (t *TUI) updateConfigCmd(agentID string, vals map[string]string) tea.Cmd {
 	return func() tea.Msg {
 		return configAppliedMsg{err: t.engine.UpdateConfig(agentID, vals)}
+	}
+}
+
+// reloadCmd 异步执行网关配置与目录显式重载（/reload 或 /reload <agent-id>）。
+func (t *TUI) reloadCmd(agentID string) tea.Cmd {
+	return func() tea.Msg {
+		return reloadDoneMsg{agentID: agentID, err: t.engine.Reload(agentID)}
 	}
 }
 

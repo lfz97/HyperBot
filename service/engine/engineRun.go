@@ -19,7 +19,7 @@ const (
 	runOnceFailed
 )
 
-// RunTurn 同步执行一轮对话：先刷新技能，再驱动单轮 run 与可中断的失败重试。
+// RunTurn 同步执行一轮对话与可中断的失败重试。
 // 支持多用户与多会话并发执行；同会话串行与运行期门禁由上层（Gateway）控制。
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	userID := strings.TrimSpace(req.UserID)
@@ -52,17 +52,6 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 		UserID:    userID,
 		SessionID: sessionID,
 		RequestID: ar.reqID,
-	}
-
-	if e.prepare != nil {
-		if err := e.prepare(ar.ctx); err != nil {
-			if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
-				return TurnOutcomeCancelled
-			}
-			// prepare 失败时用户消息尚未入库，直接结束本轮；重试空 prompt 会丢输入。
-			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("runtime prepare failed: %v", err))
-			return TurnOutcomeFailed
-		}
 	}
 
 	prompt := req.Prompt

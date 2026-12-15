@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -118,79 +116,7 @@ func newTestRunEngine(fake *fakeManagedRunner) (*Engine, *recordingSink) {
 	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{})
 	e.runtime.agentRunner = &Agentrunner{Runner: fake}
-	e.prepare = nil
 	return e, sink
-}
-
-// 每轮只执行一次 prepare，且必须先于 Runner.Run；重试不重复刷新。
-func TestRunTurnPreparesOnceBeforeRun(t *testing.T) {
-	fake := newFakeManagedRunner()
-	e, _ := newTestRunEngine(fake)
-	var calls int
-	e.prepare = func(context.Context) error {
-		calls++
-		return nil
-	}
-
-	done := make(chan TurnOutcome, 1)
-	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
-	}()
-
-	reqID := <-fake.runCalled
-	if calls != 1 {
-		t.Fatalf("prepare 调用次数=%d, want 1", calls)
-	}
-	fake.closeRun(reqID)
-	if out := <-done; out != TurnOutcomeCompleted {
-		t.Fatalf("outcome = %q, want completed", out)
-	}
-	if calls != 1 {
-		t.Fatalf("收尾后 prepare 调用次数=%d, want 1", calls)
-	}
-}
-
-// prepare 失败时用户消息尚未入库，本轮必须直接结束且不发起 Run（空 prompt 重试会丢输入）。
-func TestPrepareFailureEndsTurnWithoutRun(t *testing.T) {
-	fake := newFakeManagedRunner()
-	e, sink := newTestRunEngine(fake)
-	e.prepare = func(context.Context) error { return errors.New("boom") }
-
-	out := e.RunTurn(context.Background(), TurnRequest{UserID: "u-prep", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
-	if out != TurnOutcomeFailed {
-		t.Fatalf("outcome = %q, want failed", out)
-	}
-	if got := fake.runCount(); got != 0 {
-		t.Fatalf("prepare 失败不得发起 Run，got %d", got)
-	}
-	recs := sink.snapshotRecords()
-	if len(recs) == 0 {
-		t.Fatal("prepare 失败必须留下错误记录")
-	}
-	last := recs[len(recs)-1]
-	wantScope := EventScope{UserID: "u-prep", SessionID: "s1", RequestID: "r1"}
-	if last.scope != wantScope || last.rec.Type != RecError ||
-		!strings.Contains(last.rec.Text, "runtime prepare failed") || !strings.Contains(last.rec.Text, "boom") {
-		t.Fatalf("错误记录内容不符: %+v", last)
-	}
-}
-
-// prepare 期间收到中断时按取消收尾，不再发起 Run。
-func TestCancelDuringPrepareReturnsCancelled(t *testing.T) {
-	fake := newFakeManagedRunner()
-	e, _ := newTestRunEngine(fake)
-	e.prepare = func(ctx context.Context) error {
-		e.Cancel("r1")
-		return ctx.Err()
-	}
-
-	out := e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
-	if out != TurnOutcomeCancelled {
-		t.Fatalf("outcome = %q, want cancelled", out)
-	}
-	if got := fake.runCount(); got != 0 {
-		t.Fatalf("取消后不得发起 Run，got %d", got)
-	}
 }
 
 func TestRunTurnEmptySessionOrUserRejected(t *testing.T) {

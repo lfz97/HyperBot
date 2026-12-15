@@ -164,14 +164,14 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
 		t.Fatalf("gateway_add_agent must never modify gateway.json\nbefore: %s\nafter:  %s", gwBytesBefore, gwBytesAfter)
 	}
-	if !containsString(gw.AgentIDs(), "reviewer") {
-		t.Fatalf("reviewer must appear in AgentIDs immediately, got %v", gw.AgentIDs())
+	if !containsString(testAgentIDs(gw), "reviewer") {
+		t.Fatalf("reviewer must appear in AgentIDs immediately, got %v", testAgentIDs(gw))
 	}
 	if engines["reviewer"] != nil {
 		t.Fatal("newly registered agent must stay unstarted until first use")
 	}
 	mustEnsureAgent(t, gw, "reviewer")
-	if st, _, _ := fakeStats(engines["reviewer"]); st != 1 {
+	if st, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
 	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 5 || revOpts.BuiltinSkills == nil {
@@ -196,9 +196,10 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mustEnsureAgent(t, gw, "main")
 	mustEnsureAgent(t, gw, "ops")
 
-	// 不带 headers 的更新必须保留已存密钥
+	// 不带 headers 的更新必须保留已存密钥，并驱逐 ops（不驱逐无关 main）
 	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","timeout":600}`); err != nil {
 		t.Fatalf("mcp_upsert: %v", err)
@@ -206,6 +207,12 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	ag := gw.store.Snapshot().Agents["ops"]
 	if len(ag.HttpMcp) != 1 || ag.HttpMcp[0].Headers["Authorization"] != "Bearer super-secret" || ag.HttpMcp[0].Timeout != 600 {
 		t.Fatalf("upsert lost stored headers or timeout: %+v", ag.HttpMcp)
+	}
+	if _, shOps := fakeStats(engines["ops"]); shOps != 1 {
+		t.Fatalf("MCP change must evict target engine ops, shutdowns = %d", shOps)
+	}
+	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
+		t.Fatalf("MCP change on ops must not touch running main: start=%d shutdown=%d", stMain, shMain)
 	}
 
 	// 脱敏占位符不得被当成真实密钥写回
@@ -258,20 +265,21 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 		`{"agent_id":"ops","kind":"http","name":"rea"}`); err == nil {
 		t.Fatal("removing a missing server must fail")
 	}
-	// 热应用已推给目标 Engine
-	if _, ap, _ := fakeStats(engines["ops"]); ap == 0 {
-		t.Fatal("MCP change must be hot-applied to the target engine")
+	// 再次调用 ops 时按最新 MCP 配置惰性重启
+	mustEnsureAgent(t, gw, "ops")
+	if stOps, _ := fakeStats(engines["ops"]); stOps != 2 {
+		t.Fatalf("ops must lazily restart with updated MCP config, startCalls=%d", stOps)
 	}
 }
 
 // fakeStats 在 fakeEngine 自己的锁内读取计数，避免与 Submit 协程的收尾写入竞争。
-func fakeStats(f *fakeEngine) (startCalls, applyCalls, shutdowns int) {
+func fakeStats(f *fakeEngine) (startCalls, shutdowns int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.startCalls, f.applyCalls, f.shutdowns
+	return f.startCalls, f.shutdowns
 }
 
-func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
+func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 	oldEng := newFakeEngine()
 	newEng := newFakeEngine()
 	started := make(chan struct{})
@@ -318,35 +326,43 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 		t.Fatal("turn did not start")
 	}
 
-	// 改 WorkDir：必须重建实例，且在途 turn 不被强杀
-	updated := store.Snapshot()
+	// 显式 Reload 驱逐：在途 turn 所在的 oldEng 进 retired 不被强杀，新实例延后到下一次使用才惰性创建
 	store.opts.WorkDir = "/ws-b"
-	if err := gw.ApplyGatewayConfig(context.Background(), updated); err != nil {
-		t.Fatalf("ApplyGatewayConfig: %v", err)
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
-	if _, _, sh := fakeStats(oldEng); sh != 0 {
+	if _, sh := fakeStats(oldEng); sh != 0 {
 		t.Fatal("busy retired engine must not be shut down mid-turn")
 	}
-	if st, _, _ := fakeStats(newEng); st != 1 {
-		t.Fatalf("replacement engine must be started, got %d", st)
+	if st, _ := fakeStats(newEng); st != 0 {
+		t.Fatalf("replacement engine must remain lazily unstarted before next use, got %d", st)
 	}
 	gw.mu.Lock()
 	active := gw.agents[DefaultAgentID]
 	retiredCount := len(gw.retired)
 	gw.mu.Unlock()
-	if active != newEng || retiredCount != 1 {
-		t.Fatalf("active=%v retired=%d, want the new engine and one retired", active == newEng, retiredCount)
+	if active != nil || retiredCount != 1 {
+		t.Fatalf("active=%v retired=%d, want nil active (lazy) and one retired", active != nil, retiredCount)
+	}
+
+	// 在旧轮次仍在跑时，新会话触发新实例惰性启动，两者并发隔离运行
+	mustEnsureAgent(t, gw, DefaultAgentID)
+	if st, _ := fakeStats(newEng); st != 1 {
+		t.Fatalf("replacement engine must start lazily on demand, got %d", st)
+	}
+	if _, sh := fakeStats(oldEng); sh != 0 {
+		t.Fatal("old retired engine must still stay alive until its turn ends")
 	}
 
 	close(release)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, _, sh := fakeStats(oldEng); sh == 1 {
+		if _, sh := fakeStats(oldEng); sh == 1 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, _, sh := fakeStats(oldEng); sh != 1 {
+	if _, sh := fakeStats(oldEng); sh != 1 {
 		t.Fatalf("retired engine must be reaped once idle, shutdowns=%d", sh)
 	}
 	gw.mu.Lock()
@@ -357,32 +373,23 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 	}
 }
 
-func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
-	fe := newFakeEngine()
-	cfg := DefaultGatewayConfig()
-	m := cfg.Models[DefaultModelPreset]
-	m.APIKey = "sk-hot"
-	cfg.Models[DefaultModelPreset] = m
-	store, _ := newTestConfigStore(t, cfg)
-	gw := New(Options{
-		Store:         store,
-		EngineFactory: func(string, EngineOptions) Engine { return fe },
-	})
-	defer gw.Close()
-	if err := gw.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	mustEnsureAgent(t, gw, DefaultAgentID)
+func TestReloadTargetAgentIsolatesPeers(t *testing.T) {
+	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
+	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
+	mustEnsureAgent(t, gw, "main")
+	mustEnsureAgent(t, gw, "ops")
 
-	updated := store.Snapshot()
-	ag := updated.Agents[DefaultAgentID]
-	ag.Name = "Renamed"
-	updated.Agents[DefaultAgentID] = ag
-	if err := gw.ApplyGatewayConfig(context.Background(), updated); err != nil {
-		t.Fatalf("ApplyGatewayConfig: %v", err)
+	if err := gw.Reload("ops"); err != nil {
+		t.Fatalf("Reload(ops): %v", err)
 	}
-	if st, ap, sh := fakeStats(fe); st != 1 || ap != 1 || sh != 0 {
-		t.Fatalf("display-name change must hot-apply without rebuild: start=%d apply=%d shutdowns=%d", st, ap, sh)
+	if stOps, shOps := fakeStats(engines["ops"]); stOps != 1 || shOps != 1 {
+		t.Fatalf("targeted reload must evict idle ops engine: start=%d shutdown=%d", stOps, shOps)
+	}
+	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
+		t.Fatalf("targeted reload on ops must leave main running untouched: start=%d shutdown=%d", stMain, shMain)
+	}
+	if n := readNotice(t, newTestView(gw, "s-iso")); n.Kind != engine.NoticeSuccess || n.Code != "agent_reloaded" || n.Params["id"] != "ops" {
+		t.Fatalf("notice after Reload(ops) = %+v, want success agent_reloaded(ops)", n)
 	}
 }
 
@@ -409,8 +416,8 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		`{"id":"analyst","model":"fresh"}`); err != nil {
 		t.Fatalf("gateway_add_agent with freshly written preset: %v", err)
 	}
-	if !containsString(gw.AgentIDs(), "analyst") || engines["analyst"] != nil {
-		t.Fatalf("analyst must be registered lazily before first use: ids=%v started=%v", gw.AgentIDs(), engines["analyst"] != nil)
+	if !containsString(testAgentIDs(gw), "analyst") || engines["analyst"] != nil {
+		t.Fatalf("analyst must be registered lazily before first use: ids=%v started=%v", testAgentIDs(gw), engines["analyst"] != nil)
 	}
 	mustEnsureAgent(t, gw, "analyst")
 	if engines["analyst"] == nil || len(engines["analyst"].startedCfgs) != 1 || engines["analyst"].startedCfgs[0].Model.Model != "gpt-4o" {

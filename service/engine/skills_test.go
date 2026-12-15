@@ -233,7 +233,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	if _, _, err := plainEng.Start(context.Background(), plainCfg); err != nil {
 		t.Fatalf("plain Start: %v", err)
 	}
-	if repo := plainEng.runtime.mainSkillRepoSnapshot(); repo != nil && len(repo.Summaries()) != 0 {
+	if repo := plainEng.runtime.mainSkillRepo(); repo != nil && len(repo.Summaries()) != 0 {
 		t.Fatalf("plain engine without WithBuiltinSkills exposed unexpected skills: %+v", repo.Summaries())
 	}
 	plainEng.Shutdown()
@@ -254,10 +254,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("SkillItems() = %+v, want empty", items)
 	}
 
-	mainAgent, err := r.initMainAgent()
-	if err != nil {
-		t.Fatalf("initMainAgent: %v", err)
-	}
+	mainAgent := r.mainAgent
 	mainLoad := findTool(mainAgent.Tools(), "skill_load")
 	if !skillEnumHas(mainLoad, "host-guide") {
 		t.Fatal("main agent skill_load schema must include host-guide")
@@ -274,10 +271,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("main skill_load result = %v, want %q", res, "loaded: host-guide")
 	}
 
-	workerAgent, err := r.initWorker()
-	if err != nil {
-		t.Fatalf("initWorker: %v", err)
-	}
+	workerAgent := r.worker
 	workerLoad := findTool(workerAgent.Tools(), "skill_load")
 	if skillEnumHas(workerLoad, "host-guide") {
 		t.Fatal("worker skill_load schema must not include host-guide")
@@ -290,7 +284,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatal("worker skill_load(host-guide) must return error")
 	}
 
-	// 新增用户技能 + 覆盖同名 host-guide：下轮 refresh 后两者均按预期生效。
+	// 新增用户技能 + 覆盖同名 host-guide：重建 Engine Start（对应 /reload）后两者按预期生效。
 	customDir := filepath.Join(skillsDir, "custom-tool")
 	overrideDir := filepath.Join(skillsDir, "host-guide")
 	for dir, body := range map[string]string{
@@ -305,36 +299,32 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		}
 	}
 
-	if err := r.refreshSkills(context.Background()); err != nil {
-		t.Fatalf("refreshSkills: %v", err)
+	e2 := New(WithBuiltinSkills(builtin))
+	if _, _, err := e2.Start(context.Background(), cfg.Clone()); err != nil {
+		t.Fatalf("reloaded Start: %v", err)
 	}
+	t.Cleanup(e2.Shutdown)
 
-	if got := e.StartupInfo().Skills; got != 2 {
+	if got := e2.StartupInfo().Skills; got != 2 {
 		t.Fatalf("StartupInfo().Skills = %d, want 2", got)
 	}
-	if items := e.SkillItems(); len(items) != 2 {
+	if items := e2.SkillItems(); len(items) != 2 {
 		t.Fatalf("SkillItems() len = %d, want 2 (%+v)", len(items), items)
 	}
 
-	mainAgent2, err := r.initMainAgent()
-	if err != nil {
-		t.Fatalf("initMainAgent after refresh: %v", err)
-	}
+	mainAgent2 := e2.runtime.mainAgent
 	mainLoad2 := findTool(mainAgent2.Tools(), "skill_load")
 	if !skillEnumHas(mainLoad2, "custom-tool") || !skillEnumHas(mainLoad2, "host-guide") {
-		t.Fatal("main agent must see both custom-tool and host-guide after refresh")
+		t.Fatal("main agent must see both custom-tool and host-guide after reload")
 	}
-	skGuide, err := r.mainSkillRepoSnapshot().Get("host-guide")
+	skGuide, err := e2.runtime.mainSkillRepo().Get("host-guide")
 	if err != nil || !strings.Contains(skGuide.Body, "overridden guide body") {
 		t.Fatalf("user skill did not override host-guide: sk=%+v err=%v", skGuide, err)
 	}
 
-	workerAgent2, err := r.initWorker()
-	if err != nil {
-		t.Fatalf("initWorker after refresh: %v", err)
-	}
+	workerAgent2 := e2.runtime.worker
 	workerLoad2 := findTool(workerAgent2.Tools(), "skill_load")
 	if !skillEnumHas(workerLoad2, "custom-tool") {
-		t.Fatal("worker must see user skill custom-tool after refresh")
+		t.Fatal("worker must see user skill custom-tool after reload")
 	}
 }

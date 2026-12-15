@@ -65,6 +65,7 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"Knowledge-Only",
 		"hyperbot.log",
 		"/config",
+		"/reload",
 		"/agent",
 		"/resume",
 	}

@@ -100,7 +100,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 		t.Fatalf("Init must succeed despite invalid sibling agent dirs: %v", err)
 	}
 
-	ids := gw.AgentIDs()
+	ids := testAgentIDs(gw)
 	if len(ids) != 2 || ids[0] != "helper" || ids[1] != "main" {
 		t.Fatalf("AgentIDs = %v, want [helper main]", ids)
 	}
@@ -229,94 +229,97 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. 磁盘新建 agents/fresh/agent.json：下一次 Submit 自动发现登记 fresh，暂不提前 Start
+	// 1. 磁盘新建 agents/fresh/agent.json：Submit 不应触发自动热加载，显式 Reload 后才登记 fresh 且暂不提前 Start
 	if err := writeAgentManifestAtomic(cfgDir, "fresh", AgentConfig{Name: "Fresh", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}
 	vMain := newTestView(gw, "s-hot")
-	if !vMain.SubmitInput("detect fresh") {
+	if !vMain.SubmitInput("no auto reload") {
 		t.Fatal("Submit failed")
 	}
 	waitKeyIdle(t, gw, vMain.key)
-	if !containsString(gw.AgentIDs(), "fresh") {
-		t.Fatalf("expected fresh agent after directory add, got %v", gw.AgentIDs())
+	if containsString(testAgentIDs(gw), "fresh") {
+		t.Fatalf("Submit must not auto-reload fresh directory, got %v", testAgentIDs(gw))
 	}
-	if st, _, _ := fakeStats(getOrCreateEng("fresh")); st != 0 {
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload after adding fresh: %v", err)
+	}
+	if !containsString(testAgentIDs(gw), "fresh") {
+		t.Fatalf("expected fresh agent after Reload, got %v", testAgentIDs(gw))
+	}
+	if st, _ := fakeStats(getOrCreateEng("fresh")); st != 0 {
 		t.Fatalf("fresh agent must stay lazily unstarted before first use, startCalls=%d", st)
 	}
 
-	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：自动登记
+	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：显式 Reload 后登记
 	if err := writeAgentManifestAtomic(cfgDir, "draft", AgentConfig{Name: "Draft", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}
-	if !vMain.SubmitInput("detect draft") {
-		t.Fatal("Submit failed")
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload after adding draft: %v", err)
 	}
-	waitKeyIdle(t, gw, vMain.key)
-	if !containsString(gw.AgentIDs(), "draft") {
-		t.Fatalf("expected draft agent after adding agent.json, got %v", gw.AgentIDs())
+	if !containsString(testAgentIDs(gw), "draft") {
+		t.Fatalf("expected draft agent after Reload, got %v", testAgentIDs(gw))
 	}
 
-	// 3. 把运行中 ops 的 agent.json 改坏：发出 agent_ignored 告警，且 ops 保留上一份有效配置继续运行，不中断用户对话
+	// 3. 把运行中 ops 的 agent.json 改坏：先启动 ops，再破坏文件后 Reload，发出 agent_ignored 告警且 ops 保留上一份有效配置继续运行
+	mustEnsureAgent(t, gw, "ops")
 	opsManifest := agentManifestPath(cfgDir, "ops")
 	if err := os.WriteFile(opsManifest, []byte(`{"name":"Broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(opsManifest, future, future)
-
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload with broken ops should succeed via fallback/ignore: %v", err)
+	}
 	vOps := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "uid-hotdir", SessionID: "s-ops"}}
+	if n := readNotice(t, vOps); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "ops") {
+		t.Fatalf("expected agent_ignored warning for ops, got %+v", n)
+	}
+	if !containsString(testAgentIDs(gw), "ops") {
+		t.Fatalf("ops must stay alive on previous valid config, got %v", testAgentIDs(gw))
+	}
 	if !vOps.SubmitInput("ops still runs") {
 		t.Fatal("Submit on ops with broken edit must still run on previous valid config")
 	}
 	waitKeyIdle(t, gw, vOps.key)
-	if !containsString(gw.AgentIDs(), "ops") {
-		t.Fatalf("running ops must stay alive on broken agent.json, got %v", gw.AgentIDs())
-	}
-	if n := readNotice(t, vOps); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "ops") {
-		t.Fatalf("expected agent_ignored warning for ops, got %+v", n)
-	}
 
-	// 修复 ops/agent.json 后自动热应用新名字
+	// 修复 ops/agent.json 后显式 Reload 驱逐旧实例，下次使用时用新名字重新 Start
 	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{Name: "FixedOps", Model: "alt"}); err != nil {
 		t.Fatal(err)
 	}
-	future = future.Add(2 * time.Second)
-	_ = os.Chtimes(opsManifest, future, future)
+	if err := gw.Reload("ops"); err != nil {
+		t.Fatalf("Reload(ops) after fix: %v", err)
+	}
 	if !vOps.SubmitInput("ops fixed") {
 		t.Fatal("Submit after fixing ops failed")
 	}
 	waitKeyIdle(t, gw, vOps.key)
 	opsEng := getOrCreateEng("ops")
 	opsEng.mu.Lock()
-	var lastAppliedName string
-	if len(opsEng.appliedCfgs) > 0 {
-		lastAppliedName = opsEng.appliedCfgs[len(opsEng.appliedCfgs)-1].AgentName
+	var lastStartedName string
+	if len(opsEng.startedCfgs) > 0 {
+		lastStartedName = opsEng.startedCfgs[len(opsEng.startedCfgs)-1].AgentName
 	}
 	opsEng.mu.Unlock()
-	if lastAppliedName != "FixedOps" {
-		t.Fatalf("ops last applied name = %q, want FixedOps", lastAppliedName)
+	if lastStartedName != "FixedOps" {
+		t.Fatalf("ops last started name = %q, want FixedOps", lastStartedName)
 	}
 
-	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，ops 必须按失效淘汰退役，而不应靠 prev 硬保导致整次重载失败
+	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，Reload 后 ops 必须按失效淘汰退役，而不应靠 prev 硬保导致整次重载失败
 	diskCfg, err := LoadGatewayConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delete(diskCfg.Models, "alt")
 	writeGatewayJSONForTest(t, cfgPath, diskCfg)
-	future = future.Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future, future)
-
-	if !vMain.SubmitInput("drop alt preset") {
-		t.Fatal("Submit after deleting alt preset failed")
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload after deleting alt preset: %v", err)
 	}
-	waitKeyIdle(t, gw, vMain.key)
-	if containsString(gw.AgentIDs(), "ops") {
-		t.Fatalf("ops referencing deleted model preset must be retired, got %v", gw.AgentIDs())
+	if containsString(testAgentIDs(gw), "ops") {
+		t.Fatalf("ops referencing deleted model preset must be retired, got %v", testAgentIDs(gw))
 	}
 
-	// 5. 删掉在途运行的次级 Agent (fresh) 目录：等在途 turn 收尾后回收，不强杀；并验证只剩最后一个 Agent 时删光全部目录拒绝并告警
+	// 5. 删掉在途运行的次级 Agent (fresh) 目录后 Reload：等在途 turn 收尾后回收，不强杀；并验证只剩最后一个 Agent 时删光全部目录拒绝并告警
 	freshEng := getOrCreateEng("fresh")
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -344,41 +347,39 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	if err := os.RemoveAll(agentDir(cfgDir, "fresh")); err != nil {
 		t.Fatal(err)
 	}
-	if !vMain.SubmitInput("retire busy fresh") {
-		t.Fatal("Submit main failed")
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload after removing busy fresh: %v", err)
 	}
-	waitKeyIdle(t, gw, vMain.key)
-	if containsString(gw.AgentIDs(), "fresh") {
-		t.Fatalf("deleted fresh directory must be removed from active agents, got %v", gw.AgentIDs())
+	if containsString(testAgentIDs(gw), "fresh") {
+		t.Fatalf("deleted fresh directory must be removed from active agents, got %v", testAgentIDs(gw))
 	}
-	if _, _, sh := fakeStats(freshEng); sh != 0 {
+	if _, sh := fakeStats(freshEng); sh != 0 {
 		t.Fatal("busy retired fresh engine must not be shut down mid-turn")
 	}
 	close(release)
 	waitKeyIdle(t, gw, freshKey)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, _, sh := fakeStats(freshEng); sh == 1 {
+		if _, sh := fakeStats(freshEng); sh == 1 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if _, _, sh := fakeStats(freshEng); sh != 1 {
+	if _, sh := fakeStats(freshEng); sh != 1 {
 		t.Fatalf("retired fresh engine shutdowns = %d, want 1", sh)
 	}
 
-	// 删光最后剩余的有效 Agent：保留既有快照并发出 config_reload_failed 告警
+	// 删光最后剩余的有效 Agent：Reload 返回错误、保留既有快照并发出 config_reload_failed 告警
 	for _, id := range []string{"draft", "main"} {
 		if err := os.RemoveAll(agentDir(cfgDir, id)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !vMain.SubmitInput("empty all agents") {
-		t.Fatal("Submit after deleting all agents failed")
+	if err := gw.Reload(""); err == nil {
+		t.Fatal("Reload after deleting all agents must fail")
 	}
-	waitKeyIdle(t, gw, vMain.key)
-	if !containsString(gw.AgentIDs(), "main") {
-		t.Fatalf("removing all agents must keep previous running agents, got %v", gw.AgentIDs())
+	if !containsString(testAgentIDs(gw), "main") {
+		t.Fatalf("removing all agents must keep previous running agents, got %v", testAgentIDs(gw))
 	}
 	if n := readNotice(t, vMain); n.Kind != engine.NoticeWarning || n.Code != "config_reload_failed" {
 		t.Fatalf("expected config_reload_failed when all agents removed, got %+v", n)

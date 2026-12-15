@@ -126,7 +126,7 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 // 不是幂等状态——每帧重发会让 open() 把焦点与用户输入重置回预填值。
 func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 	fv := &fakeView{
-		bootstrapJSON: `{"state":"config","defaultAgent":"","defaultUser":"","agents":[]}`,
+		bootstrapJSON: `{"state":"config","defaultAgent":"","agents":[]}`,
 		configJSON:    `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`,
 	}
 	tu := NewTui(fv)
@@ -178,9 +178,9 @@ type firstRunView struct {
 
 func (v *firstRunView) BootstrapJSON() string {
 	if v.saved == nil {
-		return `{"state":"config","defaultAgent":"","defaultUser":"","agents":[]}`
+		return `{"state":"config","defaultAgent":"","agents":[]}`
 	}
-	return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-new","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	return `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
 }
 
 func (v *firstRunView) ConfigJSON(agentID string) string {
@@ -198,7 +198,7 @@ func (v *firstRunView) UpdateConfig(agentID string, vals map[string]string) erro
 // 首次启动完整走通：开页 -> 改字段 -> 提交 -> 关页 -> 建立目标 -> 能提交对话。
 func TestFirstRunConfigToChatFlow(t *testing.T) {
 	fv := &firstRunView{}
-	tu := NewTui(fv)
+	tu := NewTui(fv, WithUserID("uid-new"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
@@ -270,9 +270,9 @@ type configToPickerView struct {
 
 func (v *configToPickerView) BootstrapJSON() string {
 	if v.saved == nil {
-		return `{"state":"config","defaultAgent":"","defaultUser":"uid-new","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
+		return `{"state":"config","defaultAgent":"","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 	}
-	return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-new","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
+	return `{"state":"ready","defaultAgent":"main","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 }
 
 func (v *configToPickerView) ConfigJSON(agentID string) string {
@@ -290,7 +290,7 @@ func (v *configToPickerView) UpdateConfig(agentID string, vals map[string]string
 // 启动时模型未配且已配置多 Agent：先填 /config -> 保存 -> 再弹启动 Agent 选择 -> 选定进入对话。
 func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
 	fv := &configToPickerView{}
-	tu := NewTui(fv)
+	tu := NewTui(fv, WithUserID("uid-new"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 

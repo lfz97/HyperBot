@@ -54,17 +54,15 @@ type ResumeItem struct {
 
 // AgentSummary 描述客户端切换 Agent 所需的最小摘要。
 type AgentSummary struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Model     string `json:"model"`
-	Workspace string `json:"workspace,omitempty"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
 }
 
-// BootstrapState 描述网关启动态、默认寻址值与可选 Agent 列表。
+// BootstrapState 描述网关启动态、默认 Agent 与可选 Agent 列表。
 type BootstrapState struct {
 	State          string         `json:"state"`
 	DefaultAgent   string         `json:"defaultAgent"`
-	DefaultUser    string         `json:"defaultUser"`
 	NeedsAgentPick bool           `json:"needsAgentPick,omitempty"`
 	Agents         []AgentSummary `json:"agents"`
 }
@@ -90,12 +88,11 @@ func marshalRecord(rec engine.Record) string {
 	return string(b)
 }
 
-// BootstrapJSON 返回启动态、默认 Agent/User 与 Agent 列表，供客户端初始化自己的寻址三元组。
+// BootstrapJSON 返回启动态、默认 Agent 与 Agent 列表，供客户端初始化寻址字段。
 func (g *Gateway) BootstrapJSON() string {
 	g.mu.Lock()
 	state := g.bootState
 	defaultAgent := g.defaultAgentID
-	defaultUser := g.defaultUserID
 	needsPick := g.needsAgentPick
 	ids := make([]string, 0, len(g.agents))
 	infos := make(map[string]engine.RuntimeInfo, len(g.agentInfos))
@@ -111,21 +108,17 @@ func (g *Gateway) BootstrapJSON() string {
 	bs := BootstrapState{
 		State:          state,
 		DefaultAgent:   defaultAgent,
-		DefaultUser:    defaultUser,
 		NeedsAgentPick: needsPick,
 		Agents:         make([]AgentSummary, 0, len(ids)),
 	}
 	var cfg *GatewayConfig
-	var opts StoreOptions
 	if g.store != nil {
 		cfg = g.store.Snapshot()
-		opts = g.store.Options()
 	}
 	for _, id := range ids {
 		summary := AgentSummary{ID: id, Name: id}
 		if info, ok := infos[id]; ok {
 			summary.Model = info.Model
-			summary.Workspace = info.CWD
 		}
 		if cfg != nil {
 			if ag, ok := cfg.Agents[id]; ok {
@@ -136,9 +129,6 @@ func (g *Gateway) BootstrapJSON() string {
 					} else {
 						summary.Model = ag.Model
 					}
-				}
-				if summary.Workspace == "" {
-					summary.Workspace = resolveAgentPaths(id, opts).workspace
 				}
 			}
 		}
@@ -284,9 +274,13 @@ func (g *Gateway) SkillItemsJSON(agentID string) string {
 }
 
 // ListResumeItems 返回指定 Agent 与用户下可恢复会话列表的 JSON 字符串。
-// workspaceFilter 非空时按工作目录过滤；为空返回该 Agent+User 的全部交互历史。
-func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string {
+// allWorkspaces 为 false 时按当前工作目录过滤；为 true 时返回该 Agent+User 的全部交互历史。
+func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string {
 	key := g.normalizeKey(keyOf(agentID, userID, currentSessionID))
+	workspaceFilter := ""
+	if !allWorkspaces {
+		workspaceFilter = g.currentWorkDir(key.AgentID)
+	}
 	metas, err := g.ListSessionsFor(context.Background(), key.AgentID, key.UserID, workspaceFilter)
 	if err != nil {
 		if !errors.Is(err, engine.ErrEngineNotReady) {
@@ -310,9 +304,9 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID, workspaceFi
 		})
 	}
 	if len(items) == 0 {
-		code := "resume_empty_all"
-		if strings.TrimSpace(workspaceFilter) != "" {
-			code = "resume_empty"
+		code := "resume_empty"
+		if allWorkspaces {
+			code = "resume_empty_all"
 		}
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: code})
 		return "[]"
@@ -325,16 +319,16 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID, workspaceFi
 }
 
 // workspaceMatches 精确匹配归一化后的工作目录；空标签视为兼容旧会话（Worker 子会话已在 Engine.ListSessions 过滤）。
-func workspaceMatches(sessionWorkspace, agentWorkspace string) bool {
+func workspaceMatches(sessionWorkspace, currentWorkspace string) bool {
 	sessionWorkspace = strings.TrimSpace(sessionWorkspace)
 	if sessionWorkspace == "" {
 		return true
 	}
-	agentWorkspace = strings.TrimSpace(agentWorkspace)
-	if agentWorkspace == "" {
+	currentWorkspace = strings.TrimSpace(currentWorkspace)
+	if currentWorkspace == "" {
 		return true
 	}
-	return filepath.Clean(sessionWorkspace) == filepath.Clean(agentWorkspace)
+	return filepath.Clean(sessionWorkspace) == filepath.Clean(currentWorkspace)
 }
 
 func formatStartupInfo(info engine.RuntimeInfo, agentID, sessionID string) StartupInfo {

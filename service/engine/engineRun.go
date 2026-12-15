@@ -22,7 +22,11 @@ const (
 // RunTurn 同步执行一轮对话：先刷新技能，再驱动单轮 run 与可中断的失败重试。
 // 支持多用户与多会话并发执行；同会话串行与运行期门禁由上层（Gateway）控制。
 func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
-	userID := e.resolveUserID(req.UserID)
+	userID := strings.TrimSpace(req.UserID)
+	if userID == "" {
+		e.runtime.sink.emitTyped(EventScope{SessionID: strings.TrimSpace(req.SessionID), RequestID: req.RequestID}, RecError, "AgentRunner.Run failed: user id is required")
+		return TurnOutcomeFailed
+	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		e.runtime.sink.emitTyped(EventScope{UserID: userID, RequestID: req.RequestID}, RecError, "AgentRunner.Run failed: session id is required")

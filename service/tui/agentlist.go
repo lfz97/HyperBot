@@ -65,12 +65,7 @@ func (t *TUI) enterAgent(agentID string) {
 	}
 	userID := cur.userID
 	if userID == "" {
-		userID = t.defaultUser
-	}
-	if userID == "" {
-		if bs, ok := t.syncBootstrapMeta(); ok {
-			userID = bs.DefaultUser
-		}
+		userID = t.userID
 	}
 	wasValid := cur.valid()
 	t.setTarget(sessionTarget{

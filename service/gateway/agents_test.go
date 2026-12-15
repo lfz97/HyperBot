@@ -29,7 +29,7 @@ func writeGatewayJSONForTest(t *testing.T, cfgPath string, cfg *GatewayConfig) {
 }
 
 func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
-	cfg := DefaultGatewayConfig("uid-scan")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-scan"
 	cfg.Models[DefaultModelPreset] = m
@@ -141,7 +141,7 @@ func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
 	if err := os.WriteFile(mainPath, []byte(brokenBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := DefaultGatewayConfig("uid-broken-main")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-valid"
 	cfg.Models[DefaultModelPreset] = m
@@ -183,7 +183,7 @@ func TestEnsureDefaultAgentDoesNotOverwriteBrokenMainManifest(t *testing.T) {
 }
 
 func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
-	cfg := DefaultGatewayConfig("uid-hotdir")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-hotdir"
 	cfg.Models[DefaultModelPreset] = m

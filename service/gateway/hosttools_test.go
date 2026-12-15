@@ -58,7 +58,7 @@ func callHostTool(t *testing.T, gw *Gateway, agentID, name, args string) (any, e
 }
 
 func hostToolConfig() *GatewayConfig {
-	cfg := DefaultGatewayConfig("uid-host")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-super-secret"
 	cfg.Models[DefaultModelPreset] = m
@@ -281,7 +281,7 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 		return engine.TurnOutcomeCompleted
 	}
 
-	cfg := DefaultGatewayConfig("uid-rebuild")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-rebuild"
 	cfg.Models[DefaultModelPreset] = m
@@ -354,7 +354,7 @@ func TestStructuralRebuildRetiresBusyEngineUntilIdle(t *testing.T) {
 
 func TestNonStructuralChangeHotAppliesWithoutRebuild(t *testing.T) {
 	fe := newFakeEngine()
-	cfg := DefaultGatewayConfig("uid-hot")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-hot"
 	cfg.Models[DefaultModelPreset] = m

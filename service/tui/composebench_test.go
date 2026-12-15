@@ -18,20 +18,20 @@ import (
 
 // fakeView 提供单测与基准使用的假网关实现。
 type fakeView struct {
-	records       []string
-	todoJSON      string
-	configJSON    string
-	bootstrapJSON string
-	resumeJSON    string
-	updateConfig  func(vals map[string]string) error
-	denyNew       bool
-	denyClear     bool
-	newCalls      int
-	clearCalls    int
-	openErr       error
-	lastKey       sessionTarget
-	openedKeys    []sessionTarget
-	resumeFilter  string
+	records             []string
+	todoJSON            string
+	configJSON          string
+	bootstrapJSON       string
+	resumeJSON          string
+	updateConfig        func(vals map[string]string) error
+	denyNew             bool
+	denyClear           bool
+	newCalls            int
+	clearCalls          int
+	openErr             error
+	lastKey             sessionTarget
+	openedKeys          []sessionTarget
+	resumeAllWorkspaces bool
 }
 
 func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
@@ -42,7 +42,7 @@ func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
 
 func (f *fakeView) BootstrapJSON() string {
 	if f.bootstrapJSON == "" {
-		return `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"}]}`
+		return `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
 	}
 	return f.bootstrapJSON
 }
@@ -89,9 +89,9 @@ func (f *fakeView) ClearRecords(agentID, userID, sessionID string) bool {
 	f.clearCalls++
 	return !f.denyClear
 }
-func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string {
+func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string {
 	f.key(agentID, userID, currentSessionID)
-	f.resumeFilter = workspaceFilter
+	f.resumeAllWorkspaces = allWorkspaces
 	if f.resumeJSON == "" {
 		return "[]"
 	}

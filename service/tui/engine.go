@@ -24,7 +24,7 @@ type EngineView interface {
 	Interrupt(agentID, userID, sessionID string) bool
 	NewSession(agentID, userID, sessionID string) bool
 	ClearRecords(agentID, userID, sessionID string) bool
-	ListResumeItems(agentID, userID, currentSessionID, workspaceFilter string) string
+	ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string
 	CheckoutSession(agentID, userID, sessionID string) error
 	StartGoal(agentID, userID, sessionID, objective string) error
 	ConfigJSON(agentID string) string
@@ -168,7 +168,7 @@ func (t *TUI) fetchBootstrap() (wireBootstrap, bool) {
 	return bs, true
 }
 
-// syncBootstrapMeta 从网关同步最新 Agent 列表、workspace 映射与默认用户。
+// syncBootstrapMeta 从网关同步最新 Agent 列表。
 func (t *TUI) syncBootstrapMeta() (wireBootstrap, bool) {
 	bs, ok := t.fetchBootstrap()
 	if !ok {
@@ -181,42 +181,16 @@ func (t *TUI) syncBootstrapMeta() (wireBootstrap, bool) {
 func (t *TUI) recordBootstrapMeta(bs wireBootstrap) {
 	if len(bs.Agents) > 0 || bs.State == "ready" {
 		t.agents = bs.Agents
-		ws := make(map[string]string, len(bs.Agents))
-		for _, a := range bs.Agents {
-			ws[a.ID] = a.Workspace
-		}
-		t.agentWorkspaces = ws
 	}
-	if bs.DefaultUser != "" {
-		t.defaultUser = bs.DefaultUser
-	}
-}
-
-func (t *TUI) agentWorkspace(agentID string) string {
-	if t.agentWorkspaces != nil {
-		if ws := t.agentWorkspaces[agentID]; ws != "" {
-			return ws
-		}
-	}
-	for _, a := range t.agents {
-		if a.ID == agentID && a.Workspace != "" {
-			return a.Workspace
-		}
-	}
-	return ""
 }
 
 // loadResumeItemsCmd 异步拉取可恢复会话列表，避免在 UI 线程读会话库。
-// includeAllWorkspaces=false 时只列当前 Agent 工作目录的会话。
+// includeAllWorkspaces=false 时只列当前工作目录的会话；true 时列全部工作目录。
 func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces, fromToggle bool) tea.Cmd {
 	tgt := t.currentTarget()
-	wsFilter := ""
-	if !includeAllWorkspaces {
-		wsFilter = t.agentWorkspace(tgt.agentID)
-	}
 	return func() tea.Msg {
 		var items []wireResumeItem
-		raw := t.engine.ListResumeItems(tgt.agentID, tgt.userID, tgt.sessionID, wsFilter)
+		raw := t.engine.ListResumeItems(tgt.agentID, tgt.userID, tgt.sessionID, includeAllWorkspaces)
 		if err := json.Unmarshal([]byte(raw), &items); err != nil {
 			return resumeLoadedMsg{err: err, allWorkspaces: includeAllWorkspaces, fromToggle: fromToggle}
 		}

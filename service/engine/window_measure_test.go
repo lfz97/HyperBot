@@ -27,9 +27,6 @@ func buildMeasureEngine(t *testing.T) *Engine {
 		t.Skipf("真实配置不存在: %v", err)
 	}
 	var disk struct {
-		User struct {
-			UserID string `json:"userid"`
-		} `json:"user"`
 		Models       map[string]config.Model `json:"models"`
 		DefaultAgent string                  `json:"default_agent"`
 	}
@@ -77,16 +74,15 @@ func buildMeasureEngine(t *testing.T) *Engine {
 
 	e := New()
 	cfg := &config.Config{
-		AgentID:       agentID,
-		AgentName:     ag.Name,
-		DefaultUserID: disk.User.UserID,
-		Workspace:     cwd,
-		DataDir:       dataDir,
-		SkillDirs:     []string{skillsDst},
-		OutputDir:     filepath.Join(root, "output"),
-		Model:         mdl,
-		HttpMcp:       ag.HttpMcp,
-		StdinMcp:      ag.StdinMcp,
+		AgentID:   agentID,
+		AgentName: ag.Name,
+		Workspace: cwd,
+		DataDir:   dataDir,
+		SkillDirs: []string{skillsDst},
+		OutputDir: filepath.Join(root, "output"),
+		Model:     mdl,
+		HttpMcp:   ag.HttpMcp,
+		StdinMcp:  ag.StdinMcp,
 	}
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -123,7 +119,7 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 
 	ch, err := e.runtime.agentRunner.Runner.Run(
 		context.Background(),
-		e.runtime.config.snapshot().DefaultUserID,
+		"measure-user",
 		sessionID,
 		model.NewUserMessage("measurement probe"),
 		agent.WithRequestID(reqID),
@@ -200,6 +196,7 @@ func TestEscInterruptEndToEnd(t *testing.T) {
 	done := make(chan TurnOutcome, 1)
 	go func() {
 		done <- e.RunTurn(context.Background(), TurnRequest{
+			UserID:    "measure-user",
 			SessionID: "measure-session-001",
 			RequestID: reqID,
 			Prompt:    "measurement probe",

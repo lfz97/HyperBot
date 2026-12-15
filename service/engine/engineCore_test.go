@@ -271,14 +271,13 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	}
 
 	initialCfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		DefaultUserID: "uid-1",
-		Workspace:     cwd,
-		DataDir:       dataDir,
-		SkillDirs:     []string{skillsDir},
-		OutputDir:     outDir,
-		AgentPrompt:   "initial role extra",
+		AgentID:     "main",
+		AgentName:   "HyperBot",
+		Workspace:   cwd,
+		DataDir:     dataDir,
+		SkillDirs:   []string{skillsDir},
+		OutputDir:   outDir,
+		AgentPrompt: "initial role extra",
 		Model: config.Model{
 			Model:           "claude-opus-4-6",
 			BaseURL:         "https://api.example.com",
@@ -342,14 +341,13 @@ func TestStartAndApplyConfigLifecycle(t *testing.T) {
 	}
 
 	updatedCfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		DefaultUserID: "uid-1",
-		Workspace:     cwd,
-		DataDir:       dataDir,
-		SkillDirs:     []string{skillsDir},
-		OutputDir:     outDir,
-		AgentPrompt:   "updated role extra",
+		AgentID:     "main",
+		AgentName:   "HyperBot",
+		Workspace:   cwd,
+		DataDir:     dataDir,
+		SkillDirs:   []string{skillsDir},
+		OutputDir:   outDir,
+		AgentPrompt: "updated role extra",
 		Model: config.Model{
 			Model:         "gpt-4o",
 			BaseURL:       "https://api.openai.com/v1",
@@ -431,13 +429,12 @@ func TestConcurrentApplyConfigRefreshAndAgentBuildIsRaceFree(t *testing.T) {
 	}
 
 	cfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		DefaultUserID: "uid-race",
-		Workspace:     cwd,
-		DataDir:       dataDir,
-		SkillDirs:     []string{skillsDir},
-		OutputDir:     filepath.Join(root, "output"),
+		AgentID:   "main",
+		AgentName: "HyperBot",
+		Workspace: cwd,
+		DataDir:   dataDir,
+		SkillDirs: []string{skillsDir},
+		OutputDir: filepath.Join(root, "output"),
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",

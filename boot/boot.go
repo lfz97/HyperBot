@@ -1,6 +1,8 @@
 package boot
 
 import (
+	"path/filepath"
+
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
@@ -17,6 +19,11 @@ func Boot() error {
 		return err
 	}
 	defer env.Close()
+
+	tuiCfg, err := tui.LoadOrCreateConfig(filepath.Join(env.ConfigDir, tui.DefaultConfigFile))
+	if err != nil {
+		return err
+	}
 
 	var ob observability.ObserverService
 	defer func() {
@@ -58,6 +65,6 @@ func Boot() error {
 	if err := gw.Init(); err != nil {
 		return err
 	}
-	tui.NewTui(gw).Run()
+	tui.NewTui(gw, tui.WithUserID(tuiCfg.UserID)).Run()
 	return nil
 }

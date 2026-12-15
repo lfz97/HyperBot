@@ -116,7 +116,7 @@ func newTestRunEngine(fake *fakeManagedRunner) (*Engine, *recordingSink) {
 	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{DefaultUserID: "default-user"})
+	e.runtime.config.replace(&config.Config{})
 	e.runtime.agentRunner = &Agentrunner{Runner: fake}
 	e.prepare = nil
 	return e, sink
@@ -134,7 +134,7 @@ func TestRunTurnPreparesOnceBeforeRun(t *testing.T) {
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
 	}()
 
 	reqID := <-fake.runCalled
@@ -184,7 +184,7 @@ func TestCancelDuringPrepareReturnsCancelled(t *testing.T) {
 		return ctx.Err()
 	}
 
-	out := e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "hello"})
+	out := e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "hello"})
 	if out != TurnOutcomeCancelled {
 		t.Fatalf("outcome = %q, want cancelled", out)
 	}
@@ -193,22 +193,25 @@ func TestCancelDuringPrepareReturnsCancelled(t *testing.T) {
 	}
 }
 
-func TestRunTurnEmptySessionRejected(t *testing.T) {
+func TestRunTurnEmptySessionOrUserRejected(t *testing.T) {
 	fake := newFakeManagedRunner()
 	e, sink := newTestRunEngine(fake)
 
-	if out := e.RunTurn(context.Background(), TurnRequest{SessionID: "  ", Prompt: "hello"}); out != TurnOutcomeFailed {
+	if out := e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "  ", Prompt: "hello"}); out != TurnOutcomeFailed {
 		t.Fatalf("empty session must fail, got %q", out)
 	}
-	if got := fake.runCount(); got != 0 {
-		t.Fatalf("empty session must not trigger Run, got %d", got)
+	if out := e.RunTurn(context.Background(), TurnRequest{UserID: "  ", SessionID: "s1", Prompt: "hello"}); out != TurnOutcomeFailed {
+		t.Fatalf("empty user id must fail, got %q", out)
 	}
-	if recs := sink.snapshotRecords(); len(recs) == 0 || recs[0].rec.Type != RecError {
-		t.Fatalf("empty session must emit error record, got %+v", recs)
+	if got := fake.runCount(); got != 0 {
+		t.Fatalf("empty session/user must not trigger Run, got %d", got)
+	}
+	if recs := sink.snapshotRecords(); len(recs) != 2 || recs[0].rec.Type != RecError || recs[1].rec.Type != RecError {
+		t.Fatalf("empty session/user must emit error records, got %+v", recs)
 	}
 }
 
-func TestRunTurnPropagatesExplicitAndFallbackUserID(t *testing.T) {
+func TestRunTurnPropagatesExplicitUserID(t *testing.T) {
 	fake := newFakeManagedRunner()
 	e, sink := newTestRunEngine(fake)
 
@@ -229,30 +232,13 @@ func TestRunTurnPropagatesExplicitAndFallbackUserID(t *testing.T) {
 		t.Fatalf("explicit user outcome = %q", out)
 	}
 
-	done2 := make(chan TurnOutcome, 1)
-	go func() {
-		done2 <- e.RunTurn(context.Background(), TurnRequest{
-			SessionID: "s2",
-			RequestID: "r-fallback",
-			Prompt:    "hi2",
-		})
-	}()
-	reqID2 := <-fake.runCalled
-	fake.sendAndClose(reqID2, &event.Event{Response: &model.Response{
-		Choices: []model.Choice{{Message: model.NewAssistantMessage("ok-fallback")}},
-	}})
-	if out := <-done2; out != TurnOutcomeCompleted {
-		t.Fatalf("fallback user outcome = %q", out)
-	}
-
 	calls := fake.recordedCalls()
-	if len(calls) != 2 || calls[0].userID != "im-user-42" || calls[1].userID != "default-user" {
+	if len(calls) != 1 || calls[0].userID != "im-user-42" {
 		t.Fatalf("recorded Run userIDs mismatch: %+v", calls)
 	}
 	recs := sink.snapshotRecords()
-	if len(recs) != 2 ||
-		recs[0].scope != (EventScope{UserID: "im-user-42", SessionID: "s1", RequestID: "r-explicit"}) ||
-		recs[1].scope != (EventScope{UserID: "default-user", SessionID: "s2", RequestID: "r-fallback"}) {
+	if len(recs) != 1 ||
+		recs[0].scope != (EventScope{UserID: "im-user-42", SessionID: "s1", RequestID: "r-explicit"}) {
 		t.Fatalf("sink scopes mismatch: %+v", recs)
 	}
 }
@@ -263,7 +249,7 @@ func TestCancelCancelsActiveRequestID(t *testing.T) {
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r-cancel", Prompt: "hello"})
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r-cancel", Prompt: "hello"})
 	}()
 	reqID := <-fake.runCalled
 
@@ -295,7 +281,7 @@ func TestPendingCancelNotLeakedToNextRun(t *testing.T) {
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "next-req", Prompt: "next"})
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "next-req", Prompt: "next"})
 	}()
 	reqID := <-fake.runCalled
 	fake.closeRun(reqID)
@@ -313,7 +299,7 @@ func TestRetryIsCleanEmptyInvocation(t *testing.T) {
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r-retry", Prompt: "Q1"})
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r-retry", Prompt: "Q1"})
 	}()
 	reqID := <-fake.runCalled
 
@@ -364,7 +350,7 @@ func TestRetryStateIsPerRun(t *testing.T) {
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
-		done <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r1", Prompt: "first"})
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "first"})
 	}()
 	req1 := <-fake.runCalled
 	e.runs.mu.Lock()
@@ -378,7 +364,7 @@ func TestRetryStateIsPerRun(t *testing.T) {
 
 	done2 := make(chan TurnOutcome, 1)
 	go func() {
-		done2 <- e.RunTurn(context.Background(), TurnRequest{SessionID: "s1", RequestID: "r2", Prompt: "next"})
+		done2 <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r2", Prompt: "next"})
 	}()
 	req2 := <-fake.runCalled
 	e.runs.mu.Lock()

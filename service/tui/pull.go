@@ -123,16 +123,15 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	notice := t.fetchNotice(st.target, rs.Running, w)
 
 	// 启动后轮询网关启动态，离开 booting 态且本地目标已建立即停止；config 态触发首次配置页，
-	// ready 态把默认 Agent/User 交给事件循环建立首个视图目标（首次配置保存后同样走这条路）。
+	// ready 态把默认 Agent 交给事件循环建立首个视图目标，UserID 由 TUI 自身持有（首次配置保存后同样走这条路）。
 	var bootField map[string]string
-	var bootAgent, bootUser string
+	var bootAgent string
 	var bootNeedsPick bool
 	var agents []wireAgent
 	if !st.bootDone || !st.target.valid() {
 		if bs, ok := t.fetchBootstrap(); ok && bs.State != "booting" {
 			st.bootDone = true
 			agents = bs.Agents
-			bootUser = bs.DefaultUser
 			switch bs.State {
 			case "config":
 				// 只发一次：applyFrame 收到 bootField 会调 cfgPage.open()，
@@ -166,7 +165,6 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		fatal:         rs.Fatal,
 		bootField:     bootField,
 		bootAgent:     bootAgent,
-		bootUser:      bootUser,
 		bootNeedsPick: bootNeedsPick,
 		agents:        agents,
 	}, true

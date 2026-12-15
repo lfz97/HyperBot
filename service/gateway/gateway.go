@@ -45,7 +45,6 @@ type Gateway struct {
 	agentSigs      map[string]string
 	retired        []retiredEngine
 	defaultAgentID string
-	defaultUserID  string
 	needsAgentPick bool
 
 	rooms map[SessionKey]*sessionRoom
@@ -245,7 +244,6 @@ func (g *Gateway) startAllAgents(ctx context.Context, cfg *GatewayConfig, baseNo
 	g.agentInfos = infos
 	g.agentSigs = sigs
 	g.defaultAgentID = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
-	g.defaultUserID = cfg.User.UserID
 	g.needsAgentPick = needsAgentPick
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
 	for _, n := range notices {
@@ -367,9 +365,6 @@ func (g *Gateway) normalizeKeyLocked(key SessionKey) SessionKey {
 	key.SessionID = strings.TrimSpace(key.SessionID)
 	if key.AgentID == "" {
 		key.AgentID = g.defaultAgentID
-	}
-	if key.UserID == "" {
-		key.UserID = g.defaultUserID
 	}
 	return key
 }
@@ -557,7 +552,6 @@ func (g *Gateway) applyGatewayConfigLocked(ctx context.Context, cfg *GatewayConf
 	g.agentInfos = nextInfos
 	g.agentSigs = nextSigs
 	g.defaultAgentID = resolveDefaultAgentID(cfg.DefaultAgent, cfg.Agents)
-	g.defaultUserID = cfg.User.UserID
 	g.retired = append(g.retired, replaced...)
 	toShutdown := g.takeIdleRetiredLocked()
 	g.mu.Unlock()
@@ -654,7 +648,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 
 	g.mu.Lock()
 	key = g.normalizeKeyLocked(key)
-	if key.AgentID == "" || key.SessionID == "" || g.closing {
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.closing {
 		g.mu.Unlock()
 		return "", false
 	}
@@ -749,7 +743,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 
 // InterruptKey 中断指定会话键的在途运行，空闲时返回 false。
 func (g *Gateway) InterruptKey(key SessionKey) bool {
-	if strings.TrimSpace(key.SessionID) == "" {
+	if strings.TrimSpace(key.UserID) == "" || strings.TrimSpace(key.SessionID) == "" {
 		return false
 	}
 	g.mu.Lock()
@@ -791,6 +785,10 @@ func (g *Gateway) StartGoalFor(key SessionKey, objective string) error {
 
 	g.mu.Lock()
 	key = g.normalizeKeyLocked(key)
+	if key.UserID == "" {
+		g.mu.Unlock()
+		return fmt.Errorf("user id is required")
+	}
 	if key.SessionID == "" {
 		g.mu.Unlock()
 		return fmt.Errorf("session id is required")
@@ -832,6 +830,9 @@ func (g *Gateway) StartGoalFor(key SessionKey, objective string) error {
 // ListSessionsFor 查询指定 Agent 与用户的历史会话列表；workspaceFilter 非空时按工作目录过滤。
 func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspaceFilter string) ([]engine.SessionMeta, error) {
 	key := g.normalizeKey(SessionKey{AgentID: agentID, UserID: userID})
+	if key.UserID == "" {
+		return nil, fmt.Errorf("user id is required")
+	}
 	g.mu.Lock()
 	eng := g.agents[key.AgentID]
 	g.mu.Unlock()
@@ -857,6 +858,9 @@ func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspac
 // LoadSessionFor 加载指定 (AgentID, UserID, SessionID) 的会话历史快照。
 func (g *Gateway) LoadSessionFor(ctx context.Context, key SessionKey) (*engine.SessionSnapshot, error) {
 	key = g.normalizeKey(key)
+	if key.UserID == "" {
+		return nil, fmt.Errorf("user id is required")
+	}
 	if key.SessionID == "" {
 		return nil, fmt.Errorf("session id is required")
 	}
@@ -886,7 +890,7 @@ func (g *Gateway) beginSessionOp(key SessionKey) (*sessionRoom, SessionKey, bool
 		return nil, SessionKey{}, false
 	}
 	key = g.normalizeKeyLocked(key)
-	if key.AgentID == "" || key.SessionID == "" || g.agents[key.AgentID] == nil {
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.agents[key.AgentID] == nil {
 		return nil, key, false
 	}
 	room := g.rooms[key]
@@ -928,6 +932,9 @@ func (g *Gateway) Interrupt(agentID, userID, sessionID string) bool {
 
 // NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
 func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
+	if strings.TrimSpace(userID) == "" {
+		return false
+	}
 	room, key, ok := g.beginSessionOp(keyOf(agentID, userID, sessionID))
 	if !ok {
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new"})
@@ -947,6 +954,9 @@ func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
 // 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
 func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
 	key := g.normalizeKey(keyOf(agentID, userID, sessionID))
+	if key.UserID == "" {
+		return fmt.Errorf("user id is required")
+	}
 	if key.SessionID == "" {
 		return fmt.Errorf("session id is required")
 	}
@@ -989,6 +999,9 @@ func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
 
 // ClearRecords 在目标会话空闲时清空其屏幕消息记录并发送清屏通知。
 func (g *Gateway) ClearRecords(agentID, userID, sessionID string) bool {
+	if strings.TrimSpace(userID) == "" {
+		return false
+	}
 	room, key, ok := g.beginSessionOp(keyOf(agentID, userID, sessionID))
 	if !ok {
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_clear"})
@@ -1011,6 +1024,12 @@ func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error 
 		return fmt.Errorf("goal objective is required")
 	}
 	key := g.normalizeKey(keyOf(agentID, userID, sessionID))
+	if key.UserID == "" {
+		return fmt.Errorf("user id is required")
+	}
+	if key.SessionID == "" {
+		return fmt.Errorf("session id is required")
+	}
 	if g.engineFor(key.AgentID) == nil {
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
 		return engine.ErrEngineNotReady
@@ -1041,6 +1060,21 @@ func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error 
 	}
 	g.noticeForKey(key, engine.Notice{Kind: engine.NoticeSuccess, Code: "goal_started"})
 	return nil
+}
+
+func (g *Gateway) currentWorkDir(agentID string) string {
+	if g == nil {
+		return ""
+	}
+	if g.store != nil {
+		if wd := strings.TrimSpace(g.store.Options().WorkDir); wd != "" {
+			return wd
+		}
+	}
+	g.mu.Lock()
+	cwd := strings.TrimSpace(g.agentInfos[agentID].CWD)
+	g.mu.Unlock()
+	return cwd
 }
 
 // UpdateConfig 统一处理首次配置与运行期 /config 配置更新；首次启动失败直接返回错误以支持重试，

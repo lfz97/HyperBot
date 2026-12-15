@@ -17,13 +17,17 @@ func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("user id is required")
+	}
 	cfg := e.runtime.config.snapshot()
 	if cfg == nil || e.runtime.sessionService == nil {
 		return nil, ErrEngineNotReady
 	}
 	sessions, err := e.runtime.sessionService.ListSessions(
 		ctx,
-		session.UserKey{AppName: e.runtime.agentID, UserID: e.resolveUserID(userID)},
+		session.UserKey{AppName: e.runtime.agentID, UserID: userID},
 	)
 	if err != nil {
 		return nil, err
@@ -63,13 +67,17 @@ func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSn
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("user id is required")
+	}
 	cfg := e.runtime.config.snapshot()
 	if cfg == nil || e.runtime.sessionService == nil {
 		return nil, ErrEngineNotReady
 	}
 	sess, err := e.runtime.sessionService.GetSession(
 		ctx,
-		session.Key{AppName: e.runtime.agentID, UserID: e.resolveUserID(userID), SessionID: id},
+		session.Key{AppName: e.runtime.agentID, UserID: userID, SessionID: id},
 	)
 	if err != nil {
 		return nil, err

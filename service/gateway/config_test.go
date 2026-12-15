@@ -13,7 +13,7 @@ import (
 )
 
 func TestDefaultGatewayConfigValidates(t *testing.T) {
-	cfg := DefaultGatewayConfig("uid-default")
+	cfg := DefaultGatewayConfig()
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("DefaultGatewayConfig Validate: %v", err)
@@ -31,7 +31,6 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, DefaultConfigFile)
 	raw := `{
-  "user": {"userid": "  uid-gw  "},
   "observability": {"service": "langfuse", "enabled": true, "host": "lf:4317"},
   "models": {
     "default": {
@@ -79,9 +78,6 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	cfg, err := LoadGatewayConfig(path)
 	if err != nil {
 		t.Fatalf("LoadGatewayConfig: %v", err)
-	}
-	if cfg.User.UserID != "uid-gw" {
-		t.Fatalf("UserID = %q, want uid-gw", cfg.User.UserID)
 	}
 	if got := cfg.Models["default"]; got.Model != "deepseek-reasoner" || got.APIType != config.APITypeOpenAI || got.MaxViewImagesLimit() != 0 {
 		t.Fatalf("normalized default model = %+v", got)
@@ -150,7 +146,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gwCfg := DefaultGatewayConfig("uid-1")
+	gwCfg := DefaultGatewayConfig()
 	gwCfg.Models["claude"] = config.Model{
 		Model:         "claude-sonnet-4-6",
 		BaseURL:       "https://api.anthropic.com",
@@ -233,7 +229,7 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		t.Fatalf("failed SaveModelFields must not create file, stat err = %v", err)
 	}
 
-	// 首次保存从模板新建 gateway.json 与默认 agents/main/agent.json，且 gateway.json 不落 agents 段
+	// 首次保存从模板新建 gateway.json 与默认 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
 	firstVals := map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.example.com",
@@ -248,16 +244,12 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveModelFields(create): %v", err)
 	}
-	if saved.User.UserID == "" {
-		t.Fatal("first SaveModelFields must generate UserID")
-	}
-	uid := saved.User.UserID
 	if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); err != nil {
 		t.Fatalf("agents/main/agent.json must exist after SaveModelFields: %v", err)
 	}
 	rawSaved, _ := os.ReadFile(cfgPath)
-	if strings.Contains(string(rawSaved), `"agents"`) {
-		t.Fatalf("gateway.json must not serialize agents block: %s", rawSaved)
+	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
+		t.Fatalf("gateway.json must not serialize agents or user block: %s", rawSaved)
 	}
 
 	// 在磁盘上补充第二组 agent 包、channels、bindings、observability 与 main 的 MCP，随后验证局部覆写保留全部其余段
@@ -297,7 +289,7 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 		t.Fatalf("second ReloadIfChanged = (%v, %v), want unchanged", unchanged, err)
 	}
 
-	// 局部更新 main 模型，不得破坏 userid/auth_header/maxtokens/mcp/observability/ops/channels/bindings
+	// 局部更新 main 模型，不得破坏 auth_header/maxtokens/mcp/observability/ops/channels/bindings
 	updatedVals := map[string]string{
 		"model":            "deepseek-chat",
 		"baseurl":          "https://api.deepseek.com",
@@ -311,7 +303,7 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveModelFields(patch): %v", err)
 	}
-	if afterPatch.User.UserID != uid || !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
+	if !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
 		afterPatch.Models["default"].AuthHeader != "Authorization" ||
 		len(afterPatch.Agents["main"].HttpMcp) != 1 ||
 		afterPatch.Channels["slack"] == nil || len(afterPatch.Bindings) != 2 {
@@ -336,7 +328,7 @@ func TestConfigStoreSaveModelFieldsAndReloadIfChanged(t *testing.T) {
 
 func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 	// DefaultGatewayConfig 使用占位 apikey：结构 Validate 可过，但 CoreModel 尚未配好
-	cfg := DefaultGatewayConfig("u-1")
+	cfg := DefaultGatewayConfig()
 	if HasValidCoreModelConfig(cfg) {
 		t.Fatal("placeholder apikey must not satisfy HasValidCoreModelConfig")
 	}
@@ -367,7 +359,7 @@ func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 	if !EnsureDefaultAgent(partial) {
 		t.Fatal("EnsureDefaultAgent must populate default main agent when empty")
 	}
-	if partial.DefaultAgent != DefaultAgentID || partial.Agents[DefaultAgentID].Model != DefaultModelPreset || partial.User.UserID == "" {
+	if partial.DefaultAgent != DefaultAgentID || partial.Agents[DefaultAgentID].Model != DefaultModelPreset {
 		t.Fatalf("unexpected generated default agent: %+v", partial)
 	}
 	if err := partial.Validate(); err != nil {
@@ -380,7 +372,7 @@ func TestCoreModelConfigValidationAndEnsureDefaultAgent(t *testing.T) {
 }
 
 func TestAgentMCPValidation(t *testing.T) {
-	cfg := DefaultGatewayConfig("u-mcp")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	cfg.Models[DefaultModelPreset] = m

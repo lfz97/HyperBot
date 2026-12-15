@@ -22,7 +22,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := DefaultGatewayConfig("uid-integration")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.Model = "deepseek-chat"
 	m.APIKey = "sk-integration"

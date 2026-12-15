@@ -250,20 +250,14 @@ func (e *Engine) Shutdown() {
 	})
 }
 
-func (e *Engine) resolveUserID(explicit string) string {
-	if uid := strings.TrimSpace(explicit); uid != "" {
-		return uid
-	}
-	if cfg := e.runtime.config.snapshot(); cfg != nil {
-		return strings.TrimSpace(cfg.DefaultUserID)
-	}
-	return ""
-}
-
 // StartGoal 为指定用户与会话设置活动目标。
 func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective string) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return fmt.Errorf("user id is required")
 	}
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
@@ -280,7 +274,7 @@ func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective str
 
 	key := session.Key{
 		AppName:   e.runtime.agentID,
-		UserID:    e.resolveUserID(userID),
+		UserID:    userID,
 		SessionID: sessionID,
 	}
 	if _, err := goalext.Start(ctx, e.runtime.sessionService, key, objective); err != nil {

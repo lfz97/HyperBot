@@ -219,7 +219,7 @@ func newSingleFakeGateway(t *testing.T, fe *fakeEngine, withConfig bool, opts ..
 	t.Helper()
 	var diskCfg *GatewayConfig
 	if withConfig {
-		diskCfg = DefaultGatewayConfig("uid-test")
+		diskCfg = DefaultGatewayConfig()
 		m := diskCfg.Models[DefaultModelPreset]
 		m.Model = "test-model"
 		m.APIKey = "sk-test"
@@ -270,7 +270,7 @@ func (v testView) StartupInfoJSON() (string, bool) {
 	return v.gw.StartupInfoJSON(v.key.AgentID, v.key.SessionID)
 }
 func (v testView) ListResumeItems() string {
-	return v.gw.ListResumeItems(v.key.AgentID, v.key.UserID, v.key.SessionID, "/tmp/ws")
+	return v.gw.ListResumeItems(v.key.AgentID, v.key.UserID, v.key.SessionID, false)
 }
 func (v testView) SubmitInput(line string) bool {
 	return v.gw.SubmitInput(v.key.AgentID, v.key.UserID, v.key.SessionID, line)
@@ -352,7 +352,7 @@ func waitKeyIdle(t *testing.T, gw *Gateway, key SessionKey) {
 
 func waitRoomIdle(t *testing.T, gw *Gateway, sessionID string) {
 	t.Helper()
-	waitKeyIdle(t, gw, SessionKey{SessionID: sessionID})
+	waitKeyIdle(t, gw, SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: sessionID})
 }
 
 func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
@@ -1049,14 +1049,14 @@ func TestGatewayMultiSessionConcurrencyAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := gw.Submit(SessionKey{SessionID: "s1"}, "hi s1"); !ok {
+	if _, ok := gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s1"}, "hi s1"); !ok {
 		t.Fatal("Submit s1 failed")
 	}
-	if _, ok := gw.Submit(SessionKey{SessionID: "s2"}, "hi s2"); !ok {
+	if _, ok := gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s2"}, "hi s2"); !ok {
 		t.Fatal("Submit s2 failed")
 	}
 	// 同会话并发提交必须拒绝
-	if _, ok := gw.Submit(SessionKey{SessionID: "s1"}, "dup s1"); ok {
+	if _, ok := gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s1"}, "dup s1"); ok {
 		t.Fatal("duplicate concurrent submit on s1 must be rejected")
 	}
 
@@ -1102,8 +1102,8 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 	}
 	v := newTestView(gw, "s1")
 
-	gw.Submit(SessionKey{SessionID: "s1"}, "m1")
-	gw.Submit(SessionKey{SessionID: "s2"}, "m2")
+	gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s1"}, "m1")
+	gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "uid-test", SessionID: "s2"}, "m2")
 	<-started
 	<-started
 
@@ -1129,14 +1129,14 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 		t.Fatal("SubmitInput after Close must fail")
 	}
 	verBefore := v.Version()
-	gw.hub.agentSink(DefaultAgentID).OnRecord(engine.EventScope{SessionID: "s1"}, engine.Record{Type: engine.RecUser, Text: "late"})
+	gw.hub.agentSink(DefaultAgentID).OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "s1"}, engine.Record{Type: engine.RecUser, Text: "late"})
 	if v.Version() != verBefore {
 		t.Fatal("hub.OnRecord after Close must be ignored")
 	}
 }
 
 func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
-	cfg := DefaultGatewayConfig("uid-multi")
+	cfg := DefaultGatewayConfig()
 	dm := cfg.Models[DefaultModelPreset]
 	dm.APIKey = "sk-main"
 	cfg.Models[DefaultModelPreset] = dm
@@ -1455,12 +1455,13 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 		{ID: "legacy", FirstText: "untagged old session"},
 	}
 	gw, _ := newSingleFakeGateway(t, fe, true)
+	gw.store.opts.WorkDir = "/ws/current"
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
 
 	var filtered []ResumeItem
-	raw := gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", "/ws/current")
+	raw := gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", false)
 	if err := json.Unmarshal([]byte(raw), &filtered); err != nil {
 		t.Fatalf("unmarshal filtered: %v", err)
 	}
@@ -1477,7 +1478,7 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 	}
 
 	var all []ResumeItem
-	if err := json.Unmarshal([]byte(gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", "")), &all); err != nil {
+	if err := json.Unmarshal([]byte(gw.ListResumeItems(DefaultAgentID, "uid-test", "here-1", true)), &all); err != nil {
 		t.Fatalf("unmarshal all: %v", err)
 	}
 	if len(all) != 3 {
@@ -1532,7 +1533,7 @@ func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 }
 
 func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
-	cfg := DefaultGatewayConfig("uid-boot")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-boot"
 	cfg.Models[DefaultModelPreset] = m
@@ -1551,16 +1552,20 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	raw := gw.BootstrapJSON()
+	if strings.Contains(raw, `"defaultUser"`) || strings.Contains(raw, `"workspace"`) {
+		t.Fatalf("BootstrapJSON must not expose defaultUser or workspace: %s", raw)
+	}
 	var bs BootstrapState
-	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
+	if err := json.Unmarshal([]byte(raw), &bs); err != nil {
 		t.Fatalf("BootstrapJSON unmarshal: %v", err)
 	}
-	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID || bs.DefaultUser != "uid-boot" || !bs.NeedsAgentPick {
+	if bs.State != BootReady || bs.DefaultAgent != DefaultAgentID || !bs.NeedsAgentPick {
 		t.Fatalf("bootstrap = %+v, want needsAgentPick=true", bs)
 	}
 	if len(bs.Agents) != 2 || bs.Agents[0].ID != DefaultAgentID || bs.Agents[0].Name != "HyperBot" ||
-		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" || bs.Agents[1].Workspace != "/ws/ops" {
-		t.Fatalf("bootstrap agents = %+v, want main and ops with workspace in id order", bs.Agents)
+		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" {
+		t.Fatalf("bootstrap agents = %+v, want main and ops in id order", bs.Agents)
 	}
 }
 
@@ -1684,7 +1689,7 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	}
 	thirdEng := newFakeEngine()
 
-	cfg := DefaultGatewayConfig("uid-sr")
+	cfg := DefaultGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-sr"
 	cfg.Models[DefaultModelPreset] = m
@@ -1742,5 +1747,44 @@ func TestStructuralReloadUsesNewEngineAndInterruptsRetiredEngine(t *testing.T) {
 	if len(cancelled) != 1 || cancelled[0] != reqID {
 		t.Fatalf("InterruptKey must cancel retired active engine (%q), got newEng=%v thirdEng=%v",
 			reqID, cancelled, thirdEng.cancelledIDs)
+	}
+}
+
+func TestGatewayRejectsEmptyUserID(t *testing.T) {
+	fe := newFakeEngine()
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	if reqID, ok := gw.Submit(SessionKey{AgentID: DefaultAgentID, UserID: "  ", SessionID: "s-1"}, "hi"); ok || reqID != "" {
+		t.Fatalf("Submit with empty userID = (%q, %v), want rejected", reqID, ok)
+	}
+	if gw.InterruptKey(SessionKey{AgentID: DefaultAgentID, UserID: "", SessionID: "s-1"}) {
+		t.Fatal("InterruptKey with empty userID must return false")
+	}
+	if gw.NewSession(DefaultAgentID, " ", "s-1") {
+		t.Fatal("NewSession with empty userID must return false")
+	}
+	if gw.ClearRecords(DefaultAgentID, "", "s-1") {
+		t.Fatal("ClearRecords with empty userID must return false")
+	}
+	if err := gw.CheckoutSession(DefaultAgentID, "", "s-1"); err == nil {
+		t.Fatal("CheckoutSession with empty userID must return error")
+	}
+	if err := gw.StartGoal(DefaultAgentID, " ", "s-1", "do work"); err == nil {
+		t.Fatal("StartGoal with empty userID must return error")
+	}
+	if err := gw.StartGoalFor(SessionKey{AgentID: DefaultAgentID, UserID: "", SessionID: "s-1"}, "do work"); err == nil {
+		t.Fatal("StartGoalFor with empty userID must return error")
+	}
+	if _, err := gw.ListSessionsFor(context.Background(), DefaultAgentID, "", ""); err == nil {
+		t.Fatal("ListSessionsFor with empty userID must return error")
+	}
+	if _, err := gw.LoadSessionFor(context.Background(), SessionKey{AgentID: DefaultAgentID, UserID: " ", SessionID: "s-1"}); err == nil {
+		t.Fatal("LoadSessionFor with empty userID must return error")
+	}
+	if raw := gw.ListResumeItems(DefaultAgentID, "", "s-1", false); raw != "[]" {
+		t.Fatalf("ListResumeItems with empty userID = %q, want []", raw)
 	}
 }

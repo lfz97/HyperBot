@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -9,7 +10,18 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"github.com/google/uuid"
 )
+
+// Option 配置 TUI 初始化参数。
+type Option func(*TUI)
+
+// WithUserID 为 TUI 显式注入用户标识（未传或为空时回退内存生成 UUID）。
+func WithUserID(userID string) Option {
+	return func(t *TUI) {
+		t.userID = strings.TrimSpace(userID)
+	}
+}
 
 // TUI 实现 bubbletea Model，事件循环只消费渲染帧与终端事件，重组渲染在 pullCmd goroutine 执行。
 type TUI struct {
@@ -36,11 +48,10 @@ type TUI struct {
 	bannerGen atomic.Uint64
 	// localNotice 保存纯客户端交互触发的短时通知，按时间戳与网关通知比较新旧。
 	localNotice atomic.Pointer[wireNotice]
-	// cursor/agents/defaultUser/agentWorkspaces 仅在事件循环内读写。
-	cursor          map[string]string
-	agents          []wireAgent
-	defaultUser     string
-	agentWorkspaces map[string]string
+	// userID 在启动时初始化并作为默认用户标识；cursor/agents 仅在事件循环内读写。
+	userID string
+	cursor map[string]string
+	agents []wireAgent
 
 	// expand 跨事件循环与 pull goroutine 并发访问（互斥锁保护），spans/anchor 仅在事件循环读写。
 	expand       *expandState
@@ -61,7 +72,7 @@ type TUI struct {
 }
 
 // NewTui 组装主界面与子组件，并注入引擎状态源。
-func NewTui(view EngineView) *TUI {
+func NewTui(view EngineView, opts ...Option) *TUI {
 	t := &TUI{
 		leftPadding:  2,
 		rightPadding: 2,
@@ -78,6 +89,14 @@ func NewTui(view EngineView) *TUI {
 		pull:       newPullState(),
 		expand:     newExpandState(),
 		toolRender: newToolRenderer(paramMappers),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	if strings.TrimSpace(t.userID) == "" {
+		t.userID = uuid.NewString()
 	}
 	return t
 }

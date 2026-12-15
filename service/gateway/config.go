@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"HyperBot/service/engine/config"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -31,7 +29,6 @@ const (
 
 // GatewayConfig 描述 gateway.json 的宿主级配置模型与从 agents/ 扫描得到的 Agent 映射。
 type GatewayConfig struct {
-	User          UserConfig              `json:"user"`
 	Observability config.Observability    `json:"observability"`
 	Models        map[string]config.Model `json:"models"`
 	DefaultAgent  string                  `json:"default_agent,omitempty"`
@@ -40,11 +37,6 @@ type GatewayConfig struct {
 
 	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
-}
-
-// UserConfig 描述网关默认用户标识。
-type UserConfig struct {
-	UserID string `json:"userid"`
 }
 
 // AgentConfig 描述单个具名 Agent 在 agents/<id>/agent.json 中的清单配置。
@@ -75,10 +67,9 @@ type StoreOptions struct {
 }
 
 // DefaultGatewayConfig 返回用于首次初始化或表单预填的内存默认网关配置。
-func DefaultGatewayConfig(defaultUserID string) *GatewayConfig {
+func DefaultGatewayConfig() *GatewayConfig {
 	maxView := config.DefaultMaxViewImages
 	return &GatewayConfig{
-		User: UserConfig{UserID: strings.TrimSpace(defaultUserID)},
 		Observability: config.Observability{
 			Service:  "langfuse",
 			Host:     "",
@@ -209,7 +200,6 @@ func (c *GatewayConfig) Normalize() {
 	if c == nil {
 		return
 	}
-	c.User.UserID = strings.TrimSpace(c.User.UserID)
 	c.Observability.Service = strings.TrimSpace(c.Observability.Service)
 	c.Observability.Host = strings.TrimSpace(c.Observability.Host)
 	c.Observability.Public = strings.TrimSpace(c.Observability.Public)
@@ -409,17 +399,16 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	}
 
 	return &config.Config{
-		AgentID:       agentID,
-		AgentName:     name,
-		DefaultUserID: c.User.UserID,
-		Workspace:     p.workspace,
-		DataDir:       p.dataDir,
-		SkillDirs:     p.skillDirs,
-		OutputDir:     strings.TrimSpace(opts.OutputDir),
-		AgentPrompt:   agentPrompt,
-		Model:         mdl,
-		HttpMcp:       cloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:      cloneStdinMCPs(ag.StdinMcp),
+		AgentID:     agentID,
+		AgentName:   name,
+		Workspace:   p.workspace,
+		DataDir:     p.dataDir,
+		SkillDirs:   p.skillDirs,
+		OutputDir:   strings.TrimSpace(opts.OutputDir),
+		AgentPrompt: agentPrompt,
+		Model:       mdl,
+		HttpMcp:     cloneHttpMCPs(ag.HttpMcp),
+		StdinMcp:    cloneStdinMCPs(ag.StdinMcp),
 	}, nil
 }
 
@@ -461,7 +450,7 @@ func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
 	return cfg.Models[defaultModelPresetFor(cfg.Models)], true
 }
 
-// EnsureDefaultAgent 在模型已配好但未加载任何 Agent 时生成默认 main Agent 并补齐 DefaultAgent 与 UserID，返回是否发生了补齐。
+// EnsureDefaultAgent 在模型已配好但未加载任何 Agent 时生成默认 main Agent 并补齐 DefaultAgent，返回是否发生了补齐。
 func EnsureDefaultAgent(cfg *GatewayConfig) bool {
 	if cfg == nil || len(cfg.Agents) > 0 || len(cfg.Models) == 0 {
 		return false
@@ -473,9 +462,6 @@ func EnsureDefaultAgent(cfg *GatewayConfig) bool {
 			Name:  "HyperBot",
 			Model: preset,
 		},
-	}
-	if strings.TrimSpace(cfg.User.UserID) == "" {
-		cfg.User.UserID = uuid.NewString()
 	}
 	return true
 }
@@ -835,7 +821,7 @@ func (s *ConfigStore) SaveGatewayConfig(cfg *GatewayConfig) (*GatewayConfig, err
 }
 
 func defaultModelTemplate() config.Model {
-	return DefaultGatewayConfig("").Models[DefaultModelPreset]
+	return DefaultGatewayConfig().Models[DefaultModelPreset]
 }
 
 // ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
@@ -861,7 +847,7 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 		}
 	}
 	if cfg == nil {
-		cfg = DefaultGatewayConfig("")
+		cfg = DefaultGatewayConfig()
 	}
 
 	var preset string
@@ -1187,13 +1173,13 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	return cfg.Clone(), nil
 }
 
-// loadOrTemplateLocked 读取已有宿主配置，缺失时用默认模板（补齐 userid），调用方须持 s.mu。
+// loadOrTemplateLocked 读取已有宿主配置，缺失时用默认模板，调用方须持 s.mu。
 func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("stat gateway config: %w", err)
 		}
-		cfg := DefaultGatewayConfig(uuid.NewString())
+		cfg := DefaultGatewayConfig()
 		cfg.Agents = nil
 		return cfg, nil
 	}
@@ -1204,9 +1190,6 @@ func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid gateway config: %w", err)
 	}
-	if strings.TrimSpace(cfg.User.UserID) == "" {
-		cfg.User.UserID = uuid.NewString()
-	}
 	return cfg, nil
 }
 
@@ -1216,7 +1199,7 @@ func (s *ConfigStore) loadForModelSaveLocked() (*GatewayConfig, error) {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("stat gateway config: %w", err)
 		}
-		cfg := DefaultGatewayConfig(uuid.NewString())
+		cfg := DefaultGatewayConfig()
 		cfg.Agents = nil
 		cfg.DefaultAgent = ""
 		return cfg, nil
@@ -1224,9 +1207,6 @@ func (s *ConfigStore) loadForModelSaveLocked() (*GatewayConfig, error) {
 	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
 	if err != nil {
 		return nil, err
-	}
-	if strings.TrimSpace(cfg.User.UserID) == "" {
-		cfg.User.UserID = uuid.NewString()
 	}
 	return cfg, nil
 }

@@ -214,13 +214,12 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	}
 
 	plainCfg := &config.Config{
-		AgentID:       "main",
-		AgentName:     "HyperBot",
-		DefaultUserID: "uid-skill-test",
-		Workspace:     cwd,
-		DataDir:       dataDir,
-		SkillDirs:     []string{skillsDir},
-		OutputDir:     filepath.Join(root, "output"),
+		AgentID:   "main",
+		AgentName: "HyperBot",
+		Workspace: cwd,
+		DataDir:   dataDir,
+		SkillDirs: []string{skillsDir},
+		OutputDir: filepath.Join(root, "output"),
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",

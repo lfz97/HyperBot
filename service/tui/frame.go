@@ -48,7 +48,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootField != nil {
 		t.cfgPage.open(m.bootField, false)
 	}
-	t.recordBootstrapMeta(wireBootstrap{DefaultUser: m.bootUser, Agents: m.agents})
+	t.recordBootstrapMeta(wireBootstrap{Agents: m.agents})
 	if m.bootNeedsPick && !t.currentTarget().valid() && len(t.agents) > 0 {
 		t.openStartupAgentPicker()
 	}
@@ -56,7 +56,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootAgent != "" && !t.currentTarget().valid() {
 		t.setTarget(sessionTarget{
 			agentID:   m.bootAgent,
-			userID:    m.bootUser,
+			userID:    t.userID,
 			sessionID: newSessionID(),
 		})
 		t.resetExpand()

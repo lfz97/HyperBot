@@ -15,7 +15,7 @@ import (
 func newGoalTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := New()
-	e.runtime.config.replace(&config.Config{DefaultUserID: "user"})
+	e.runtime.config.replace(&config.Config{})
 	e.runtime.agentRunner = &Agentrunner{}
 	e.runtime.sessionService = inmemory.NewSessionService()
 	t.Cleanup(func() {
@@ -30,7 +30,7 @@ func readGoal(t *testing.T, e *Engine, userID, sessionID string) (*goalext.Goal,
 	t.Helper()
 	sess, err := e.runtime.sessionService.GetSession(context.Background(), session.Key{
 		AppName:   e.runtime.agentID,
-		UserID:    e.resolveUserID(userID),
+		UserID:    userID,
 		SessionID: sessionID,
 	})
 	if err != nil {
@@ -49,11 +49,11 @@ func readGoal(t *testing.T, e *Engine, userID, sessionID string) (*goalext.Goal,
 func TestStartGoalWritesActiveGoal(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal(context.Background(), "", "session", "  investigate 10.0.0.1  "); err != nil {
+	if err := e.StartGoal(context.Background(), "user", "session", "  investigate 10.0.0.1  "); err != nil {
 		t.Fatalf("StartGoal: %v", err)
 	}
 
-	g, ok := readGoal(t, e, "", "session")
+	g, ok := readGoal(t, e, "user", "session")
 	if !ok {
 		t.Fatal("goal state was not persisted")
 	}
@@ -68,14 +68,14 @@ func TestStartGoalWritesActiveGoal(t *testing.T) {
 func TestStartGoalReplacesExistingGoal(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal(context.Background(), "", "session", "first"); err != nil {
+	if err := e.StartGoal(context.Background(), "user", "session", "first"); err != nil {
 		t.Fatalf("first StartGoal: %v", err)
 	}
-	if err := e.StartGoal(context.Background(), "", "session", "second"); err != nil {
+	if err := e.StartGoal(context.Background(), "user", "session", "second"); err != nil {
 		t.Fatalf("second StartGoal: %v", err)
 	}
 
-	g, ok := readGoal(t, e, "", "session")
+	g, ok := readGoal(t, e, "user", "session")
 	if !ok {
 		t.Fatal("goal state missing after replace")
 	}
@@ -101,26 +101,29 @@ func TestStartGoalIsolatesUsersSharingSessionID(t *testing.T) {
 	}
 }
 
-func TestStartGoalRejectsEmptyObjectiveAndSessionID(t *testing.T) {
+func TestStartGoalRejectsEmptyInputs(t *testing.T) {
 	e := newGoalTestEngine(t)
 
-	if err := e.StartGoal(context.Background(), "", "session", "   "); err == nil {
+	if err := e.StartGoal(context.Background(), "   ", "session", "investigate"); err == nil {
+		t.Fatal("empty user id must be rejected")
+	}
+	if err := e.StartGoal(context.Background(), "user", "session", "   "); err == nil {
 		t.Fatal("empty objective must be rejected")
 	}
-	if _, ok := readGoal(t, e, "", "session"); ok {
+	if _, ok := readGoal(t, e, "user", "session"); ok {
 		t.Fatal("empty objective must not create a goal")
 	}
-	if err := e.StartGoal(context.Background(), "", "   ", "investigate"); err == nil {
+	if err := e.StartGoal(context.Background(), "user", "   ", "investigate"); err == nil {
 		t.Fatal("empty session id must be rejected")
 	}
 }
 
 func TestStartGoalRequiresSessionService(t *testing.T) {
 	e := New()
-	e.runtime.config.replace(&config.Config{DefaultUserID: "user"})
+	e.runtime.config.replace(&config.Config{})
 	e.runtime.agentRunner = &Agentrunner{}
 
-	if err := e.StartGoal(context.Background(), "", "session", "investigate"); !errors.Is(err, ErrEngineNotReady) {
+	if err := e.StartGoal(context.Background(), "user", "session", "investigate"); !errors.Is(err, ErrEngineNotReady) {
 		t.Fatalf("nil session service err = %v, want ErrEngineNotReady", err)
 	}
 }

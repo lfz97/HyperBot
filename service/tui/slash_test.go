@@ -88,8 +88,8 @@ func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
 		t.Fatal("/resume must be handled and return a load cmd")
 	}
 	res.cmd()
-	if e.resumeFilter != "/ws/main" {
-		t.Fatalf("bare /resume must filter by current agent workspace, got %q", e.resumeFilter)
+	if e.resumeAllWorkspaces {
+		t.Fatal("bare /resume must pass allWorkspaces=false")
 	}
 
 	res = tt.dispatchSlash("/resume all")
@@ -97,8 +97,8 @@ func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
 		t.Fatal("/resume all must be handled")
 	}
 	res.cmd()
-	if e.resumeFilter != "" {
-		t.Fatalf("/resume all must pass empty workspace filter, got %q", e.resumeFilter)
+	if !e.resumeAllWorkspaces {
+		t.Fatal("/resume all must pass allWorkspaces=true")
 	}
 }
 
@@ -129,8 +129,8 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 	}
 	m, _ = tt.Update(cmd())
 	tt = m.(*TUI)
-	if tt.resume.busy || !tt.resume.isVisible() || !tt.resume.allWorkspaces || e.resumeFilter != "" {
-		t.Fatalf("after tab toggle to empty scope: busy=%v visible=%v all=%v filter=%q", tt.resume.busy, tt.resume.isVisible(), tt.resume.allWorkspaces, e.resumeFilter)
+	if tt.resume.busy || !tt.resume.isVisible() || !tt.resume.allWorkspaces || !e.resumeAllWorkspaces {
+		t.Fatalf("after tab toggle to empty scope: busy=%v visible=%v all=%v reqAll=%v", tt.resume.busy, tt.resume.isVisible(), tt.resume.allWorkspaces, e.resumeAllWorkspaces)
 	}
 	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "[all workspaces]") || !strings.Contains(plain, "no previous sessions") {
 		t.Fatalf("empty toggled popup must render [all workspaces] and empty hint:\n%s", plain)
@@ -142,14 +142,14 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 	tt = m.(*TUI)
 	m, _ = tt.Update(cmd())
 	tt = m.(*TUI)
-	if tt.resume.allWorkspaces || e.resumeFilter != "/ws/main" {
-		t.Fatalf("second tab must restore [this workspace] filter, got all=%v filter=%q", tt.resume.allWorkspaces, e.resumeFilter)
+	if tt.resume.allWorkspaces || e.resumeAllWorkspaces {
+		t.Fatalf("second tab must restore [this workspace] mode, got all=%v reqAll=%v", tt.resume.allWorkspaces, e.resumeAllWorkspaces)
 	}
 }
 
 func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","defaultUser":"uid-test","agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`
+	e.bootstrapJSON = `{"state":"ready","defaultAgent":"main","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
 
 	// 裸 /agent 打开可关闭浮层，按 Slash UI 列对齐并预选中当前 main
 	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {

@@ -59,7 +59,7 @@ func TestPullOnceComposesSameFatalOnlyOnce(t *testing.T) {
 
 func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	fake := &fakeView{}
-	tu := NewTui(fake)
+	tu := NewTui(fake, WithUserID("uid-test"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
 	tu.width, tu.height = 100, 30
 
@@ -72,8 +72,8 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	if !ok {
 		t.Fatal("pullOnce failed")
 	}
-	if frame.bootAgent != "main" || frame.bootUser != "uid-test" {
-		t.Fatalf("frame must carry the gateway defaults: %+v", frame)
+	if frame.bootAgent != "main" {
+		t.Fatalf("frame must carry the gateway default agent: %+v", frame)
 	}
 	updated, _ := tu.applyFrame(frame)
 	tu = updated.(*TUI)
@@ -129,9 +129,9 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 
 func TestPullStartupAgentPickerFlow(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","defaultAgent":"main","defaultUser":"uid-boot","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default","workspace":"/ws/main"},{"id":"ops","name":"OpsBot","model":"fast","workspace":"/ws/ops"}]}`,
+		bootstrapJSON: `{"state":"ready","defaultAgent":"main","needsAgentPick":true,"agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
 	}
-	tu := NewTui(fake)
+	tu := NewTui(fake, WithUserID("uid-boot"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
 	tu.width, tu.height = 100, 30
 

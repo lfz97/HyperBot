@@ -14,7 +14,7 @@ const (
 	bannerGradientTo   = "#A78BFA"
 
 	bannerTitle     = "HyperBot"
-	bannerVersion   = "v3"
+	bannerVersion   = "v4"
 	bannerLogoGap   = 3
 	bannerLogoW     = 19
 	bannerRightMinW = 24 // 右栏宽度下限，低于则降级为紧凑布局

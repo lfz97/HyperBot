@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // recordingView 记录斜杠命令触发的引擎提交与 goal 参数。
@@ -16,12 +17,14 @@ type recordingView struct {
 	goalErr       error
 }
 
-func (r *recordingView) SubmitInput(line string) bool {
+func (r *recordingView) SubmitInput(agentID, userID, sessionID, line string) bool {
+	r.key(agentID, userID, sessionID)
 	r.submitted = line
 	return true
 }
 
-func (r *recordingView) StartGoal(objective string) error {
+func (r *recordingView) StartGoal(agentID, userID, sessionID, objective string) error {
+	r.key(agentID, userID, sessionID)
 	r.goalObjective = objective
 	if r.goalErr != nil {
 		return r.goalErr
@@ -36,15 +39,19 @@ func (r *recordingView) StartGoal(objective string) error {
 func newSlashTestTUI() (*TUI, *recordingView) {
 	e := &recordingView{}
 	ta, _ := NewPrettyTextArea(0, 1, 0)
-	return &TUI{
-		engine:     e,
-		ta:         ta,
-		vp:         NewPrettyViewport(0, 1),
-		slashPopup: newSlashPopup(),
-		resume:     newResumeList(),
-		cfgPage:    newConfigPage(),
-		expand:     newExpandState(),
-	}, e
+	tu := &TUI{
+		engine:      e,
+		ta:          ta,
+		vp:          NewPrettyViewport(0, 1),
+		slashPopup:  newSlashPopup(),
+		resume:      newResumeList(),
+		agentList:   newAgentList(),
+		agentCreate: newAgentCreatePage(),
+		cfgPage:     newConfigPage(),
+		expand:      newExpandState(),
+	}
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-test"})
+	return tu, e
 }
 
 func specialKey(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code} }
@@ -66,10 +73,253 @@ func TestDispatchSlashGoal(t *testing.T) {
 			res.handled, res.prompt, res.keepInput)
 	}
 
-	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "hello", "/", ""} {
+	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/add-agentx", "/resumeall", "/agentops", "/reloadx", "hello", "/", ""} {
 		if res := tt.dispatchSlash(in); res.handled {
 			t.Errorf("dispatchSlash(%q) handled=true, want false", in)
 		}
+	}
+}
+
+func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.syncBootstrapMeta()
+
+	res := tt.dispatchSlash("/resume")
+	if !res.handled || res.cmd == nil {
+		t.Fatal("/resume must be handled and return a load cmd")
+	}
+	res.cmd()
+	if e.resumeAllWorkspaces {
+		t.Fatal("bare /resume must pass allWorkspaces=false")
+	}
+
+	res = tt.dispatchSlash("/resume all")
+	if !res.handled || res.cmd == nil {
+		t.Fatal("/resume all must be handled")
+	}
+	res.cmd()
+	if !e.resumeAllWorkspaces {
+		t.Fatal("/resume all must pass allWorkspaces=true")
+	}
+}
+
+func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.syncBootstrapMeta()
+	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+
+	res := tt.dispatchSlash("/resume")
+	if res.cmd == nil {
+		t.Fatal("/resume must return load cmd")
+	}
+	m, _ := tt.Update(res.cmd())
+	tt = m.(*TUI)
+	if !tt.resume.isVisible() || tt.resume.allWorkspaces {
+		t.Fatalf("resume popup must start visible in [this workspace] mode: visible=%v all=%v", tt.resume.isVisible(), tt.resume.allWorkspaces)
+	}
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "[this workspace]") {
+		t.Fatalf("resume title missing [this workspace]:\n%s", plain)
+	}
+
+	// 按 Tab 切换到 all workspaces，即使结果为空也保持弹框可见并提示再按 Tab 切回
+	e.resumeJSON = "[]"
+	m, cmd := tt.keyMsgHandler(specialKey(tea.KeyTab))
+	tt = m.(*TUI)
+	if !tt.resume.busy || cmd == nil {
+		t.Fatal("tab must mark resume busy and return reload cmd")
+	}
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if tt.resume.busy || !tt.resume.isVisible() || !tt.resume.allWorkspaces || !e.resumeAllWorkspaces {
+		t.Fatalf("after tab toggle to empty scope: busy=%v visible=%v all=%v reqAll=%v", tt.resume.busy, tt.resume.isVisible(), tt.resume.allWorkspaces, e.resumeAllWorkspaces)
+	}
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "[all workspaces]") || !strings.Contains(plain, "no previous sessions") {
+		t.Fatalf("empty toggled popup must render [all workspaces] and empty hint:\n%s", plain)
+	}
+
+	// 再按 Tab 切回 this workspace
+	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+	m, cmd = tt.keyMsgHandler(specialKey(tea.KeyTab))
+	tt = m.(*TUI)
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if tt.resume.allWorkspaces || e.resumeAllWorkspaces {
+		t.Fatalf("second tab must restore [this workspace] mode, got all=%v reqAll=%v", tt.resume.allWorkspaces, e.resumeAllWorkspaces)
+	}
+}
+
+func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
+	e := &recordingView{}
+	tt := NewTui(e, WithUserID("uid-test"))
+	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max"},{"id":"ops","name":"OpsBot","model":"fast","running":true}]}`
+	tt.setTarget(sessionTarget{agentID: "hyperbot", userID: "uid-test", sessionID: "sess-test"})
+
+	// 裸 /agent 打开可关闭浮层：行首只显示一个名称、列对齐、预选中当前 hyperbot、运行中 Agent 行尾追加 · running
+	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
+		t.Fatal("bare /agent must open dismissible picker")
+	}
+	if got := tt.agentList.index; got != 0 {
+		t.Fatalf("picker must focus current agent hyperbot, got index %d", got)
+	}
+	rawView := tt.agentList.View(100, 24)
+	plain := ansi.Strip(rawView)
+	if !strings.Contains(plain, "Switch Agent") ||
+		!strings.Contains(plain, "qwen4-max  · current") ||
+		!strings.Contains(plain, "fast  · running") {
+		t.Fatalf("unexpected agent picker view:\n%s", plain)
+	}
+	if strings.Contains(plain, "hyperbot") {
+		t.Fatalf("picker must not duplicate agent ID alongside Name:\n%s", plain)
+	}
+	var mainLine, opsLine string
+	for _, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, "HyperBot") {
+			mainLine = ln
+		}
+		if strings.Contains(ln, "OpsBot") {
+			opsLine = ln
+		}
+	}
+	if mainLine == "" || opsLine == "" {
+		t.Fatalf("missing rows in agent picker view:\n%s", plain)
+	}
+	if strings.HasSuffix(strings.TrimSpace(mainLine), "· running") {
+		t.Fatalf("idle agent row must not show · running: %q", mainLine)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(opsLine), "· running") {
+		t.Fatalf("running agent row must end with · running: %q", opsLine)
+	}
+	// 非选中运行行上的 · running 应带绿色高亮 ANSI 样式
+	if opsRaw := func() string {
+		for _, ln := range strings.Split(rawView, "\n") {
+			if strings.Contains(ansi.Strip(ln), "OpsBot") {
+				return ln
+			}
+		}
+		return ""
+	}(); opsRaw == opsLine {
+		t.Fatalf("expected green ANSI highlight on unselected running marker: %q", opsRaw)
+	}
+	// 两行模型列起始位置必须对齐
+	if ansi.StringWidth(mainLine[:strings.Index(mainLine, "qwen4-max")]) != ansi.StringWidth(opsLine[:strings.Index(opsLine, "fast")]) {
+		t.Fatalf("agent picker columns not aligned:\n%q\n%q", mainLine, opsLine)
+	}
+
+	// 弹窗打开期间，pull 帧实时刷新各 Agent 的 running 状态且不移动用户焦点
+	tt.keyMsgHandler(specialKey(tea.KeyDown))
+	if tt.agentList.index != 1 {
+		t.Fatalf("expected cursor on ops (index 1), got %d", tt.agentList.index)
+	}
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max","running":true},{"id":"ops","name":"OpsBot","model":"fast","running":false}]}`
+	liveFrame, ok := tt.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce while picker open failed")
+	}
+	updated, _ := tt.applyFrame(liveFrame)
+	tt = updated.(*TUI)
+	if tt.agentList.index != 1 {
+		t.Fatalf("live bootstrap refresh must preserve cursor on ops, got %d", tt.agentList.index)
+	}
+	refreshed := ansi.Strip(tt.agentList.View(100, 24))
+	if !strings.Contains(refreshed, "qwen4-max  · current  · running") || strings.Contains(refreshed, "fast  · running") {
+		t.Fatalf("live refresh did not update running markers:\n%s", refreshed)
+	}
+
+	// 键盘回车本地切到 ops（不经过 CheckoutSession）
+	tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	if tt.agentList.isVisible() {
+		t.Fatal("enter on agent picker must close popup")
+	}
+	if got := tt.currentTarget().agentID; got != "ops" {
+		t.Fatalf("target agent = %q, want ops", got)
+	}
+	if len(e.openedKeys) != 0 {
+		t.Fatalf("agent switch must be client-only without CheckoutSession: %+v", e.openedKeys)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "switched to agent ops") {
+		t.Fatalf("local notice = %q, want switched to agent ops", got)
+	}
+
+	// 运行中也允许通过 /agent <id> 切回 hyperbot，且复用原会话游标；展示名 /agent OpsBot 同样生效
+	tt.running = true
+	back := tt.dispatchSlash("/agent hyperbot")
+	if !back.handled || back.cmd != nil {
+		t.Fatalf("/agent hyperbot must switch synchronously: %+v", back)
+	}
+	if tgt := tt.currentTarget(); tgt.agentID != "hyperbot" || tgt.sessionID != "sess-test" {
+		t.Fatalf("switching back must reuse cursor, got %+v", tgt)
+	}
+	if len(e.openedKeys) != 0 {
+		t.Fatalf("switching back while running must not call CheckoutSession: %+v", e.openedKeys)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "switched to agent hyperbot") {
+		t.Fatalf("local switch-back notice = %q", got)
+	}
+
+	byName := tt.dispatchSlash("/agent OpsBot")
+	if !byName.handled || tt.currentTarget().agentID != "ops" {
+		t.Fatalf("/agent OpsBot by display name failed: target=%+v", tt.currentTarget())
+	}
+
+	// 未知 Agent 停留在原目标并给出提示
+	tt.dispatchSlash("/agent missing")
+	if got := tt.currentTarget().agentID; got != "ops" {
+		t.Fatalf("unknown agent must keep current target, got %q", got)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "unknown agent missing") {
+		t.Fatalf("unknown agent notice = %q", got)
+	}
+}
+
+func TestNewConversationRejectedWhileRunning(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.running = true
+	before := tt.currentTarget().sessionID
+
+	res := tt.dispatchSlash("/new")
+	if !res.handled {
+		t.Fatal("/new must be handled")
+	}
+	if e.newCalls != 0 || tt.currentTarget().sessionID != before {
+		t.Fatalf("/new while running must not create new session: calls=%d sid=%q", e.newCalls, tt.currentTarget().sessionID)
+	}
+	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "try /new later") {
+		t.Fatalf("running /new must show busy_new notice, got %q", got)
+	}
+}
+
+func TestNewConversationGeneratesClientOwnedSessionID(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	before := tt.currentTarget().sessionID
+
+	if res := tt.dispatchSlash("/new"); !res.handled {
+		t.Fatal("/new must be handled")
+	}
+	after := tt.currentTarget()
+	if after.sessionID == "" || after.sessionID == before {
+		t.Fatalf("/new must move to a fresh client-generated session: %q -> %q", before, after.sessionID)
+	}
+	if after.agentID != "main" || after.userID != "uid-test" {
+		t.Fatalf("/new must keep agent and user: %+v", after)
+	}
+	if e.newCalls != 1 || e.clearCalls != 0 {
+		t.Fatalf("NewSession owns the fresh room; TUI must not call ClearRecords: new=%d clear=%d", e.newCalls, e.clearCalls)
+	}
+	if e.lastKey.sessionID != after.sessionID {
+		t.Fatalf("NewSession addressed %q, want %q", e.lastKey.sessionID, after.sessionID)
+	}
+}
+
+func TestSubmitAddressesClientOwnedTriple(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.setTarget(sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"})
+
+	if !tt.submitInput("hello") {
+		t.Fatal("submitInput failed")
+	}
+	if e.lastKey != (sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"}) {
+		t.Fatalf("submit addressed %+v, want the TUI-owned triple", e.lastKey)
 	}
 }
 
@@ -138,5 +388,219 @@ func TestDispatchSlashConfigAndPopup(t *testing.T) {
 	if !tt.cfgPage.isVisible() || !tt.cfgPage.dismissible {
 		t.Fatalf("/config must open dismissible configPage, got visible=%v dismissible=%v",
 			tt.cfgPage.isVisible(), tt.cfgPage.dismissible)
+	}
+}
+
+func TestDispatchSlashReloadAndStateSync(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	tt.syncBootstrapMeta()
+
+	// /re 仍优先命中 /resume，/rel 唯一命中 /reload
+	tt.ta.SetValue("/re")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/resume" {
+		t.Fatalf("/re selected=%q ok=%v, want /resume", sel, ok)
+	}
+	tt.ta.SetValue("/rel")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/reload" {
+		t.Fatalf("/rel selected=%q ok=%v, want /reload", sel, ok)
+	}
+
+	// 运行期亦允许裸 /reload，默认仅重载当前激活 Agent ("main")
+	tt.running = true
+	res := tt.dispatchSlash("/reload")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/reload dispatch = %+v, want handled=true keepInput=false non-nil cmd", res)
+	}
+	genBefore := tt.bannerGen.Load()
+	msg := res.cmd()
+	m, _ := tt.Update(msg)
+	tt = m.(*TUI)
+	if len(e.reloadCalls) != 1 || e.reloadCalls[0] != "main" {
+		t.Fatalf("bare /reload on main reloadCalls = %+v, want [\"main\"]", e.reloadCalls)
+	}
+	if tt.bannerGen.Load() != genBefore+1 || !tt.forceCompose.Load() {
+		t.Fatalf("reloadDoneMsg must bump bannerGen and forceCompose")
+	}
+
+	// 切换当前 Agent 为 ops 后再运行裸 /reload，应仅重载 ops
+	tt.switchAgentByID("ops")
+	res = tt.dispatchSlash("/reload")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/reload on ops dispatch = %+v", res)
+	}
+	res.cmd()
+	if len(e.reloadCalls) != 2 || e.reloadCalls[1] != "ops" {
+		t.Fatalf("bare /reload on ops reloadCalls = %+v, want [\"main\", \"ops\"]", e.reloadCalls)
+	}
+
+	// /reload all 与 /reload ALL：透传 "" 重载全部 Agent
+	for _, cmdLine := range []string{"/reload all", "/reload  ALL "} {
+		res = tt.dispatchSlash(cmdLine)
+		if !res.handled || res.keepInput || res.cmd == nil {
+			t.Fatalf("%q dispatch = %+v", cmdLine, res)
+		}
+		res.cmd()
+	}
+	if len(e.reloadCalls) != 4 || e.reloadCalls[2] != "" || e.reloadCalls[3] != "" {
+		t.Fatalf("/reload all reloadCalls = %+v, want [\"main\", \"ops\", \"\", \"\"]", e.reloadCalls)
+	}
+
+	// 非 all 的多余参数按 reload_usage 警告保留输入且不调用网关 Reload
+	res = tt.dispatchSlash("/reload ops")
+	if !res.handled || !res.keepInput || res.cmd != nil {
+		t.Fatalf("/reload ops dispatch = %+v, want handled=true keepInput=true cmd=nil", res)
+	}
+	if len(e.reloadCalls) != 4 {
+		t.Fatalf("invalid /reload arg must not call EngineView.Reload, got %+v", e.reloadCalls)
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "reload_usage" {
+		t.Fatalf("local notice after /reload ops = %+v, want warning reload_usage", ln)
+	}
+
+	// 若当前激活 Agent 在重载后被移除，自动切回首个可用 Agent
+	tt.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	m, _ = tt.Update(reloadDoneMsg{agentID: ""})
+	tt = m.(*TUI)
+	if got := tt.currentTarget().agentID; got != "main" {
+		t.Fatalf("current agent after disappearing on reload = %q, want main", got)
+	}
+
+	// 重载失败时不递增 bannerGen、不破坏已有 agents
+	genErrBefore := tt.bannerGen.Load()
+	tt.forceCompose.Store(false)
+	m, _ = tt.Update(reloadDoneMsg{err: errors.New("reload failed")})
+	tt = m.(*TUI)
+	if tt.bannerGen.Load() != genErrBefore || tt.forceCompose.Load() {
+		t.Fatal("failed reload must not bump bannerGen or forceCompose")
+	}
+
+	if got := noticeText("config_reloaded", nil); got != "config reloaded" {
+		t.Fatalf("noticeText(config_reloaded) = %q", got)
+	}
+	if got := noticeText("agent_reloaded", map[string]string{"id": "ops"}); got != "agent ops reloaded" {
+		t.Fatalf("noticeText(agent_reloaded) = %q", got)
+	}
+	if got := noticeText("reload_usage", nil); got != "usage: /reload [all]" {
+		t.Fatalf("noticeText(reload_usage) = %q", got)
+	}
+}
+
+func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
+	e := &recordingView{
+		fakeView: fakeView{
+			bootstrapJSON: `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`,
+		},
+	}
+	tt := NewTui(e, WithUserID("uid-test"))
+	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tt.width, tt.height = 100, 30
+	tt.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-test"})
+	tt.syncBootstrapMeta()
+
+	// /a 仍优先命中 /agent，/ad 唯一命中 /add-agent
+	tt.ta.SetValue("/a")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/agent" {
+		t.Fatalf("/a selected=%q ok=%v, want /agent", sel, ok)
+	}
+	tt.ta.SetValue("/ad")
+	tt.refilterSlashItems()
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/add-agent" {
+		t.Fatalf("/ad selected=%q ok=%v, want /add-agent", sel, ok)
+	}
+	tt.ta.Reset()
+	tt.slashPopup.switchVisibility(false)
+
+	// 1. 裸 /add-agent 打开运行期可关闭浮层，Esc 关闭而不退出应用
+	if res := tt.dispatchSlash("/add-agent"); !res.handled || res.cmd != nil {
+		t.Fatalf("bare /add-agent = %+v, want handled with nil cmd", res)
+	}
+	if !tt.agentCreate.isVisible() || !tt.agentCreate.dismissible {
+		t.Fatalf("bare /add-agent must open dismissible modal: visible=%v dismissible=%v", tt.agentCreate.isVisible(), tt.agentCreate.dismissible)
+	}
+	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintRuntime) {
+		t.Fatalf("runtime /add-agent draw missing runtime copy:\n%s", plain)
+	}
+	m, escCmd := tt.keyMsgHandler(specialKey(tea.KeyEscape))
+	tt = m.(*TUI)
+	if escCmd != nil || tt.agentCreate.isVisible() {
+		t.Fatalf("esc in dismissible /add-agent must close modal with nil cmd: visible=%v cmd=%v", tt.agentCreate.isVisible(), escCmd)
+	}
+
+	// 2. 弹窗提交：后端报错留在弹窗，改名重试成功后关闭弹窗、切入新 Agent 并弹通知
+	e.createAgent = func(name string) (string, error) {
+		switch name {
+		case "dup":
+			return "", errors.New(`agent "dup" already exists`)
+		case "Ops Bot":
+			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+			return "ops-bot", nil
+		case "Research Bot":
+			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"},{"id":"research-bot","name":"Research Bot","model":"default"}]}`
+			return "research-bot", nil
+		default:
+			return "", errors.New("unexpected agent name: " + name)
+		}
+	}
+	tt.dispatchSlash("/add-agent")
+	for _, r := range "dup" {
+		tt.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd := tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if !tt.agentCreate.isVisible() || !strings.Contains(tt.agentCreate.errText, "already exists") {
+		t.Fatalf("modal error must stay visible with errText, visible=%v err=%q", tt.agentCreate.isVisible(), tt.agentCreate.errText)
+	}
+	for range "dup" {
+		tt.keyMsgHandler(specialKey(tea.KeyBackspace))
+	}
+	for _, r := range "Ops Bot" {
+		tt.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	_, cmd = tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	m, _ = tt.Update(cmd())
+	tt = m.(*TUI)
+	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "ops-bot" {
+		t.Fatalf("after modal create expected ops-bot and closed modal, got visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params["id"] != "ops-bot" {
+		t.Fatalf("local notice after modal create = %+v", ln)
+	}
+
+	// 3. 运行中也支持一步命令 /add-agent <name>，失败时不开弹窗并写警告通知
+	tt.running = true
+	resDirect := tt.dispatchSlash("/add-agent Research Bot")
+	if !resDirect.handled || resDirect.cmd == nil {
+		t.Fatalf("/add-agent Research Bot must return createAgentCmd: %+v", resDirect)
+	}
+	m, _ = tt.Update(resDirect.cmd())
+	tt = m.(*TUI)
+	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "research-bot" {
+		t.Fatalf("direct /add-agent expected switch to research-bot without opening modal, visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
+	}
+	if len(e.createAgentCalls) != 3 || e.createAgentCalls[2] != "Research Bot" {
+		t.Fatalf("createAgentCalls = %v", e.createAgentCalls)
+	}
+
+	resFail := tt.dispatchSlash("/add-agent dup")
+	m, _ = tt.Update(resFail.cmd())
+	tt = m.(*TUI)
+	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "research-bot" {
+		t.Fatalf("failed direct /add-agent must not open modal or switch target: visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "agent_create_failed" {
+		t.Fatalf("failed direct /add-agent notice = %+v, want warning agent_create_failed", ln)
+	}
+
+	if got := noticeText("agent_created", map[string]string{"id": "ops-bot"}); got != "created agent ops-bot" {
+		t.Fatalf("noticeText(agent_created) = %q", got)
+	}
+	if got := noticeText("agent_create_failed", map[string]string{"err": "exists"}); got != "failed to create agent: exists" {
+		t.Fatalf("noticeText(agent_create_failed) = %q", got)
 	}
 }

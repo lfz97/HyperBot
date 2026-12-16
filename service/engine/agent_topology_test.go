@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"HyperBot/service/engine/config"
 	hyperbotsession "HyperBot/service/engine/session"
@@ -22,8 +23,9 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 	}
-	e := GetEngineService("HyperBot")
+	e := New()
 	r := e.runtime
+	r.agentID = "main"
 	r.agentName = "HyperBot"
 	r.systemPrompt = "MAIN PROMPT"
 	r.workerPrompt = "WORKER PROMPT"
@@ -79,8 +81,12 @@ func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 		t.Fatalf("initWorker: %v", err)
 	}
 
-	if got := main.Info().Name; got != "HyperBot" {
-		t.Fatalf("main agent name=%q, want %q", got, "HyperBot")
+	// 框架层 agent 名用稳定主键 agentID（决定 session/todo 存储键），展示名只进提示词与描述
+	if got := main.Info().Name; got != "main" {
+		t.Fatalf("main agent name=%q, want %q", got, "main")
+	}
+	if !strings.Contains(main.Info().Description, "HyperBot") {
+		t.Fatalf("main description must carry display name, got %q", main.Info().Description)
 	}
 	if got := worker.Info().Name; got != workerAgentName {
 		t.Fatalf("worker name=%q, want %q", got, workerAgentName)
@@ -232,21 +238,108 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 
 func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.runtime.configFolderPath = ".hyperbot"
-	e.runtime.exeDir = "/tmp/hyperbot-test"
+	e.runtime.outputDir = "/tmp/hyperbot-test/output"
+	e.runtime.agentPrompt = "# Agent\nYou are HyperBot, an autonomous agent."
 
 	e.runtime.buildSystemPrompt()
 	e.runtime.buildWorkerPrompt()
 
+	sysPrompt, wkPrompt := e.runtime.systemPrompt, e.runtime.workerPrompt
 	for name, prompt := range map[string]string{
-		"systemprompt.md": e.runtime.systemPrompt,
-		"workerprompt.md": e.runtime.workerPrompt,
+		"runtime_protocol.md": sysPrompt,
+		"workerprompt.md":     wkPrompt,
 	} {
 		if strings.Contains(prompt, "{{") {
 			t.Errorf("%s still contains an unresolved placeholder", name)
 		}
-		if !strings.Contains(prompt, "HyperBot") {
-			t.Errorf("%s: {{NAME}} was not substituted", name)
+	}
+	if !strings.Contains(wkPrompt, "HyperBot") {
+		t.Error("workerprompt.md: {{NAME}} was not substituted with the display name")
+	}
+	// 人设由 Gateway 注入并置于最前，引擎协议段紧随其后
+	if !strings.HasPrefix(sysPrompt, "# Agent\nYou are HyperBot") {
+		t.Errorf("system prompt must lead with the injected AgentPrompt, got %q", sysPrompt[:min(60, len(sysPrompt))])
+	}
+	if !strings.Contains(sysPrompt, "# Status Block") || !strings.Contains(sysPrompt, "[IN-FLIGHT]") {
+		t.Error("system prompt must still carry the engine runtime protocol")
+	}
+	// 宿主配置概念已整体上移到 Gateway，引擎提示词不得再出现
+	for _, hostConcept := range []string{"gateway.json", "hyperbot.log", "Config Directory"} {
+		if strings.Contains(sysPrompt, hostConcept) {
+			t.Errorf("engine system prompt must not mention host concept %q", hostConcept)
 		}
+	}
+}
+
+func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
+	hostTool := functionTools.GetTodoTools()[0]
+	e := New(WithHostTools(hostTool))
+	e.runtime.agentID = "main"
+	e.runtime.config.replace(&config.Config{Model: config.Model{
+		APIType: "openai", Model: "test-model", MaxTokens: 1024, ContextWindow: 8192,
+	}})
+	repo, err := skill.NewFSRepository(t.TempDir())
+	if err != nil {
+		t.Fatalf("skill repo: %v", err)
+	}
+	e.runtime.skillRepo = repo
+	e.runtime.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
+	e.runtime.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
+
+	main, err := e.runtime.initMainAgent()
+	if err != nil {
+		t.Fatalf("initMainAgent: %v", err)
+	}
+	worker, err := e.runtime.initWorker()
+	if err != nil {
+		t.Fatalf("initWorker: %v", err)
+	}
+	name := hostTool.Declaration().Name
+	if !toolNameSet(main.Tools())[name] {
+		t.Errorf("main agent must have host tool %q", name)
+	}
+	if toolNameSet(worker.Tools())[name] {
+		t.Errorf("worker must not have host tool %q", name)
+	}
+}
+
+func TestBuiltinSkillsOnlyVisibleWhenInjected(t *testing.T) {
+	builtin, err := NewEmbedSkillRepo(fstest.MapFS{
+		"b/host-guide/SKILL.md": {Data: []byte("---\nname: host-guide\ndescription: injected\n---\nbody\n")},
+	}, "b")
+	if err != nil {
+		t.Fatalf("NewEmbedSkillRepo: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		opts    []Option
+		wantHas bool
+	}{
+		{name: "without WithBuiltinSkills", opts: nil, wantHas: false},
+		{name: "with WithBuiltinSkills", opts: []Option{WithBuiltinSkills(builtin)}, wantHas: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := New(tc.opts...)
+			repo := e.runtime.mainSkillRepo()
+			hasGuide := false
+			if repo != nil {
+				for _, s := range repo.Summaries() {
+					if s.Name == "host-guide" {
+						hasGuide = true
+					}
+				}
+			}
+			if hasGuide != tc.wantHas {
+				t.Errorf("mainSkillRepo has host-guide=%v, want %v", hasGuide, tc.wantHas)
+			}
+			if workerRepo := e.runtime.skillRepo; workerRepo != nil {
+				for _, s := range workerRepo.Summaries() {
+					if s.Name == "host-guide" {
+						t.Errorf("worker skillRepo must never expose injected builtin skill")
+					}
+				}
+			}
+		})
 	}
 }

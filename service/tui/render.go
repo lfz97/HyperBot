@@ -8,12 +8,11 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 // composeView 全量重放消息日志，生成整屏视图文本与可折叠块行号索引。
 func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
-	recs := t.fetchRecords()
+	recs := t.fetchRecords(st.target)
 	var blocks []viewBlock
 	if st.bannerDone {
 		blocks = append(blocks, viewBlock{text: strings.Trim(st.banner, "\n")})
@@ -30,7 +29,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 		}
 
 		if rec.Type == "delta" {
-			var m model.Message
+			var m wireMessage
 			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
 				continue
 			}
@@ -47,7 +46,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 			}
 
 		} else if rec.Type == "message" {
-			var m model.Message
+			var m wireMessage
 			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
 				continue
 			}
@@ -89,7 +88,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	if st.lastFatal != nil && st.lastFatal.Text != "" {
 		blocks = append(blocks, viewBlock{text: renderFatal(st.lastFatal.Text, w)})
 	}
-	st.todo = renderTodoBar(t.fetchTodo(), w)
+	st.todo = renderTodoBar(t.fetchTodo(st.target), w)
 	return composeBlocks(blocks)
 }
 
@@ -115,7 +114,7 @@ var boundaryViews = map[string]func(text string, w int) string{
 }
 
 // bufferToolCalls 合并增量或定稿工具调用参数至 toolBuf；定稿消息会覆盖流式片段，避免参数重复拼接。
-func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwrite bool) {
+func bufferToolCalls(m *wireMessage, toolBuf map[string]*wireToolCall, overwrite bool) {
 	for i, tc := range m.ToolCalls {
 		key := tc.ID
 		if key == "" {
@@ -129,7 +128,7 @@ func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwri
 		if tc.Function.Name != "" {
 			entry.name = tc.Function.Name
 		}
-		args := string(tc.Function.Arguments)
+		args := tc.Function.Arguments
 		if overwrite {
 			if args != "" {
 				entry.args = args
@@ -141,7 +140,7 @@ func bufferToolCalls(m *model.Message, toolBuf map[string]*wireToolCall, overwri
 }
 
 // takeToolResult 按 ToolID 取出并消费已缓冲的工具调用，无匹配返回 nil。
-func takeToolResult(m *model.Message, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
+func takeToolResult(m *wireMessage, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
 	entry := toolBuf[m.ToolID]
 	if entry == nil {
 		return nil, ""
@@ -233,10 +232,22 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try again later"
 	case "busy_resume":
 		return "agent is running, try /resume later"
-	case "busy_config":
-		return "agent is running, try /config later"
+	case "agent_unknown":
+		return "unknown agent " + p("id") + ", use /agent to list them"
+	case "agent_switched":
+		return "switched to agent " + p("id")
+	case "agent_created":
+		return "created agent " + p("id")
+	case "agent_create_failed":
+		return "failed to create agent: " + p("err")
 	case "config_updated":
 		return "config updated"
+	case "config_reloaded":
+		return "config reloaded"
+	case "agent_reloaded":
+		return "agent " + p("id") + " reloaded"
+	case "reload_usage":
+		return "usage: /reload [all]"
 	case "goal_usage":
 		return "usage: /goal <objective>"
 	case "goal_started":
@@ -246,7 +257,11 @@ func noticeText(code string, params map[string]string) string {
 	case "engine_not_ready":
 		return "engine is not ready"
 	case "resume_empty":
-		return "no previous sessions in this directory"
+		return "no previous sessions in this workspace, try /resume all"
+	case "resume_empty_all":
+		return "no previous sessions"
+	case "resume_failed":
+		return "failed to read session list: " + p("err")
 	case "resumed":
 		return "resumed session " + p("id")
 	case "obs_unsupported":
@@ -257,6 +272,10 @@ func noticeText(code string, params map[string]string) string {
 		return "langfuse tracing enabled"
 	case "config_reload_failed":
 		return "config reload failed, using previous config: " + p("err")
+	case "agent_ignored":
+		return "ignored invalid agent config: " + p("err")
+	case "agent_start_failed":
+		return "failed to start agent " + p("id") + ": " + p("err")
 	case "session_db_dir_failed":
 		return "sqlite session db directory create failed (" + p("err") + "), fallback to in-memory session service"
 	case "session_service_failed":
@@ -277,7 +296,11 @@ const hintSpinnerW = 12 // 底部 spinner 固定占宽，hint 须扣除该宽度
 
 // composeHint 按可用宽度逐档降级生成底部常驻操作提示。
 func composeHint(running bool, w int) string {
-	avail := w - hintSpinnerW
+	return composeHintForWidth(running, w-hintSpinnerW)
+}
+
+// composeHintForWidth 在给定右侧剩余宽度下逐档降级生成底部常驻操作提示。
+func composeHintForWidth(running bool, avail int) string {
 	full := "type / for commands · click ▸ to expand"
 	if running {
 		full = "esc to interrupt · " + full

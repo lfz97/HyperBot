@@ -7,14 +7,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-// eventHub 承接 engine.EngineSink 回调，按 sessionID 路由更新会话房间，
-// 并作为后续多端实时订阅与扇出广播的扩展落脚点。
+// eventHub 承接多个 Engine 实例的 EngineSink 回调，并按 SessionKey 路由更新房间或全局通知槽位。
 type eventHub struct {
 	g      *Gateway
 	closed atomic.Bool
 }
-
-var _ engine.EngineSink = (*eventHub)(nil)
 
 func newEventHub(g *Gateway) *eventHub {
 	return &eventHub{g: g}
@@ -31,48 +28,63 @@ func (h *eventHub) isInactive() bool {
 	return h == nil || h.closed.Load() || h.g == nil || h.g.isClosing()
 }
 
-// OnRecord 接收引擎产出的时间线记录并追加至对应会话房间。
-func (h *eventHub) OnRecord(sessionID string, rec engine.Record) {
-	if h.isInactive() {
-		return
-	}
-	if sessionID == "" {
-		sessionID = h.g.ActiveSessionID()
-		if sessionID == "" {
-			return
-		}
-	}
-	h.g.getOrCreateRoom(sessionID).appendRecord(rec, h.g.nextVersion())
+func (h *eventHub) agentSink(agentID string) engine.EngineSink {
+	return &agentSinkAdapter{hub: h, agentID: agentID}
 }
 
-// OnDiscardDeltas 回滚指定会话房间尾部未定稿的流式增量记录。
-func (h *eventHub) OnDiscardDeltas(sessionID string) {
-	if h.isInactive() || sessionID == "" {
-		return
-	}
-	room := h.g.room(sessionID)
-	if room == nil {
-		return
-	}
-	room.discardTrailingDeltas(h.g.nextVersion())
+// agentSinkAdapter 为每个 Engine 实例打上 agentID 标签后转发给共享 eventHub。
+type agentSinkAdapter struct {
+	hub     *eventHub
+	agentID string
 }
 
-// OnTodoSnapshot 用最新待办清单快照覆盖指定会话房间。
-func (h *eventHub) OnTodoSnapshot(sessionID string, items []todo.Item) {
-	if h.isInactive() || sessionID == "" {
-		return
-	}
-	h.g.getOrCreateRoom(sessionID).storeTodo(items)
+var _ engine.EngineSink = (*agentSinkAdapter)(nil)
+
+func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) SessionKey {
+	return a.hub.g.normalizeKey(SessionKey{
+		AgentID:   a.agentID,
+		UserID:    scope.UserID,
+		SessionID: scope.SessionID,
+	})
 }
 
-// OnNotice 将引擎产生的结构化通知写入对应会话房间（空 sessionID 路由到当前活跃房间或全局通知槽）。
-func (h *eventHub) OnNotice(sessionID string, n engine.Notice) {
-	if h.isInactive() {
+func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) {
+	if a.hub.isInactive() {
 		return
 	}
-	if sessionID == "" {
-		h.g.setActiveNotice(n)
+	key := a.scopeToKey(scope)
+	if key.SessionID != "" {
+		a.hub.g.getOrCreateRoom(key).appendRecord(rec, a.hub.g.nextVersion())
+	}
+}
+
+func (a *agentSinkAdapter) OnDiscardDeltas(scope engine.EventScope) {
+	if a.hub.isInactive() || scope.SessionID == "" {
 		return
 	}
-	h.g.getOrCreateRoom(sessionID).applyNotice(n)
+	key := a.scopeToKey(scope)
+	if room := a.hub.g.room(key); room != nil {
+		room.discardTrailingDeltas(a.hub.g.nextVersion())
+	}
+}
+
+func (a *agentSinkAdapter) OnTodoSnapshot(scope engine.EventScope, items []todo.Item) {
+	if a.hub.isInactive() || scope.SessionID == "" {
+		return
+	}
+	key := a.scopeToKey(scope)
+	a.hub.g.getOrCreateRoom(key).storeTodo(items)
+}
+
+func (a *agentSinkAdapter) OnNotice(scope engine.EventScope, n engine.Notice) {
+	if a.hub.isInactive() {
+		return
+	}
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		// 无会话归属的通知落进程级槽位，客户端建房间时继承
+		a.hub.g.setGlobalNotice(n)
+	} else {
+		a.hub.g.getOrCreateRoom(key).applyNotice(n)
+	}
 }

@@ -26,11 +26,15 @@ const (
 )
 
 // injectBaseStatus 向状态栏追加当前时间、工作目录与内存占用。
-func injectBaseStatus(_ context.Context, status *string) {
+func injectBaseStatus(_ context.Context, workspace string, status *string) {
 	datenow := time.Now().Format("2006-01-02 15:04:05")
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "UNKNOWN"
+	cwd := strings.TrimSpace(workspace)
+	if cwd == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			cwd = "UNKNOWN"
+		}
 	}
 	var memTotalStr string
 	var memNowStr string

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/models"
 	"HyperBot/service/engine/observability"
+	"HyperBot/service/gateway"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/event"
@@ -20,7 +20,7 @@ import (
 	inmemory "trpc.group/trpc-go/trpc-agent-go/session/inmemory"
 )
 
-const realConfigPath = "/home/lfz/hyperbot/.hyperbot/hyperbot.yaml"
+const realConfigPath = "/home/lfz/hyperbot/.hyperbot/gateway.json"
 
 // recordingModel 包装真实模型并记录每次请求及其时间线。
 type recordingModel struct {
@@ -191,19 +191,23 @@ func drainTimedRun(name string, ch <-chan *event.Event, tr *timedRun) {
 }
 
 func TestRunOverlapRealLLM(t *testing.T) {
-	cfg, err := config.LoadConfig(realConfigPath)
+	gwCfg, err := gateway.LoadGatewayConfig(realConfigPath)
 	if err != nil {
 		t.Skipf("无法加载真实配置 %s: %v", realConfigPath, err)
+	}
+	cfg, err := gwCfg.ResolveAgentConfig("", gateway.StoreOptions{ConfigPath: realConfigPath})
+	if err != nil {
+		t.Skipf("无法解析默认 Agent 配置: %v", err)
 	}
 	// 降低思考强度以缩短实验时长
 	cfg.Model.ReasoningEffort = "low"
 
 	var ob observability.ObserverService
-	if cfg.Observability.Enabled {
+	if gwCfg.Observability.Enabled {
 		ob = observability.NewObservabilityService(
-			observability.ServiceType(cfg.Observability.Service),
-			cfg.Observability.Public, cfg.Observability.Secret,
-			cfg.Observability.Host, cfg.Observability.Insecure)
+			observability.ServiceType(gwCfg.Observability.Service),
+			gwCfg.Observability.Public, gwCfg.Observability.Secret,
+			gwCfg.Observability.Host, gwCfg.Observability.Insecure)
 		if ob == nil {
 			t.Log("!! observability service 不支持，tracing 关闭")
 		} else if err := ob.Start(); err != nil {

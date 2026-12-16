@@ -1,21 +1,25 @@
 # HyperBot
 
-A terminal-native AI Agent assistant: multi-model (OpenAI / Anthropic), MCP tool integration, local command execution and long-term memory. Single-binary deployment, ready out of the box.
+A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models, directory-based agent isolation, MCP tool integration, local command execution, background workers, and long-term memory. Single-binary deployment, ready out of the box.
 
 ## Key Features
 
-- **Multi-model**: OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude. Switch models with one config line; DeepSeek variants are auto-detected
-- **MCP integration**: SSE / Streamable HTTP / stdin transports, any number of toolsets configured via a YAML list
-- **Local command execution**: built-in command lifecycle tools (submit → status → output → intervene → kill). PTY-based, so interactive tools like `ssh` and `sudo` work. The agent can autonomously complete the "write code → compile → run → debug" loop
-- **Multimodal image reading**: enable `model.vision` to give the agent a `view_image` tool — local images are content-sniffed, auto-compressed to fit provider limits, and delivered back into the same turn via the steer queue
-- **Context management**: automatic session summarization + window-scaled tool result compaction — preserves prefix KV cache stability while keeping long conversations within context limits
-- **Long-term memory**: persistent SQLite memory that the agent writes through memory tools; relevant entries are recalled into the request tail every turn
-- **Skill system**: drop a `SKILL.md` into `.hyperbot/skills/` to inject domain knowledge
-- **Real-time streaming**: reasoning and tool calls visible as they happen
+- **Directory-based multi-agent & stateless Gateway**: each agent lives in its own isolated bundle under `<ExeDir>/.hyperbot/agents/<agent-id>/` with separate manifest, personas, private skills, session DB, and memory DB; agents start lazily on demand with concurrent execution across agents/sessions and instant switching via `/agent`
+- **Layered personas & host self-management**: assembles `SOUL.md` → `AGENTS.md` → `USER.md` (agent-private with global fallback) plus optional `WORKER.md` for background workers; injects a persona bootstrap prompt when uninitialized and equips main agents with `gateway_*` / `mcp_*` host tools (never mutating `gateway.json`)
+- **Model preset pool**: centralized `models` presets in `gateway.json` supporting OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude, with DeepSeek auto-detection, custom `auth_header`, and `reasoning_effort`
+- **MCP integration**: configure SSE / Streamable HTTP / stdio MCP servers per agent in `agent.json` with per-server call `timeout`
+- **Local command execution**: built-in command lifecycle tools (run → status → output → intervene → kill), PTY-based so interactive tools like `ssh` and `sudo` work, with isolated job tables between the main agent and background workers
+- **Background tasks (TaskRun)**: delegate heavy or parallel work to isolated Worker runs with read-back access to worker session transcripts
+- **Multimodal image reading**: enable `vision` in a model preset to give main agents `view_image` — local images are content-sniffed, auto-compressed within budget, and delivered back into the same turn via the steer queue
+- **Context management**: automatic session summarization + window-scaled tool result compaction, with tail-appended status blocks preserving prefix KV cache hit rates
+- **Long-term memory**: per-agent persistent SQLite memory managed explicitly by main agent memory tools; relevant entries are recalled via dual queries into the request tail on each turn
+- **Skill system**: private `<DataDir>/skills/` overrides shared `.hyperbot/skills/`, stacked over the built-in `hyperbot-guide` host-ops skill
+- **Real-time streaming**: reasoning and tool calls stream live; thinking and tool blocks collapse to single-line summaries by default (click headers to expand)
+- **Observability**: optional Langfuse integration reporting model/tool traces and context-compaction spans
 
 ## Quick Start
 
-**Requirements**: Linux / macOS (Windows users: use [WSL](https://learn.microsoft.com/en-us/windows/wsl/) — native Windows lacks PTY support), Go 1.26+ (build only), any OpenAI-compatible or Anthropic API key.
+**Requirements**: Linux / macOS (Windows users: use [WSL](https://learn.microsoft.com/en-us/windows/wsl/) — native Windows lacks PTY support), Go 1.26+ and a C compiler for building from source (SQLite memory uses CGO), any OpenAI-compatible or Anthropic API key.
 
 ```bash
 git clone https://github.com/lfz97/HyperBot.git
@@ -24,31 +28,59 @@ go build -o HyperBot ./cmd
 ./HyperBot
 ```
 
-On first run, `.hyperbot/hyperbot.yaml` is generated automatically. Fill in your API key and restart.
+First-run startup flow:
+1. Initializes `.hyperbot/`, `.hyperbot/skills/`, `.hyperbot/tui.json` (client `userid` UUID), and `.hyperbot/hyperbot.log` beside the executable.
+2. If `.hyperbot/gateway.json` is missing or its default model settings are incomplete, opens the 7-field configuration form (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`) to write `gateway.json`.
+3. Routes based on discovered agents:
+   - **0 agents**: opens the agent creation screen (`agents/<id>/agent.json`) and enters chat immediately;
+   - **1 agent**: opens directly into that agent;
+   - **≥ 2 agents**: opens the agent picker so you choose which agent to enter (started lazily on demand).
 
 **Controls**:
 
 | Action | What It Does |
-|--------|-------------|
-| Enter | Send message (Shift+Enter for newline) |
-| ESC | Interrupt current response |
-| `/` | Command list (keep typing to filter; Enter completes the selection, press Enter again to run it) |
-| `/new` | Start a new conversation |
-| `/clear` | Clear the screen (on-screen records only, conversation context is kept) |
-| `/goal <objective>` | Start goal mode for this session; the main agent will not end with a normal summary before the goal is achieved |
-| `/resume` | Resume a previous session (pick from a popup) |
+|--------|--------------|
+| Enter | Send message (`Shift+Enter` or `Ctrl+J` for newline) |
+| ESC | Close active overlay, or interrupt the active run |
+| `/` | Command palette (keep typing to filter; `Enter` completes, press `Enter` again to run) |
+| `/new` | Start a new conversation and clear screen |
+| `/clear` | Clear on-screen records while preserving conversation context |
+| `/resume [all]` | Resume a previous session (filtered by current workspace by default; press `Tab` in the picker to toggle `[this workspace]` / `[all workspaces]`) |
+| `/agent [name\|id]` | Switch agent (no args opens the picker, active agents show `· running`; switching does not interrupt background agents) |
+| `/add-agent [name]` | Create a new agent bundle and switch to it |
+| `/goal <objective>` | Start goal mode for this session; the main agent will not finish with a normal summary before the goal completes |
+| `/config` | Edit the 7 model fields for the current agent's model preset |
+| `/reload [all]` | Reload configs, MCP servers, skills, and personas from disk for the current agent (or all with `all`), retiring active engines gracefully after in-flight turns finish |
+| Click `▸` header | Expand/collapse thinking and tool blocks |
 | `/exit` | Quit |
 
-## Deployment
+## Deployment & Directory Layout
 
-Single-binary deployment: one executable + one `.hyperbot/` config directory is a complete instance. No Docker, no database, no runtime dependencies. The only requirement is a readable/writable directory.
+Single-binary deployment: one executable + the adjacent `.hyperbot/` directory is a complete instance with no external database or runtime dependencies. Session DBs (`session.db`) are stored inside each agent's own directory rather than polluting project working directories.
 
-```bash
-# Run from any directory; config directory is auto-generated on first run
-./HyperBot
+```text
+<ExeDir>/
+├── HyperBot
+├── output/                              # Spilled oversized command outputs
+└── .hyperbot/
+    ├── gateway.json                     # Host settings: models presets + observability
+    ├── tui.json                         # TUI client identity (userid)
+    ├── USER.md                          # Global user profile (fallback when agent lacks USER.md)
+    ├── hyperbot.log                     # Framework, MCP, and debug logs
+    ├── skills/                          # Shared skills (SKILL.md)
+    └── agents/
+        └── <agent-id>/                  # ID must match ^[a-z][a-z0-9_-]{0,31}$
+            ├── agent.json               # Required: name / model / http_mcp / stdin_mcp ({} is valid)
+            ├── SOUL.md                  # Optional: agent persona (falls back to default template)
+            ├── AGENTS.md                # Optional: operating rules
+            ├── USER.md                  # Optional: agent-specific user profile (overrides global)
+            ├── WORKER.md                # Optional: appended to background worker system prompt
+            ├── skills/                  # Optional: private skills (override shared skills/)
+            ├── session.db               # Auto-created SQLite session store
+            └── memory.db                # Auto-created SQLite long-term memory store
 ```
 
-Migration is just copying two things — all data (config, memory, skills) is preserved:
+Migration only requires copying two items — all agents, memories, and history are preserved:
 
 ```bash
 scp HyperBot user@host:/opt/hyperbot/
@@ -57,22 +89,81 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 
 ## Configuration
 
-`.hyperbot/hyperbot.yaml` is auto-generated on first run. Core fields:
+### 1. `.hyperbot/gateway.json` (Host models & observability)
 
-```yaml
-model:
-  model: "deepseek-reasoner"      # Model name
-  baseurl: "https://api.deepseek.com"
-  apikey: "your-api-key"
-  apitype: "openai"               # openai or anthropic
-  auth_header: ""                 # Custom auth header name (e.g. "Authorization" / "X-Api-Key"); empty uses apitype default
-  contextwindow: 1000000          # Context window; must be ≤ the model's actual limit
-  stream: true                    # Streaming output
-  vision: false                   # Multimodal image reading via the view_image tool (multimodal models only)
-  max_view_images: 100            # Max images kept in the request view (oldest dropped); also caps per-turn deliveries; 0 = unlimited
+Managed via the first-run setup / `/config` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
+
+```json
+{
+  "observability": {
+    "service": "langfuse",
+    "host": "",
+    "public": "",
+    "secret": "",
+    "insecure": false,
+    "enabled": false
+  },
+  "models": {
+    "default": {
+      "model": "deepseek-reasoner",
+      "baseurl": "https://api.deepseek.com",
+      "apikey": "your-api-key",
+      "apitype": "openai",
+      "auth_header": "",
+      "stream": true,
+      "contextwindow": 1000000,
+      "maxtokens": 25600,
+      "reasoning_effort": "max",
+      "vision": false,
+      "max_view_images": 100,
+      "httptimeout": 3600
+    }
+  }
+}
 ```
 
-MCP services are configured via the `http_mcp` (HTTP) and `stdin_mcp` (subprocess) lists. Other options are documented as comments in the generated config file.
+### 2. `.hyperbot/agents/<agent-id>/agent.json` (Per-agent manifest)
+
+Any valid directory containing `agent.json` is registered as an agent (even `{}` is valid, defaulting `name` to `<agent-id>` and `model` to `"default"`):
+
+```json
+{
+  "name": "Code Assistant",
+  "model": "default",
+  "http_mcp": [
+    {
+      "enabled": true,
+      "name": "my-tools",
+      "type": "streamable_http",
+      "endpoint": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer xxx"
+      },
+      "description": "Example HTTP MCP server",
+      "timeout": 120
+    }
+  ],
+  "stdin_mcp": [
+    {
+      "enabled": true,
+      "name": "fetch",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "description": "Example stdio MCP server",
+      "timeout": 120
+    }
+  ]
+}
+```
+
+MCP servers can also be inspected and updated conversationally through the built-in `mcp_list`, `mcp_upsert`, and `mcp_remove` host tools, or edited on disk and reloaded via `/reload`.
+
+## Upgrading from v3 (Breaking Changes)
+
+`v4` introduces a breaking configuration and storage restructure (the final v3 state is preserved at git tag `archive/v3`):
+
+- **Config split**: `.hyperbot/hyperbot.yaml` is replaced by host-level `.hyperbot/gateway.json`, per-agent `.hyperbot/agents/<agent-id>/agent.json`, and client `.hyperbot/tui.json` (no automatic YAML migration).
+- **Session DB relocation**: `session.db` moved out of `<cwd>/.hyperbot/` into `.hyperbot/agents/<agent-id>/session.db` so project directories stay clean (existing `.hyperbot/session.db` files in workspaces are not migrated automatically). Sessions are tagged with `hyperbot:workspace` on creation so `/resume` filters by the current working directory by default while `/resume all` (or pressing `Tab`) lists across workspaces.
 
 ## License
 

@@ -17,7 +17,7 @@ const (
 	configTitleRuntime = "Model Config"
 	configHintFirst    = "←/→ toggle · tab/↑/↓ switch · enter save & start · esc quit"
 	configHintRuntime  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
-	configAdvancedHint = "advanced (auth_header / mcp / langfuse): .hyperbot/hyperbot.yaml"
+	configAdvancedHint = "advanced (models/langfuse/mcp): gateway.json & agents/<id>/agent.json"
 
 	configLabelW    = 15
 	configFieldW    = 2
@@ -267,7 +267,7 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		page.busy = true
 		page.errText = ""
-		return t, t.updateConfigCmd(page.values())
+		return t, t.updateConfigCmd(t.currentTarget().agentID, page.values())
 	default:
 		f := page.fields[page.focus]
 		if f.isChoice() {

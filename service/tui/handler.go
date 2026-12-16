@@ -17,6 +17,12 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if t.cfgPage.isVisible() {
 		return t.configPageKeyHandler(m)
 	}
+	if t.agentCreate != nil && t.agentCreate.isVisible() {
+		return t.agentCreateKeyHandler(m)
+	}
+	if t.agentList.isVisible() {
+		return t.agentKeyHandler(m)
+	}
 	if t.slashPopup.isVisible() {
 		return t.slashPopupKeyHandler(m)
 	}

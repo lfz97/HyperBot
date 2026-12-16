@@ -37,8 +37,25 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true}
 	}},
-	{"/resume", "resume an existing session", false, func(t *TUI, _ string) slashResult {
-		return slashResult{handled: true, cmd: t.loadResumeItemsCmd()}
+	{"/resume", "resume a session (/resume all for every workspace)", true, func(t *TUI, args string) slashResult {
+		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"), false)}
+	}},
+	{"/agent", "switch agent (usage: /agent <id>, bare opens the picker)", true, func(t *TUI, args string) slashResult {
+		if args == "" {
+			t.openAgentPicker()
+			return slashResult{handled: true}
+		}
+		t.switchAgentByID(args)
+		return slashResult{handled: true}
+	}},
+	{"/add-agent", "create a new agent (usage: /add-agent [name])", true, func(t *TUI, args string) slashResult {
+		if args == "" {
+			if t.agentCreate != nil {
+				t.agentCreate.open(true)
+			}
+			return slashResult{handled: true}
+		}
+		return slashResult{handled: true, cmd: t.createAgentCmd(args)}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.startGoal(args); err != nil {
@@ -49,10 +66,21 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true, prompt: args}
 	}},
 	{"/config", "edit model configuration", false, func(t *TUI, _ string) slashResult {
-		if cs, ok := t.fetchConfigState(); ok && t.cfgPage != nil {
+		if cs, ok := t.fetchConfigState(t.currentTarget().agentID); ok && t.cfgPage != nil {
 			t.cfgPage.open(cs.Fields, true)
 		}
 		return slashResult{handled: true}
+	}},
+	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
+		switch {
+		case args == "":
+			return slashResult{handled: true, cmd: t.reloadCmd(t.currentTarget().agentID)}
+		case strings.EqualFold(args, "all"):
+			return slashResult{handled: true, cmd: t.reloadCmd("")}
+		default:
+			t.setLocalNotice("warning", "reload_usage", nil)
+			return slashResult{handled: true, keepInput: true}
+		}
 	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}
@@ -88,5 +116,5 @@ func builtinSlashItems() []slashItem {
 
 // fetchSlashItems 返回内置命令与引擎技能目录合并后的完整候选列表。
 func (t *TUI) fetchSlashItems() []slashItem {
-	return append(builtinSlashItems(), t.fetchSkillItems()...)
+	return append(builtinSlashItems(), t.fetchSkillItems(t.currentTarget().agentID)...)
 }

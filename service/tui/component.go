@@ -61,7 +61,7 @@ func (t *TUI) recalcComponentSize() {
 	componentWidth := t.componentWidth()
 	t.ta.SetWidth(componentWidth)
 	t.vp.SetWidth(componentWidth)
-	t.bottom.UpdateGap(componentWidth - lipgloss.Width(t.bottom.spinnerView()) - lipgloss.Width(t.bottom.notice))
+	t.bottom.SetWidth(componentWidth)
 
 	bottomHeight := lipgloss.Height(t.bottom.View())
 	todoHeight := 0
@@ -81,15 +81,25 @@ func (t *TUI) recalcComponentSize() {
 }
 
 // draw 组合主界面各组件并叠加可见浮层。
+func (t *TUI) blankCanvas() string {
+	if t.width > 0 && t.height > 0 {
+		return lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
+	}
+	return ""
+}
+
 func (t *TUI) draw() string {
 	cfg := t.configPageView()
 	// 首次启动未配置时以空白画布承载配置页，隐藏主界面组件。
 	if cfg != "" && !t.cfgPage.dismissible {
-		back := ""
-		if t.width > 0 && t.height > 0 {
-			back = lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
-		}
-		return t.overlayCentered(configBoxWidth, configBoxHeight, back, cfg)
+		return t.overlayCentered(configBoxWidth, configBoxHeight, t.blankCanvas(), cfg)
+	}
+	if t.agentCreate != nil && t.agentCreate.isVisible() && !t.agentCreate.dismissible {
+		return t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, t.blankCanvas(), t.agentCreate.View(t.width, t.height))
+	}
+	// 首次启动多 Agent 选择时同样以空白画布承载，未选定前隐藏主界面组件。
+	if t.agentList != nil && t.agentList.isVisible() && !t.agentList.dismissible {
+		return t.overlayCentered(agentBoxWidth, agentBoxHeight, t.blankCanvas(), t.agentList.View(t.width, t.height))
 	}
 
 	messageView := t.vp.View()
@@ -111,6 +121,12 @@ func (t *TUI) draw() string {
 	}
 	if t.resume.isVisible() {
 		content = t.overlayCentered(resumeBoxWidth, resumeBoxHeight, content, t.resume.View(t.width, t.height))
+	}
+	if t.agentList.isVisible() {
+		content = t.overlayCentered(agentBoxWidth, agentBoxHeight, content, t.agentList.View(t.width, t.height))
+	}
+	if t.agentCreate != nil && t.agentCreate.isVisible() {
+		content = t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, content, t.agentCreate.View(t.width, t.height))
 	}
 	if cfg != "" {
 		content = t.overlayCentered(configBoxWidth, configBoxHeight, content, cfg)

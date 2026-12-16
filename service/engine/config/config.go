@@ -1,64 +1,64 @@
 package config
 
-import (
-	"fmt"
-	"gopkg.in/yaml.v2"
-	"os"
-)
-
-type User struct {
-	UserID string `yaml:"userid"`
-}
-
+// Config 为 Gateway 注入给单个 Engine 实例的纯内存只读运行时配置快照。
+// Engine 不读写配置文件、不执行配置校验。
+// AgentID 是稳定配置主键（会话/记忆/待办的存储键），AgentName 仅用于提示词自称与 UI 展示。
 type Config struct {
-	HttpMcp       []HttpMCP     `yaml:"http_mcp"`
-	StdinMcp      []StdinMCP    `yaml:"stdin_mcp"`
-	Model         Model         `yaml:"model"`
-	User          User          `yaml:"user"`
-	Observability Observability `yaml:"observability"`
+	AgentID     string
+	AgentName   string
+	Workspace   string
+	DataDir     string
+	SkillDirs    []string
+	OutputDir    string
+	AgentPrompt  string
+	WorkerPrompt string
+	Model        Model
+	HttpMcp     []HttpMCP
+	StdinMcp    []StdinMCP
 }
 
-func LoadConfig(path string) (*Config, error) {
-	YamlConfig := Config{}
-	yamlFile, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read config file: %v", err)
-	}
-	err = yaml.Unmarshal(yamlFile, &YamlConfig)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse config file: %v", err)
-	}
-	YamlConfig.Normalize()
-	return &YamlConfig, nil
-}
-
-// LoadTemplate 从内置模板解析默认配置并执行规范化（不触碰磁盘）。
-func LoadTemplate() (*Config, error) {
-	var cfg Config
-	if err := yaml.Unmarshal([]byte(Template), &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse config template: %v", err)
-	}
-	cfg.Normalize()
-	return &cfg, nil
-}
-
-// Normalize 规范化全局配置并填充默认值。
-func (c *Config) Normalize() {
-	c.Model.Normalize()
-}
-
-// Validate 校验全局配置在运行期的有效性。
-func (c *Config) Validate() error {
+// Clone 返回 Config 的深拷贝，防止调用方后续修改底层切片/map/指针影响已发布的快照。
+func (c *Config) Clone() *Config {
 	if c == nil {
-		return fmt.Errorf("config is nil")
-	}
-	return c.Model.Validate()
-}
-
-// ReasoningEffortPtr 未配置（空串）返回 nil：框架对 nil 不下发 reasoning_effort 字段。
-func (m *Model) ReasoningEffortPtr() *string {
-	if m.ReasoningEffort == "" {
 		return nil
 	}
-	return &m.ReasoningEffort
+	cp := *c
+	if len(c.SkillDirs) > 0 {
+		cp.SkillDirs = append([]string(nil), c.SkillDirs...)
+	} else if c.SkillDirs != nil {
+		cp.SkillDirs = []string{}
+	}
+	if c.Model.MaxViewImages != nil {
+		limit := *c.Model.MaxViewImages
+		cp.Model.MaxViewImages = &limit
+	}
+	if len(c.HttpMcp) > 0 {
+		cp.HttpMcp = make([]HttpMCP, len(c.HttpMcp))
+		for i, h := range c.HttpMcp {
+			cp.HttpMcp[i] = h
+			if len(h.Headers) > 0 {
+				hdrs := make(map[string]string, len(h.Headers))
+				for k, v := range h.Headers {
+					hdrs[k] = v
+				}
+				cp.HttpMcp[i].Headers = hdrs
+			}
+		}
+	} else if c.HttpMcp != nil {
+		cp.HttpMcp = []HttpMCP{}
+	}
+	if len(c.StdinMcp) > 0 {
+		cp.StdinMcp = make([]StdinMCP, len(c.StdinMcp))
+		for i, s := range c.StdinMcp {
+			cp.StdinMcp[i] = s
+			if len(s.Args) > 0 {
+				cp.StdinMcp[i].Args = append([]string(nil), s.Args...)
+			} else if s.Args != nil {
+				cp.StdinMcp[i].Args = []string{}
+			}
+		}
+	} else if c.StdinMcp != nil {
+		cp.StdinMcp = []StdinMCP{}
+	}
+	return &cp
 }

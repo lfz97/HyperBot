@@ -7,11 +7,17 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-func sessionIDFromInv(inv *agent.Invocation) string {
-	if inv == nil || inv.Session == nil {
-		return ""
+func scopeFromInv(inv *agent.Invocation) EventScope {
+	if inv == nil {
+		return EventScope{}
 	}
-	return inv.Session.ID
+	var scope EventScope
+	scope.RequestID = inv.RunOptions.RequestID
+	if inv.Session != nil {
+		scope.UserID = inv.Session.UserID
+		scope.SessionID = inv.Session.ID
+	}
+	return scope
 }
 
 // AppendFlightStatus 将当前会话的在途及近期结束的后台任务摘要追加到状态栏。
@@ -30,7 +36,7 @@ func (r *runtimeState) beforeTaskRunWait(ctx context.Context) error {
 	inv, _ := agent.InvocationFromContext(ctx)
 	waited, err := r.tasks.BeforeModelWait(ctx, inv)
 	if waited || err != nil {
-		r.clearTaskRunNotice(sessionIDFromInv(inv))
+		r.clearTaskRunNotice(scopeFromInv(inv))
 	}
 	return err
 }
@@ -54,9 +60,9 @@ func (r *runtimeState) afterTaskRunGuard(ctx context.Context, args *model.AfterM
 	if !blocked {
 		return nil, nil
 	}
-	sid := sessionIDFromInv(inv)
-	r.sink.emitDiscardDeltas(sid)
-	r.sink.emitNotice(sid, Notice{
+	scope := scopeFromInv(inv)
+	r.sink.emitDiscardDeltas(scope)
+	r.sink.emitNotice(scope, Notice{
 		Kind:   NoticeWarning,
 		Source: NoticeSourceTaskRun,
 		Code:   "taskrun_waiting",
@@ -65,8 +71,8 @@ func (r *runtimeState) afterTaskRunGuard(ctx context.Context, args *model.AfterM
 }
 
 // clearTaskRunNotice 仅清除本守卫设置的等待中提示，避免误清其它来源通知。
-func (r *runtimeState) clearTaskRunNotice(sessionID string) {
-	r.sink.emitNotice(sessionID, Notice{
+func (r *runtimeState) clearTaskRunNotice(scope EventScope) {
+	r.sink.emitNotice(scope, Notice{
 		Kind:   NoticeNone,
 		Source: NoticeSourceTaskRun,
 	})

@@ -14,25 +14,31 @@ const (
 	RecDelta   = "delta"
 	RecMessage = "message"
 	RecUser    = "user"
-	RecSlash   = "slash"
 	RecWarn    = "warn"
 	RecError   = "error"
 	RecSummary = "summary"
 )
 
 const (
-	NoticeNone            = "none"
-	NoticeNewConversation = "new_conversation"
-	NoticeCancelled       = "cancelled"
-	NoticeSuccess         = "success"
-	NoticeWarning         = "warning"
-	NoticeClear           = "cleared"
+	NoticeNone    = "none"
+	NoticeSuccess = "success"
+	NoticeWarning = "warning"
 
 	NoticeSourceTaskRun = "taskrun_guard"
 )
 
 // ErrEngineNotReady 表示引擎尚未完成初始化或运行时服务未就绪。
 var ErrEngineNotReady = errors.New("engine is not ready")
+
+// ErrSessionNotFound 表示目标会话在持久化存储中不存在（区别于读取失败）。
+var ErrSessionNotFound = errors.New("session does not exist")
+
+// EventScope 标识回调事件所属的会话与请求上下文。
+type EventScope struct {
+	UserID    string
+	SessionID string
+	RequestID string
+}
 
 // Record 描述引擎向 Gateway 发出的单条会话时间线记录。
 type Record struct {
@@ -73,6 +79,7 @@ type SessionMeta struct {
 	ID        string
 	FirstText string
 	UpdatedAt time.Time
+	Workspace string
 }
 
 // SessionSnapshot 描述恢复会话时加载的完整历史记录与待办清单快照。
@@ -84,6 +91,7 @@ type SessionSnapshot struct {
 
 // TurnRequest 描述发起单轮执行的参数。
 type TurnRequest struct {
+	UserID    string
 	SessionID string
 	RequestID string
 	Prompt    string
@@ -100,10 +108,10 @@ const (
 
 // EngineSink 定义引擎向上层（Gateway）推送领域记录、快照与通知的唯一回调契约。
 type EngineSink interface {
-	OnRecord(sessionID string, rec Record)
-	OnDiscardDeltas(sessionID string)
-	OnTodoSnapshot(sessionID string, items []todo.Item)
-	OnNotice(sessionID string, n Notice)
+	OnRecord(scope EventScope, rec Record)
+	OnDiscardDeltas(scope EventScope)
+	OnTodoSnapshot(scope EventScope, items []todo.Item)
+	OnNotice(scope EventScope, n Notice)
 }
 
 type sinkHolder struct {
@@ -132,31 +140,31 @@ func (h *sinkHolder) load() EngineSink {
 	return *p
 }
 
-func (h *sinkHolder) emitRecord(sessionID string, rec Record) {
+func (h *sinkHolder) emitRecord(scope EventScope, rec Record) {
 	s := h.load()
 	if s == nil {
 		return
 	}
-	s.OnRecord(sessionID, cloneRecord(rec))
+	s.OnRecord(scope, cloneRecord(rec))
 }
 
-func (h *sinkHolder) emitTyped(sessionID, typ, text string) {
-	h.emitRecord(sessionID, Record{Type: typ, Text: text})
+func (h *sinkHolder) emitTyped(scope EventScope, typ, text string) {
+	h.emitRecord(scope, Record{Type: typ, Text: text})
 }
 
-func (h *sinkHolder) emitMessage(sessionID, typ string, msg model.Message) {
-	h.emitRecord(sessionID, Record{Type: typ, Msg: &msg})
+func (h *sinkHolder) emitMessage(scope EventScope, typ string, msg model.Message) {
+	h.emitRecord(scope, Record{Type: typ, Msg: &msg})
 }
 
-func (h *sinkHolder) emitDiscardDeltas(sessionID string) {
+func (h *sinkHolder) emitDiscardDeltas(scope EventScope) {
 	s := h.load()
 	if s == nil {
 		return
 	}
-	s.OnDiscardDeltas(sessionID)
+	s.OnDiscardDeltas(scope)
 }
 
-func (h *sinkHolder) emitTodo(sessionID string, items []todo.Item) {
+func (h *sinkHolder) emitTodo(scope EventScope, items []todo.Item) {
 	s := h.load()
 	if s == nil {
 		return
@@ -165,10 +173,10 @@ func (h *sinkHolder) emitTodo(sessionID string, items []todo.Item) {
 	if items != nil {
 		cp = append([]todo.Item(nil), items...)
 	}
-	s.OnTodoSnapshot(sessionID, cp)
+	s.OnTodoSnapshot(scope, cp)
 }
 
-func (h *sinkHolder) emitNotice(sessionID string, n Notice) {
+func (h *sinkHolder) emitNotice(scope EventScope, n Notice) {
 	s := h.load()
 	if s == nil {
 		return
@@ -177,11 +185,11 @@ func (h *sinkHolder) emitNotice(sessionID string, n Notice) {
 		n.SetAt = time.Now()
 	}
 	n.Params = cloneParams(n.Params)
-	s.OnNotice(sessionID, n)
+	s.OnNotice(scope, n)
 }
 
 // emitChoice 将模型响应 choice 清洗（过滤内部标记消息）后按流式或定稿形式推送至 sink。
-func (h *sinkHolder) emitChoice(sessionID string, choice model.Choice, isPartial, stream bool) {
+func (h *sinkHolder) emitChoice(scope EventScope, choice model.Choice, isPartial, stream bool) {
 	if h.load() == nil {
 		return
 	}
@@ -192,13 +200,13 @@ func (h *sinkHolder) emitChoice(sessionID string, choice model.Choice, isPartial
 	if stream {
 		d := choice.Delta
 		if d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) != 0 || d.Role == model.RoleTool {
-			h.emitMessage(sessionID, RecDelta, d)
+			h.emitMessage(scope, RecDelta, d)
 		}
 	}
 	if !isPartial {
 		m := choice.Message
 		if strings.TrimSpace(m.Content) != "" || len(m.ToolCalls) != 0 || m.Role == model.RoleTool {
-			h.emitMessage(sessionID, RecMessage, m)
+			h.emitMessage(scope, RecMessage, m)
 		}
 	}
 }

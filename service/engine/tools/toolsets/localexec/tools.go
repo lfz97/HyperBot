@@ -14,20 +14,24 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-// deliver 将命令输出写入结果：未超内联预算则原样返回，超限则落盘并返回头部预览与路径（走正常返回而非 error）。
 func deliver(res map[string]string, data []byte, id string) error {
+	return deliverInDir("", res, data, id)
+}
+
+// deliverInDir 将命令输出写入结果：未超内联预算则原样返回，超限则落盘至 outputDir 并返回头部预览与路径（走正常返回而非 error）。
+func deliverInDir(outputDir string, res map[string]string, data []byte, id string) error {
 	// 按 JSON 序列化后大小判断（非法 UTF-8/控制字符会放大至 6 倍）
 	text := string(data)
 	if modeltext.Size(text) <= inlineMaxBytes {
 		res["Output"] = text
 		return nil
 	}
-	return deliverSpilled(res, data, id)
+	return deliverSpilledInDir(outputDir, res, data, id)
 }
 
-// deliverSpilled 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
-func deliverSpilled(res map[string]string, data []byte, id string) error {
-	path, err := spill(id, data)
+// deliverSpilledInDir 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
+func deliverSpilledInDir(outputDir string, res map[string]string, data []byte, id string) error {
+	path, err := spillInDir(outputDir, id, data)
 	if err != nil {
 		return err
 	}
@@ -60,7 +64,7 @@ func getTools(m *Manager) []tool.Tool {
 			if req.Process == "" {
 				return nil, errors.New("`Process` cannot be empty")
 			}
-			id := m.Submit(SubmitOptions{Command: req.Process, Args: req.Args})
+			id := m.Submit(SubmitOptions{Command: req.Process, Args: req.Args, WorkDir: m.workDir})
 			if err := m.Start(id); err != nil {
 				return nil, err
 			}
@@ -87,7 +91,7 @@ func getTools(m *Manager) []tool.Tool {
 					// out 为独立副本可安全追加；合并后统一做单次落盘判定
 					out = append(out, errOut...)
 				}
-				if err := deliver(res, out, id); err != nil {
+				if err := deliverInDir(m.outputDir, res, out, id); err != nil {
 					return nil, err
 				}
 				return res, nil
@@ -198,7 +202,7 @@ func getTools(m *Manager) []tool.Tool {
 				return nil, err
 			}
 			res := map[string]string{"Id": req.Id}
-			if err := deliver(res, data, req.Id); err != nil {
+			if err := deliverInDir(m.outputDir, res, data, req.Id); err != nil {
 				return nil, err
 			}
 			return res, nil

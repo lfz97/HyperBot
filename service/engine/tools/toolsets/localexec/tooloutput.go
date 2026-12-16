@@ -23,32 +23,43 @@ const (
 	spillTimeLayout     = "20060102-150405"
 )
 
-// gcOnce 保证进程内仅自动清理一次旧落盘文件。
-var gcOnce sync.Once
+// gcDirs 记录已完成旧落盘清理的目录，避免重复扫描。
+var gcDirs sync.Map
 
 var spillSeq atomic.Uint64
 
-// spillDir 解析并确保命令输出落盘目录存在。
-func spillDir() (string, error) {
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve executable path: %w", err)
+// spillDirIn 解析并确保指定输出根目录下命令输出落盘目录存在。
+// outputDir 为空时回退至可执行文件目录下的 output/tool-outputs。
+func spillDirIn(outputDir string) (string, error) {
+	base := strings.TrimSpace(outputDir)
+	if base == "" {
+		exePath, err := os.Executable()
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve executable path: %w", err)
+		}
+		base = filepath.Join(filepath.Dir(exePath), engineOutputDirName)
 	}
-	dir := filepath.Join(filepath.Dir(exePath), engineOutputDirName, spillDirName)
+	dir := filepath.Join(base, spillDirName)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create spill directory %s: %w", dir, err)
 	}
 	return dir, nil
 }
 
-// spill 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），首次调用触发 GC。
 func spill(id string, data []byte) (string, error) {
-	gcOnce.Do(func() { _, _ = gcSpillDir(spillMaxAge) })
+	return spillInDir("", id, data)
+}
 
-	dir, err := spillDir()
+// spillInDir 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），首次写入该目录时触发 GC。
+func spillInDir(outputDir, id string, data []byte) (string, error) {
+	dir, err := spillDirIn(outputDir)
 	if err != nil {
 		return "", err
 	}
+	if _, loaded := gcDirs.LoadOrStore(dir, struct{}{}); !loaded {
+		_, _ = gcSpillDirIn(outputDir, spillMaxAge)
+	}
+
 	name := fmt.Sprintf("%s.%s.%d%s", id, time.Now().Format(spillTimeLayout), spillSeq.Add(1), spillExt)
 	path := filepath.Join(dir, name)
 	// 先写临时文件再 Rename 保证原子性，残留 .tmp 由 GC 回收
@@ -70,9 +81,9 @@ func preview(data []byte) []byte {
 	return modeltext.TrimPartialRune(data[:previewBytes])
 }
 
-// gcSpillDir 删除早于 maxAge 的落盘文件，仅按文件名时间戳判断且跳过无法解析的文件以防误删。
-func gcSpillDir(maxAge time.Duration) (int, error) {
-	dir, err := spillDir()
+// gcSpillDirIn 删除指定输出目录下早于 maxAge 的落盘文件，仅按文件名时间戳判断且跳过无法解析的文件以防误删。
+func gcSpillDirIn(outputDir string, maxAge time.Duration) (int, error) {
+	dir, err := spillDirIn(outputDir)
 	if err != nil {
 		return 0, err
 	}

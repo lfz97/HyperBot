@@ -121,7 +121,7 @@ func (s *stubTaskRunController) Wait(ctx context.Context, runID string) (*taskru
 }
 
 func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
-	e := GetEngineService("HyperBot")
+	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{Model: config.Model{
@@ -171,12 +171,12 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 
 	discards := sink.snapshotDiscards()
-	if len(discards) != 1 || discards[0] != "s1" {
-		t.Fatalf("discards = %v, want [s1]", discards)
+	if len(discards) != 1 || discards[0].SessionID != "s1" || discards[0].UserID != "u1" {
+		t.Fatalf("discards = %+v, want [{u1 s1}]", discards)
 	}
 	notices := sink.snapshotNotices()
-	if len(notices) != 1 || notices[0].sessionID != "s1" {
-		t.Fatalf("notices = %+v, want 1 notice for s1", notices)
+	if len(notices) != 1 || notices[0].scope.SessionID != "s1" || notices[0].scope.UserID != "u1" {
+		t.Fatalf("notices = %+v, want 1 notice for (u1, s1)", notices)
 	}
 	if n := notices[0].notice; n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
 		t.Fatalf("notice=%+v, want warning source=%q code=taskrun_waiting", n, NoticeSourceTaskRun)
@@ -197,7 +197,7 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	}
 
 	notices = sink.snapshotNotices()
-	if len(notices) != 2 || notices[1].sessionID != "s1" {
+	if len(notices) != 2 || notices[1].scope.SessionID != "s1" || notices[1].scope.UserID != "u1" {
 		t.Fatalf("notices after BeforeModelWait = %+v, want 2 notices", notices)
 	}
 	if clr := notices[1].notice; clr.Kind != NoticeNone || clr.Source != NoticeSourceTaskRun {
@@ -217,10 +217,10 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 
 func TestMainPromptGuidesWaitOnActiveFlight(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.runtime.configFolderPath = ".hyperbot"
-	e.runtime.exeDir = "/tmp/hyperbot-test"
+	e.runtime.outputDir = "/tmp/hyperbot-test/output"
 	e.runtime.buildSystemPrompt()
-	if !strings.Contains(e.runtime.systemPrompt, "[IN-FLIGHT]") || !strings.Contains(e.runtime.systemPrompt, "wait_task_run") {
-		t.Fatal("systemprompt.md must guide waiting on active [IN-FLIGHT] runs")
+	sysPrompt := e.runtime.systemPrompt
+	if !strings.Contains(sysPrompt, "[IN-FLIGHT]") || !strings.Contains(sysPrompt, "wait_task_run") {
+		t.Fatal("runtime_protocol.md must guide waiting on active [IN-FLIGHT] runs")
 	}
 }

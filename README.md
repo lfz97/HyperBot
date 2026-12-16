@@ -1,23 +1,26 @@
 # HyperBot
 
-一个运行在终端里的 AI Agent 助手：支持 OpenAI / Anthropic 多模型、MCP 工具接入、本地命令执行与长期记忆，单文件部署、开箱即用。
+一个运行在终端里的多 Agent AI 助手：支持 OpenAI / Anthropic 多模型、目录式多 Agent 隔离、MCP 工具接入、本地命令执行、后台 Worker 与长期记忆，单文件部署、开箱即用。
 
 ## 核心特性
 
-- **多模型**：兼容 OpenAI 接口（GPT、DeepSeek 等）与 Anthropic Claude，改一行配置即可切换，DeepSeek 自动适配
-- **MCP 工具接入**：支持 SSE / Streamable HTTP / stdin 三种传输方式，通过 YAML 列表配置任意数量的工具集
-- **本地命令执行**：内置命令生命周期工具（提交 → 状态 → 输出 → 干预 → 终止），基于 PTY 支持 `ssh`、`sudo` 等交互式命令，Agent 可自主完成"写代码 → 编译 → 运行 → 调试"闭环
-- **多模态读图**：开启 `model.vision` 后提供 `view_image` 工具，模型按路径读取本地图片（魔数识别格式、自动压缩到预算内），图片经 steer 队列作为 user 消息送回同一轮对话，不新起回合
-- **上下文管理**：会话自动摘要 + 按窗口分级工具结果压缩，长对话兼顾 KV 缓存稳定性且不撑爆上下文窗口
-- **长期记忆**：持久化 SQLite 记忆，由 agent 通过记忆工具写入；每轮对话按当前上下文自动检索注入
-- **状态栏附加**：模型调用前把 `[STATUS]` / `[TODO]` / `[MEMORY]` / `[IN-FLIGHT]` / `[GOAL]` 追加到请求尾部，时间、目录、内存、计划、记忆、后台任务与当前目标随轮更新，且不进会话历史
-- **技能系统**：在 `.hyperbot/skills/` 下添加 `SKILL.md` 即可注入领域知识
+- **多 Agent 目录包与无状态网关**：每个 Agent 独立打包在 `<ExeDir>/.hyperbot/agents/<agent-id>/`，互不干扰地隔离配置清单、人设、技能、持久化会话库与长期记忆库；按需单飞惰性启动，支持跨 Agent / 跨会话并发运行与 `/agent` 实时无缝切换
+- **分层人设与宿主自管**：按 `SOUL.md`（人设语气）→ `AGENTS.md`（作业规范）→ `USER.md`（私有优先，回落全局）自动拼装人设，支持可选 `WORKER.md` 定制后台 Worker 提示词；新 Agent 缺失人设时自动注入引导信号，主 Agent 内置 `gateway_*` / `mcp_*` 宿主工具以创建新 Agent 或调整自身 MCP 清单（绝不修改 `gateway.json`）
+- **多模型预设池**：在 `gateway.json` 中统一维护多套 OpenAI（GPT、DeepSeek 等）与 Anthropic Claude 模型预设，DeepSeek 自动适配，支持自定义认证头 `auth_header` 与推理强度 `reasoning_effort`
+- **MCP 工具接入**：在每个 Agent 自己的 `agent.json` 中通过 JSON 列表配置 SSE / Streamable HTTP / stdio 三种传输方式的 MCP 服务，支持按服务单独配置 `timeout`
+- **本地命令执行**：内置命令生命周期工具（提交 → 状态 → 输出 → 干预 → 终止），基于 PTY 支持 `ssh`、`sudo` 等交互式命令，主 Agent 与后台 Worker 各自持有独立命令作业表
+- **后台任务（TaskRun）**：主 Agent 可将重任务或并行调研委派给同配置、独立工具沙箱的后台 Worker 执行，并在需要时查询状态或读回子会话完整记录
+- **多模态读图**：开启模型 `vision` 后主 Agent 提供 `view_image` 工具，本地图片按文件头识别格式并自动压缩到预算内，经 steer 队列送回同一轮对话
+- **上下文管理**：会话自动摘要 + 按窗口分级压缩工具结果，状态块尾部注入兼顾前缀 KV 缓存命中率
+- **长期记忆**：按 Agent 隔离的持久化 SQLite 记忆，由主 Agent 通过记忆工具写入；每轮对话按用户输入与推理内容双路检索注入
+- **状态栏附加**：模型调用前把 `[STATUS]` / `[TODO]` / `[MEMORY]` / `[IN-FLIGHT]` / `[GOAL]` 追加到请求尾部，随轮更新且不写入会话历史
+- **技能系统**：支持私有 `<DataDir>/skills/` 与全局 `.hyperbot/skills/` 按优先级叠加，同名技能由 Agent 私有目录覆盖全局共享目录，外加内置 `hyperbot-guide` 宿主操作指引
 - **实时流式输出**：推理过程与工具调用实时可见；思考/工具块默认折叠为单行摘要，点击块头部展开全文
 - **可观测性**：可选接入 Langfuse，上报模型/工具调用 trace，并把上下文压缩的 summary/rebuild 阶段作为独立 span 呈现
 
 ## 快速开始
 
-**环境要求**：Linux / macOS（Windows 请用 [WSL](https://learn.microsoft.com/zh-cn/windows/wsl/)，原生 Windows 不支持 PTY）、Go 1.26+（仅编译需要）、任意 OpenAI 兼容或 Anthropic API Key。
+**环境要求**：Linux / macOS（Windows 请用 [WSL](https://learn.microsoft.com/zh-cn/windows/wsl/)，原生 Windows 不支持 PTY）、Go 1.26+ 与 C 编译器（仅源码编译时需要，SQLite 记忆服务依赖 CGO）、任意 OpenAI 兼容或 Anthropic API Key。
 
 ```bash
 git clone https://github.com/lfz97/HyperBot.git
@@ -26,32 +29,59 @@ go build -o HyperBot ./cmd
 ./HyperBot
 ```
 
-首次运行自动生成 `.hyperbot/hyperbot.yaml` 并弹出 TUI 配置页，填入模型信息提交即可使用；也可按 ESC 退出，手动编辑配置文件后再次运行（完整字段见[配置](#配置)）。
+首次启动初始化流程：
+1. 自动在可执行文件同级创建 `.hyperbot/`、`.hyperbot/skills/`、`.hyperbot/tui.json`（持久化客户端 `userid`）与日志 `.hyperbot/hyperbot.log`。
+2. 若尚未存在 `.hyperbot/gateway.json`（或核心模型参数未配），自动弹出 7 项模型配置页（`model` / `baseurl` / `apikey` / `apitype` / `contextwindow` / `reasoning_effort` / `vision`），保存后生成 `gateway.json`。
+3. 按已配置 Agent 数量路由首屏：
+   - **0 个 Agent**：进入创建引导页，输入名称创建首个 Agent（生成 `agents/<id>/agent.json`）并立即开始对话；
+   - **1 个 Agent**：直接进入对话界面；
+   - **≥ 2 个 Agent**：进入 Agent 选择器，选定后进入对应对话（按需惰性启动）。
 
 **常用操作**：
 
 | 操作 | 功能 |
 |------|------|
-| Enter | 发送消息（Shift+Enter 换行） |
-| ESC | 中断当前响应 |
+| Enter | 发送消息（Shift+Enter 或 Ctrl+J 换行） |
+| ESC | 关闭当前浮层，或中断当前运行中的响应 |
 | `/` | 命令列表（继续输入即前缀过滤；Enter 补全选中项，再按 Enter 执行） |
 | `/new` | 开始新对话并清屏（会话上下文与屏幕记录一并重置） |
-| `/clear` | 清屏（只清屏幕记录，会话上下文保留） |
+| `/clear` | 清屏（只清屏幕记录，当前会话上下文保留） |
+| `/resume [all]` | 恢复历史会话（默认按当前工作目录过滤，浮层内按 `Tab` 切换 `[this workspace]` / `[all workspaces]`） |
+| `/agent [name\|id]` | 切换当前 Agent（无参打开选择器，运行中 Agent 尾部带 `· running` 标记；切换不中断后台运行中的 Agent） |
+| `/add-agent [name]` | 创建新的 Agent 目录包并立即切换过去 |
 | `/goal <objective>` | 为当前会话启动目标模式；目标未完成前主 Agent 不会以普通总结结束 |
-| `/resume` | 恢复历史会话（弹框选择） |
+| `/config` | 打开当前 Agent 对应模型预设的 7 项配置页 |
+| `/reload [all]` | 显式重载磁盘上的配置、MCP、技能与人设（无参仅重载当前 Agent，`/reload all` 重载全部；不中断在途轮次，旧实例在本轮结束后优雅回收） |
 | 鼠标左键点击 ▸ 头部 | 展开/收起思考块与工具块（默认折叠） |
 | `/exit` | 退出 |
 
-## 部署
+## 部署与目录结构
 
-单文件部署：一个二进制 + 一个 `.hyperbot/` 配置目录就是完整运行实例，无需 Docker、数据库或任何运行时依赖，对所在目录仅要求可读写。
+单文件部署：一个二进制 + 同级 `.hyperbot/` 目录就是完整运行实例，无需外部数据库或运行时依赖，对所在目录仅要求可读写。会话库（`session.db`）不再写入业务项目工作目录。
 
-```bash
-# 放到任意目录直接运行，首次运行自动生成配置目录
-./HyperBot
+```text
+<ExeDir>/
+├── HyperBot
+├── output/                              # 超长命令输出落盘目录（工具自动读取与清理）
+└── .hyperbot/
+    ├── gateway.json                     # 宿主配置：models 模型预设池 + observability
+    ├── tui.json                         # TUI 客户端标识（userid）
+    ├── USER.md                          # 全局用户画像（可选，Agent 无私有 USER.md 时回落读取）
+    ├── hyperbot.log                     # 框架、MCP 与调试日志
+    ├── skills/                          # 全局共享技能（SKILL.md）
+    └── agents/
+        └── <agent-id>/                  # 目录式 Agent 包（ID 须匹配 ^[a-z][a-z0-9_-]{0,31}$）
+            ├── agent.json               # 必需：name / model / http_mcp / stdin_mcp（空 {} 亦有效）
+            ├── SOUL.md                  # 可选：人设语气（缺失时启用内置默认人设）
+            ├── AGENTS.md                # 可选：作业规范
+            ├── USER.md                  # 可选：Agent 私有用户画像（覆盖全局 USER.md）
+            ├── WORKER.md                # 可选：追加到后台 Worker 提示词尾部
+            ├── skills/                  # 可选：私有技能（同名覆盖共享 skills/）
+            ├── session.db               # 自动创建：该 Agent 的 SQLite 会话历史
+            └── memory.db                # 自动创建：该 Agent 的 SQLite 长期记忆
 ```
 
-迁移只需拷贝两样东西，所有数据（配置、长期记忆、技能）完整保留：
+迁移只需拷贝二进制与 `.hyperbot/` 目录，所有 Agent、记忆与历史对话完整保留：
 
 ```bash
 scp HyperBot user@host:/opt/hyperbot/
@@ -60,113 +90,98 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 
 ## 配置
 
-`.hyperbot/hyperbot.yaml` 首次运行自动生成（文件不带注释，字段说明以本文为准）。两种配置方式：
+### 1. `gateway.json`（宿主模型池与可观测性）
 
-- **TUI 配置页**：首次启动自动弹出，填模型四项（model / baseurl / apikey / apitype）提交即可，其余字段取模板默认值
-- **手动编辑**：直接改 `hyperbot.yaml`，保存后下一轮对话自动生效（无需重启；observability 段除外，需重启进程）。完整字段见下方[完整配置示例](#完整配置示例)
+通过首次配置页或 `/config` 维护，也可手动编辑后执行 `/reload`（`observability` 段改动需重启进程生效）：
 
-### MCP 工具接入
-
-MCP server 在配置文件的两个列表里声明，`enabled: true` 的挂载为工具集：
-
-```yaml
-# HTTP 传输：sse / streamable_http
-http_mcp:
-  - enabled: true
-    name: "my-tools"              # 必须全局唯一，决定工具前缀 {name}_{toolName}
-    type: "streamable_http"       # sse 或 streamable_http
-    endpoint: "http://127.0.0.1:8080/mcp"
-    headers: {"Authorization": "Bearer xxx"}   # 可选，自定义请求头
-    description: "示例 HTTP MCP server"
-    timeout: 120                  # 单次工具调用超时（秒）
-
-# stdio 传输：每个 server 一个子进程
-stdin_mcp:
-  - enabled: true
-    name: "fetch"
-    command: "uvx"
-    args: ["mcp-server-fetch"]
-    description: "示例 stdio MCP server"
-    timeout: 120
+```json
+{
+  "observability": {
+    "service": "langfuse",
+    "host": "",
+    "public": "",
+    "secret": "",
+    "insecure": false,
+    "enabled": false
+  },
+  "models": {
+    "default": {
+      "model": "deepseek-reasoner",
+      "baseurl": "https://api.deepseek.com",
+      "apikey": "your-api-key",
+      "apitype": "openai",
+      "auth_header": "",
+      "stream": true,
+      "contextwindow": 1000000,
+      "maxtokens": 25600,
+      "reasoning_effort": "max",
+      "vision": false,
+      "max_view_images": 100,
+      "httptimeout": 3600
+    }
+  }
+}
 ```
 
-| 字段 | 说明 |
-|------|------|
+### 2. `agents/<agent-id>/agent.json`（单个 Agent 清单）
+
+每个存在 `agent.json` 的合法目录即被发现为一个独立 Agent（无 `agent.json` 的目录静默跳过，非法清单会在顶部通知栏给出告警并跳过）。空对象 `{}` 即为合法清单，展示名默认为 `<agent-id>`，模型预设默认为 `"default"`：
+
+```json
+{
+  "name": "代码助手",
+  "model": "default",
+  "http_mcp": [
+    {
+      "enabled": true,
+      "name": "my-tools",
+      "type": "streamable_http",
+      "endpoint": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer xxx"
+      },
+      "description": "示例 HTTP MCP server",
+      "timeout": 120
+    }
+  ],
+  "stdin_mcp": [
+    {
+      "enabled": true,
+      "name": "fetch",
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "description": "示例 stdio MCP server",
+      "timeout": 120
+    }
+  ]
+}
+```
+
+| MCP 字段 | 说明 |
+|----------|------|
 | `enabled` | `false` 则不挂载，条目保留在配置里 |
-| `name` | 全局唯一；工具实际调用名带 `{name}_` 前缀，避免多 server 工具重名 |
-| `type` | `sse` 或 `streamable_http`（仅 http_mcp） |
-| `timeout` | **单次工具调用**的上限（秒），不是连接超时；不填默认 120，长耗时 server（扫描/分析类）务必调大 |
+| `name` | 在同一个 Agent 内全局唯一；工具实际调用名带 `{name}_` 前缀，避免多 server 工具重名 |
+| `type` | `sse` 或 `streamable_http`（仅 `http_mcp`，缺省默认为 `streamable_http`） |
+| `timeout` | **单次工具调用**的上限（秒），不是连接超时；`<= 0` 默认 120s，长耗时 server（扫描/分析类）务必调大 |
 
-MCP 配置改动下一轮对话自动生效（每轮自动重载配置与工具集），无需重启。
+可通过对话让主 Agent 调用内置 `mcp_list` / `mcp_upsert` / `mcp_remove` 工具维护自身 MCP 清单，或手动修改 `agent.json` 后在 TUI 中执行 `/reload`。
 
-### 可观测性（可选）
+### 3. 可观测性（可选，Langfuse）
 
-默认关闭，配置 `.hyperbot/hyperbot.yaml` 的 `observability` 段即可开启（改动需重启进程生效）：
-
-```yaml
-observability:
-  service: "langfuse"
-  host: "cloud.langfuse.com:443"   # 自建实例用 host:port，并设 insecure: true
-  public: ""                       # 留空则读 LANGFUSE_PUBLIC_KEY
-  secret: ""                       # 留空则读 LANGFUSE_SECRET_KEY
-  insecure: false
-  enabled: true
-```
+默认关闭，在 `.hyperbot/gateway.json` 的 `observability` 段填入信息并重启进程即可开启（`public` / `secret` / `host` 留空时会回落读取 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` 环境变量；自建 HTTP 实例设 `insecure: true`）：
 
 开启后每次模型调用与工具调用都会作为 trace 上报。上下文压缩触发时，trace 中额外出现两个阶段 span：
 
 - `llmflow.context_compaction.create_summary` — 摘要生成
 - `llmflow.context_compaction.rebuild` — 压缩后请求重建
 
-压缩的最终结果（`success` / `no_update` / `summary_error` / `rebuild_unavailable` / `persistence_error` / `post_count_error`）以结构化日志写入 `hyperbot.log`，可直接检索：
+压缩的最终结果（`success` / `no_update` / `summary_error` / `rebuild_unavailable` / `persistence_error` / `post_count_error`）以结构化日志写入 `.hyperbot/hyperbot.log`，可直接检索：
 
 ```bash
-grep "Pre-LLM context compaction result" hyperbot.log
+grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
 ```
 
 > 启用后对话内容会上报 Langfuse 服务器；敏感对话建议只使用自部署实例。
-
-### 完整配置示例
-
-```yaml
-user:
-  userid: "8f14e45f-ea3b-4c2d-9a76-5c1f0a2b3c4d"   # 首次运行自动生成的 UUID
-model:
-  model: "deepseek-reasoner"
-  baseurl: "https://api.deepseek.com"
-  apikey: "your-api-key"
-  apitype: "openai"                # openai 或 anthropic
-  auth_header: ""                  # 自定义认证请求头名（如 "Authorization" / "X-Api-Key"）；留空按 apitype 默认处理
-  contextwindow: 1000000              # 上下文窗口，影响自动摘要触发时机
-  stream: true                     # 流式输出
-  maxtokens: 25600                 # 单次请求最大生成 token 数（Claude 3.5 及更老模型需 ≤8192）
-  httptimeout: 3600                # HTTP 请求超时（秒）
-  reasoning_effort: max            # 思考强度 low/medium/high/max，留空不下发
-  vision: false                    # 多模态读图：仅多模态模型开启，注册 view_image 工具（原始 ≤32MB，自动压缩到 base64 ≤2MB）
-  max_view_images: 100             # 请求视图最多保留的图片数（超出丢最旧），单轮投递也以此为上限；0 表示不限制
-http_mcp:                          # 可选，不配就删掉这段
-  - enabled: true
-    name: "my-tools"               # 全局唯一，决定工具前缀 {name}_{toolName}
-    type: "streamable_http"        # sse 或 streamable_http
-    endpoint: "http://127.0.0.1:8080/mcp"
-    headers: {}                    # 可选，如: {"Authorization": "Bearer xxx"}
-    description: "示例 HTTP MCP server"
-    timeout: 120
-stdin_mcp:                         # 可选，不配就删掉这段
-  - enabled: true
-    name: "fetch"
-    command: "uvx"
-    args: ["mcp-server-fetch"]
-    description: "示例 stdio MCP server"
-    timeout: 120
-observability:                     # Langfuse trace 上报，默认关闭，见上文「可观测性」
-  service: "langfuse"
-  host: ""
-  public: ""
-  secret: ""
-  insecure: false
-  enabled: false
-```
 
 ## 状态栏附加（Status Block）
 
@@ -175,12 +190,19 @@ observability:                     # Langfuse trace 上报，默认关闭，见�
 | 段 | 内容 |
 |----|------|
 | `[STATUS]` | 当前时间、工作目录、内存占用 |
-| `[TODO]` | 当前 todo_write 清单（TUI 的 TodoBar 独立从消息记录中提取同一份清单） |
+| `[TODO]` | 当前 `todo_write` 清单（TUI 的 TodoBar 直接渲染 Gateway 推送的实时清单快照） |
 | `[MEMORY]` | 按本轮对话检索到的相关长期记忆（最多 10 条） |
-| `[IN-FLIGHT]` | 后台任务运行状态 |
+| `[IN-FLIGHT]` | 后台 Worker 运行状态 |
 | `[GOAL]` | 当前 active goal 的目标与状态（由 `/goal <objective>` 启动） |
 
 状态块只存在于当次请求副本，**不写入会话历史**，不会污染自动摘要与上下文压缩；Worker 只注入 `[STATUS]` 基础段。追加在尾部而不是头部，是为了让稳定前缀命中自动前缀缓存（状态块每轮都变，放头部会让缓存归零）——这也是关闭框架 system 前置重排（`openai.WithOptimizeForCache(false)`）的原因。
+
+## 从 v3 升级说明（Breaking Changes）
+
+`v4` 对配置与多 Agent 存储结构做了破坏式重构（旧 `v3` 单 Agent 末版已归档在 Git tag `archive/v3`）：
+
+- **配置文件拆分**：原 `.hyperbot/hyperbot.yaml` 拆分为宿主级 `.hyperbot/gateway.json`、Agent 级 `.hyperbot/agents/<agent-id>/agent.json` 与客户端 `.hyperbot/tui.json`，不再自动从旧 YAML 迁移。
+- **会话库位置变更**：`session.db` 从项目工作目录 `<cwd>/.hyperbot/` 迁入各自 Agent 的私有数据目录 `.hyperbot/agents/<agent-id>/session.db`，不再向业务仓库写入 `.hyperbot/`，旧路径历史对话不会自动搬迁；恢复会话通过会话状态标签 `hyperbot:workspace` 默认按当前工作目录过滤（支持 `/resume` 内按 `Tab` 或 `/resume all` 查看跨项目历史）。
 
 ## 许可证
 

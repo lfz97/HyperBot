@@ -8,22 +8,22 @@ const (
 )
 
 type HttpMCP struct {
-	Enabled     bool
-	Name        string // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
-	Type        MCPtype
-	Endpoint    string
-	Headers     map[string]string
-	Description string
+	Enabled     bool              `json:"enabled"`
+	Name        string            `json:"name"` // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
+	Type        MCPtype           `json:"type"`
+	Endpoint    string            `json:"endpoint"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Description string            `json:"description,omitempty"`
 	// Timeout 单次工具调用超时（秒），<=0 时使用默认值 defaultMCPTimeout。
-	Timeout int
+	Timeout int `json:"timeout,omitempty"`
 }
 
 type StdinMCP struct {
-	Enabled     bool
-	Name        string // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
-	Command     string
-	Args        []string
-	Description string
+	Enabled     bool     `json:"enabled"`
+	Name        string   `json:"name"` // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
+	Command     string   `json:"command"`
+	Args        []string `json:"args,omitempty"`
+	Description string   `json:"description,omitempty"`
 	// Timeout 同 HttpMCP.Timeout
-	Timeout int
+	Timeout int `json:"timeout,omitempty"`
 }

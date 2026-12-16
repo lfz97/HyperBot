@@ -60,7 +60,7 @@ func (r *runtimeState) todoSnapshotAfterTool(
 	if err != nil {
 		return nil, nil
 	}
-	r.sink.emitTodo(inv.Session.ID, items)
+	r.sink.emitTodo(scopeFromInv(inv), items)
 	return nil, nil
 }
 
@@ -69,6 +69,7 @@ func (r *runtimeState) todoSnapshotAfterTool(
 // 上一代 agent 的在途 BeforeModel 回调并发读写同一份状态。
 func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
 	clamp := r.newTokenClamp()
+	workspace := r.workspace
 	return model.NewCallbacks().RegisterBeforeModel(
 		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
 			// 若上一轮终态回复被 AfterModelGuard 拦截，先在此阻塞到至少一个 Worker 结束再重建状态栏
@@ -77,7 +78,7 @@ func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
 			}
 
 			var status string
-			injectBaseStatus(ctx, &status)
+			injectBaseStatus(ctx, workspace, &status)
 			injectTodoStatus(ctx, &status)
 			injectMemoryStatus(ctx, args.Request.Messages, &status)
 			r.AppendFlightStatus(ctx, &status)
@@ -102,11 +103,17 @@ func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
 // workerCallbacks 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
 func (r *runtimeState) workerCallbacks() []llmagent.Option {
 	clamp := r.newTokenClamp()
+	workspace := r.workspace
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
+				// 标记 Worker 子会话以便 /resume 在 ListSessions 中剔除
+				if inv, ok := agent.InvocationFromContext(ctx); ok {
+					r.tagInvocationWorker(ctx, inv)
+				}
+
 				var status string
-				injectBaseStatus(ctx, &status)
+				injectBaseStatus(ctx, workspace, &status)
 
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
 				trimViewImages(args.Request.Messages, r.viewImageLimit())

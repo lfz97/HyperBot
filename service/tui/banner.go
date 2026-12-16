@@ -14,7 +14,7 @@ const (
 	bannerGradientTo   = "#A78BFA"
 
 	bannerTitle     = "HyperBot"
-	bannerVersion   = "v3"
+	bannerVersion   = "v4"
 	bannerLogoGap   = 3
 	bannerLogoW     = 19
 	bannerRightMinW = 24 // 右栏宽度下限，低于则降级为紧凑布局
@@ -48,7 +48,7 @@ func (b *banner) infoLines() []string {
 		fmt.Sprintf("endpoint     %s", b.info.Endpoint),
 		fmt.Sprintf("cwd          %s", b.info.CWD),
 		fmt.Sprintf("tools        %d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP),
-		fmt.Sprintf("session      %s", b.info.Session),
+		fmt.Sprintf("session      %s · %s", b.info.Agent, b.info.Session),
 	}
 }
 

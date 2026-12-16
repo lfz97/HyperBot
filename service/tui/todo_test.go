@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 func todoUserRecord(t *testing.T, text string) string {
@@ -35,18 +34,18 @@ func todoSlashRecord(t *testing.T, cmd string) string {
 
 func todoToolCallRecord(t *testing.T, typ, callID, argsJSON string) string {
 	t.Helper()
-	return engineWireToolRecord(t, typ, model.Message{
+	return engineWireToolRecord(t, typ, wireMessage{
 		Role: "assistant",
-		ToolCalls: []model.ToolCall{{
+		ToolCalls: []wireToolCallSpec{{
 			ID:       callID,
-			Function: model.FunctionDefinitionParam{Name: todoWriteToolName, Arguments: []byte(argsJSON)},
+			Function: wireToolFunction{Name: todoWriteToolName, Arguments: argsJSON},
 		}},
 	})
 }
 
 func todoToolResultRecord(t *testing.T, callID, content string) string {
 	t.Helper()
-	return engineWireToolRecord(t, "message", model.Message{
+	return engineWireToolRecord(t, "message", wireMessage{
 		Role:    "tool",
 		ToolID:  callID,
 		Content: content,

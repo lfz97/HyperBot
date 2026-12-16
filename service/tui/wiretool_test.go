@@ -6,16 +6,14 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-// engineWireToolRecord 构造与引擎侧同形的记录 JSON。
-func engineWireToolRecord(t *testing.T, typ string, m model.Message) string {
+// engineWireToolRecord 构造与网关下发同形的记录 JSON。
+func engineWireToolRecord(t *testing.T, typ string, m wireMessage) string {
 	t.Helper()
 	b, err := json.Marshal(struct {
-		Type string         `json:"type"`
-		Msg  *model.Message `json:"msg,omitempty"`
+		Type string       `json:"type"`
+		Msg  *wireMessage `json:"msg,omitempty"`
 	}{typ, &m})
 	if err != nil {
 		t.Fatal(err)
@@ -25,21 +23,21 @@ func engineWireToolRecord(t *testing.T, typ string, m model.Message) string {
 
 func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 	args := `{"Path":"x.go"}`
-	callRec1 := engineWireToolRecord(t, "delta", model.Message{
+	callRec1 := engineWireToolRecord(t, "delta", wireMessage{
 		Role: "assistant",
-		ToolCalls: []model.ToolCall{{
+		ToolCalls: []wireToolCallSpec{{
 			ID:       "t1",
-			Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(args[:4])},
+			Function: wireToolFunction{Name: "write_file", Arguments: args[:4]},
 		}},
 	})
-	callRec2 := engineWireToolRecord(t, "delta", model.Message{
+	callRec2 := engineWireToolRecord(t, "delta", wireMessage{
 		Role: "assistant",
-		ToolCalls: []model.ToolCall{{
+		ToolCalls: []wireToolCallSpec{{
 			ID:       "t1",
-			Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(args[4:])},
+			Function: wireToolFunction{Name: "write_file", Arguments: args[4:]},
 		}},
 	})
-	resultRec := engineWireToolRecord(t, "message", model.Message{
+	resultRec := engineWireToolRecord(t, "message", wireMessage{
 		Role:    "tool",
 		ToolID:  "t1",
 		Content: `{"BytesWritten":44}`,
@@ -75,16 +73,14 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 }
 
 func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
-	// 贴近真实 OpenAI/Anthropic 流：只有首个增量块带 ToolCall ID，后续块仅带 Index。
+	// 贴近真实 OpenAI/Anthropic 流：只有首个增量块带 ToolCall ID，后续块仅按位置索引归并。
 	args := `{"Path":"x.go"}`
-	idx := 0
-	mk := func(id, a string) model.Message {
-		return model.Message{
+	mk := func(id, a string) wireMessage {
+		return wireMessage{
 			Role: "assistant",
-			ToolCalls: []model.ToolCall{{
+			ToolCalls: []wireToolCallSpec{{
 				ID:       id,
-				Index:    &idx,
-				Function: model.FunctionDefinitionParam{Name: "write_file", Arguments: []byte(a)},
+				Function: wireToolFunction{Name: "write_file", Arguments: a},
 			}},
 		}
 	}
@@ -93,7 +89,7 @@ func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
 			engineWireToolRecord(t, "delta", mk("t1", args[:5])),
 			engineWireToolRecord(t, "delta", mk("", args[5:])),
 			engineWireToolRecord(t, "message", mk("t1", args)),
-			engineWireToolRecord(t, "message", model.Message{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
+			engineWireToolRecord(t, "message", wireMessage{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
 		},
 	}
 	ft := NewTui(fake)

@@ -12,10 +12,14 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-// ListSessions 查询当前用户会话元数据列表并按更新时间降序排列（原始文本与时间戳）。
-func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
+// ListSessions 查询指定用户会话元数据列表并按更新时间降序排列（原始文本与时间戳）。
+func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("user id is required")
 	}
 	cfg := e.runtime.config.snapshot()
 	if cfg == nil || e.runtime.sessionService == nil {
@@ -23,7 +27,7 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
 	}
 	sessions, err := e.runtime.sessionService.ListSessions(
 		ctx,
-		session.UserKey{AppName: e.runtime.agentName, UserID: cfg.User.UserID},
+		session.UserKey{AppName: e.runtime.agentID, UserID: userID},
 	)
 	if err != nil {
 		return nil, err
@@ -34,7 +38,7 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
 	}
 	entries := make([]entry, 0, len(sessions))
 	for _, s := range sessions {
-		if s == nil {
+		if s == nil || isWorkerSession(s) {
 			continue
 		}
 		entries = append(entries, entry{
@@ -42,6 +46,7 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
 				ID:        s.ID,
 				FirstText: firstUserTextRaw(s),
 				UpdatedAt: s.UpdatedAt,
+				Workspace: sessionWorkspace(s),
 			},
 			updatedAt: s.UpdatedAt,
 		})
@@ -57,10 +62,14 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionMeta, error) {
 	return out, nil
 }
 
-// LoadSession 加载指定会话的历史记录与待办清单快照，不持有任何 UI 展示状态。
-func (e *Engine) LoadSession(ctx context.Context, id string) (*SessionSnapshot, error) {
+// LoadSession 加载指定用户会话的历史记录与待办清单快照，不持有任何 UI 展示状态。
+func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, fmt.Errorf("user id is required")
 	}
 	cfg := e.runtime.config.snapshot()
 	if cfg == nil || e.runtime.sessionService == nil {
@@ -68,16 +77,16 @@ func (e *Engine) LoadSession(ctx context.Context, id string) (*SessionSnapshot, 
 	}
 	sess, err := e.runtime.sessionService.GetSession(
 		ctx,
-		session.Key{AppName: e.runtime.agentName, UserID: cfg.User.UserID, SessionID: id},
+		session.Key{AppName: e.runtime.agentID, UserID: userID, SessionID: id},
 	)
 	if err != nil {
 		return nil, err
 	}
 	if sess == nil {
-		return nil, fmt.Errorf("session %s does not exist", id)
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
-	// 根 invocation 的 Branch 默认为 agent 名，todo_write 按该 branch 写入。
-	items, _ := todo.GetTodos(sess, e.runtime.agentName)
+	// 根 invocation 的 Branch 默认为 agent 主键，todo_write 按该 branch 写入。
+	items, _ := todo.GetTodos(sess, e.runtime.agentID)
 	var records []Record
 	for i := range sess.Events {
 		records = append(records, replayEventToRecords(&sess.Events[i])...)

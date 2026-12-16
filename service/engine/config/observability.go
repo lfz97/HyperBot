@@ -1,10 +1,10 @@
 package config
 
 type Observability struct {
-	Service  string `yaml:"service"`
-	Host     string `yaml:"host"`
-	Public   string `yaml:"public"`
-	Secret   string `yaml:"secret"`
-	Insecure bool   `yaml:"insecure"`
-	Enabled  bool   `yaml:"enabled"`
+	Service  string `json:"service"`
+	Host     string `json:"host"`
+	Public   string `json:"public"`
+	Secret   string `json:"secret"`
+	Insecure bool   `json:"insecure"`
+	Enabled  bool   `json:"enabled"`
 }

@@ -6,12 +6,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
-func mm(role, reasoning, content string) model.Message {
-	return model.Message{Role: model.Role(role), ReasoningContent: reasoning, Content: content}
+func mm(role, reasoning, content string) wireMessage {
+	return wireMessage{Role: role, ReasoningContent: reasoning, Content: content}
 }
 
 func TestComposeBlocksJoinEquivalence(t *testing.T) {
@@ -435,13 +433,15 @@ func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 	}
 }
 
-func TestCheckoutSessionResetsExpand(t *testing.T) {
-	tu := NewTui(&fakeView{})
+func TestOpenSessionResetsExpand(t *testing.T) {
+	fake := &fakeView{}
+	tu := NewTui(fake)
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-0"})
 	tu.expand.toggle("think:0")
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
 
-	msg := tu.checkoutSessionCmd("session-1")()
+	msg := tu.checkoutSessionCmd(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-1"})()
 	updated, _ := tu.Update(msg)
 	tu = updated.(*TUI)
 	if tu.expand.expanded("think:0") {
@@ -449,5 +449,11 @@ func TestCheckoutSessionResetsExpand(t *testing.T) {
 	}
 	if tu.anchor != nil || !tu.forceCompose.Load() {
 		t.Fatalf("checkout must clear anchor and force recompose")
+	}
+	if got := tu.currentTarget().sessionID; got != "session-1" {
+		t.Fatalf("checkout must move the TUI-owned target, got %q", got)
+	}
+	if len(fake.openedKeys) != 1 || fake.openedKeys[0].sessionID != "session-1" {
+		t.Fatalf("CheckoutSession must be addressed with the selected session: %+v", fake.openedKeys)
 	}
 }

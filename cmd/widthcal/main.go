@@ -53,6 +53,6 @@ func main() {
 		Headers("检查项", "状态", "结果").
 		Row("运行环境", "✅", "Linux / amd64，用户 lfz，当前目录 /home/lfz/hyperbot").
 		Row("系统时间", "✅", "2026-10-13 19:03（与日志时间戳一致）").
-		Row("文件系统", "OK", "配置目录完整（hyperbot.yaml、skills、日志、memory.db）")
+		Row("文件系统", "OK", "配置目录完整（gateway.json、skills、日志、memory.db）")
 	fmt.Println(tbl.String())
 }

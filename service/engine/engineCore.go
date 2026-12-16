@@ -4,151 +4,108 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/observability"
 
-	"github.com/google/uuid"
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/skill"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // turnShutdownTimeout 是 Shutdown 等待在途 run goroutine 退出的上限。
 const turnShutdownTimeout = 2 * time.Second
 
-// GetEngineService 创建尚未初始化的纯执行内核实例。
-func GetEngineService(name string) *Engine {
+// defaultAgentID 是未注入 AgentID 时的兜底稳定主键。
+const defaultAgentID = "main"
+
+// Option 配置 Engine 构造期行为。
+type Option func(*Engine)
+
+// WithHostTools 注入宿主级工具（由 Gateway 按权限决定内容），仅挂载到主 agent，Worker 不可见。
+func WithHostTools(tools ...tool.Tool) Option {
+	return func(e *Engine) {
+		e.runtime.hostTools = append([]tool.Tool(nil), tools...)
+	}
+}
+
+// WithBuiltinSkills 注入纯内存内置技能仓库（由调用方按权限决定内容），仅挂载到主 agent，
+// 叠在用户技能目录之后（同名由用户技能覆盖），Worker 与 TUI 技能列表均不可见。
+func WithBuiltinSkills(repos ...skill.Repository) Option {
+	return func(e *Engine) {
+		e.runtime.builtinSkills = newCompositeSkillRepo(repos...)
+	}
+}
+
+// New 创建尚未启动的纯执行内核实例（默认不触盘、零进程全局副作用）。
+func New(opts ...Option) *Engine {
 	sink := &sinkHolder{}
 	runtime := &runtimeState{
-		agentName:     name,
-		sink:          sink,
-		builtinSkills: mustLoadBuiltinSkills(),
+		agentID:   defaultAgentID,
+		agentName: "HyperBot",
+		sink:      sink,
 	}
 	runs := newRunRegistry()
-	return &Engine{runtime: runtime, runs: runs, prepare: runtime.refresh}
-}
-
-// Prepare 检查目录、重定向日志并探测配置文件是否存在（不创建默认配置、不启动运行时）。
-func (e *Engine) Prepare() (hasConfig bool, notices []Notice, err error) {
-	env, err := Check()
-	if err != nil {
-		return false, nil, err
-	}
-	notices = e.runtime.absorb(env)
-	e.prepared.Store(true)
-	e.ready.Store(false)
-	return env.ConfigExists, notices, nil
-}
-
-// ModelFields 返回当前生效配置的 7 项模型表单字段；未就绪或无配置时回退内存模板。
-func (e *Engine) ModelFields() map[string]string {
-	var cfg *config.Config
-	if snap := e.runtime.config.snapshot(); snap != nil {
-		cfg = snap
-	} else if e.runtime.hyperBotConfigPath != "" {
-		if loaded, err := config.LoadConfig(e.runtime.hyperBotConfigPath); err == nil {
-			cfg = loaded
+	e := &Engine{runtime: runtime, runs: runs}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(e)
 		}
 	}
-	if cfg == nil {
-		cfg, _ = config.LoadTemplate()
-	}
-	if cfg == nil {
-		return map[string]string{}
-	}
-	m := cfg.Model
-	return map[string]string{
-		"model":            m.Model,
-		"baseurl":          m.BaseURL,
-		"apikey":           m.APIKey,
-		"apitype":          m.APIType,
-		"contextwindow":    strconv.Itoa(m.ContextWindow),
-		"reasoning_effort": m.ReasoningEffort,
-		"vision":           strconv.FormatBool(m.Vision),
-	}
+	return e
 }
 
-// SaveConfig 校验表单值并保存配置文件（首次创建与运行期覆盖共用同一入口）。
-func (e *Engine) SaveConfig(vals map[string]string) error {
-	if !e.prepared.Load() || e.runtime.hyperBotConfigPath == "" {
-		return ErrEngineNotReady
+// Start 使用注入的配置快照一次性装配完整运行时资产并置就绪态；运行期不再热改，变更由上层重建新 Engine。
+func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []Notice, error) {
+	if e.ready.Load() {
+		return RuntimeInfo{}, nil, fmt.Errorf("engine already started")
 	}
-	return config.SaveModelFields(e.runtime.hyperBotConfigPath, uuid.New().String(), vals)
-}
-
-// RefreshConfig 在就绪态下热重载配置、MCP 工具集、技能并重建 Worker（保留会话历史）。
-func (e *Engine) RefreshConfig(ctx context.Context) (RuntimeInfo, error) {
-	if !e.ready.Load() {
-		return RuntimeInfo{}, ErrEngineNotReady
+	if cfg == nil {
+		return RuntimeInfo{}, nil, fmt.Errorf("engine config is required")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := e.runtime.refresh(ctx); err != nil {
-		return RuntimeInfo{}, err
+	if err := ctx.Err(); err != nil {
+		return RuntimeInfo{}, nil, err
 	}
-	return e.runtime.runtimeInfo(), nil
-}
 
-// Start 完成配置加载、运行时装配与可观测性启动，并置就绪态。
-func (e *Engine) Start() (RuntimeInfo, []Notice, error) {
-	if !e.prepared.Load() {
-		return RuntimeInfo{}, nil, ErrEngineNotReady
-	}
-	notices, err := e.runtime.flush()
+	cloned := cfg.Clone()
+	notices, err := e.runtime.flushWithConfig(ctx, cloned)
 	if err != nil {
 		return RuntimeInfo{}, notices, err
-	}
-	if cfg := e.runtime.config.snapshot(); cfg != nil && e.runtime.observer == nil && cfg.Observability.Enabled {
-		notices = append(notices, e.runtime.startObservability(cfg.Observability)...)
 	}
 	e.ready.Store(true)
 	return e.runtime.runtimeInfo(), notices, nil
 }
 
-func (r *runtimeState) startObservability(obs config.Observability) []Notice {
-	ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
-	if ob == nil {
-		return []Notice{{
-			Kind:   NoticeWarning,
-			Code:   "obs_unsupported",
-			Params: map[string]string{"service": obs.Service},
-			SetAt:  time.Now(),
-		}}
+func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
+	if id := strings.TrimSpace(cfg.AgentID); id != "" {
+		r.agentID = id
 	}
-	if err := ob.Start(); err != nil {
-		// 观测后端启动失败仅告警降级，不阻断主流程
-		return []Notice{{
-			Kind:   NoticeWarning,
-			Code:   "obs_start_failed",
-			Params: map[string]string{"err": err.Error()},
-			SetAt:  time.Now(),
-		}}
+	name := strings.TrimSpace(cfg.AgentName)
+	if name == "" {
+		name = "HyperBot"
 	}
-	r.observer = ob
-	return []Notice{{
-		Kind:  NoticeSuccess,
-		Code:  "obs_enabled",
-		SetAt: time.Now(),
-	}}
+	r.agentName = name
+	r.workspace = cfg.Workspace
+	r.dataDir = cfg.DataDir
+	r.outputDir = cfg.OutputDir
+	r.skillDirs = append([]string(nil), cfg.SkillDirs...)
+	r.agentPrompt = cfg.AgentPrompt
+	r.workerExtraPrompt = cfg.WorkerPrompt
+	r.config.replace(cfg)
 }
 
-// flush 是 Engine 对运行时装配的门面入口。
-func (e *Engine) flush() ([]Notice, error) { return e.runtime.flush() }
-
-// flush 释放现有运行时资源并按当前配置重新装配。
-func (r *runtimeState) flush() ([]Notice, error) {
-	r.refreshMu.Lock()
-	defer r.refreshMu.Unlock()
-
-	r.releaseRuntime()
-	if err := r.assembleConfig(); err != nil {
+func (r *runtimeState) flushWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
+	r.applyStartupConfig(cfg)
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+
 	r.buildSystemPrompt()
 	r.buildWorkerPrompt()
 	sessSvc, notices := r.buildSessionService()
@@ -160,10 +117,20 @@ func (r *runtimeState) flush() ([]Notice, error) {
 		return notices, err
 	}
 	r.loadSkills()
-	r.refreshMCPFromConfig()
+	r.mcpToolsets = r.loadMCPFromConfig()
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
+	mainAgent, err := r.initMainAgent()
+	if err != nil {
+		return notices, err
+	}
+	r.mainAgent = mainAgent
+	worker, err := r.initWorker()
+	if err != nil {
+		return notices, err
+	}
+	r.worker = worker
 	return notices, nil
 }
 
@@ -178,7 +145,7 @@ func (r *runtimeState) close() {
 	if r.agentRunner != nil && r.agentRunner.Runner != nil {
 		r.agentRunner.Runner.Close()
 	}
-	for _, ts := range r.mcpToolsetsSnapshot() {
+	for _, ts := range r.mcpToolsets {
 		ts.Close()
 	}
 	for _, ts := range r.builtinToolsets {
@@ -195,38 +162,7 @@ func (r *runtimeState) close() {
 	}
 }
 
-// releaseRuntime 按依赖逆序安全关闭并清空当前运行时资产（仅用于空闲期的重装）。
-func (r *runtimeState) releaseRuntime() {
-	r.close()
-	r.worker.Store(nil)
-	r.agentRunner = nil
-	r.assetsMu.Lock()
-	r.mcpToolsets = nil
-	r.skillRepo = nil
-	r.assetsMu.Unlock()
-	r.builtinToolsets = nil
-	r.workerToolsets = nil
-	r.builtinTools = nil
-	r.sessionService = nil
-	r.memoryService = nil
-}
-
-// absorb 接收启动检查产出的路径、日志句柄，并返回启动提示列表。
-func (r *runtimeState) absorb(env *BootEnv) []Notice {
-	r.cwd = env.CWD
-	r.exeDir = env.ExeDir
-	r.configFolderPath = env.ConfigFolderPath
-	r.hyperBotConfigPath = env.HyperBotConfigPath
-	r.skillFolderPath = env.SkillFolderPath
-	r.frameworkLogFile = env.LogFile
-	var notices []Notice
-	for _, n := range env.Notices {
-		notices = append(notices, Notice{Kind: n.Kind, Code: n.Code, SetAt: time.Now()})
-	}
-	return notices
-}
-
-// Shutdown 幂等：先取消并等待全部在途 run，再关闭运行时、可观测服务与日志。
+// Shutdown 幂等：先取消并等待全部在途 run，再关闭运行时服务。
 func (e *Engine) Shutdown() {
 	e.shutdownOnce.Do(func() {
 		cancelled := e.runs.beginShutdownAndCancelAll()
@@ -241,23 +177,17 @@ func (e *Engine) Shutdown() {
 
 		// 只关不清：回调可能晚于 turn 退出继续读运行时资产。
 		e.runtime.close()
-		if e.runtime.observer != nil {
-			if err := e.runtime.observer.Stop(); err != nil {
-				log.Default.Warnf("observability shutdown: %v", err)
-			}
-			e.runtime.observer = nil
-		}
-		if e.runtime.frameworkLogFile != nil {
-			_ = e.runtime.frameworkLogFile.Close()
-			e.runtime.frameworkLogFile = nil
-		}
 	})
 }
 
-// StartGoal 为指定会话设置活动目标。
-func (e *Engine) StartGoal(ctx context.Context, sessionID, objective string) error {
+// StartGoal 为指定用户与会话设置活动目标。
+func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective string) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return fmt.Errorf("user id is required")
 	}
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
@@ -273,12 +203,14 @@ func (e *Engine) StartGoal(ctx context.Context, sessionID, objective string) err
 	}
 
 	key := session.Key{
-		AppName:   e.runtime.agentName,
-		UserID:    cfg.User.UserID,
+		AppName:   e.runtime.agentID,
+		UserID:    userID,
 		SessionID: sessionID,
 	}
-	_, err := goalext.Start(ctx, e.runtime.sessionService, key, objective)
-	return err
+	if _, err := goalext.Start(ctx, e.runtime.sessionService, key, objective); err != nil {
+		return err
+	}
+	return nil
 }
 
 // runtimeInfo 收集当前环境与能力统计原始数据（排版与缩写由下游决定）。
@@ -288,10 +220,9 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		modelCfg = cfg.Model
 	}
 	skills := 0
-	if repo := r.skillRepoSnapshot(); repo != nil {
-		skills = len(repo.Summaries())
+	if r.skillRepo != nil {
+		skills = len(r.skillRepo.Summaries())
 	}
-	mcps := r.mcpToolsetsSnapshot()
 	host, err := url.Parse(modelCfg.BaseURL)
 	if err != nil || host == nil {
 		host = &url.URL{}
@@ -300,9 +231,9 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		Model:         modelCfg.Model,
 		ContextWindow: modelCfg.ContextWindow,
 		Endpoint:      host.Host,
-		CWD:           r.cwd,
-		Tools:         len(r.builtinTools) + len(r.builtinToolsets),
+		CWD:           r.workspace,
+		Tools:         len(r.builtinTools) + len(r.builtinToolsets) + len(r.hostTools),
 		Skills:        skills,
-		MCP:           len(mcps),
+		MCP:           len(r.mcpToolsets),
 	}
 }

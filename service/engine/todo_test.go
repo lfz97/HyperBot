@@ -31,15 +31,15 @@ func TestTodoSnapshotAfterToolUsesInvocationBranch(t *testing.T) {
 	sink := &recordingSink{}
 	e.SetSink(sink)
 
-	sess := session.NewSession(e.runtime.agentName, "user", "session")
-	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentName, mustJSON(t, todoTestItems(t, todo.StatusInProgress)))
+	sess := session.NewSession(e.runtime.agentID, "user", "session")
+	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentID, mustJSON(t, todoTestItems(t, todo.StatusInProgress)))
 
 	inv := agent.NewInvocation(
-		agent.WithInvocationAgent(llmagent.New(e.runtime.agentName)),
+		agent.WithInvocationAgent(llmagent.New(e.runtime.agentID)),
 		agent.WithInvocationSession(sess),
 	)
-	if inv.Branch != e.runtime.agentName {
-		t.Fatalf("root invocation branch = %q, want agent name %q", inv.Branch, e.runtime.agentName)
+	if inv.Branch != e.runtime.agentID {
+		t.Fatalf("root invocation branch = %q, want agent name %q", inv.Branch, e.runtime.agentID)
 	}
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
@@ -50,11 +50,11 @@ func TestTodoSnapshotAfterToolUsesInvocationBranch(t *testing.T) {
 	}
 
 	todos := sink.snapshotTodos()
-	if len(todos) != 1 || todos[0].sessionID != "session" {
-		t.Fatalf("sink todos = %+v, want 1 snapshot for session", todos)
+	if len(todos) != 1 || todos[0].scope.SessionID != "session" || todos[0].scope.UserID != "user" {
+		t.Fatalf("sink todos = %+v, want 1 snapshot for (user, session)", todos)
 	}
 	if len(todos[0].items) != 1 || todos[0].items[0].Content != "task a" {
-		t.Fatalf("items = %+v, want one task from %s:%s", todos[0].items, todo.DefaultStateKeyPrefix, e.runtime.agentName)
+		t.Fatalf("items = %+v, want one task from %s:%s", todos[0].items, todo.DefaultStateKeyPrefix, e.runtime.agentID)
 	}
 }
 
@@ -65,10 +65,10 @@ func TestTodoSnapshotIgnoresFailedWrite(t *testing.T) {
 	sink := &recordingSink{}
 	e.SetSink(sink)
 
-	sess := session.NewSession(e.runtime.agentName, "user", "session")
-	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentName, mustJSON(t, todoTestItems(t, todo.StatusCompleted)))
+	sess := session.NewSession(e.runtime.agentID, "user", "session")
+	sess.SetState(todo.DefaultStateKeyPrefix+":"+e.runtime.agentID, mustJSON(t, todoTestItems(t, todo.StatusCompleted)))
 	inv := agent.NewInvocation(
-		agent.WithInvocationAgent(llmagent.New(e.runtime.agentName)),
+		agent.WithInvocationAgent(llmagent.New(e.runtime.agentID)),
 		agent.WithInvocationSession(sess),
 	)
 	ctx := agent.NewInvocationContext(context.Background(), inv)

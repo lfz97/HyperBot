@@ -54,7 +54,7 @@ func newViewTestEngine(r *fakeSteerRunner) *Engine {
 	if r == nil {
 		r = &fakeSteerRunner{}
 	}
-	e := GetEngineService("test")
+	e := New()
 	e.runtime.agentRunner = &Agentrunner{Runner: r}
 	return e
 }
@@ -245,7 +245,7 @@ func TestEmitChoiceDropsViewMarkerMessage(t *testing.T) {
 	e.SetSink(sink)
 	e.runtime.config.replace(&config.Config{})
 
-	e.emitChoice("s1", model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
+	e.emitChoice(EventScope{SessionID: "s1"}, model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
 
 	if records := sink.snapshotRecords(); len(records) != 0 {
 		t.Fatalf("records = %v, want the view marker to be dropped", records)

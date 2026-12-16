@@ -43,15 +43,20 @@ type ViewImageResult struct {
 
 // ViewImage 校验本地图片并按预算压缩写入临时文件，供 AfterTool 回调读取投递给模型。
 func ViewImage(ctx context.Context, req viewImageRequest) (map[string]string, error) {
+	return viewImageInDir(ctx, "", req)
+}
+
+func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (map[string]string, error) {
 	path := strings.TrimSpace(req.Path)
 	if path == "" {
 		return nil, errors.New("`Path` cannot be empty")
 	}
-	format, err := checkImage(path)
+	resolved := resolvePath(workDir, path)
+	format, err := checkImage(resolved)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +139,15 @@ func ViewImageUndelivered(err error) map[string]string {
 
 // GetViewImageTools 返回 view_image 工具（仅在开启 model.vision 时注册给主 Agent）。
 func GetViewImageTools() []tool.Tool {
+	return GetViewImageToolsInDir("")
+}
+
+// GetViewImageToolsInDir 返回绑定了相对路径工作目录 workDir 的 view_image 工具。
+func GetViewImageToolsInDir(workDir string) []tool.Tool {
 	return []tool.Tool{function.NewFunctionTool(
-		ViewImage,
+		func(ctx context.Context, req viewImageRequest) (map[string]string, error) {
+			return viewImageInDir(ctx, workDir, req)
+		},
 		function.WithName(ViewImageToolName),
 		function.WithDescription(viewImageDescription),
 	)}

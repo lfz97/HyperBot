@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
@@ -19,37 +21,71 @@ const realHyperbotDir = "/home/lfz/hyperbot/.hyperbot"
 
 // buildMeasureEngine 按生产配置构造隔离临时目录的测试引擎。
 func buildMeasureEngine(t *testing.T) *Engine {
-	if _, err := os.Stat(realHyperbotDir); err != nil {
-		t.Skipf("真实配置目录不存在: %v", err)
+	gwPath := filepath.Join(realHyperbotDir, "gateway.json")
+	raw, err := os.ReadFile(gwPath)
+	if err != nil {
+		t.Skipf("真实配置不存在: %v", err)
 	}
+	var disk struct {
+		Models       map[string]config.Model `json:"models"`
+		DefaultAgent string                  `json:"default_agent"`
+	}
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("parse gateway.json: %v", err)
+	}
+	agentID := disk.DefaultAgent
+	if agentID == "" {
+		agentID = "main"
+	}
+	var ag struct {
+		Name     string            `json:"name"`
+		Model    string            `json:"model"`
+		HttpMcp  []config.HttpMCP  `json:"http_mcp"`
+		StdinMcp []config.StdinMCP `json:"stdin_mcp"`
+	}
+	if agRaw, err := os.ReadFile(filepath.Join(realHyperbotDir, "agents", agentID, "agent.json")); err == nil {
+		if err := json.Unmarshal(agRaw, &ag); err != nil {
+			t.Fatalf("parse agent.json: %v", err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read agent.json: %v", err)
+	}
+	if ag.Model == "" {
+		ag.Model = "default"
+	}
+	if ag.Name == "" {
+		ag.Name = agentID
+	}
+	mdl := disk.Models[ag.Model]
+
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDst := filepath.Join(cfgDir, "skills")
-	for _, d := range []string{cfgDir, skillsDst, filepath.Join(root, "cwd")} {
+	dataDir := filepath.Join(cfgDir, "agents", agentID)
+	cwd := filepath.Join(root, "cwd")
+	for _, d := range []string{cfgDir, skillsDst, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
 		}
-	}
-	if err := copyMeasureFile(
-		filepath.Join(realHyperbotDir, "hyperbot.yaml"),
-		filepath.Join(cfgDir, "hyperbot.yaml"),
-	); err != nil {
-		t.Fatalf("copy config: %v", err)
 	}
 	if err := copyMeasureDir(filepath.Join(realHyperbotDir, "skills"), skillsDst); err != nil {
 		t.Fatalf("copy skills: %v", err)
 	}
 
-	e := GetEngineService("HyperBot")
-	r := e.runtime
-	r.agentName = "HyperBot"
-	r.cwd = filepath.Join(root, "cwd")
-	r.exeDir = root
-	r.configFolderPath = cfgDir
-	r.hyperBotConfigPath = filepath.Join(cfgDir, "hyperbot.yaml")
-	r.skillFolderPath = skillsDst
-	if _, err := e.flush(); err != nil {
-		t.Fatalf("flush: %v", err)
+	e := New()
+	cfg := &config.Config{
+		AgentID:   agentID,
+		AgentName: ag.Name,
+		Workspace: cwd,
+		DataDir:   dataDir,
+		SkillDirs: []string{skillsDst},
+		OutputDir: filepath.Join(root, "output"),
+		Model:     mdl,
+		HttpMcp:   ag.HttpMcp,
+		StdinMcp:  ag.StdinMcp,
+	}
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
 	return e
@@ -83,7 +119,7 @@ func measureWindow(t *testing.T, e *Engine, mr runner.ManagedRunner, reqID, sess
 
 	ch, err := e.runtime.agentRunner.Runner.Run(
 		context.Background(),
-		e.runtime.config.snapshot().User.UserID,
+		"measure-user",
 		sessionID,
 		model.NewUserMessage("measurement probe"),
 		agent.WithRequestID(reqID),
@@ -106,23 +142,9 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 		t.Fatal("runner 未实现 ManagedRunner")
 	}
 
-	t0 := time.Now()
-	if err := e.runtime.refresh(context.Background()); err != nil {
-		t.Fatalf("refresh(冷): %v", err)
-	}
-	coldRefresh := time.Since(t0)
-	warmRefresh := []time.Duration{}
-	for i := 0; i < 6; i++ {
-		t0 = time.Now()
-		if err := e.runtime.refresh(context.Background()); err != nil {
-			t.Fatalf("refresh(热%d): %v", i, err)
-		}
-		warmRefresh = append(warmRefresh, time.Since(t0))
-	}
-
 	agentDur := []time.Duration{}
 	for i := 0; i < 6; i++ {
-		t0 = time.Now()
+		t0 := time.Now()
 		if _, err := e.runtime.initMainAgent(); err != nil {
 			t.Fatalf("initMainAgent(%d): %v", i, err)
 		}
@@ -137,19 +159,17 @@ func TestMeasureRegistrationWindow(t *testing.T) {
 			t, e, mr, fmt.Sprintf("measure-warm-%d", i), sessionID))
 	}
 
-	rd := measureStats(warmRefresh)
 	ad := measureStats(agentDur)
 	regD := measureStats(warmMeasureReg(warmWindows))
 	retD := measureStats(warmMeasureRet(warmWindows))
 
 	t.Log("\n========== 注册前窗口测量（真实装配）==========")
-	t.Logf("refresh()        冷=%v   热 p50=%v max=%v", coldRefresh, rd.p50, rd.max)
 	t.Logf("initMainAgent()  热 p50=%v max=%v", ad.p50, ad.max)
 	t.Logf("注册窗口(冷)     reg=%v  run返回=%v", coldWindow.regDur, coldWindow.retDur)
 	t.Logf("注册窗口(热)     reg p50=%v max=%v   run返回 p50=%v max=%v",
 		regD.p50, regD.max, retD.p50, retD.max)
-	t.Logf("分解(热): refresh p50=%v + initAgent p50=%v + 框架/session开销 ≈ %v",
-		rd.p50, ad.p50, regD.p50-rd.p50-ad.p50)
+	t.Logf("分解(热): initAgent p50=%v + 框架/session开销 ≈ %v",
+		ad.p50, regD.p50-ad.p50)
 	t.Log("判读: reg p50/max 即 Esc 丢失区时长（Cancel 查不到 run 的窗口）")
 }
 
@@ -160,6 +180,7 @@ func TestEscInterruptEndToEnd(t *testing.T) {
 	done := make(chan TurnOutcome, 1)
 	go func() {
 		done <- e.RunTurn(context.Background(), TurnRequest{
+			UserID:    "measure-user",
 			SessionID: "measure-session-001",
 			RequestID: reqID,
 			Prompt:    "measurement probe",

@@ -7,6 +7,8 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
+	sqlitesession "trpc.group/trpc-go/trpc-agent-go/session/sqlite"
 )
 
 const (
@@ -45,15 +47,54 @@ func (r *runtimeState) tagInvocationState(ctx context.Context, inv *agent.Invoca
 	inv.Session.SetState(stateKey, []byte(val))
 }
 
-// workspaceSessionService 为 session.Service 的轻量装饰器，在 CreateSession 时原子注入
-// hyperbot:workspace 标签，避免依赖各个调用方手动补写。
+// withWorkspaceState 复制调用方传入的 state（不修改原 map），在未显式指定 hyperbot:workspace 时注入当前工作区路径。
+func withWorkspaceState(state session.StateMap, workspace string) session.StateMap {
+	merged := make(session.StateMap, len(state)+1)
+	for k, v := range state {
+		merged[k] = v
+	}
+	ws := strings.TrimSpace(workspace)
+	if ws != "" {
+		if cur, exists := merged[sessionStateWorkspace]; !exists || strings.TrimSpace(string(cur)) == "" {
+			merged[sessionStateWorkspace] = []byte(ws)
+		}
+	}
+	return merged
+}
+
+// workspaceSQLiteSessionService 通过直接嵌入 *sqlitesession.Service 继承其全部导出方法，
+// 避免手动枚举可选扩展接口在框架升级时遗漏能力。
+type workspaceSQLiteSessionService struct {
+	*sqlitesession.Service
+	workspace string
+}
+
+func (w *workspaceSQLiteSessionService) CreateSession(ctx context.Context, key session.Key, state session.StateMap, options ...session.Option) (*session.Session, error) {
+	return w.Service.CreateSession(ctx, key, withWorkspaceState(state, w.workspace), options...)
+}
+
+// workspaceMemorySessionService 通过直接嵌入 *inmemory.SessionService 继承其全部导出方法。
+type workspaceMemorySessionService struct {
+	*inmemory.SessionService
+	workspace string
+}
+
+func (w *workspaceMemorySessionService) CreateSession(ctx context.Context, key session.Key, state session.StateMap, options ...session.Option) (*session.Session, error) {
+	return w.SessionService.CreateSession(ctx, key, withWorkspaceState(state, w.workspace), options...)
+}
+
+// workspaceSessionService 为兜底装饰器，仅用于非 SQLite/InMemory 的自定义或桩 session.Service。
 type workspaceSessionService struct {
 	session.Service
 	workspace string
 }
 
-// wrapWorkspaceSessionService 用 workspaceSessionService 包装 base，并在外层精确保留 base 已实现的
-// 可选扩展接口（TrackService / WindowService / StateInitializationService），避免类型断言失真或虚报未实现能力。
+func (w *workspaceSessionService) CreateSession(ctx context.Context, key session.Key, state session.StateMap, options ...session.Option) (*session.Session, error) {
+	return w.Service.CreateSession(ctx, key, withWorkspaceState(state, w.workspace), options...)
+}
+
+// wrapWorkspaceSessionService 在 CreateSession 入口原子注入 hyperbot:workspace：
+// 对已知具体后端直接嵌入指针以完整保留全部公开方法，其它实现回落至接口包装。
 func wrapWorkspaceSessionService(base session.Service, workspace string) session.Service {
 	if base == nil {
 		return nil
@@ -62,71 +103,14 @@ func wrapWorkspaceSessionService(base session.Service, workspace string) session
 	if ws == "" {
 		return base
 	}
-	w := &workspaceSessionService{
-		Service:   base,
-		workspace: ws,
-	}
-	ts, hasTrack := base.(session.TrackService)
-	wsSvc, hasWindow := base.(session.WindowService)
-	sis, hasStateInit := base.(session.StateInitializationService)
-	switch {
-	case hasTrack && hasWindow && hasStateInit:
-		return struct {
-			*workspaceSessionService
-			session.TrackService
-			session.WindowService
-			session.StateInitializationService
-		}{w, ts, wsSvc, sis}
-	case hasTrack && hasWindow:
-		return struct {
-			*workspaceSessionService
-			session.TrackService
-			session.WindowService
-		}{w, ts, wsSvc}
-	case hasTrack && hasStateInit:
-		return struct {
-			*workspaceSessionService
-			session.TrackService
-			session.StateInitializationService
-		}{w, ts, sis}
-	case hasWindow && hasStateInit:
-		return struct {
-			*workspaceSessionService
-			session.WindowService
-			session.StateInitializationService
-		}{w, wsSvc, sis}
-	case hasTrack:
-		return struct {
-			*workspaceSessionService
-			session.TrackService
-		}{w, ts}
-	case hasWindow:
-		return struct {
-			*workspaceSessionService
-			session.WindowService
-		}{w, wsSvc}
-	case hasStateInit:
-		return struct {
-			*workspaceSessionService
-			session.StateInitializationService
-		}{w, sis}
+	switch svc := base.(type) {
+	case *sqlitesession.Service:
+		return &workspaceSQLiteSessionService{Service: svc, workspace: ws}
+	case *inmemory.SessionService:
+		return &workspaceMemorySessionService{SessionService: svc, workspace: ws}
 	default:
-		return w
+		return &workspaceSessionService{Service: base, workspace: ws}
 	}
-}
-
-// CreateSession 复制调用方传入的 state（不修改原 map），在未显式指定 hyperbot:workspace 时注入当前工作区路径。
-func (w *workspaceSessionService) CreateSession(ctx context.Context, key session.Key, state session.StateMap, options ...session.Option) (*session.Session, error) {
-	merged := make(session.StateMap, len(state)+1)
-	for k, v := range state {
-		merged[k] = v
-	}
-	if cur, exists := merged[sessionStateWorkspace]; !exists || strings.TrimSpace(string(cur)) == "" {
-		if strings.TrimSpace(w.workspace) != "" {
-			merged[sessionStateWorkspace] = []byte(w.workspace)
-		}
-	}
-	return w.Service.CreateSession(ctx, key, merged, options...)
 }
 
 // tagInvocationWorker 在 Worker 的 BeforeModel 标记子会话身份，供 ListSessions 过滤。

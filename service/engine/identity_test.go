@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"HyperBot/service/engine/config"
@@ -13,6 +14,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	sqlitesession "trpc.group/trpc-go/trpc-agent-go/session/sqlite"
 )
 
 // newIdentityTestEngine 启动一个真实 SQLite 后端的引擎，用于验证存储归口与主键稳定性。
@@ -209,7 +211,10 @@ func TestWorkspaceSessionServiceDecorator(t *testing.T) {
 	e, _, ws := newIdentityTestEngine(t, "HyperBot", nil)
 	ctx := context.Background()
 
-	// 1. SQLite 会话服务经包装后应保留 TrackService 与 WindowService，且不虚报 StateInitializationService。
+	// 1. SQLite 会话服务经具体指针嵌入包装后应保留全部导出方法（零方法裁剪），且不虚报 StateInitializationService。
+	if got, want := reflect.TypeOf(e.runtime.sessionService).NumMethod(), reflect.TypeOf((*sqlitesession.Service)(nil)).NumMethod(); got != want {
+		t.Errorf("wrapped SQLite NumMethod() = %d, want %d (must expose every underlying method)", got, want)
+	}
 	if _, ok := e.runtime.sessionService.(session.TrackService); !ok {
 		t.Error("wrapped SQLite sessionService must preserve session.TrackService")
 	}
@@ -278,10 +283,13 @@ func TestWorkspaceSessionServiceDecorator(t *testing.T) {
 		t.Errorf("unwrapped session workspace = %q, want empty", got)
 	}
 
-	// 5. 内存会话服务包装后应完整保留 TrackService / WindowService / StateInitializationService。
+	// 5. 内存会话服务包装后应完整保留全部导出方法及可选扩展接口。
 	memSvc := s.NewMemorySessionService(nil)
 	t.Cleanup(func() { _ = memSvc.Close() })
 	wrappedMem := wrapWorkspaceSessionService(memSvc, ws)
+	if got, want := reflect.TypeOf(wrappedMem).NumMethod(), reflect.TypeOf(memSvc).NumMethod(); got != want {
+		t.Errorf("wrapped inmemory NumMethod() = %d, want %d (must expose every underlying method)", got, want)
+	}
 	if _, ok := wrappedMem.(session.TrackService); !ok {
 		t.Error("wrapped inmemory sessionService must preserve session.TrackService")
 	}

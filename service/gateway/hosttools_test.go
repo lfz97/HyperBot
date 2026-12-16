@@ -132,7 +132,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 	}
 
 	res, err := callHostTool(t, gw, "main", "gateway_add_agent",
-		`{"id":"reviewer","name":"Go Reviewer","model":"default","soul":"Be strict.","rules":"Cite files."}`)
+		`{"id":"reviewer","name":"Go Reviewer","model":"default","soul":"Be strict.","rules":"Cite files.","worker":"Report findings cleanly."}`)
 	if err != nil {
 		t.Fatalf("gateway_add_agent: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if _, err := os.Stat(agentManifestPath(gw.store.configDir(), "reviewer")); err != nil {
 		t.Fatalf("new agent must write agents/reviewer/agent.json: %v", err)
 	}
-	for name, want := range map[string]string{PersonaSoulFile: "Be strict.", PersonaAgentsFile: "Cite files."} {
+	for name, want := range map[string]string{PersonaSoulFile: "Be strict.", PersonaAgentsFile: "Cite files.", PersonaWorkerFile: "Report findings cleanly."} {
 		raw, err := os.ReadFile(filepath.Join(dataDir, name))
 		if err != nil || !strings.Contains(string(raw), want) {
 			t.Errorf("%s = (%q, %v), want %q", name, raw, err, want)

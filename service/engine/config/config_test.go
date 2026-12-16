@@ -45,9 +45,11 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 
 	limit := 12
 	orig := &Config{
-		AgentID:   "main",
-		AgentName: "HyperBot",
-		Workspace: "/ws/main",
+		AgentID:      "main",
+		AgentName:    "HyperBot",
+		Workspace:    "/ws/main",
+		AgentPrompt:  "main prompt",
+		WorkerPrompt: "worker extra",
 		Model: Model{
 			Model:         "deepseek-chat",
 			MaxViewImages: &limit,
@@ -82,5 +84,8 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 	}
 	if cloned.StdinMcp[0].Args[0] != "-y" {
 		t.Fatalf("cloned Args mutated: %v", cloned.StdinMcp[0].Args)
+	}
+	if cloned.AgentPrompt != "main prompt" || cloned.WorkerPrompt != "worker extra" {
+		t.Fatalf("cloned prompts = (%q, %q), want preserved", cloned.AgentPrompt, cloned.WorkerPrompt)
 	}
 }

@@ -381,7 +381,7 @@ func (s *ConfigStore) targetPresetForModelSaveLocked(configDir string, cfg *Gate
 }
 
 // CreateAgent 在 <ConfigDir>/agents/<agentID>/ 下先校验再原子写入 agent.json 与可选人设文件，绝不改写 gateway.json。
-func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules string) (*GatewayConfig, error) {
+func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, worker string) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
@@ -428,7 +428,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules st
 			_ = os.RemoveAll(dir)
 		}
 	}
-	if err := writePersonaSeed(dir, soul, rules); err != nil {
+	if err := writePersonaSeed(dir, soul, rules, worker); err != nil {
 		cleanupOnErr()
 		return nil, err
 	}

@@ -8,11 +8,13 @@ import (
 )
 
 const (
-	bottomAgentMaxW = 24
-	bottomAgentMinW = 2
+	bottomAgentMaxW    = 24
+	bottomAgentMinW    = 2
+	bottomAgentSepText = " · "
+	bottomAgentSepW    = 3
 )
 
-// bottom 渲染底部单行状态栏（spinner + 当前 Agent 徽章 + 间距 + notice）。
+// bottom 渲染底部单行状态栏（左：spinner；右对齐：notice · 绿色高亮 Agent 名）。
 type bottom struct {
 	spinner *spinner
 	width   int
@@ -38,7 +40,7 @@ func renderBottomAgentBadge(label string, width int) string {
 		return ""
 	}
 	if width > 0 {
-		budget := (width-hintSpinnerW)/2 - 3
+		budget := (width-hintSpinnerW)/2 - 1
 		if budget < bottomAgentMinW {
 			return ""
 		}
@@ -51,44 +53,59 @@ func renderBottomAgentBadge(label string, width int) string {
 }
 
 func bottomRightAvailWidth(width int, agentLabel string) int {
-	leftW := hintSpinnerW
-	minGap := 0
+	avail := width - hintSpinnerW
 	if badge := renderBottomAgentBadge(agentLabel, width); badge != "" {
-		leftW += 1 + lipgloss.Width(badge)
-		minGap = 1
+		avail -= 1 + bottomAgentSepW + lipgloss.Width(badge)
 	}
-	return width - leftW - minGap
+	return avail
+}
+
+func fitBottomNotice(notice string, avail int) string {
+	if avail <= 0 || notice == "" {
+		return ""
+	}
+	if lipgloss.Width(notice) > avail {
+		return ansi.Truncate(notice, avail, "…") + "\x1b[m"
+	}
+	return notice
 }
 
 func (b *bottom) View() string {
 	left := b.spinner.View()
 	badge := renderBottomAgentBadge(b.agent, b.width)
-	if badge != "" {
-		left += " " + badge
-	}
 	notice := b.notice
 	if b.width <= 0 {
-		if notice == "" {
+		switch {
+		case notice != "" && badge != "":
+			return left + " " + notice + colorText(cFgMostSubtle, bottomAgentSepText) + badge
+		case badge != "":
+			return left + " " + badge
+		case notice != "":
+			return left + notice
+		default:
 			return left
 		}
-		if badge != "" {
-			return left + " " + notice
-		}
-		return left + notice
 	}
 
 	leftW := lipgloss.Width(left)
-	minGap := 0
-	if badge != "" && notice != "" {
-		minGap = 1
+	right := ""
+	if badge != "" {
+		badgeW := lipgloss.Width(badge)
+		if b.width-leftW-1 >= badgeW {
+			if n := fitBottomNotice(notice, b.width-leftW-1-bottomAgentSepW-badgeW); n != "" {
+				right = n + colorText(cFgMostSubtle, bottomAgentSepText) + badge
+			} else {
+				right = badge
+			}
+		} else {
+			right = fitBottomNotice(notice, b.width-leftW)
+		}
+	} else {
+		right = fitBottomNotice(notice, b.width-leftW)
 	}
-	avail := b.width - leftW - minGap
-	if avail <= 0 || notice == "" {
+	if right == "" {
 		return left
 	}
-	if lipgloss.Width(notice) > avail {
-		notice = ansi.Truncate(notice, avail, "…") + "\x1b[m"
-	}
-	gap := max(minGap, b.width-leftW-lipgloss.Width(notice))
-	return left + strings.Repeat(" ", gap) + notice
+	gap := max(0, b.width-leftW-lipgloss.Width(right))
+	return left + strings.Repeat(" ", gap) + right
 }

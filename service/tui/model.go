@@ -118,9 +118,10 @@ type wireResumeItem struct {
 
 // wireAgent 对应 /agent 选择浮层的 Agent 摘要。
 type wireAgent struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Model   string `json:"model"`
+	Running bool   `json:"running,omitempty"`
 }
 
 // wireBootstrap 对应网关启动态与 Agent 列表摘要。

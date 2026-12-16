@@ -44,6 +44,7 @@ type addAgentRequest struct {
 	Model    string            `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json."`
 	Soul     string            `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
 	Rules    string            `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
+	Worker   string            `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
 	HttpMcp  []config.HttpMCP  `json:"http_mcp,omitempty" jsonschema:"description=Optional HTTP MCP servers for the new agent."`
 	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty" jsonschema:"description=Optional stdin MCP servers for the new agent."`
 }
@@ -107,7 +108,7 @@ func (g *Gateway) hostTools(agentID string) []tool.Tool {
 				return g.toolAddAgent(ctx, req)
 			},
 			function.WithName("gateway_add_agent"),
-			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona and AGENTS.md rules, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -191,7 +192,7 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 		ag.Name = id
 	}
 
-	updated, err := g.store.CreateAgent(id, ag, req.Soul, req.Rules)
+	updated, err := g.store.CreateAgent(id, ag, req.Soul, req.Rules, req.Worker)
 	if err != nil {
 		return nil, err
 	}
@@ -207,9 +208,9 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 	}, nil
 }
 
-// writePersonaSeed 把模型给出的人设/规范落进新 Agent 的数据目录。
-func writePersonaSeed(dataDir, soul, rules string) error {
-	if strings.TrimSpace(soul) == "" && strings.TrimSpace(rules) == "" {
+// writePersonaSeed 把模型给出的人设/规范/Worker 补充提示词落进新 Agent 的数据目录。
+func writePersonaSeed(dataDir, soul, rules, worker string) error {
+	if strings.TrimSpace(soul) == "" && strings.TrimSpace(rules) == "" && strings.TrimSpace(worker) == "" {
 		return nil
 	}
 	if strings.TrimSpace(dataDir) == "" {
@@ -218,7 +219,11 @@ func writePersonaSeed(dataDir, soul, rules string) error {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return fmt.Errorf("create agent data directory: %w", err)
 	}
-	for name, body := range map[string]string{PersonaSoulFile: soul, PersonaAgentsFile: rules} {
+	for name, body := range map[string]string{
+		PersonaSoulFile:   soul,
+		PersonaAgentsFile: rules,
+		PersonaWorkerFile: worker,
+	} {
 		if strings.TrimSpace(body) == "" {
 			continue
 		}

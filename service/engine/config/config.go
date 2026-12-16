@@ -8,10 +8,11 @@ type Config struct {
 	AgentName   string
 	Workspace   string
 	DataDir     string
-	SkillDirs   []string
-	OutputDir   string
-	AgentPrompt string
-	Model       Model
+	SkillDirs    []string
+	OutputDir    string
+	AgentPrompt  string
+	WorkerPrompt string
+	Model        Model
 	HttpMcp     []HttpMCP
 	StdinMcp    []StdinMCP
 }

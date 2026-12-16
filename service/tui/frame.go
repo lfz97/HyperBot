@@ -49,6 +49,9 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		t.cfgPage.open(m.bootField, false)
 	}
 	t.recordBootstrapMeta(wireBootstrap{Agents: m.agents})
+	if t.agentList != nil && t.agentList.isVisible() && len(m.agents) > 0 {
+		t.agentList.updateItems(m.agents)
+	}
 	if m.bootCreateAgent && !t.currentTarget().valid() && t.agentCreate != nil {
 		t.agentCreate.open(false)
 	}

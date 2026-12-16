@@ -76,10 +76,11 @@ type runtimeState struct {
 	agentName   string
 	workspace   string
 	dataDir     string
-	skillDirs   []string
-	outputDir   string
-	agentPrompt string
-	hostTools   []tool.Tool
+	skillDirs         []string
+	outputDir         string
+	agentPrompt       string
+	workerExtraPrompt string
+	hostTools         []tool.Tool
 
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository

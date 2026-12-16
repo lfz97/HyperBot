@@ -48,8 +48,14 @@ func (r *runtimeState) summarizerResolver() func(context.Context, *session.Sessi
 }
 
 // buildSessionService 构建按 DataDir 隔离的 SQLite 会话服务，失败时降级为内存服务并返回告警通知。
-// 会话与记忆同归口到 Agent 自己的数据目录，不再往业务工作目录写 .hyperbot/。
+// 会话与记忆同归口到 Agent 自己的数据目录，不再往业务工作目录写 .hyperbot/；并统一包裹
+// workspaceSessionService，确保所有新创建会话在 CreateSession 时原子带上 hyperbot:workspace 标签。
 func (r *runtimeState) buildSessionService() (session.Service, []Notice) {
+	svc, notices := r.buildRawSessionService()
+	return wrapWorkspaceSessionService(svc, r.workspace), notices
+}
+
+func (r *runtimeState) buildRawSessionService() (session.Service, []Notice) {
 	summarizer := summary.NewDynamicSummarizer(r.summarizerResolver())
 	if strings.TrimSpace(r.dataDir) == "" {
 		return s.NewMemorySessionService(summarizer), nil
@@ -140,9 +146,13 @@ func (r *runtimeState) buildSystemPrompt() {
 	r.systemPrompt = p
 }
 
-// buildWorkerPrompt 加载并渲染 Worker 的系统提示词。
+// buildWorkerPrompt 加载并渲染 Worker 的系统提示词；若 Gateway 注入了 WORKER.md，则原样追加在内置角色段之后。
 func (r *runtimeState) buildWorkerPrompt() {
-	r.workerPrompt = r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
+	p := r.applyPromptPlaceholders(mustReadPrompt("prompt/workerprompt.md"))
+	if extra := strings.TrimSpace(r.workerExtraPrompt); extra != "" {
+		p = p + "\n\n" + extra
+	}
+	r.workerPrompt = p
 }
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。

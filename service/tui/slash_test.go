@@ -149,21 +149,29 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 }
 
 func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
-	tt, e := newSlashTestTUI()
-	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	e := &recordingView{}
+	tt := NewTui(e, WithUserID("uid-test"))
+	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max"},{"id":"ops","name":"OpsBot","model":"fast","running":true}]}`
+	tt.setTarget(sessionTarget{agentID: "hyperbot", userID: "uid-test", sessionID: "sess-test"})
 
-	// 裸 /agent 打开可关闭浮层，按 Slash UI 列对齐并预选中当前 main
+	// 裸 /agent 打开可关闭浮层：行首只显示一个名称、列对齐、预选中当前 hyperbot、运行中 Agent 行尾追加 · running
 	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
 		t.Fatal("bare /agent must open dismissible picker")
 	}
 	if got := tt.agentList.index; got != 0 {
-		t.Fatalf("picker must focus current agent main, got index %d", got)
+		t.Fatalf("picker must focus current agent hyperbot, got index %d", got)
 	}
-	plain := ansi.Strip(tt.agentList.View(100, 24))
-	if !strings.Contains(plain, "Switch Agent") || !strings.Contains(plain, "HyperBot · default") || !strings.Contains(plain, "· current") || !strings.Contains(plain, "OpsBot · fast") {
+	rawView := tt.agentList.View(100, 24)
+	plain := ansi.Strip(rawView)
+	if !strings.Contains(plain, "Switch Agent") ||
+		!strings.Contains(plain, "qwen4-max  · current") ||
+		!strings.Contains(plain, "fast  · running") {
 		t.Fatalf("unexpected agent picker view:\n%s", plain)
 	}
-	// 两行描述列起始位置必须对齐
+	if strings.Contains(plain, "hyperbot") {
+		t.Fatalf("picker must not duplicate agent ID alongside Name:\n%s", plain)
+	}
 	var mainLine, opsLine string
 	for _, ln := range strings.Split(plain, "\n") {
 		if strings.Contains(ln, "HyperBot") {
@@ -173,12 +181,52 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 			opsLine = ln
 		}
 	}
-	if ansi.StringWidth(mainLine[:strings.Index(mainLine, "HyperBot")]) != ansi.StringWidth(opsLine[:strings.Index(opsLine, "OpsBot")]) {
+	if mainLine == "" || opsLine == "" {
+		t.Fatalf("missing rows in agent picker view:\n%s", plain)
+	}
+	if strings.HasSuffix(strings.TrimSpace(mainLine), "· running") {
+		t.Fatalf("idle agent row must not show · running: %q", mainLine)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(opsLine), "· running") {
+		t.Fatalf("running agent row must end with · running: %q", opsLine)
+	}
+	// 非选中运行行上的 · running 应带绿色高亮 ANSI 样式
+	if opsRaw := func() string {
+		for _, ln := range strings.Split(rawView, "\n") {
+			if strings.Contains(ansi.Strip(ln), "OpsBot") {
+				return ln
+			}
+		}
+		return ""
+	}(); opsRaw == opsLine {
+		t.Fatalf("expected green ANSI highlight on unselected running marker: %q", opsRaw)
+	}
+	// 两行模型列起始位置必须对齐
+	if ansi.StringWidth(mainLine[:strings.Index(mainLine, "qwen4-max")]) != ansi.StringWidth(opsLine[:strings.Index(opsLine, "fast")]) {
 		t.Fatalf("agent picker columns not aligned:\n%q\n%q", mainLine, opsLine)
 	}
 
-	// 键盘向下+回车本地切到 ops（不经过 CheckoutSession）
+	// 弹窗打开期间，pull 帧实时刷新各 Agent 的 running 状态且不移动用户焦点
 	tt.keyMsgHandler(specialKey(tea.KeyDown))
+	if tt.agentList.index != 1 {
+		t.Fatalf("expected cursor on ops (index 1), got %d", tt.agentList.index)
+	}
+	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max","running":true},{"id":"ops","name":"OpsBot","model":"fast","running":false}]}`
+	liveFrame, ok := tt.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce while picker open failed")
+	}
+	updated, _ := tt.applyFrame(liveFrame)
+	tt = updated.(*TUI)
+	if tt.agentList.index != 1 {
+		t.Fatalf("live bootstrap refresh must preserve cursor on ops, got %d", tt.agentList.index)
+	}
+	refreshed := ansi.Strip(tt.agentList.View(100, 24))
+	if !strings.Contains(refreshed, "qwen4-max  · current  · running") || strings.Contains(refreshed, "fast  · running") {
+		t.Fatalf("live refresh did not update running markers:\n%s", refreshed)
+	}
+
+	// 键盘回车本地切到 ops（不经过 CheckoutSession）
 	tt.keyMsgHandler(specialKey(tea.KeyEnter))
 	if tt.agentList.isVisible() {
 		t.Fatal("enter on agent picker must close popup")
@@ -193,25 +241,30 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 		t.Fatalf("local notice = %q, want switched to agent ops", got)
 	}
 
-	// 运行中也允许通过 /agent <id> 切回 main，且复用原会话游标
+	// 运行中也允许通过 /agent <id> 切回 hyperbot，且复用原会话游标；展示名 /agent OpsBot 同样生效
 	tt.running = true
-	back := tt.dispatchSlash("/agent main")
+	back := tt.dispatchSlash("/agent hyperbot")
 	if !back.handled || back.cmd != nil {
-		t.Fatalf("/agent main must switch synchronously: %+v", back)
+		t.Fatalf("/agent hyperbot must switch synchronously: %+v", back)
 	}
-	if tgt := tt.currentTarget(); tgt.agentID != "main" || tgt.sessionID != "sess-test" {
+	if tgt := tt.currentTarget(); tgt.agentID != "hyperbot" || tgt.sessionID != "sess-test" {
 		t.Fatalf("switching back must reuse cursor, got %+v", tgt)
 	}
 	if len(e.openedKeys) != 0 {
 		t.Fatalf("switching back while running must not call CheckoutSession: %+v", e.openedKeys)
 	}
-	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "switched to agent main") {
+	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "switched to agent hyperbot") {
 		t.Fatalf("local switch-back notice = %q", got)
+	}
+
+	byName := tt.dispatchSlash("/agent OpsBot")
+	if !byName.handled || tt.currentTarget().agentID != "ops" {
+		t.Fatalf("/agent OpsBot by display name failed: target=%+v", tt.currentTarget())
 	}
 
 	// 未知 Agent 停留在原目标并给出提示
 	tt.dispatchSlash("/agent missing")
-	if got := tt.currentTarget().agentID; got != "main" {
+	if got := tt.currentTarget().agentID; got != "ops" {
 		t.Fatalf("unknown agent must keep current target, got %q", got)
 	}
 	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "unknown agent missing") {

@@ -77,10 +77,6 @@ func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
 				return nil, err
 			}
 
-			if inv, ok := agent.InvocationFromContext(ctx); ok {
-				r.tagInvocationWorkspace(ctx, inv)
-			}
-
 			var status string
 			injectBaseStatus(ctx, workspace, &status)
 			injectTodoStatus(ctx, &status)
@@ -111,7 +107,7 @@ func (r *runtimeState) workerCallbacks() []llmagent.Option {
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
-				// 仅标记 Worker 子会话以便 /resume 过滤；不得给 Worker 打 workspace 标签
+				// 标记 Worker 子会话以便 /resume 在 ListSessions 中剔除
 				if inv, ok := agent.InvocationFromContext(ctx); ok {
 					r.tagInvocationWorker(ctx, inv)
 				}

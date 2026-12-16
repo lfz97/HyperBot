@@ -322,18 +322,23 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	if err != nil {
 		return nil, err
 	}
+	workerPrompt, err := assembleWorkerPrompt(agentID, p)
+	if err != nil {
+		return nil, err
+	}
 
 	return &config.Config{
-		AgentID:     agentID,
-		AgentName:   name,
-		Workspace:   p.workspace,
-		DataDir:     p.dataDir,
-		SkillDirs:   p.skillDirs,
-		OutputDir:   strings.TrimSpace(opts.OutputDir),
-		AgentPrompt: agentPrompt,
-		Model:       mdl,
-		HttpMcp:     cloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:    cloneStdinMCPs(ag.StdinMcp),
+		AgentID:      agentID,
+		AgentName:    name,
+		Workspace:    p.workspace,
+		DataDir:      p.dataDir,
+		SkillDirs:    p.skillDirs,
+		OutputDir:    strings.TrimSpace(opts.OutputDir),
+		AgentPrompt:  agentPrompt,
+		WorkerPrompt: workerPrompt,
+		Model:        mdl,
+		HttpMcp:      cloneHttpMCPs(ag.HttpMcp),
+		StdinMcp:     cloneStdinMCPs(ag.StdinMcp),
 	}, nil
 }
 

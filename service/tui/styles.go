@@ -52,12 +52,10 @@ func thinkingQuote(w int) lipgloss.Style {
 var errorTag = lipgloss.NewStyle().Padding(0, 1).Background(cError).Foreground(cOnPrimary)
 
 var agentBadgeStyle = lipgloss.NewStyle().
-	Padding(0, 1).
-	Background(cPrimary).
-	Foreground(cOnPrimary).
+	Foreground(cSuccess).
 	Bold(true)
 
-// agentBadge 渲染底部状态栏中当前 Agent 的高亮徽章。
+// agentBadge 渲染底部状态栏中当前 Agent 的绿色高亮名称。
 func agentBadge(name string) string {
 	return agentBadgeStyle.Render(name)
 }

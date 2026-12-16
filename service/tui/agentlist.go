@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
@@ -19,17 +20,25 @@ const (
 
 // agentList 管理启动时与运行期 /agent 选择浮层的状态与渲染。
 type agentList struct {
-	items       []wireAgent
-	currentID   string
-	index       int
-	visible     bool
-	dismissible bool
-	vp          viewport.Model
+	items         []wireAgent
+	currentID     string
+	index         int
+	visible       bool
+	visibleAtomic atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
+	dismissible   bool
+	vp            viewport.Model
 }
 
 func newAgentList() *agentList { return &agentList{vp: NewPrettyViewport(0, 1)} }
 
 func (a *agentList) isVisible() bool { return a.visible }
+
+func (a *agentList) isVisibleAtomic() bool { return a.visibleAtomic.Load() }
+
+func (a *agentList) setVisible(v bool) {
+	a.visible = v
+	a.visibleAtomic.Store(v)
+}
 
 // openStartupAgentPicker 在首次就绪且配置了多组或具名 Agent 时打开不可取消的选择浮层。
 func (t *TUI) openStartupAgentPicker() {
@@ -57,6 +66,30 @@ func (t *TUI) hasAgent(agentID string) bool {
 	return false
 }
 
+// resolveAgentID 按精确 ID、不区分大小写 ID 或唯一展示名解析目标 agentID。
+func (t *TUI) resolveAgentID(query string) string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return ""
+	}
+	for _, a := range t.agents {
+		if a.ID == query {
+			return a.ID
+		}
+	}
+	var matched string
+	for _, a := range t.agents {
+		name := strings.TrimSpace(a.Name)
+		if strings.EqualFold(a.ID, query) || (name != "" && strings.EqualFold(name, query)) {
+			if matched != "" && matched != a.ID {
+				return ""
+			}
+			matched = a.ID
+		}
+	}
+	return matched
+}
+
 // enterAgent 只在客户端切换目标三元组与游标，不调用 CheckoutSession（保留后台运行状态与内存房间）。
 func (t *TUI) enterAgent(agentID string) {
 	cur := t.currentTarget()
@@ -79,24 +112,26 @@ func (t *TUI) enterAgent(agentID string) {
 	}
 }
 
-// switchAgentByID 按显式名称本地切换到指定 Agent（/agent <id>），未命中时在本地通知栏报错。
+// switchAgentByID 按显式名称或 ID 本地切换到指定 Agent（/agent <name|id>），未命中时在本地通知栏报错。
 func (t *TUI) switchAgentByID(agentID string) bool {
-	agentID = strings.TrimSpace(agentID)
-	if agentID == "" {
+	query := strings.TrimSpace(agentID)
+	if query == "" {
 		return false
 	}
-	if !t.hasAgent(agentID) {
+	id := t.resolveAgentID(query)
+	if id == "" {
 		t.syncBootstrapMeta()
+		id = t.resolveAgentID(query)
 	}
-	if !t.hasAgent(agentID) {
-		t.setLocalNotice("warning", "agent_unknown", map[string]string{"id": agentID})
+	if id == "" {
+		t.setLocalNotice("warning", "agent_unknown", map[string]string{"id": query})
 		return false
 	}
 	cur := t.currentTarget()
-	if agentID == cur.agentID {
+	if id == cur.agentID {
 		return true
 	}
-	t.enterAgent(agentID)
+	t.enterAgent(id)
 	return true
 }
 
@@ -109,7 +144,7 @@ func (t *TUI) agentKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if !t.agentList.dismissible {
 			return t, tea.Quit
 		}
-		t.agentList.visible = false
+		t.agentList.setVisible(false)
 		return t, nil
 	case "down":
 		t.agentList.moveDown()
@@ -119,7 +154,7 @@ func (t *TUI) agentKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return t, nil
 	case "enter":
 		if id, ok := t.agentList.selectedID(); ok {
-			t.agentList.visible = false
+			t.agentList.setVisible(false)
 			if id != t.currentTarget().agentID {
 				t.enterAgent(id)
 			}
@@ -143,7 +178,27 @@ func (a *agentList) open(items []wireAgent, currentID string, dismissible bool) 
 			break
 		}
 	}
-	a.visible = len(a.items) > 0
+	a.setVisible(len(a.items) > 0)
+}
+
+// updateItems 在浮层打开期间原地刷新 Agent 列表与运行态，尽量保持用户当前选中的 Agent 不跳动。
+func (a *agentList) updateItems(items []wireAgent) {
+	if len(items) == 0 {
+		return
+	}
+	selID, hadSel := a.selectedID()
+	a.items = append([]wireAgent(nil), items...)
+	if hadSel {
+		for i, it := range a.items {
+			if it.ID == selID {
+				a.index = i
+				return
+			}
+		}
+	}
+	if a.index < 0 || a.index >= len(a.items) {
+		a.index = 0
+	}
 }
 
 func (a *agentList) moveUp() {
@@ -188,31 +243,65 @@ func (a *agentList) View(termWidth, termHeight int) string {
 	return a.vp.View()
 }
 
-func agentMeta(it wireAgent, currentID string) string {
-	var parts []string
-	if it.Name != "" && it.Name != it.ID {
-		parts = append(parts, it.Name)
+func agentDisplayLabel(it wireAgent) string {
+	if name := strings.TrimSpace(it.Name); name != "" {
+		return name
 	}
+	return it.ID
+}
+
+func agentBaseMeta(it wireAgent, currentID string) string {
+	var parts []string
 	if it.Model != "" {
 		parts = append(parts, it.Model)
 	}
-	meta := strings.Join(parts, " · ")
 	if currentID != "" && it.ID == currentID {
-		if meta != "" {
-			meta += currentSuffix
+		parts = append(parts, "· current")
+	}
+	return strings.Join(parts, "  ")
+}
+
+func formatAgentMeta(it wireAgent, currentID string, maxMeta int, selected bool) string {
+	base := agentBaseMeta(it, currentID)
+	const runTag = "· running"
+	if !it.Running {
+		if maxMeta > 1 && lipgloss.Width(base) > maxMeta {
+			base, _ = truncateByWidth(base, maxMeta)
+		}
+		return base
+	}
+
+	sep := ""
+	if base != "" {
+		sep = "  "
+	}
+	full := base + sep + runTag
+	runShown := true
+	if maxMeta > 1 && lipgloss.Width(full) > maxMeta {
+		sepW := lipgloss.Width(sep)
+		runW := lipgloss.Width(runTag)
+		if base != "" && maxMeta > sepW+runW+3 {
+			base, _ = truncateByWidth(base, maxMeta-sepW-runW)
 		} else {
-			meta = "· current"
+			full, _ = truncateByWidth(full, maxMeta)
+			runShown = false
 		}
 	}
-	return meta
+	if !runShown {
+		return full
+	}
+	if selected {
+		return base + sep + runTag
+	}
+	return base + sep + colorText(cSuccess, runTag)
 }
 
 func (a *agentList) renderItems(textW int) string {
-	idCol := 0
+	nameCol := 0
 	for _, it := range a.items {
-		idCol = max(idCol, lipgloss.Width(it.ID)+2)
+		nameCol = max(nameCol, lipgloss.Width(agentDisplayLabel(it))+2)
 	}
-	idCol = min(idCol, max(textW-16, 8))
+	nameCol = min(nameCol, max(textW-16, 8))
 
 	var b strings.Builder
 	for i, it := range a.items {
@@ -220,18 +309,17 @@ func (a *agentList) renderItems(textW int) string {
 		if i == a.index {
 			prefix = "▶ "
 		}
-		id, usedW := it.ID, lipgloss.Width(it.ID)
-		if maxID := max(idCol-2, 4); usedW > maxID {
-			id, usedW = truncateByWidth(id, maxID)
+		label := agentDisplayLabel(it)
+		usedW := lipgloss.Width(label)
+		if maxName := max(nameCol-2, 4); usedW > maxName {
+			label, usedW = truncateByWidth(label, maxName)
 		}
-		gap := max(2, idCol-usedW)
-		meta := agentMeta(it, a.currentID)
+		gap := max(2, nameCol-usedW)
 		maxMeta := textW - lipgloss.Width(prefix) - usedW - gap
-		if maxMeta > 1 && lipgloss.Width(meta) > maxMeta {
-			meta, _ = truncateByWidth(meta, maxMeta)
-		}
-		line := id + strings.Repeat(" ", gap) + meta
-		if i == a.index {
+		selected := i == a.index
+		meta := formatAgentMeta(it, a.currentID, maxMeta, selected)
+		line := label + strings.Repeat(" ", gap) + meta
+		if selected {
 			line = prefix + lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(line)
 		} else {
 			line = prefix + line

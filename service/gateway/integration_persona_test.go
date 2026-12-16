@@ -60,6 +60,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		}
 	}
 	write(filepath.Join(reviewerData, PersonaSoulFile), "# Soul\nYou are a meticulous Go reviewer. Be blunt.\n")
+	write(filepath.Join(reviewerData, PersonaWorkerFile), "# Domain Consensus\nWrite raw output to files and open final reply with status paths.\n")
 	write(filepath.Join(cfgDir, PersonaUserFile), "# User\nThe maintainer prefers concise Chinese replies.\n")
 	// 私有技能覆盖同名共享技能
 	write(filepath.Join(reviewerData, "skills", "lint", "SKILL.md"),
@@ -84,13 +85,25 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		t.Fatalf("resolve reviewer: %v", err)
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
-		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) {
-		t.Fatal("main must receive the host management context")
+		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) ||
+		!strings.Contains(mainCfg.AgentPrompt, personaBootstrapHeading) {
+		t.Fatal("uninitialized main must receive host management context and persona bootstrap signal")
+	}
+	if mainCfg.WorkerPrompt != "" {
+		t.Fatalf("uninitialized main WorkerPrompt = %q, want empty", mainCfg.WorkerPrompt)
 	}
 	if !strings.Contains(reviewerCfg.AgentPrompt, "meticulous Go reviewer") ||
 		!strings.Contains(reviewerCfg.AgentPrompt, "concise Chinese replies") ||
-		!strings.Contains(reviewerCfg.AgentPrompt, "# Host Management Context") {
-		t.Fatalf("reviewer must get its SOUL.md, global USER.md, and host management context:\n%s", reviewerCfg.AgentPrompt)
+		!strings.Contains(reviewerCfg.AgentPrompt, "# Host Management Context") ||
+		!strings.Contains(reviewerCfg.AgentPrompt, "- Agent identity: `Reviewer` (id: `reviewer`).") ||
+		strings.Contains(reviewerCfg.AgentPrompt, personaBootstrapHeading) {
+		t.Fatalf("reviewer must get its SOUL.md, global USER.md, identity line, and host management context without bootstrap signal:\n%s", reviewerCfg.AgentPrompt)
+	}
+	if !strings.Contains(reviewerCfg.WorkerPrompt, "open final reply with status paths") {
+		t.Fatalf("reviewer must get WORKER.md in WorkerPrompt: %q", reviewerCfg.WorkerPrompt)
+	}
+	if strings.Contains(reviewerCfg.AgentPrompt, "open final reply with status paths") {
+		t.Fatalf("WORKER.md must not appear in main AgentPrompt:\n%s", reviewerCfg.AgentPrompt)
 	}
 
 	hostToolsByAgent := map[string]int{}

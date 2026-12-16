@@ -289,8 +289,9 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 		Workspace:   cwd,
 		DataDir:     dataDir,
 		SkillDirs:   []string{skillsDir},
-		OutputDir:   outDir,
-		AgentPrompt: "initial role extra",
+		OutputDir:    outDir,
+		AgentPrompt:  "initial role extra",
+		WorkerPrompt: "worker domain consensus {{NAME}}",
 		Model: config.Model{
 			Model:           "claude-opus-4-6",
 			BaseURL:         "https://api.example.com",
@@ -338,6 +339,12 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	}
 	if !strings.Contains(e.runtime.systemPrompt, "initial role extra") {
 		t.Fatalf("Start did not prepend AgentPrompt in systemPrompt")
+	}
+	if strings.Contains(e.runtime.systemPrompt, "worker domain consensus") {
+		t.Fatalf("WorkerPrompt must not leak into main systemPrompt")
+	}
+	if !strings.HasSuffix(e.runtime.workerPrompt, "\n\nworker domain consensus {{NAME}}") {
+		t.Fatalf("Start did not append WorkerPrompt verbatim to workerPrompt:\n%s", e.runtime.workerPrompt)
 	}
 	if _, _, err := e.Start(context.Background(), initialCfg); err == nil {
 		t.Fatal("second Start on an already started engine must fail")

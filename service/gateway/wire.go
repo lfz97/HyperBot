@@ -61,9 +61,10 @@ type ResumeItem struct {
 
 // AgentSummary 描述客户端切换 Agent 所需的最小摘要。
 type AgentSummary struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Model   string `json:"model"`
+	Running bool   `json:"running,omitempty"`
 }
 
 // BootstrapState 描述网关启动态与可选 Agent 列表。
@@ -104,6 +105,18 @@ func (g *Gateway) BootstrapJSON() string {
 			infos[id] = slot.info
 		}
 	}
+	runningAgents := make(map[string]bool)
+	for key, room := range g.rooms {
+		if room == nil || key.AgentID == "" {
+			continue
+		}
+		room.mu.Lock()
+		active := room.activeReqID != ""
+		room.mu.Unlock()
+		if active {
+			runningAgents[key.AgentID] = true
+		}
+	}
 	g.mu.Unlock()
 	if cfg == nil && g.store != nil {
 		cfg = g.store.Snapshot()
@@ -118,7 +131,11 @@ func (g *Gateway) BootstrapJSON() string {
 		Agents: make([]AgentSummary, 0, len(ids)),
 	}
 	for _, id := range ids {
-		summary := AgentSummary{ID: id, Name: id}
+		summary := AgentSummary{
+			ID:      id,
+			Name:    id,
+			Running: runningAgents[id],
+		}
 		if info, ok := infos[id]; ok {
 			summary.Model = info.Model
 		}

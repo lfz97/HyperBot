@@ -1,6 +1,6 @@
 ---
 name: hyperbot-guide
-description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md), read-only hyperbot.log troubleshooting, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
+description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md / WORKER.md), read-only hyperbot.log troubleshooting, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
 ---
 
 # HyperBot Host & Runtime Guide
@@ -25,27 +25,29 @@ Each agent lives in its own package directory under `<config_dir>/agents/<agent-
 - `<data_dir>/session.db` & `memory.db` — auto-created by the runtime keyed by stable `<agent-id>` (never written into the business working directory), so changing display `name` never loses history.
 
 ### Creating & Maintaining Skills
-- **Layered priority**: `<data_dir>/skills/<skill-name>/SKILL.md` (agent-private) overrides shared `<config_dir>/skills/<skill-name>/SKILL.md`. Optional `.md` / `.txt` docs may sit alongside `SKILL.md`.
-- **Format**: YAML frontmatter (`name`, `description`) followed by Markdown instructions:
+- **Scope & safety**: Create or update your own skills inside `<data_dir>/skills/<skill-name>/SKILL.md` by default. Never modify or delete shared `<config_dir>/skills/` unless the user explicitly asks to share a skill across all agents, and ask for confirmation before deleting any existing skill.
+- **Layered priority**: `<data_dir>/skills/<skill-name>/SKILL.md` (agent-private) overrides shared `<config_dir>/skills/<skill-name>/SKILL.md`. Optional `.md` / `.txt` docs may sit alongside `SKILL.md` for detailed references.
+- **Format & frontmatter hygiene**: YAML frontmatter (`name`, `description`) followed by concise Markdown instructions (`name` matching `<skill-name>`, concise `description` quoting any value containing `:` or special YAML characters so parsing stays valid):
   ```markdown
   ---
   name: my-skill
-  description: Concise summary of when and why to load this skill.
+  description: "Concise summary of when and why to load this skill."
   ---
 
   # Skill Title
   Instructions...
   ```
 - **Execution model**: HyperBot runs skills in **Knowledge-Only** mode (`skill_load`, `skill_list_docs`, `skill_select_docs`). Shell commands in a skill run through `command_run` / `command_*`.
-- **Discovery & override**: Skill directories are loaded on agent startup and refreshed on `/reload` (or `/reload all`), updating the TUI `/` completion menu. A user skill named `hyperbot-guide` overrides this built-in guide.
+- **Activation**: Report the written skill path and ask the user to run `/reload` (or `/reload all` for shared skills), which updates the TUI `/` menu on the next turn. A user skill named `hyperbot-guide` overrides this built-in guide.
 
 ### Persona Files
 Changes to `gateway.json`, `agents/*/agent.json`, skills, and persona files take effect after explicit `/reload` (current agent) or `/reload all` (all agents), retiring active turns gracefully without interrupting them. Each persona file is capped at 16000 runes and the assembled prompt at 32000 runes:
 - `<data_dir>/SOUL.md` — persona, voice, and tone.
 - `<data_dir>/AGENTS.md` — operating rules, boundaries, and delivery standards.
 - `<data_dir>/USER.md` (falls back to `<config_dir>/USER.md`) — stable facts and preferences about the user.
+- `<data_dir>/WORKER.md` — optional domain consensus, boundaries, or output format appended to background Workers spawned by this agent (capped at 16000 runes).
 
-Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user preferences into `AGENTS.md`).
+Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user preferences into `AGENTS.md`). Newly created agents without `SOUL.md` and `AGENTS.md` receive a brief persona setup prompt automatically; once either file is written and `/reload` is run, that prompt disappears.
 
 ## 3. Troubleshooting & TUI Commands
 

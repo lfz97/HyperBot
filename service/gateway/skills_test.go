@@ -61,6 +61,7 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"SOUL.md",
 		"AGENTS.md",
 		"USER.md",
+		"WORKER.md",
 		"SKILL.md",
 		"Knowledge-Only",
 		"hyperbot.log",

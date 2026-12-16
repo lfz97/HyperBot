@@ -96,6 +96,7 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	r.outputDir = cfg.OutputDir
 	r.skillDirs = append([]string(nil), cfg.SkillDirs...)
 	r.agentPrompt = cfg.AgentPrompt
+	r.workerExtraPrompt = cfg.WorkerPrompt
 	r.config.replace(cfg)
 }
 
@@ -209,8 +210,6 @@ func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective str
 	if _, err := goalext.Start(ctx, e.runtime.sessionService, key, objective); err != nil {
 		return err
 	}
-	// goal 可能先于首轮对话创建会话，此处补写 workspace 标签供 /resume 过滤
-	e.runtime.tagSessionWorkspace(ctx, key)
 	return nil
 }
 

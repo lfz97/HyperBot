@@ -1652,10 +1652,72 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	if bs.State != BootReady {
 		t.Fatalf("bootstrap = %+v, want ready", bs)
 	}
-	if len(bs.Agents) != 2 || bs.Agents[0].ID != testAgentID || bs.Agents[0].Name != "HyperBot" ||
-		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" {
-		t.Fatalf("bootstrap agents = %+v, want main and ops in id order", bs.Agents)
+	if len(bs.Agents) != 2 || bs.Agents[0].ID != testAgentID || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Running ||
+		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" || bs.Agents[1].Running {
+		t.Fatalf("bootstrap agents = %+v, want main and ops idle in id order", bs.Agents)
 	}
+}
+
+func TestBootstrapJSONReportsAgentRunningState(t *testing.T) {
+	cfg := newTestGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-boot-run"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
+	store, _ := newTestConfigStore(t, cfg)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			fe := newFakeEngine()
+			if agentID == "ops" {
+				fe.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+					close(started)
+					select {
+					case <-release:
+						return engine.TurnOutcomeCompleted
+					case <-ctx.Done():
+						return engine.TurnOutcomeCancelled
+					}
+				}
+			}
+			return fe
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := gw.Submit(SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "s-run"}, "long task"); !ok {
+		t.Fatal("Submit ops failed")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ops turn to start")
+	}
+
+	var bs BootstrapState
+	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
+		t.Fatalf("BootstrapJSON unmarshal: %v", err)
+	}
+	if len(bs.Agents) != 2 || bs.Agents[0].Running || !bs.Agents[1].Running {
+		t.Fatalf("expected main idle and ops running during turn, got %+v", bs.Agents)
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var after BootstrapState
+		if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &after); err == nil && len(after.Agents) == 2 && !after.Agents[1].Running {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("ops still reported running after turn completion: %s", gw.BootstrapJSON())
 }
 
 func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {

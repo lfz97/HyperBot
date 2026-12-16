@@ -281,7 +281,7 @@ func (g *Gateway) CreateAgent(name string) (string, error) {
 
 	preset := defaultModelPresetFor(catalog.Models)
 	id := deriveAgentID(name)
-	updated, err := g.store.CreateAgent(id, AgentConfig{Name: name, Model: preset}, "", "")
+	updated, err := g.store.CreateAgent(id, AgentConfig{Name: name, Model: preset}, "", "", "")
 	if err != nil {
 		return "", err
 	}

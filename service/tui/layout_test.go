@@ -218,15 +218,24 @@ func TestBottomBarAgentBadgeAndResponsiveWidths(t *testing.T) {
 		}
 	}
 
-	// 正常宽度下高亮徽章展示目标名并带 ANSI 高亮样式
+	// 正常宽度下右对齐绿色高亮展示目标名，且不带背景色块样式
 	for _, name := range []string{"HyperBot", "代码审计助手"} {
-		b := newTestBottom(name, composeHintForWidth(false, bottomRightAvailWidth(120, name)), 120)
-		view := b.View()
-		if view == ansi.Strip(view) {
-			t.Fatalf("agent=%q: expected ANSI highlight styling on bottom view", name)
-		}
-		if !strings.Contains(ansi.Strip(view), name) {
-			t.Fatalf("agent=%q: expected stripped bottom view to contain name, got %q", name, ansi.Strip(view))
+		for _, n := range []string{"", composeHintForWidth(false, bottomRightAvailWidth(120, name))} {
+			b := newTestBottom(name, n, 120)
+			view := b.View()
+			stripped := ansi.Strip(view)
+			if view == stripped {
+				t.Fatalf("agent=%q: expected ANSI green highlight styling on bottom view", name)
+			}
+			if strings.Contains(view, "\x1b[4") || strings.Contains(view, ";48;") {
+				t.Fatalf("agent=%q: agent badge must use foreground highlight without background pill: %q", name, view)
+			}
+			if !strings.HasSuffix(stripped, name) {
+				t.Fatalf("agent=%q notice=%q: expected agent name right-aligned, got %q", name, n, stripped)
+			}
+			if w := ansi.StringWidth(view); w != 120 {
+				t.Fatalf("agent=%q notice=%q: bottom width = %d, want 120", name, n, w)
+			}
 		}
 	}
 
@@ -234,14 +243,17 @@ func TestBottomBarAgentBadgeAndResponsiveWidths(t *testing.T) {
 	longName := "ultra-long-engineering-assistant-name"
 	bLong := newTestBottom(longName, "", 120)
 	badge := renderBottomAgentBadge(longName, 120)
+	if strings.Contains(badge, "\x1b[4") || strings.Contains(badge, ";48;") {
+		t.Fatalf("badge must not set background color: %q", badge)
+	}
 	if !strings.Contains(ansi.Strip(badge), "…") {
 		t.Fatalf("expected long agent badge to truncate with ellipsis, got %q", ansi.Strip(badge))
 	}
-	if w := ansi.StringWidth(badge); w > bottomAgentMaxW+2 {
-		t.Fatalf("badge width = %d > max %d", w, bottomAgentMaxW+2)
+	if w := ansi.StringWidth(badge); w > bottomAgentMaxW {
+		t.Fatalf("badge width = %d > max %d", w, bottomAgentMaxW)
 	}
-	if !strings.Contains(ansi.Strip(bLong.View()), ansi.Strip(badge)) {
-		t.Fatalf("expected bottom view to include truncated badge")
+	if !strings.HasSuffix(ansi.Strip(bLong.View()), ansi.Strip(badge)) {
+		t.Fatalf("expected bottom view to right-align truncated badge, got %q", ansi.Strip(bLong.View()))
 	}
 
 	// 极窄终端（如 w=14）自动隐藏徽章，保证 spinner 与单行约束不溢出

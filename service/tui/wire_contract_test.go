@@ -73,8 +73,8 @@ func TestWireBootstrapFixture(t *testing.T) {
 	if bs.State != "ready" {
 		t.Fatalf("bootstrap=%+v, want state=ready", bs)
 	}
-	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" {
-		t.Fatalf("bootstrap agents=%+v, want one fully parsed agent", bs.Agents)
+	if len(bs.Agents) != 1 || bs.Agents[0].ID != "main" || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Model != "default" || !bs.Agents[0].Running {
+		t.Fatalf("bootstrap agents=%+v, want one fully parsed running agent", bs.Agents)
 	}
 }
 

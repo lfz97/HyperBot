@@ -255,10 +255,7 @@ func buildCompletionNudge(finished []taskrun.Run, remainingRunning int) string {
 		if label == "" {
 			label = "Worker"
 		}
-		shortID := r.ID
-		if len(shortID) > 8 {
-			shortID = shortID[:8]
-		}
+		id := strings.TrimSpace(r.ID)
 		detail := strings.TrimSpace(r.Summary)
 		if detail == "" {
 			detail = strings.TrimSpace(r.Error)
@@ -266,7 +263,11 @@ func buildCompletionNudge(finished []taskrun.Run, remainingRunning int) string {
 		if detail != "" {
 			detail = ": " + truncateRunes(strings.Join(strings.Fields(detail), " "), nudgeSummaryMaxRunes)
 		}
-		parts = append(parts, fmt.Sprintf("%s(%s) %s%s", label, shortID, r.Status, detail))
+		if id != "" {
+			parts = append(parts, fmt.Sprintf("%s(%s) %s%s", label, id, r.Status, detail))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %s%s", label, r.Status, detail))
+		}
 	}
 	return fmt.Sprintf(
 		"[TASKRUN] Previous final response was held because background Worker(s) were still running. "+

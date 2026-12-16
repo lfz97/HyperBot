@@ -37,11 +37,19 @@ func (m *Manager) AppendFlightStatus(ctx context.Context, status *string) {
 		if agentLabel == "" {
 			agentLabel = "worker"
 		}
+		runLabel := agentLabel
+		if id := strings.TrimSpace(run.ID); id != "" {
+			runLabel = fmt.Sprintf("%s(%s)", agentLabel, id)
+		}
 		if run.Status.IsTerminal() {
-			finished = append(finished, fmt.Sprintf("%s %s %s", agentLabel, run.Status, flightAgo(run.FinishedAt, now)))
+			if ago := flightAgo(run.FinishedAt, now); ago != "" {
+				finished = append(finished, fmt.Sprintf("%s %s %s", runLabel, run.Status, ago))
+			} else {
+				finished = append(finished, fmt.Sprintf("%s %s", runLabel, run.Status))
+			}
 			continue
 		}
-		running = append(running, fmt.Sprintf("%s %s", agentLabel, flightElapsed(now, run.StartedAt, run.CreatedAt)))
+		running = append(running, fmt.Sprintf("%s %s", runLabel, flightElapsed(now, run.StartedAt, run.CreatedAt)))
 	}
 
 	parts := make([]string, 0, 2)

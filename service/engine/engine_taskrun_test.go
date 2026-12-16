@@ -207,11 +207,11 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	if len(req.Messages) != 3 {
 		t.Fatalf("request messages=%d, want 3 (user + status system + nudge)", len(req.Messages))
 	}
-	if req.Messages[1].Role != model.RoleSystem || !strings.Contains(req.Messages[1].Content, "finished=1") {
-		t.Fatalf("status message=%+v, want refreshed [IN-FLIGHT] finished=1", req.Messages[1])
+	if req.Messages[1].Role != model.RoleSystem || !strings.Contains(req.Messages[1].Content, "finished=1") || !strings.Contains(req.Messages[1].Content, "run-worker-1") {
+		t.Fatalf("status message=%+v, want refreshed [IN-FLIGHT] finished=1 with full run id", req.Messages[1])
 	}
-	if req.Messages[2].Role != model.RoleUser || !strings.Contains(req.Messages[2].Content, "[TASKRUN]") || !strings.Contains(req.Messages[2].Content, "found flag{ok}") {
-		t.Fatalf("nudge message=%+v, want [TASKRUN] completion summary", req.Messages[2])
+	if req.Messages[2].Role != model.RoleUser || !strings.Contains(req.Messages[2].Content, "[TASKRUN]") || !strings.Contains(req.Messages[2].Content, "run-worker-1") || !strings.Contains(req.Messages[2].Content, "found flag{ok}") {
+		t.Fatalf("nudge message=%+v, want [TASKRUN] completion summary with full run id", req.Messages[2])
 	}
 }
 

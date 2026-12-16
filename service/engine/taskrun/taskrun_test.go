@@ -404,15 +404,15 @@ func TestAfterModelGuardAndBeforeModelWaitFlow(t *testing.T) {
 
 	var status string
 	mgr.AppendFlightStatus(ctx, &status)
-	if !strings.Contains(status, "finished=1") {
-		t.Fatalf("flight status after wait must show finished=1, got %q", status)
+	if !strings.Contains(status, "finished=1") || !strings.Contains(status, "run-active") {
+		t.Fatalf("flight status after wait must show finished=1 and full run id, got %q", status)
 	}
 
 	req := &model.Request{Messages: []model.Message{model.NewUserMessage("solve"), model.NewSystemMessage(status)}}
 	mgr.AppendPendingNudge(inv, req)
 	last := req.Messages[len(req.Messages)-1]
-	if last.Role != model.RoleUser || !strings.Contains(last.Content, "WORKER_RESULT.md") {
-		t.Fatalf("expected completion nudge after status, got %+v", last)
+	if last.Role != model.RoleUser || !strings.Contains(last.Content, "run-active") || !strings.Contains(last.Content, "WORKER_RESULT.md") {
+		t.Fatalf("expected completion nudge with full run id after status, got %+v", last)
 	}
 
 	// Worker 已完成后，新的终态回复必须正常放行
@@ -481,6 +481,107 @@ func TestAfterModelGuardSafetyCapPreventsInfiniteSpin(t *testing.T) {
 		t.Fatalf("expected safety cap (%d) to fail-open on next attempt", maxZeroProgressRetries)
 	}
 	_ = fmt.Sprintf("unused-check")
+}
+
+func TestAppendFlightStatusIncludesFullRunID(t *testing.T) {
+	t.Run("running and recent finished runs include full UUIDs", func(t *testing.T) {
+		ctrl := newFakeController()
+		base := time.Now().Add(-10 * time.Minute)
+		runningID := "11111111-2222-3333-4444-555555555555"
+		oldestFinishedID := "aaaaaaaa-0000-0000-0000-000000000001"
+		recentFinishedID1 := "bbbbbbbb-1111-2222-3333-444444444444"
+		recentFinishedID2 := "cccccccc-5555-6666-7777-888888888888"
+
+		fin1 := base.Add(2 * time.Minute)
+		fin2 := base.Add(4 * time.Minute)
+		fin3 := base.Add(6 * time.Minute)
+
+		ctrl.addRun(taskrun.Run{
+			ID:              runningID,
+			OwnerUserID:     "u1",
+			ParentSessionID: "s1",
+			AgentName:       "Worker",
+			Status:          taskrun.StatusRunning,
+			CreatedAt:       base,
+			StartedAt:       &base,
+		})
+		ctrl.addRun(taskrun.Run{
+			ID:              oldestFinishedID,
+			OwnerUserID:     "u1",
+			ParentSessionID: "s1",
+			AgentName:       "Worker",
+			Status:          taskrun.StatusCompleted,
+			CreatedAt:       base.Add(1 * time.Minute),
+			FinishedAt:      &fin1,
+		})
+		ctrl.addRun(taskrun.Run{
+			ID:              recentFinishedID1,
+			OwnerUserID:     "u1",
+			ParentSessionID: "s1",
+			AgentName:       "Worker",
+			Status:          taskrun.StatusFailed,
+			CreatedAt:       base.Add(3 * time.Minute),
+			FinishedAt:      &fin2,
+		})
+		ctrl.addRun(taskrun.Run{
+			ID:              recentFinishedID2,
+			OwnerUserID:     "u1",
+			ParentSessionID: "s1",
+			AgentName:       "Worker",
+			Status:          taskrun.StatusCompleted,
+			CreatedAt:       base.Add(5 * time.Minute),
+			FinishedAt:      &fin3,
+		})
+
+		mgr := mustNewManager(t, ctrl, "Worker", nil)
+		ctx, _ := testInvocationContext("app", "u1", "s1")
+
+		var status string
+		mgr.AppendFlightStatus(ctx, &status)
+
+		if !strings.Contains(status, fmt.Sprintf("running=1 (Worker(%s) ", runningID)) {
+			t.Fatalf("running section missing full UUID, got %q", status)
+		}
+		if !strings.Contains(status, "finished=3 (") {
+			t.Fatalf("finished count mismatch, got %q", status)
+		}
+		if !strings.Contains(status, fmt.Sprintf("Worker(%s) %s", recentFinishedID2, taskrun.StatusCompleted)) {
+			t.Fatalf("missing most recent finished run full UUID, got %q", status)
+		}
+		if !strings.Contains(status, fmt.Sprintf("Worker(%s) %s", recentFinishedID1, taskrun.StatusFailed)) {
+			t.Fatalf("missing second most recent finished run full UUID, got %q", status)
+		}
+		if strings.Contains(status, oldestFinishedID) {
+			t.Fatalf("oldest finished run beyond flightMaxFinished should be omitted, got %q", status)
+		}
+	})
+
+	t.Run("empty run ID formats without empty parens", func(t *testing.T) {
+		ctrl := newFakeController()
+		now := time.Now().Add(-30 * time.Second)
+		ctrl.addRun(taskrun.Run{
+			ID:              "   ",
+			OwnerUserID:     "u1",
+			ParentSessionID: "s1",
+			AgentName:       "",
+			Status:          taskrun.StatusCompleted,
+			CreatedAt:       now,
+		})
+
+		mgr := mustNewManager(t, ctrl, "Worker", nil)
+		ctx, _ := testInvocationContext("app", "u1", "s1")
+
+		var status string
+		mgr.AppendFlightStatus(ctx, &status)
+
+		if strings.Contains(status, "()") {
+			t.Fatalf("empty ID should not produce empty parens, got %q", status)
+		}
+		want := "[IN-FLIGHT] task-runs: finished=1 (worker completed)"
+		if status != want {
+			t.Fatalf("status = %q, want %q", status, want)
+		}
+	})
 }
 
 // 确保 taskruntask 在包内被实际使用（供编译检查）

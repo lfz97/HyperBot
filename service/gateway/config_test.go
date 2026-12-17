@@ -21,7 +21,7 @@ func TestDefaultGatewayConfigValidates(t *testing.T) {
 		t.Fatalf("default gateway config must have empty agents, got %+v", cfg.Agents)
 	}
 	m := cfg.Models[DefaultModelPreset]
-	if m.MaxTokens != config.DefaultMaxTokens || m.MaxViewImagesLimit() != config.DefaultMaxViewImages {
+	if m.MaxTokens != config.DefaultMaxTokens || m.MaxViewImagesLimit() != config.DefaultMaxViewImages || m.ReasoningEffort != "" {
 		t.Fatalf("unexpected model defaults: %+v", m)
 	}
 }

@@ -113,7 +113,7 @@ Managed via the first-run setup / `/config` overlay, or edited manually followed
       "stream": true,
       "contextwindow": 1000000,
       "maxtokens": 25600,
-      "reasoning_effort": "max",
+      "reasoning_effort": "",
       "vision": false,
       "max_view_images": 100,
       "httptimeout": 3600

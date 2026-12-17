@@ -70,7 +70,7 @@ func DefaultGatewayConfig() *GatewayConfig {
 				Stream:          true,
 				ContextWindow:   1000000,
 				MaxTokens:       config.DefaultMaxTokens,
-				ReasoningEffort: "max",
+				ReasoningEffort: "",
 				Vision:          false,
 				MaxViewImages:   &maxView,
 				HttpTimeout:     3600,

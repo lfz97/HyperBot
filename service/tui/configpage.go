@@ -38,7 +38,7 @@ var configFieldSpecs = []struct {
 	{"apikey", "API Key", "sk-...", nil},
 	{"apitype", "API Type", "", []string{"openai", "anthropic"}},
 	{"contextwindow", "Context Window", "1000000", nil},
-	{"reasoning_effort", "Reasoning", "low / medium / high / max (empty to omit)", nil},
+	{"reasoning_effort", "Reasoning", "low/medium/high/xhigh/max (empty to omit)", nil},
 	{"vision", "Vision", "", []string{"false", "true"}},
 }
 

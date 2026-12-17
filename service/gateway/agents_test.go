@@ -337,7 +337,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 		t.Fatalf("ops referencing deleted model preset must be retired, got %v", testAgentIDs(gw))
 	}
 
-	// 5. 删掉在途运行的次级 Agent (fresh) 目录后 Reload：等在途 turn 收尾后回收，不强杀；并验证只剩最后一个 Agent 时删光全部目录拒绝并告警
+	// 5. 删掉在途运行的次级 Agent (fresh) 目录后 Reload：运行中均被 busy_reload 拒绝；待空闲再 Reload("") 立即淘汰关闭；并验证只剩最后一个 Agent 时删光全部目录拒绝并告警
 	freshEng := getOrCreateEng("fresh")
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -365,26 +365,31 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	if err := os.RemoveAll(agentDir(cfgDir, "fresh")); err != nil {
 		t.Fatal(err)
 	}
-	if err := gw.Reload(""); err != nil {
-		t.Fatalf("Reload after removing busy fresh: %v", err)
+	for _, target := range []string{"", "fresh"} {
+		if err := gw.Reload(target); err == nil {
+			t.Fatalf("Reload(%q) while fresh busy must fail", target)
+		}
+		if n := readNotice(t, vMain); n.Kind != engine.NoticeWarning || n.Code != "busy_reload" || n.Params["agents"] != "fresh" {
+			t.Fatalf("notice after busy Reload(%q) = %+v, want warning busy_reload(fresh)", target, n)
+		}
 	}
-	if containsString(testAgentIDs(gw), "fresh") {
-		t.Fatalf("deleted fresh directory must be removed from active agents, got %v", testAgentIDs(gw))
+	if !containsString(testAgentIDs(gw), "fresh") {
+		t.Fatalf("rejected Reload while fresh busy must retain fresh in catalog, got %v", testAgentIDs(gw))
 	}
 	if _, sh := fakeStats(freshEng); sh != 0 {
-		t.Fatal("busy retired fresh engine must not be shut down mid-turn")
+		t.Fatal("busy fresh engine must stay alive after rejected Reload")
 	}
+
 	close(release)
 	waitKeyIdle(t, gw, freshKey)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, sh := fakeStats(freshEng); sh == 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload(\"\") after fresh idle: %v", err)
+	}
+	if containsString(testAgentIDs(gw), "fresh") {
+		t.Fatalf("deleted fresh directory must be removed after idle Reload, got %v", testAgentIDs(gw))
 	}
 	if _, sh := fakeStats(freshEng); sh != 1 {
-		t.Fatalf("retired fresh engine shutdowns = %d, want 1", sh)
+		t.Fatalf("idle fresh engine shutdowns after Reload = %d, want 1", sh)
 	}
 
 	// 删光最后剩余的有效 Agent：Reload 返回错误、保留既有快照并发出 config_reload_failed 告警

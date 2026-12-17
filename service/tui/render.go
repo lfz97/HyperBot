@@ -227,6 +227,16 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try again later"
 	case "busy_resume":
 		return "agent is running, try /resume later"
+	case "busy_reload":
+		if ids := p("agents"); ids != "" {
+			return "agent is running (" + ids + "), try /reload later"
+		}
+		return "agent is running, try /reload later"
+	case "busy_config":
+		if ids := p("agents"); ids != "" {
+			return "agent is running (" + ids + "), try /config later"
+		}
+		return "agent is running, try /config later"
 	case "queue_full":
 		if max := p("max"); max != "" {
 			return "message queue full (max " + max + ")"

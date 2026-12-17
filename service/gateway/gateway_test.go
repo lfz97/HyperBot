@@ -538,7 +538,7 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	}
 }
 
-func TestGatewayRuntimeConfigUpdateRetiresBusyEngineAndPreservesSession(t *testing.T) {
+func TestGatewayRuntimeConfigUpdateRejectsBusyAndAppliesIdle(t *testing.T) {
 	fe1 := newFakeEngine()
 	fe2 := newFakeEngine()
 	fe2.startInfo = engine.RuntimeInfo{
@@ -585,7 +585,7 @@ func TestGatewayRuntimeConfigUpdateRetiresBusyEngineAndPreservesSession(t *testi
 	}
 	<-entered
 
-	// 运行期 /config 写盘并驱逐受影响 Agent：在途 fe1 优雅退役而不被强杀，结束本轮后销毁
+	// 运行期 /config 若当前或共享同一预设的 Agent 在跑，直接拒绝并不写盘；空闲后再提交才会重建实例
 	updated := map[string]string{
 		"model":            "refreshed-model",
 		"baseurl":          "https://refreshed.example.com",
@@ -595,11 +595,27 @@ func TestGatewayRuntimeConfigUpdateRetiresBusyEngineAndPreservesSession(t *testi
 		"reasoning_effort": "high",
 		"vision":           "true",
 	}
-	if err := v.UpdateConfig(updated); err != nil {
-		t.Fatalf("runtime UpdateConfig: %v", err)
+	if err := v.UpdateConfig(updated); err == nil {
+		t.Fatal("runtime UpdateConfig while agent is running must be rejected")
+	}
+	if n := readNotice(t, v); n.Kind != engine.NoticeWarning || n.Code != "busy_config" || n.Params["agents"] != testAgentID {
+		t.Fatalf("notice after busy UpdateConfig = %+v, want warning busy_config(%s)", n, testAgentID)
 	}
 	if _, sh1 := fakeStats(fe1); sh1 != 0 {
-		t.Fatalf("busy fe1 must not shut down mid-turn, got shutdowns=%d", sh1)
+		t.Fatalf("busy fe1 must not shut down on rejected UpdateConfig, got shutdowns=%d", sh1)
+	}
+	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] == "refreshed-model" {
+		t.Fatalf("rejected UpdateConfig must not mutate disk config: state=%q model=%q", state, fields["model"])
+	}
+
+	close(release)
+	waitRoomIdle(t, gw, sidBefore)
+
+	if err := v.UpdateConfig(updated); err != nil {
+		t.Fatalf("idle runtime UpdateConfig: %v", err)
+	}
+	if _, sh1 := fakeStats(fe1); sh1 != 1 {
+		t.Fatalf("idle fe1 shutdowns after UpdateConfig = %d, want 1", sh1)
 	}
 	if st2, _ := fakeStats(fe2); st2 != 0 {
 		t.Fatalf("fe2 must stay lazily unstarted before next demand, got %d", st2)
@@ -612,19 +628,6 @@ func TestGatewayRuntimeConfigUpdateRetiresBusyEngineAndPreservesSession(t *testi
 	}
 	if n := readNotice(t, v); n.Code != "config_updated" || n.Kind != engine.NoticeSuccess {
 		t.Fatalf("notice after UpdateConfig = %+v, want success config_updated", n)
-	}
-
-	close(release)
-	waitRoomIdle(t, gw, sidBefore)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, sh1 := fakeStats(fe1); sh1 == 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if _, sh1 := fakeStats(fe1); sh1 != 1 {
-		t.Fatalf("retired fe1 shutdowns = %d, want 1", sh1)
 	}
 
 	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "refreshed-model") || !strings.Contains(raw, shortID(sidBefore)) {
@@ -1884,7 +1887,7 @@ func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.
 	}
 }
 
-func TestReloadDuringActiveTurnAllowsInterruptOnRetiredEngine(t *testing.T) {
+func TestReloadRejectedWhileTargetAgentBusy(t *testing.T) {
 	// 场景 1：显式 Reload 后，下一轮 Submit 惰性拉起并运行在 newEng 上
 	oldEng := newFakeEngine()
 	newEng := newFakeEngine()
@@ -1947,37 +1950,45 @@ func TestReloadDuringActiveTurnAllowsInterruptOnRetiredEngine(t *testing.T) {
 		t.Fatalf("expected run on rebuilt engine, got oldRuns=%d newRuns=%d", oldRuns, newRuns)
 	}
 
-	// 场景 2：在途运行期间显式 Reload 把 newEng 退役成旧实例，此时 InterruptKey 必须打中 newEng.Cancel，且收尾后回收 newEng
+	// 场景 2：在途运行期间显式 Reload(agent) 与 Reload("") 均被拒绝并保留 activeEngine；中断空闲后可正常 Reload
 	store.opts.WorkDir = "/ws-3"
-	if err := gw.Reload(testAgentID); err != nil {
-		t.Fatalf("mid-turn Reload(%s): %v", testAgentID, err)
+	for _, target := range []string{testAgentID, ""} {
+		if err := gw.Reload(target); err == nil {
+			t.Fatalf("mid-turn Reload(%q) must return busy error", target)
+		}
+		if n := readNotice(t, openTestView(gw, key.SessionID)); n.Kind != engine.NoticeWarning || n.Code != "busy_reload" || n.Params["agents"] != testAgentID {
+			t.Fatalf("notice after busy Reload(%q) = %+v, want warning busy_reload(%s)", target, n, testAgentID)
+		}
 	}
 	if _, shNew := fakeStats(newEng); shNew != 0 {
-		t.Fatalf("busy retired newEng must not shut down before turn ends, got %d", shNew)
+		t.Fatalf("busy newEng must not shut down on rejected Reload, got %d", shNew)
 	}
-	if !gw.InterruptKey(key) {
-		t.Fatal("InterruptKey must succeed on retired running engine")
+	gw.mu.Lock()
+	active := gw.activeEngineLocked(testAgentID)
+	retiredLen := len(gw.retired)
+	gw.mu.Unlock()
+	if active != newEng || retiredLen != 0 {
+		t.Fatalf("rejected mid-turn Reload must leave active=newEng retired=0, got active=%v retired=%d", active == newEng, retiredLen)
 	}
-	close(newRelease)
-	waitKeyIdle(t, gw, key)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, shNew := fakeStats(newEng); shNew == 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !gw.InterruptKey(key) {
+		t.Fatal("InterruptKey must succeed on running engine")
 	}
-	if _, shNew := fakeStats(newEng); shNew != 1 {
-		t.Fatalf("retired newEng must shut down after interrupted turn finishes, got %d", shNew)
-	}
+	waitKeyIdle(t, gw, key)
 
 	newEng.mu.Lock()
 	cancelled := append([]string(nil), newEng.cancelledIDs...)
 	newEng.mu.Unlock()
 	if len(cancelled) != 1 || cancelled[0] != reqID {
-		t.Fatalf("InterruptKey must cancel retired active engine (%q), got newEng=%v thirdEng=%v",
+		t.Fatalf("InterruptKey must cancel active engine (%q), got newEng=%v thirdEng=%v",
 			reqID, cancelled, thirdEng.cancelledIDs)
+	}
+
+	if err := gw.Reload(testAgentID); err != nil {
+		t.Fatalf("idle Reload(%s) after interrupt: %v", testAgentID, err)
+	}
+	if _, shNew := fakeStats(newEng); shNew != 1 {
+		t.Fatalf("idle newEng must shut down after Reload, got %d", shNew)
 	}
 }
 
@@ -2507,9 +2518,13 @@ func TestGatewayQueuedInputSteerAndTailContinuation(t *testing.T) {
 	if !v.SubmitInput("steer-msg") {
 		t.Fatal("queued SubmitInput failed")
 	}
-	// 运行中触发 Reload，旧 fe1 退役并在本轮结束后自动切换到 fe2 续跑合并队列
-	if err := gw.Reload(""); err != nil {
-		t.Fatalf("Reload during active turn failed: %v", err)
+	// 运行中经 turn 内宿主工具触发旧 fe1 退役，并在本轮结束后自动切换到 fe2 续跑合并队列
+	if _, err := gw.toolUpsertMCP(context.Background(), testAgentID, mcpUpsertRequest{
+		Kind:     "http",
+		Name:     "docs",
+		Endpoint: "https://mcp.example.com",
+	}); err != nil {
+		t.Fatalf("toolUpsertMCP during active turn failed: %v", err)
 	}
 
 	close(releaseTurn1)
@@ -2760,5 +2775,137 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	}
 	if got := vNew.QueuedJSON(); got != "[]" {
 		t.Fatalf("NewSession must clear queued inputs, got %s", got)
+	}
+}
+
+func TestReloadAndUpdateConfigBusyScopeIsolation(t *testing.T) {
+	mainEng := newFakeEngine()
+	opsEng := newFakeEngine()
+	peerEng := newFakeEngine()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	mainEng.runHandler = func(ctx context.Context, _ engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		close(entered)
+		select {
+		case <-release:
+			return engine.TurnOutcomeCompleted
+		case <-ctx.Done():
+			return engine.TurnOutcomeCancelled
+		}
+	}
+
+	cfg := &GatewayConfig{
+		Models: map[string]config.Model{
+			DefaultModelPreset: {
+				Model:         "gpt-a",
+				BaseURL:       "https://a.example.com",
+				APIKey:        "sk-a",
+				APIType:       config.APITypeOpenAI,
+				ContextWindow: 128000,
+			},
+			"fast": {
+				Model:         "gpt-b",
+				BaseURL:       "https://b.example.com",
+				APIKey:        "sk-b",
+				APIType:       config.APITypeOpenAI,
+				ContextWindow: 64000,
+			},
+		},
+		Agents: map[string]AgentConfig{
+			"main": {Name: "Main", Model: DefaultModelPreset},
+			"peer": {Name: "Peer", Model: DefaultModelPreset},
+			"ops":  {Name: "Ops", Model: "fast"},
+		},
+	}
+	store, _ := newTestConfigStore(t, cfg)
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			switch agentID {
+			case "main":
+				return mainEng
+			case "ops":
+				return opsEng
+			default:
+				return peerEng
+			}
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	mustEnsureAgent(t, gw, "ops")
+
+	mainKey := SessionKey{AgentID: "main", UserID: "uid-iso", SessionID: "s-main"}
+	if _, ok := gw.Submit(mainKey, "hold main"); !ok {
+		t.Fatal("Submit on main failed")
+	}
+	<-entered
+
+	// 1. 同级空闲 Agent ops 可在 main 运行期间独立 /reload 与 /config（使用不同预设 "fast"）。
+	if err := gw.Reload("ops"); err != nil {
+		t.Fatalf("Reload(ops) while main busy: %v", err)
+	}
+	if _, shOps := fakeStats(opsEng); shOps != 1 {
+		t.Fatalf("idle opsEng shutdowns after Reload(ops) = %d, want 1", shOps)
+	}
+	if _, shMain := fakeStats(mainEng); shMain != 0 {
+		t.Fatalf("Reload(ops) must not touch busy mainEng: sh=%d", shMain)
+	}
+
+	// 2. /reload all 在任意 Agent 运行中均被拒绝并报告运行中 Agent 名。
+	if err := gw.Reload(""); err == nil {
+		t.Fatal("Reload(\"\") while main busy must fail")
+	}
+	if n := readNotice(t, openTestView(gw, mainKey.SessionID)); n.Kind != engine.NoticeWarning || n.Code != "busy_reload" || n.Params["agents"] != "main" {
+		t.Fatalf("notice after busy Reload(\"\") = %+v, want warning busy_reload(main)", n)
+	}
+
+	if err := gw.UpdateConfig("ops", map[string]string{
+		"model":   "gpt-b-v2",
+		"baseurl": "https://b.example.com",
+		"apikey":  "sk-b2",
+		"apitype": config.APITypeOpenAI,
+	}); err != nil {
+		t.Fatalf("UpdateConfig(ops) while main busy: %v", err)
+	}
+	if got := store.Snapshot().Models["fast"].Model; got != "gpt-b-v2" {
+		t.Fatalf("fast preset after UpdateConfig(ops) = %q, want gpt-b-v2", got)
+	}
+
+	// 3. peer 与运行中的 main 共享 "default" 预设：即使 peer 自身空闲，UpdateConfig("peer") 也必须被拒绝且不改磁盘。
+	if err := gw.UpdateConfig("peer", map[string]string{
+		"model":   "gpt-a-mutated",
+		"baseurl": "https://a.example.com",
+		"apikey":  "sk-a2",
+		"apitype": config.APITypeOpenAI,
+	}); err == nil {
+		t.Fatal("UpdateConfig(peer) sharing preset with running main must fail")
+	}
+	if n := readNotice(t, openTestView(gw, mainKey.SessionID)); n.Kind != engine.NoticeWarning || n.Code != "busy_config" || n.Params["agents"] != "main" {
+		t.Fatalf("notice after shared-preset busy UpdateConfig(peer) = %+v, want warning busy_config(main)", n)
+	}
+	if got := store.Snapshot().Models[DefaultModelPreset].Model; got != "gpt-a" {
+		t.Fatalf("rejected UpdateConfig(peer) must leave disk preset intact, got %q", got)
+	}
+
+	// 4. main 结束后再次更新共享预设并执行 /reload all，应全部成功。
+	close(release)
+	waitKeyIdle(t, gw, mainKey)
+
+	if err := gw.UpdateConfig("peer", map[string]string{
+		"model":   "gpt-a-v2",
+		"baseurl": "https://a.example.com",
+		"apikey":  "sk-a2",
+		"apitype": config.APITypeOpenAI,
+	}); err != nil {
+		t.Fatalf("UpdateConfig(peer) after main idle: %v", err)
+	}
+	if got := store.Snapshot().Models[DefaultModelPreset].Model; got != "gpt-a-v2" {
+		t.Fatalf("default preset after idle UpdateConfig(peer) = %q, want gpt-a-v2", got)
+	}
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload(\"\") after main idle: %v", err)
 	}
 }

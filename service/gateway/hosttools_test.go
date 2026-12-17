@@ -279,7 +279,7 @@ func fakeStats(f *fakeEngine) (startCalls, shutdowns int) {
 	return f.startCalls, f.shutdowns
 }
 
-func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
+func TestHostToolReloadRetiresBusyEngineWhileDirectReloadRejectsBusy(t *testing.T) {
 	oldEng := newFakeEngine()
 	newEng := newFakeEngine()
 	started := make(chan struct{})
@@ -326,10 +326,31 @@ func TestReloadRetiresBusyEngineUntilIdle(t *testing.T) {
 		t.Fatal("turn did not start")
 	}
 
-	// 显式 Reload 驱逐：在途 turn 所在的 oldEng 进 retired 不被强杀，新实例延后到下一次使用才惰性创建
+	// 1. 运行中显式 Reload("") / Reload(agentID) 直接拒绝，保持 oldEng 活跃不进退役队列
 	store.opts.WorkDir = "/ws-b"
-	if err := gw.Reload(""); err != nil {
-		t.Fatalf("Reload: %v", err)
+	for _, target := range []string{"", testAgentID} {
+		if err := gw.Reload(target); err == nil {
+			t.Fatalf("mid-turn Reload(%q) must be rejected", target)
+		}
+		if n := readNotice(t, newTestView(gw, key.SessionID)); n.Kind != engine.NoticeWarning || n.Code != "busy_reload" {
+			t.Fatalf("notice after mid-turn Reload(%q) = %+v, want busy_reload", target, n)
+		}
+	}
+	gw.mu.Lock()
+	activeBefore := gw.activeEngineLocked(testAgentID)
+	retiredBefore := len(gw.retired)
+	gw.mu.Unlock()
+	if activeBefore != oldEng || retiredBefore != 0 {
+		t.Fatalf("rejected mid-turn Reload must leave active=oldEng retired=0, got active=%v retired=%d", activeBefore == oldEng, retiredBefore)
+	}
+
+	// 2. turn 内宿主工具（mcp_upsert）触发的 updateCatalogLocked 仍走优雅退役：oldEng 进 retired 不被强杀，新实例按需惰性创建
+	if _, err := gw.toolUpsertMCP(context.Background(), testAgentID, mcpUpsertRequest{
+		Kind:     "http",
+		Name:     "docs",
+		Endpoint: "https://mcp.example.com",
+	}); err != nil {
+		t.Fatalf("toolUpsertMCP mid-turn: %v", err)
 	}
 	if _, sh := fakeStats(oldEng); sh != 0 {
 		t.Fatal("busy retired engine must not be shut down mid-turn")

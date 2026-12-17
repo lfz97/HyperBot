@@ -381,7 +381,21 @@ func TestDispatchSlashConfigAndPopup(t *testing.T) {
 		t.Fatalf("selected=%q ok=%v, want /config", sel, ok)
 	}
 
+	// 运行中按 /config 应拦下并提示 busy_config，不打开配置浮层。
+	tt.running = true
 	res := tt.dispatchSlash("/config")
+	if !res.handled || res.keepInput || res.cmd != nil {
+		t.Fatalf("busy /config dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
+	}
+	if tt.cfgPage.isVisible() {
+		t.Fatal("busy /config must not open configPage")
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_config" {
+		t.Fatalf("local notice after busy /config = %+v, want warning busy_config", ln)
+	}
+
+	tt.running = false
+	res = tt.dispatchSlash("/config")
 	if !res.handled || res.keepInput {
 		t.Fatalf("/config dispatch = %+v, want handled=true keepInput=false", res)
 	}
@@ -408,9 +422,32 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 		t.Fatalf("/rel selected=%q ok=%v, want /reload", sel, ok)
 	}
 
-	// 运行期亦允许裸 /reload，默认仅重载当前激活 Agent ("main")
+	// 运行期禁止 /reload 与 /reload all，返回 busy_reload 警告且不触发 EngineView.Reload；非法参数仍报 reload_usage
 	tt.running = true
-	res := tt.dispatchSlash("/reload")
+	for _, cmdLine := range []string{"/reload", "/reload all"} {
+		tt.localNotice.Store(nil)
+		res := tt.dispatchSlash(cmdLine)
+		if !res.handled || res.keepInput || res.cmd != nil {
+			t.Fatalf("busy %q dispatch = %+v, want handled=true keepInput=false cmd=nil", cmdLine, res)
+		}
+		if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_reload" {
+			t.Fatalf("local notice after busy %q = %+v, want warning busy_reload", cmdLine, ln)
+		}
+	}
+	if len(e.reloadCalls) != 0 {
+		t.Fatalf("busy /reload must not call EngineView.Reload, got %+v", e.reloadCalls)
+	}
+	res := tt.dispatchSlash("/reload ops")
+	if !res.handled || !res.keepInput || res.cmd != nil {
+		t.Fatalf("busy /reload ops dispatch = %+v, want handled=true keepInput=true cmd=nil", res)
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "reload_usage" {
+		t.Fatalf("local notice after /reload ops = %+v, want warning reload_usage", ln)
+	}
+
+	// 空闲期裸 /reload 默认仅重载当前激活 Agent ("main")
+	tt.running = false
+	res = tt.dispatchSlash("/reload")
 	if !res.handled || res.keepInput || res.cmd == nil {
 		t.Fatalf("/reload dispatch = %+v, want handled=true keepInput=false non-nil cmd", res)
 	}
@@ -486,6 +523,18 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 	if got := noticeText("reload_usage", nil); got != "usage: /reload [all]" {
 		t.Fatalf("noticeText(reload_usage) = %q", got)
+	}
+	if got := noticeText("busy_reload", nil); got != "agent is running, try /reload later" {
+		t.Fatalf("noticeText(busy_reload) = %q", got)
+	}
+	if got := noticeText("busy_reload", map[string]string{"agents": "main, ops"}); got != "agent is running (main, ops), try /reload later" {
+		t.Fatalf("noticeText(busy_reload with agents) = %q", got)
+	}
+	if got := noticeText("busy_config", nil); got != "agent is running, try /config later" {
+		t.Fatalf("noticeText(busy_config) = %q", got)
+	}
+	if got := noticeText("busy_config", map[string]string{"agents": "main"}); got != "agent is running (main), try /config later" {
+		t.Fatalf("noticeText(busy_config with agents) = %q", got)
 	}
 }
 

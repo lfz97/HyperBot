@@ -66,21 +66,31 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true, prompt: args}
 	}},
 	{"/config", "edit model configuration", false, func(t *TUI, _ string) slashResult {
+		if t.running {
+			t.setLocalNotice("warning", "busy_config", nil)
+			return slashResult{handled: true}
+		}
 		if cs, ok := t.fetchConfigState(t.currentTarget().agentID); ok && t.cfgPage != nil {
 			t.cfgPage.open(cs.Fields, true)
 		}
 		return slashResult{handled: true}
 	}},
 	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
+		var targetID string
 		switch {
 		case args == "":
-			return slashResult{handled: true, cmd: t.reloadCmd(t.currentTarget().agentID)}
+			targetID = t.currentTarget().agentID
 		case strings.EqualFold(args, "all"):
-			return slashResult{handled: true, cmd: t.reloadCmd("")}
+			targetID = ""
 		default:
 			t.setLocalNotice("warning", "reload_usage", nil)
 			return slashResult{handled: true, keepInput: true}
 		}
+		if t.running {
+			t.setLocalNotice("warning", "busy_reload", nil)
+			return slashResult{handled: true}
+		}
+		return slashResult{handled: true, cmd: t.reloadCmd(targetID)}
 	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}

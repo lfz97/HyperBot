@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"HyperBot/service/engine"
@@ -11,11 +12,128 @@ import (
 	"github.com/google/uuid"
 )
 
-var errReloadAgentNotFound = errors.New("reload target agent not found")
+var (
+	errReloadAgentNotFound = errors.New("reload target agent not found")
+	errAgentsBusy          = errors.New("target agent is running")
+)
+
+type agentsBusyError struct {
+	ids []string
+}
+
+func (e *agentsBusyError) Error() string {
+	return fmt.Sprintf("agent is running (%s)", strings.Join(e.ids, ", "))
+}
+
+func (e *agentsBusyError) Is(target error) bool {
+	return target == errAgentsBusy
+}
+
+// busyAgentIDsLocked 返回目标范围内仍有在途运行或会话变更的 AgentID 列表（已去重排序）。
+// 调用方须持 g.mu，遵循 g.mu -> room.mu 锁序，不将惰性启动中的空闲槽位视为忙碌。
+func (g *Gateway) busyAgentIDsLocked(evictIDs []string, evictAll bool) []string {
+	var target map[string]bool
+	if !evictAll {
+		if len(evictIDs) == 0 {
+			return nil
+		}
+		target = make(map[string]bool, len(evictIDs))
+		for _, id := range evictIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				target[id] = true
+			}
+		}
+		if len(target) == 0 {
+			return nil
+		}
+	}
+
+	seen := make(map[string]bool)
+	for key, room := range g.rooms {
+		if !evictAll && !target[key.AgentID] {
+			continue
+		}
+		room.mu.Lock()
+		busy := room.activeReqID != "" || room.sessionOp
+		room.mu.Unlock()
+		if busy {
+			seen[key.AgentID] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// agentsUsingTargetPreset 预估 UpdateConfig(agentID) 写盘后会受影响的全部 Agent 范围，
+// 供写盘前拒绝忙碌中的共享预设修改，避免污染磁盘配置。
+func agentsUsingTargetPreset(cfg *GatewayConfig, agentID string) ([]string, bool) {
+	if cfg == nil {
+		return nil, true
+	}
+	agentID = strings.TrimSpace(agentID)
+	var targetPreset string
+	if agentID == "" {
+		targetPreset = defaultPresetForEmptyTarget(cfg, cfg.Agents)
+	} else if ag, ok := cfg.Agents[agentID]; ok {
+		targetPreset = strings.TrimSpace(ag.Model)
+		if targetPreset == "" {
+			targetPreset = DefaultModelPreset
+		}
+	} else if len(cfg.Agents) > 0 {
+		// 未知 Agent 交由后续 saveModelFields 返回明确错误，不误拦其他运行中预设。
+		return []string{agentID}, false
+	} else {
+		return nil, false
+	}
+
+	seen := make(map[string]bool)
+	var affected []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			affected = append(affected, id)
+		}
+	}
+	if agentID != "" {
+		add(agentID)
+	}
+	for id, ag := range cfg.Agents {
+		preset := strings.TrimSpace(ag.Model)
+		if preset == "" {
+			preset = DefaultModelPreset
+		}
+		if preset == targetPreset {
+			add(id)
+		}
+	}
+	sort.Strings(affected)
+	return affected, false
+}
+
+func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
+	ids := strings.Join(busy, ", ")
+	g.setGlobalNotice(engine.Notice{
+		Kind:   engine.NoticeWarning,
+		Code:   code,
+		Params: map[string]string{"agents": ids},
+	})
+	return fmt.Errorf("agent is running (%s), try %s later", ids, cmd)
+}
 
 // updateCatalogLocked 用新配置替换目录快照；被移除、显式传入 evictIDs 或 evictAll=true 命中的运行中引擎
 // 转入退役队列等待各自在途轮次结束后关闭，其余未受影响的 Agent 保持原样运行。调用方须持 reloadMu。
 func (g *Gateway) updateCatalogLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool) error {
+	return g.updateCatalogGuardedLocked(cfg, evictIDs, evictAll, false)
+}
+
+func (g *Gateway) updateCatalogGuardedLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool, rejectBusy bool) error {
 	if cfg == nil {
 		return fmt.Errorf("gateway config is nil")
 	}
@@ -34,6 +152,25 @@ func (g *Gateway) updateCatalogLocked(cfg *GatewayConfig, evictIDs []string, evi
 	if g.closing {
 		g.mu.Unlock()
 		return fmt.Errorf("gateway is closing")
+	}
+	if rejectBusy {
+		checkAll := evictAll
+		var checkIDs []string
+		if !checkAll {
+			checkIDs = append(checkIDs, evictIDs...)
+			for id, slot := range g.agents {
+				if slot == nil {
+					continue
+				}
+				if _, stillValid := cfg.Agents[id]; !stillValid {
+					checkIDs = append(checkIDs, id)
+				}
+			}
+		}
+		if busy := g.busyAgentIDsLocked(checkIDs, checkAll); len(busy) > 0 {
+			g.mu.Unlock()
+			return &agentsBusyError{ids: busy}
+		}
 	}
 
 	var replaced []retiredEngine
@@ -117,8 +254,8 @@ func (g *Gateway) reapRetired() {
 }
 
 // Reload 显式重读磁盘上的 gateway.json 与 agents/ 目录：
-// agentID 为空时重载全局配置并驱逐全部 Agent（按需重新惰性启动）；
-// agentID 非空时只驱逐该目标 Agent，其余在跑 Agent 保持不变。
+// agentID 为空时重载全局配置并重建全部 Agent（任意 Agent 运行中则拒绝）；
+// agentID 非空时仅重载该目标 Agent（目标运行中或涉及被删运行中 Agent 时拒绝，其余在跑 Agent 保持不变）。
 func (g *Gateway) Reload(agentID string) error {
 	if g == nil || g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -139,6 +276,20 @@ func (g *Gateway) Reload(agentID string) error {
 
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
+
+	var evictIDs []string
+	evictAll := true
+	if agentID != "" {
+		evictIDs = []string{agentID}
+		evictAll = false
+	}
+
+	g.mu.Lock()
+	busy := g.busyAgentIDsLocked(evictIDs, evictAll)
+	g.mu.Unlock()
+	if len(busy) > 0 {
+		return g.rejectBusyAgents("busy_reload", "/reload", busy)
+	}
 
 	var accept func(*GatewayConfig) error
 	if agentID != "" {
@@ -171,15 +322,12 @@ func (g *Gateway) Reload(agentID string) error {
 		return err
 	}
 
-	var evictIDs []string
-	evictAll := true
 	_, inNew := cfg.Agents[agentID]
-	if agentID != "" {
-		evictIDs = []string{agentID}
-		evictAll = false
-	}
-
-	if err := g.updateCatalogLocked(cfg, evictIDs, evictAll); err != nil {
+	if err := g.updateCatalogGuardedLocked(cfg, evictIDs, evictAll, true); err != nil {
+		var busyErr *agentsBusyError
+		if errors.As(err, &busyErr) {
+			return g.rejectBusyAgents("busy_reload", "/reload", busyErr.ids)
+		}
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
 			Code:   "config_reload_failed",
@@ -203,7 +351,7 @@ func (g *Gateway) Reload(agentID string) error {
 }
 
 // UpdateConfig 统一处理首次配置与运行期 /config 配置更新；首次启动失败直接返回错误以支持重试，
-// 运行期更新按模型变更影响面驱逐受影响 Agent 并在下次使用时按需重建（在途轮次优雅退役，不中断执行，也不重建会话历史）。
+// 运行期若目标 Agent 或共享同一模型预设的同级 Agent 正在运行则拒绝修改，否则重建受影响空闲 Agent。
 func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 	if g.store == nil {
 		return engine.ErrEngineNotReady
@@ -231,7 +379,12 @@ func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
 
 		g.mu.Lock()
 		oldCfg := g.catalog.Clone()
+		preEvictIDs, preEvictAll := agentsUsingTargetPreset(oldCfg, agentID)
+		busy := g.busyAgentIDsLocked(preEvictIDs, preEvictAll)
 		g.mu.Unlock()
+		if len(busy) > 0 {
+			return g.rejectBusyAgents("busy_config", "/config", busy)
+		}
 
 		cfg, err := g.store.saveModelFields(agentID, vals)
 		if err != nil {

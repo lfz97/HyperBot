@@ -136,6 +136,7 @@ func (r *runtimeState) newRunner() error {
 		}),
 		runner.WithSessionService(r.sessionService),
 		runner.WithMemoryService(r.memoryService),
+		runner.WithPlugins(&steerPullPlugin{onBoundary: r.pullAndEnqueueSteer}),
 	)
 	mr, ok := Runner.(runner.ManagedRunner)
 	if !ok {

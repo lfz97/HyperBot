@@ -283,6 +283,15 @@ func (g *Gateway) TodoJSON(agentID, userID, sessionID string) string {
 	return room.todoJSON()
 }
 
+// QueuedJSON 返回目标会话待发送排队输入列表的 JSON 快照。
+func (g *Gateway) QueuedJSON(agentID, userID, sessionID string) string {
+	room := g.room(keyOf(agentID, userID, sessionID))
+	if room == nil {
+		return "[]"
+	}
+	return room.queuedJSON()
+}
+
 // SkillItemsJSON 返回指定 Agent 技能帮助项列表的 JSON 字符串。
 func (g *Gateway) SkillItemsJSON(agentID string) string {
 	eng := g.engineFor(g.normalizeKey(SessionKey{AgentID: agentID}).AgentID)

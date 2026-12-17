@@ -70,6 +70,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			}
 			return TurnOutcomeCompleted
 		case runOnceFailed:
+			e.runtime.sink.restoreSteer(scope)
 		}
 
 		n, exhausted := ar.retryFail()
@@ -167,9 +168,15 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 			continue
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {
-			ar.retryRecharge() // 收到流式响应即重置连续失败计数
+			steerEvt := isSteerConsumedEvent(event)
+			if !steerEvt {
+				ar.retryRecharge() // 收到流式响应即重置连续失败计数
+			}
 			for _, choice := range event.Response.Choices {
 				e.emitChoice(scope, choice, event.Response.IsPartial)
+				if steerEvt && !event.Response.IsPartial && choice.Message.Role == model.RoleUser && !isHiddenUserRecord(choice.Message) {
+					e.runtime.sink.emitSteerConsumed(scope)
+				}
 			}
 		}
 		if event.IsRunnerCompletion() {

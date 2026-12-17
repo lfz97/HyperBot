@@ -158,18 +158,13 @@ func renderThinking(r string, w int) string {
 	return msgIndent.Render(thinkingQuote(gw).Render(r))
 }
 
-// userBlock 渲染带主色左竖线的用户消息块（保留换行）。
+// userBlock 渲染带主色左竖线的纯文本用户消息块（原样保留字符、缩进与换行）。
 func userBlock(text string, w int) string {
 	gw := w - userBarFrameW
 	if gw < 10 {
 		gw = 10
 	}
-	out, err := renderMarkdownUser(text, gw)
-	if err != nil {
-		out = text
-	}
-	out = stripGlamourPad(out)
-	return userBar.Render(strings.TrimRight(out, "\n"))
+	return userBar.Render(colorLines(cUserFg, wrapUserText(text, gw)))
 }
 
 const msgIndentW = 2
@@ -232,6 +227,11 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try again later"
 	case "busy_resume":
 		return "agent is running, try /resume later"
+	case "queue_full":
+		if max := p("max"); max != "" {
+			return "message queue full (max " + max + ")"
+		}
+		return "message queue full"
 	case "agent_unknown":
 		return "unknown agent " + p("id") + ", use /agent to list them"
 	case "agent_switched":
@@ -327,36 +327,23 @@ func renderFatal(text string, w int) string {
 }
 
 // newGlamourRenderer 创建终端 markdown 渲染器（过窄宽度回退至 80）。
-func newGlamourRenderer(w int, preserveNL bool) (*glamour.TermRenderer, error) {
+func newGlamourRenderer(w int) (*glamour.TermRenderer, error) {
 	if w < 40 {
 		w = 80
 	}
-	opts := []glamour.TermRendererOption{
+	return glamour.NewTermRenderer(
 		glamour.WithStyles(markdownStyle()),
 		glamour.WithWordWrap(w),
-	}
-	if preserveNL {
-		opts = append(opts, glamour.WithPreservedNewLines())
-	}
-	return glamour.NewTermRenderer(opts...)
+	)
 }
 
 // renderMarkdownMain 渲染助手 markdown 正文。
 func renderMarkdownMain(content string, w int) (string, error) {
-	r, err := newGlamourRenderer(w, false)
+	r, err := newGlamourRenderer(w)
 	if err != nil {
 		return "", err
 	}
 	return r.Render(content)
-}
-
-// renderMarkdownUser 渲染保留换行的用户输入 markdown。
-func renderMarkdownUser(text string, w int) (string, error) {
-	r, err := newGlamourRenderer(w, true)
-	if err != nil {
-		return "", err
-	}
-	return r.Render(text)
 }
 
 const (

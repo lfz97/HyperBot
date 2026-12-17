@@ -18,6 +18,11 @@ import (
 type fakeView struct {
 	records             []string
 	todoJSON            string
+	queuedJSON          string
+	queued              []string
+	popCalls            int
+	drainCalls          int
+	interruptCalls      int
 	configJSON          string
 	bootstrapJSON       string
 	resumeJSON          string
@@ -71,6 +76,20 @@ func (f *fakeView) TodoJSON(agentID, userID, sessionID string) string {
 	}
 	return f.todoJSON
 }
+func (f *fakeView) QueuedJSON(agentID, userID, sessionID string) string {
+	f.key(agentID, userID, sessionID)
+	if f.queuedJSON != "" {
+		return f.queuedJSON
+	}
+	if len(f.queued) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(f.queued)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
 func (f *fakeView) SkillItemsJSON(agentID string) string { return "[]" }
 func (f *fakeView) SubmitInput(agentID, userID, sessionID, line string) bool {
 	f.key(agentID, userID, sessionID)
@@ -78,7 +97,38 @@ func (f *fakeView) SubmitInput(agentID, userID, sessionID, line string) bool {
 }
 func (f *fakeView) Interrupt(agentID, userID, sessionID string) bool {
 	f.key(agentID, userID, sessionID)
+	f.interruptCalls++
 	return true
+}
+func (f *fakeView) PopLastQueued(agentID, userID, sessionID string) (string, bool) {
+	f.key(agentID, userID, sessionID)
+	f.popCalls++
+	if len(f.queued) == 0 {
+		return "", false
+	}
+	last := f.queued[len(f.queued)-1]
+	f.queued = f.queued[:len(f.queued)-1]
+	return last, true
+}
+func (f *fakeView) DrainQueued(agentID, userID, sessionID string) []string {
+	f.key(agentID, userID, sessionID)
+	f.drainCalls++
+	if len(f.queued) == 0 {
+		return nil
+	}
+	out := append([]string(nil), f.queued...)
+	f.queued = nil
+	return out
+}
+func (f *fakeView) InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool) {
+	f.key(agentID, userID, sessionID)
+	f.interruptCalls++
+	if len(f.queued) == 0 {
+		return nil, true
+	}
+	out := append([]string(nil), f.queued...)
+	f.queued = nil
+	return out, true
 }
 func (f *fakeView) NewSession(agentID, userID, sessionID string) bool {
 	f.key(agentID, userID, sessionID)

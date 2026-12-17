@@ -67,6 +67,7 @@ func (r *runtimeState) afterTaskRunGuard(ctx context.Context, args *model.AfterM
 		Source: NoticeSourceTaskRun,
 		Code:   "taskrun_waiting",
 	})
+	r.pullAndEnqueueSteer(ctx, inv)
 	return res, nil
 }
 

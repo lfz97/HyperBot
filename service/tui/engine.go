@@ -19,9 +19,13 @@ type EngineView interface {
 	NoticeJSON(agentID, userID, sessionID string) string
 	StartupInfoJSON(agentID, sessionID string) (string, bool)
 	TodoJSON(agentID, userID, sessionID string) string
+	QueuedJSON(agentID, userID, sessionID string) string
 	SkillItemsJSON(agentID string) string
 	SubmitInput(agentID, userID, sessionID, line string) bool
 	Interrupt(agentID, userID, sessionID string) bool
+	PopLastQueued(agentID, userID, sessionID string) (string, bool)
+	DrainQueued(agentID, userID, sessionID string) []string
+	InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool)
 	NewSession(agentID, userID, sessionID string) bool
 	ClearRecords(agentID, userID, sessionID string) bool
 	ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string
@@ -60,6 +64,15 @@ func (t *TUI) fetchStartupInfo(tgt sessionTarget) (wireStartupInfo, bool) {
 func (t *TUI) fetchTodo(tgt sessionTarget) []todoItem {
 	var items []todoItem
 	if json.Unmarshal([]byte(t.engine.TodoJSON(tgt.agentID, tgt.userID, tgt.sessionID)), &items) != nil {
+		return nil
+	}
+	return items
+}
+
+// fetchQueued 拉取目标会话的待发送排队消息快照（唯一真相，TUI 只负责渲染）。
+func (t *TUI) fetchQueued(tgt sessionTarget) []string {
+	var items []string
+	if json.Unmarshal([]byte(t.engine.QueuedJSON(tgt.agentID, tgt.userID, tgt.sessionID)), &items) != nil {
 		return nil
 	}
 	return items
@@ -133,6 +146,21 @@ func (t *TUI) submitInput(line string) bool {
 func (t *TUI) interrupt() bool {
 	tgt := t.currentTarget()
 	return t.engine.Interrupt(tgt.agentID, tgt.userID, tgt.sessionID)
+}
+
+func (t *TUI) popLastQueued() (string, bool) {
+	tgt := t.currentTarget()
+	return t.engine.PopLastQueued(tgt.agentID, tgt.userID, tgt.sessionID)
+}
+
+func (t *TUI) drainQueued() []string {
+	tgt := t.currentTarget()
+	return t.engine.DrainQueued(tgt.agentID, tgt.userID, tgt.sessionID)
+}
+
+func (t *TUI) interruptAndDrainQueued() ([]string, bool) {
+	tgt := t.currentTarget()
+	return t.engine.InterruptAndDrainQueued(tgt.agentID, tgt.userID, tgt.sessionID)
 }
 
 func (t *TUI) clearRecords() bool {

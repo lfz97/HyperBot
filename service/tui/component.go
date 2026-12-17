@@ -18,9 +18,11 @@ func NewPrettyTextArea(width int, height int, charLimit int) (textarea.Model, te
 	ta.DynamicHeight = true
 	ta.MinHeight = height
 	ta.MaxHeight = height + 4
+	// 解耦动态可见高度(MaxHeight=5)与内容视觉行上限，避免超过 5 行后 InsertNewline 被锁死。
+	ta.MaxContentHeight = 100000
 
 	// 重绑换行快捷键，防止默认的 enter 换行先于外部提交拦截生效。
-	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "ctrl+j"))
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 
 	style := textarea.DefaultStyles(false)
 	style.Focused.Base = lipgloss.NewStyle().
@@ -68,7 +70,11 @@ func (t *TUI) recalcComponentSize() {
 	if t.todoText != "" {
 		todoHeight = lipgloss.Height(t.todoText)
 	}
-	maxHeight := t.height - lipgloss.Height(t.ta.View()) - bottomHeight - todoHeight
+	queuedHeight := 0
+	if t.queuedText != "" {
+		queuedHeight = lipgloss.Height(t.queuedText)
+	}
+	maxHeight := t.height - lipgloss.Height(t.ta.View()) - bottomHeight - todoHeight - queuedHeight
 	if maxHeight < 1 {
 		maxHeight = 1
 	}
@@ -111,6 +117,9 @@ func (t *TUI) draw() string {
 	blocks := []string{messageView}
 	if t.todoText != "" {
 		blocks = append(blocks, t.todoText)
+	}
+	if t.queuedText != "" {
+		blocks = append(blocks, t.queuedText)
 	}
 	blocks = append(blocks, textAreaView, bottomView)
 	content := lipgloss.JoinVertical(lipgloss.Left, blocks...)

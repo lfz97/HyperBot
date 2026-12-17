@@ -69,6 +69,7 @@ type TUI struct {
 	// 以下状态仅在事件循环内读写。
 	viewText     string
 	todoText     string
+	queuedText   string
 	running      bool
 	fatalHandled bool
 	waitingKey   bool

@@ -10,6 +10,8 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
+const maxQueuedInputs = 3
+
 // SessionKey 唯一标识网关内一个隔离的对话房间：(AgentID, UserID, SessionID)。
 type SessionKey struct {
 	AgentID   string
@@ -27,6 +29,9 @@ type sessionRoom struct {
 	notice        engine.Notice
 	todos         []todo.Item
 	todoDismissed string
+
+	queued        []string
+	inflightSteer []string
 
 	activeReqID  string
 	activeCancel context.CancelFunc
@@ -83,6 +88,7 @@ func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item, 
 	copy(cp, records)
 	r.records = cp
 	r.storeTodoLocked(todos)
+	r.clearQueuedLocked()
 	r.version = nextVer
 }
 
@@ -181,4 +187,81 @@ func (r *sessionRoom) isRunning() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.activeReqID != ""
+}
+
+// enqueueQueuedLocked 在不超过上限时追加一条待发输入（须持有 r.mu）。
+func (r *sessionRoom) enqueueQueuedLocked(line string) bool {
+	if len(r.queued) >= maxQueuedInputs {
+		return false
+	}
+	r.queued = append(r.queued, line)
+	return true
+}
+
+// popLastQueuedLocked 弹出队尾一条待发输入（须持有 r.mu）。
+func (r *sessionRoom) popLastQueuedLocked() (string, bool) {
+	n := len(r.queued)
+	if n == 0 {
+		return "", false
+	}
+	text := r.queued[n-1]
+	r.queued = r.queued[:n-1]
+	return text, true
+}
+
+// drainQueuedLocked 取出并清空全部待发输入（须持有 r.mu）。
+func (r *sessionRoom) drainQueuedLocked() []string {
+	if len(r.queued) == 0 {
+		return nil
+	}
+	out := append([]string(nil), r.queued...)
+	r.queued = nil
+	return out
+}
+
+// drainQueuedToInflightLocked 取出待发输入并记入 inflightSteer 备份（须持有 r.mu）。
+func (r *sessionRoom) drainQueuedToInflightLocked() []string {
+	if len(r.queued) == 0 {
+		return nil
+	}
+	out := append([]string(nil), r.queued...)
+	r.inflightSteer = append(r.inflightSteer, out...)
+	r.queued = nil
+	return out
+}
+
+// clearInflightSteerLocked 清除已确认消费或无需保留的 inflightSteer（须持有 r.mu）。
+func (r *sessionRoom) clearInflightSteerLocked() {
+	r.inflightSteer = nil
+}
+
+// restoreInflightSteerLocked 将未确认消费的 inflightSteer 放回队头（须持有 r.mu）。
+func (r *sessionRoom) restoreInflightSteerLocked() {
+	if len(r.inflightSteer) == 0 {
+		return
+	}
+	restored := make([]string, 0, len(r.inflightSteer)+len(r.queued))
+	restored = append(restored, r.inflightSteer...)
+	restored = append(restored, r.queued...)
+	r.queued = restored
+	r.inflightSteer = nil
+}
+
+// clearQueuedLocked 清空待发队列及在途 steer 备份（须持有 r.mu）。
+func (r *sessionRoom) clearQueuedLocked() {
+	r.queued = nil
+	r.inflightSteer = nil
+}
+
+func (r *sessionRoom) queuedJSON() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.queued) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(r.queued)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }

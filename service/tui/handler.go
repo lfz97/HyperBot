@@ -69,17 +69,53 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 
 	case "esc":
 		if t.running {
-			t.interrupt()
+			if recalled, _ := t.interruptAndDrainQueued(); len(recalled) > 0 {
+				t.restoreToInput(recalled...)
+			}
+		} else if recalled := t.drainQueued(); len(recalled) > 0 {
+			t.restoreToInput(recalled...)
 		}
 		return t, nil
 
-	default:
-		var cmd tea.Cmd
-		t.ta, cmd = t.ta.Update(m)
-		t.refilterSlashItems()
-		t.recalcComponentSize()
-		return t, cmd
+	case "up":
+		if strings.TrimSpace(t.ta.Value()) == "" {
+			if text, ok := t.popLastQueued(); ok {
+				t.restoreToInput(text)
+				return t, nil
+			}
+		}
+
+	case "alt+up":
+		if text, ok := t.popLastQueued(); ok {
+			t.restoreToInput(text)
+		}
+		return t, nil
 	}
+
+	var cmd tea.Cmd
+	t.ta, cmd = t.ta.Update(m)
+	t.refilterSlashItems()
+	t.recalcComponentSize()
+	return t, cmd
+}
+
+// restoreToInput 将抽回的排队消息回填到输入框；已有草稿时拼在前面，避免覆盖未发送内容。
+func (t *TUI) restoreToInput(items ...string) {
+	parts := make([]string, 0, len(items)+1)
+	for _, s := range items {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			parts = append(parts, trimmed)
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	if draft := strings.TrimSpace(t.ta.Value()); draft != "" {
+		parts = append(parts, draft)
+	}
+	t.ta.SetValue(strings.Join(parts, "\n\n"))
+	t.refilterSlashItems()
+	t.recalcComponentSize()
 }
 
 // slashToken 提取正在输入的斜杠命令前缀，含空白则返回 false。

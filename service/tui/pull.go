@@ -122,6 +122,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 
 	notice := t.fetchNotice(st.target, rs.Running, w)
+	queued := renderQueuedBar(t.fetchQueued(st.target), w)
 
 	// 启动后轮询网关启动态，离开 booting 态且本地目标已建立即停止；config 态触发首次配置页，
 	// ready 态把默认 Agent 交给事件循环建立首个视图目标，UserID 由 TUI 自身持有（首次配置保存后同样走这条路）。
@@ -172,6 +173,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		spans:           st.spans,
 		expandVer:       st.expandVer,
 		todo:            st.todo,
+		queued:          queued,
 		notice:          notice,
 		running:         rs.Running,
 		fatal:           rs.Fatal,

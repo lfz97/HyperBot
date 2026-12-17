@@ -20,6 +20,7 @@ var (
 	cFgMuted       = lipgloss.Color("#858392")
 	cFgMostSubtle  = lipgloss.Color("#605F6B")
 	cOnPrimary     = lipgloss.Color("#FFFAF1")
+	cUserFg        = lipgloss.Color("#DDD8FF")
 
 	cToolLineIn  = cFgMostSubtle
 	cToolLineOut = cSuccessSubtle
@@ -67,6 +68,19 @@ func wrapStatusText(s string, limit int) string {
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\t", tabSpaces) // 展开 tab 以防终端制表位导致实宽越界
 	s = strings.TrimSpace(s)
+	if limit < 10 {
+		limit = 10
+	}
+	return ansi.Wrap(s, limit, "")
+}
+
+// wrapUserText 清洗控制序列、展开 tab 并保留缩进与换行后按宽度折行用户输入。
+func wrapUserText(s string, limit int) string {
+	s = ansi.Strip(s)
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\t", tabSpaces)
+	s = strings.TrimRight(s, "\n")
 	if limit < 10 {
 		limit = 10
 	}
@@ -176,6 +190,17 @@ func todoBarBox(allDone bool) lipgloss.Style {
 		BorderLeft(true).
 		BorderStyle(lipgloss.NormalBorder()).
 		BorderForeground(borderColor)
+}
+
+const queuedBarFrameW = 2 // 左竖线 1 列 + 左内边距 1 列
+
+// queuedBarBox 生成待发队列区容器样式（左主色竖线，与用户消息块及 TodoBar 对齐）。
+func queuedBarBox() lipgloss.Style {
+	return lipgloss.NewStyle().
+		PaddingLeft(1).
+		BorderLeft(true).
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(cPrimary)
 }
 
 // todoStyledLine 渲染带独立图标色与正文样式的单行文本。

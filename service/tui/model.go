@@ -50,6 +50,7 @@ type frameMsg struct {
 	spans           []blockSpan
 	expandVer       uint64 // 视图重组起点展开版本，供锚点判定新旧
 	todo            string
+	queued          string
 	notice          string
 	running         bool
 	fatal           *wireFatal

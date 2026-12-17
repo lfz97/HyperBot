@@ -38,7 +38,10 @@ type agentSinkAdapter struct {
 	agentID string
 }
 
-var _ engine.EngineSink = (*agentSinkAdapter)(nil)
+var (
+	_ engine.EngineSink = (*agentSinkAdapter)(nil)
+	_ engine.SteerSink  = (*agentSinkAdapter)(nil)
+)
 
 func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) SessionKey {
 	return a.hub.g.normalizeKey(SessionKey{
@@ -87,4 +90,44 @@ func (a *agentSinkAdapter) OnNotice(scope engine.EventScope, n engine.Notice) {
 	} else {
 		a.hub.g.getOrCreateRoom(key).applyNotice(n)
 	}
+}
+
+func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
+	if a.hub.isInactive() || scope.SessionID == "" {
+		return nil
+	}
+	room := a.hub.g.room(a.scopeToKey(scope))
+	if room == nil {
+		return nil
+	}
+	room.mu.Lock()
+	items := room.drainQueuedToInflightLocked()
+	room.mu.Unlock()
+	return items
+}
+
+func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
+	if a.hub.isInactive() || scope.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(a.scopeToKey(scope))
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	room.clearInflightSteerLocked()
+	room.mu.Unlock()
+}
+
+func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
+	if a.hub.isInactive() || scope.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(a.scopeToKey(scope))
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	room.restoreInflightSteerLocked()
+	room.mu.Unlock()
 }

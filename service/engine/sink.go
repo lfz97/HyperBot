@@ -114,6 +114,13 @@ type EngineSink interface {
 	OnNotice(scope EventScope, n Notice)
 }
 
+// SteerSink 是 EngineSink 的可选扩展接口，供上层（Gateway）在安全边界提供排队用户输入并接收消费/回滚通知。
+type SteerSink interface {
+	DrainSteer(scope EventScope) []string
+	OnSteerConsumed(scope EventScope)
+	RestoreSteer(scope EventScope)
+}
+
 type sinkHolder struct {
 	ptr atomic.Pointer[EngineSink]
 }
@@ -188,12 +195,42 @@ func (h *sinkHolder) emitNotice(scope EventScope, n Notice) {
 	s.OnNotice(scope, n)
 }
 
+func (h *sinkHolder) drainSteer(scope EventScope) []string {
+	ss, ok := h.load().(SteerSink)
+	if !ok {
+		return nil
+	}
+	return ss.DrainSteer(scope)
+}
+
+func (h *sinkHolder) emitSteerConsumed(scope EventScope) {
+	ss, ok := h.load().(SteerSink)
+	if !ok {
+		return
+	}
+	ss.OnSteerConsumed(scope)
+}
+
+func (h *sinkHolder) restoreSteer(scope EventScope) {
+	ss, ok := h.load().(SteerSink)
+	if !ok {
+		return
+	}
+	ss.RestoreSteer(scope)
+}
+
 // emitChoice 将模型响应 choice 清洗（过滤内部标记消息）后按流式或定稿形式推送至 sink。
 func (h *sinkHolder) emitChoice(scope EventScope, choice model.Choice, isPartial, stream bool) {
 	if h.load() == nil {
 		return
 	}
 	if isHiddenUserRecord(choice.Message) {
+		return
+	}
+	if !isPartial && choice.Message.Role == model.RoleUser {
+		if strings.TrimSpace(choice.Message.Content) != "" {
+			h.emitTyped(scope, RecUser, choice.Message.Content)
+		}
 		return
 	}
 	// reasoning 一律输出，不做展示过滤：实时与 /resume 重放共用同一条路径。

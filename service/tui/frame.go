@@ -26,6 +26,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	t.todoText = m.todo
+	t.queuedText = m.queued
 	t.bottom.SetNotice(m.notice)
 	t.spans = m.spans
 	t.applyViewText(m.view)

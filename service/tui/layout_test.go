@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -348,5 +349,115 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	tu.setTarget(sessionTarget{})
 	if tu.bottom.agent != "" || tu.currentAgentLabelSnapshot() != "" {
 		t.Fatalf("expected empty bottom agent when target cleared, got bottom=%q snap=%q", tu.bottom.agent, tu.currentAgentLabelSnapshot())
+	}
+}
+
+func TestUserBlockPlainTextPreservesRawContentAndColor(t *testing.T) {
+	longURL := "https://long.example.com/" + strings.Repeat("segment/", 8)
+	raw := strings.Join([]string{
+		"看下报错 https://api.example.com/v1/user_info?a=1_2",
+		"# heading",
+		"**bold** and `inline`",
+		"",
+		"```go",
+		"  if err != nil {}",
+		"```",
+		"tag \x1b[31mred\x1b[0m",
+		longURL,
+	}, "\n")
+
+	const w = 60
+	rendered := userBlock(raw, w)
+	if !strings.Contains(rendered, "38;2;221;216;255") {
+		t.Fatalf("expected #DDD8FF foreground SGR in userBlock, got %q", rendered)
+	}
+	if !strings.Contains(rendered, "38;2;107;80;255") {
+		t.Fatalf("expected #6B50FF border SGR in userBlock, got %q", rendered)
+	}
+	if strings.Contains(rendered, "\x1b[4m") || strings.Contains(rendered, ";4m") {
+		t.Fatalf("plain userBlock must not apply underline SGR, got %q", rendered)
+	}
+
+	plain := ansi.Strip(rendered)
+	lines := strings.Split(plain, "\n")
+	for i, ln := range lines {
+		if !strings.HasPrefix(ln, "│ ") {
+			t.Fatalf("line %d missing left bar prefix: %q", i, ln)
+		}
+		if lw := ansi.StringWidth(ln); lw > w {
+			t.Fatalf("line %d width %d exceeds %d: %q", i, lw, w, ln)
+		}
+	}
+
+	for _, want := range []string{
+		"https://api.example.com/v1/user_info?a=1_2",
+		"# heading",
+		"**bold** and `inline`",
+		"```go",
+		"│   if err != nil {}",
+		"tag red",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("expected raw substring %q in plain output:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "\x1b") {
+		t.Fatalf("unexpected escape sequence left after Strip: %q", plain)
+	}
+	// 第 4 行应为空行（仅保留左竖线与内边距，不被折叠掉）。
+	if strings.TrimSpace(strings.TrimPrefix(lines[3], "│")) != "" {
+		t.Fatalf("expected preserved internal blank line at index 3, got %q", lines[3])
+	}
+
+	// 超宽无空格 URL 按窄宽度折行不截断、不越界。
+	narrow := ansi.Strip(userBlock(longURL, 40))
+	narrowLines := strings.Split(narrow, "\n")
+	if len(narrowLines) < 2 {
+		t.Fatalf("expected long unbroken URL to wrap at w=40, got %d line(s):\n%s", len(narrowLines), narrow)
+	}
+	var joined strings.Builder
+	for i, ln := range narrowLines {
+		if !strings.HasPrefix(ln, "│ ") {
+			t.Fatalf("narrow line %d missing prefix: %q", i, ln)
+		}
+		if lw := ansi.StringWidth(ln); lw > 40 {
+			t.Fatalf("narrow line %d width %d > 40: %q", i, lw, ln)
+		}
+		joined.WriteString(strings.TrimRight(strings.TrimPrefix(ln, "│ "), " "))
+	}
+	if joined.String() != longURL {
+		t.Fatalf("wrapped URL mismatch: got %q, want %q", joined.String(), longURL)
+	}
+}
+
+func TestPrettyTextAreaNewlineAfterMultiLinePaste(t *testing.T) {
+	ta, _ := NewPrettyTextArea(60, 1, 0)
+
+	ta, _ = ta.Update(tea.PasteMsg{Content: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"})
+	if ta.Height() != 5 {
+		t.Fatalf("Height after 10-line paste = %d, want 5", ta.Height())
+	}
+	if ta.LineCount() != 10 {
+		t.Fatalf("LineCount after 10-line paste = %d, want 10", ta.LineCount())
+	}
+
+	ta, _ = ta.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	if ta.LineCount() != 11 || ta.Height() != 5 {
+		t.Fatalf("after alt+enter: LineCount=%d Height=%d, want 11 and 5", ta.LineCount(), ta.Height())
+	}
+
+	ta, _ = ta.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	if ta.LineCount() != 12 || ta.Height() != 5 {
+		t.Fatalf("after shift+enter: LineCount=%d Height=%d, want 12 and 5", ta.LineCount(), ta.Height())
+	}
+
+	ta, _ = ta.Update(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	if ta.LineCount() != 13 || ta.Height() != 5 {
+		t.Fatalf("after ctrl+j: LineCount=%d Height=%d, want 13 and 5", ta.LineCount(), ta.Height())
+	}
+
+	ta, _ = ta.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if !strings.HasSuffix(ta.Value(), "\n\n\nx") {
+		t.Fatalf("expected Value() to end with \\n\\n\\nx, got %q", ta.Value())
 	}
 }

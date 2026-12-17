@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入并异步启动一轮运行。
+// Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
 // 同一会话同时只允许一个在途运行；不同会话与不同 Agent 可完全并发。
 func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 	if strings.TrimSpace(line) == "" {
@@ -35,104 +36,204 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		room = g.newRoomLocked(key)
 	}
 	room.mu.Lock()
-	if room.activeReqID != "" || room.sessionOp {
+	if room.sessionOp {
 		room.mu.Unlock()
 		g.mu.Unlock()
 		return "", false
 	}
+	if room.activeReqID != "" {
+		if !room.enqueueQueuedLocked(line) {
+			room.applyNoticeLocked(engine.Notice{
+				Kind:   engine.NoticeWarning,
+				Code:   "queue_full",
+				Params: map[string]string{"max": strconv.Itoa(maxQueuedInputs)},
+			})
+			room.mu.Unlock()
+			g.mu.Unlock()
+			return "", false
+		}
+		reqID := room.activeReqID
+		room.mu.Unlock()
+		g.mu.Unlock()
+		return reqID, true
+	}
+
+	prompt := line
+	if prev := room.drainQueuedLocked(); len(prev) > 0 {
+		parts := append(prev, line)
+		prompt = strings.Join(parts, "\n\n")
+	}
+	room.clearInflightSteerLocked()
 	reqID := uuid.NewString()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
 	room.activeEng = eng
-	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: line}, g.nextVersion())
+	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: prompt}, g.nextVersion())
 	room.requestTodoDismissLocked()
 	g.wg.Add(1)
 	room.mu.Unlock()
 	g.mu.Unlock()
 
-	go func() {
-		defer g.wg.Done()
-		defer turnCancel()
-
-		latest, err := g.ensureAgent(turnCtx, key.AgentID)
-		if err != nil {
-			room.mu.Lock()
-			if room.activeReqID == reqID {
-				room.activeReqID = ""
-				room.activeCancel = nil
-				room.activeEng = nil
-			}
-			if errors.Is(err, context.Canceled) || turnCtx.Err() != nil {
-				room.applyNoticeLocked(engine.Notice{
-					Kind:  NoticeCancelled,
-					SetAt: time.Now(),
-				})
-				room.mu.Unlock()
-				g.reapRetired()
-				return
-			}
-			errText := err.Error()
-			if errors.Is(err, engine.ErrEngineNotReady) {
-				errText = fmt.Sprintf("agent %q was removed during config reload", key.AgentID)
-			}
-			room.appendRecordLocked(engine.Record{
-				Type: engine.RecError,
-				Text: errText,
-			}, g.nextVersion())
-			room.mu.Unlock()
-			g.reapRetired()
-			return
-		}
-		if latest != eng {
-			eng = latest
-			room.mu.Lock()
-			if room.activeReqID == reqID {
-				room.activeEng = eng
-			}
-			room.mu.Unlock()
-			g.reapRetired()
-		}
-
-		outcome := eng.RunTurn(turnCtx, engine.TurnRequest{
-			UserID:    key.UserID,
-			SessionID: key.SessionID,
-			RequestID: reqID,
-			Prompt:    line,
-		})
-
-		room.mu.Lock()
-		if room.activeReqID == reqID {
-			room.activeReqID = ""
-			room.activeCancel = nil
-			room.activeEng = nil
-		}
-		if outcome == engine.TurnOutcomeCancelled {
-			room.applyNoticeLocked(engine.Notice{
-				Kind:  NoticeCancelled,
-				SetAt: time.Now(),
-			})
-		}
-		room.mu.Unlock()
-		// 本轮结束后回收已空闲的退役实例（结构性重建留下的旧 Engine）
-		g.reapRetired()
-	}()
+	go g.runSessionLoop(key, room, eng, reqID, turnCtx, turnCancel, prompt)
 
 	return reqID, true
 }
 
-// InterruptKey 中断指定会话键的在途运行，空闲时返回 false。
-func (g *Gateway) InterruptKey(key SessionKey) bool {
+func (g *Gateway) runSessionLoop(
+	key SessionKey,
+	room *sessionRoom,
+	eng Engine,
+	reqID string,
+	turnCtx context.Context,
+	turnCancel context.CancelFunc,
+	prompt string,
+) {
+	defer g.wg.Done()
+
+	curReqID := reqID
+	curCtx := turnCtx
+	curCancel := turnCancel
+	curEng := eng
+	curPrompt := prompt
+
+	for {
+		latest, err := g.ensureAgent(curCtx, key.AgentID)
+		if err != nil {
+			curCancel()
+			var continuing bool
+			cancelled := errors.Is(err, context.Canceled) || curCtx.Err() != nil
+			g.mu.Lock()
+			room.mu.Lock()
+			room.clearInflightSteerLocked()
+			if cancelled {
+				if room.activeReqID == curReqID {
+					nextID, nextCtx, nextCancel, nextEng, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
+					if ok {
+						curReqID, curCtx, curCancel, curEng, curPrompt, continuing = nextID, nextCtx, nextCancel, nextEng, nextPrompt, true
+					} else {
+						room.activeReqID = ""
+						room.activeCancel = nil
+						room.activeEng = nil
+						room.applyNoticeLocked(engine.Notice{
+							Kind:  NoticeCancelled,
+							SetAt: time.Now(),
+						})
+					}
+				}
+			} else {
+				if room.activeReqID == curReqID {
+					room.activeReqID = ""
+					room.activeCancel = nil
+					room.activeEng = nil
+				}
+				errText := err.Error()
+				if errors.Is(err, engine.ErrEngineNotReady) {
+					errText = fmt.Sprintf("agent %q was removed during config reload", key.AgentID)
+				}
+				room.appendRecordLocked(engine.Record{
+					Type: engine.RecError,
+					Text: errText,
+				}, g.nextVersion())
+			}
+			room.mu.Unlock()
+			g.mu.Unlock()
+			g.reapRetired()
+			if continuing {
+				continue
+			}
+			return
+		}
+		if latest != curEng {
+			curEng = latest
+			room.mu.Lock()
+			if room.activeReqID == curReqID {
+				room.activeEng = curEng
+			}
+			room.mu.Unlock()
+			g.reapRetired()
+		}
+
+		outcome := curEng.RunTurn(curCtx, engine.TurnRequest{
+			UserID:    key.UserID,
+			SessionID: key.SessionID,
+			RequestID: curReqID,
+			Prompt:    curPrompt,
+		})
+		curCancel()
+
+		var continuing bool
+		g.mu.Lock()
+		room.mu.Lock()
+		room.clearInflightSteerLocked()
+		if room.activeReqID == curReqID {
+			if outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled {
+				nextID, nextCtx, nextCancel, nextEng, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
+				if ok {
+					curReqID, curCtx, curCancel, curEng, curPrompt, continuing = nextID, nextCtx, nextCancel, nextEng, nextPrompt, true
+				}
+			}
+			if !continuing {
+				room.activeReqID = ""
+				room.activeCancel = nil
+				room.activeEng = nil
+				if outcome == engine.TurnOutcomeCancelled {
+					room.applyNoticeLocked(engine.Notice{
+						Kind:  NoticeCancelled,
+						SetAt: time.Now(),
+					})
+				}
+			}
+		}
+		room.mu.Unlock()
+		g.mu.Unlock()
+		// 本轮结束后回收已空闲的退役实例（结构性重建留下的旧 Engine）
+		g.reapRetired()
+		if continuing {
+			continue
+		}
+		return
+	}
+}
+
+// tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出待发队列以续跑下一轮。
+func (g *Gateway) tryStartQueuedTurnLocked(
+	room *sessionRoom,
+	agentID string,
+) (string, context.Context, context.CancelFunc, Engine, string, bool) {
+	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
+		return "", nil, nil, nil, "", false
+	}
+	nextItems := room.drainQueuedLocked()
+	if len(nextItems) == 0 {
+		return "", nil, nil, nil, "", false
+	}
+	nextPrompt := strings.Join(nextItems, "\n\n")
+	if strings.TrimSpace(nextPrompt) == "" {
+		return "", nil, nil, nil, "", false
+	}
+	nextReqID := uuid.NewString()
+	nextCtx, nextCancel := context.WithCancel(context.Background())
+	nextEng := g.activeEngineLocked(agentID)
+	room.activeReqID = nextReqID
+	room.activeCancel = nextCancel
+	room.activeEng = nextEng
+	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: nextPrompt}, g.nextVersion())
+	room.requestTodoDismissLocked()
+	return nextReqID, nextCtx, nextCancel, nextEng, nextPrompt, true
+}
+
+func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
 	key = normalizeSessionKey(key)
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
-		return false
+		return nil, false
 	}
 	g.mu.Lock()
 	room := g.rooms[key]
 	agentEng := g.activeEngineLocked(key.AgentID)
 	if room == nil {
 		g.mu.Unlock()
-		return false
+		return nil, false
 	}
 	room.mu.Lock()
 	reqID := room.activeReqID
@@ -141,11 +242,12 @@ func (g *Gateway) InterruptKey(key SessionKey) bool {
 	if eng == nil {
 		eng = agentEng
 	}
+	recalled := room.drainQueuedLocked()
 	room.mu.Unlock()
 	g.mu.Unlock()
 
 	if reqID == "" {
-		return false
+		return recalled, false
 	}
 	if cancel != nil {
 		cancel()
@@ -153,7 +255,42 @@ func (g *Gateway) InterruptKey(key SessionKey) bool {
 	if eng != nil {
 		eng.Cancel(reqID)
 	}
-	return true
+	return recalled, true
+}
+
+// InterruptKey 中断指定会话键的在途运行，空闲时返回 false。
+func (g *Gateway) InterruptKey(key SessionKey) bool {
+	_, ok := g.interruptRoom(key)
+	return ok
+}
+
+// InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
+func (g *Gateway) InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool) {
+	return g.interruptRoom(keyOf(agentID, userID, sessionID))
+}
+
+// PopLastQueued 弹出指定会话待发队列中的最后一条消息。
+func (g *Gateway) PopLastQueued(agentID, userID, sessionID string) (string, bool) {
+	room := g.room(keyOf(agentID, userID, sessionID))
+	if room == nil {
+		return "", false
+	}
+	room.mu.Lock()
+	text, ok := room.popLastQueuedLocked()
+	room.mu.Unlock()
+	return text, ok
+}
+
+// DrainQueued 取出并清空指定会话待发队列中的全部消息。
+func (g *Gateway) DrainQueued(agentID, userID, sessionID string) []string {
+	room := g.room(keyOf(agentID, userID, sessionID))
+	if room == nil {
+		return nil
+	}
+	room.mu.Lock()
+	items := room.drainQueuedLocked()
+	room.mu.Unlock()
+	return items
 }
 
 // ListSessionsFor 查询指定 Agent 与用户的历史会话列表；workspaceFilter 非空时按工作目录过滤。
@@ -249,6 +386,7 @@ func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
 
 	room.mu.Lock()
 	room.clearRecordsLocked(g.nextVersion())
+	room.clearQueuedLocked()
 	room.appendRecordLocked(engine.Record{Type: RecSlash, Cmd: "new"}, g.nextVersion())
 	room.applyNoticeLocked(engine.Notice{Kind: NoticeNewConversation, SetAt: time.Now()})
 	room.mu.Unlock()

@@ -16,16 +16,17 @@ const (
 	agentMinTextW    = 20
 	agentTitleSwitch = "Switch Agent  (↑/↓ select · enter switch · esc cancel)"
 	agentTitleBoot   = "Select Agent  (↑/↓ select · enter start · esc quit)"
+	agentAddLabel    = "+ Add agent"
 )
 
-// agentList 管理启动时与运行期 /agent 选择浮层的状态与渲染。
+// agentList 管理启动时与运行期 /agent 选择与新增入口浮层的状态与渲染。
 type agentList struct {
 	items         []api.AgentSummary
 	currentID     string
 	visible       bool
 	visibleAtomic atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
 	dismissible   bool
-	scrollList
+	scrollList    // index 0..len(items)-1 为已有 Agent，len(items) 为 "+ Add agent"
 }
 
 func newAgentList() *agentList { return &agentList{scrollList: newScrollList()} }
@@ -43,17 +44,18 @@ func (a *agentList) setVisible(v bool) {
 	a.visibleAtomic.Store(v)
 }
 
+func (a *agentList) rowCount() int { return len(a.items) + 1 }
+
+func (a *agentList) isAddSelected() bool { return a.index == len(a.items) }
+
 // openStartupAgentPicker 在首次就绪且配置了多组或具名 Agent 时打开不可取消的选择浮层。
 func (t *TUI) openStartupAgentPicker() {
 	t.agentList.open(t.agents, "", false)
 }
 
-// openAgentPicker 拉取最新 Agent 列表并打开运行期切换浮层（裸 /agent）。
+// openAgentPicker 拉取最新 Agent 列表并打开运行期切换/新增浮层（裸 /agent）。
 func (t *TUI) openAgentPicker() {
 	t.syncBootstrapMeta()
-	if len(t.agents) == 0 {
-		return
-	}
 	t.agentList.open(t.agents, t.currentTarget().AgentID, true)
 }
 
@@ -131,7 +133,7 @@ func (t *TUI) switchAgentByID(agentID string) bool {
 	return true
 }
 
-// handleKey 模态处理 /agent 浮层的选择、确认与退出/取消按键。
+// handleKey 模态处理 /agent 浮层的选择、确认、新增与退出/取消按键。
 func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.String() {
 	case "ctrl+c":
@@ -143,12 +145,18 @@ func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		a.setVisible(false)
 		return t, nil
 	case "down":
-		a.moveDown(len(a.items))
+		a.moveDown(a.rowCount())
 		return t, nil
 	case "up":
-		a.moveUp(len(a.items))
+		a.moveUp(a.rowCount())
 		return t, nil
 	case "enter":
+		if a.isAddSelected() {
+			dismissible := a.dismissible
+			a.setVisible(false)
+			t.agentCreate.open(dismissible, true)
+			return t, nil
+		}
 		if id, ok := a.selectedID(); ok {
 			a.setVisible(false)
 			t.enterAgent(id)
@@ -176,16 +184,21 @@ func (a *agentList) open(items []api.AgentSummary, currentID string, dismissible
 			break
 		}
 	}
-	a.setVisible(len(a.items) > 0)
+	a.setVisible(true)
 }
 
-// updateItems 在浮层打开期间原地刷新 Agent 列表与运行态，尽量保持用户当前选中的 Agent 不跳动。
+// updateItems 在浮层打开期间原地刷新 Agent 列表与运行态，尽量保持用户当前选中的 Agent 或新增项不跳动。
 func (a *agentList) updateItems(items []api.AgentSummary) {
 	if len(items) == 0 {
 		return
 	}
+	wasAdd := a.isAddSelected()
 	selID, hadSel := a.selectedID()
 	a.items = append([]api.AgentSummary(nil), items...)
+	if wasAdd {
+		a.index = len(a.items)
+		return
+	}
 	if hadSel {
 		for i, it := range a.items {
 			if it.ID == selID {
@@ -194,7 +207,7 @@ func (a *agentList) updateItems(items []api.AgentSummary) {
 			}
 		}
 	}
-	if a.index < 0 || a.index >= len(a.items) {
+	if a.index < 0 || a.index >= a.rowCount() {
 		a.index = 0
 	}
 }
@@ -214,9 +227,18 @@ func (a *agentList) View(termWidth, termHeight int) string {
 	if a.dismissible {
 		title = agentTitleSwitch
 	}
-	contentH := max(1, len(a.items)) + titleHeight
+	// 行数：Agent 行 + (有 Agent 时 1 空行) + "+ Add agent" 行 + 标题与空行
+	extraSep := 0
+	if len(a.items) > 0 {
+		extraSep = 1
+	}
+	contentH := len(a.items) + extraSep + 1 + titleHeight
+	focusLine := a.index + titleHeight
+	if a.isAddSelected() {
+		focusLine = len(a.items) + extraSep + titleHeight
+	}
 	content := title + strings.Repeat("\n", titleHeight) + a.renderItems(textW)
-	return a.renderViewport(textW, textH, contentH, a.index+titleHeight, content)
+	return a.renderViewport(textW, textH, contentH, focusLine, content)
 }
 
 func agentDisplayLabel(it api.AgentSummary) string {
@@ -293,5 +315,15 @@ func (a *agentList) renderItems(textW int) string {
 		line := label + strings.Repeat(" ", gap) + meta
 		b.WriteString(renderSelectableRow(line, selected) + "\n")
 	}
+
+	if len(a.items) > 0 {
+		b.WriteByte('\n')
+	}
+	addSelected := a.isAddSelected()
+	addBody := agentAddLabel
+	if !addSelected {
+		addBody = colorText(cFgSubtle, agentAddLabel)
+	}
+	b.WriteString(renderSelectableRow(addBody, addSelected) + "\n")
 	return b.String()
 }

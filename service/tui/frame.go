@@ -49,7 +49,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		t.agentList.updateItems(m.agents)
 	}
 	if m.bootCreateAgent && !t.currentTarget().Valid() {
-		t.agentCreate.open(false)
+		t.agentCreate.open(false, false)
 	}
 	if m.bootNeedsPick && !t.currentTarget().Valid() && len(t.agents) > 0 {
 		t.openStartupAgentPicker()

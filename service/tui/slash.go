@@ -41,20 +41,13 @@ var slashRegistry = []slashCmd{
 	{"/resume", "resume a session (/resume all for every workspace)", true, func(t *TUI, args string) slashResult {
 		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"), false)}
 	}},
-	{"/agent", "switch agent (usage: /agent <id>, bare opens the picker)", true, func(t *TUI, args string) slashResult {
+	{"/agent", "switch or add an agent (/agent [id])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openAgentPicker()
 			return slashResult{handled: true}
 		}
 		t.switchAgentByID(args)
 		return slashResult{handled: true}
-	}},
-	{"/add-agent", "create a new agent (usage: /add-agent [name])", true, func(t *TUI, args string) slashResult {
-		if args == "" {
-			t.agentCreate.open(true)
-			return slashResult{handled: true}
-		}
-		return slashResult{handled: true, cmd: t.createAgentCmd(args)}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
 		if err := t.engine.StartGoal(t.currentTarget(), args); err != nil {

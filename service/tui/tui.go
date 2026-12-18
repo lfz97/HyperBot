@@ -224,6 +224,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return t, nil
 		}
 		p.visible = false
+		p.returnToAgents = false
 		p.errText = ""
 		p.input.Blur()
 		t.syncBootstrapMeta()

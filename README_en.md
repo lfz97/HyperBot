@@ -46,8 +46,7 @@ First-run startup flow:
 | `/new` | Start a new conversation and clear screen |
 | `/clear` | Clear on-screen records while preserving conversation context |
 | `/resume [all]` | Resume a previous session (filtered by current workspace by default; press `Tab` in the picker to toggle `[this workspace]` / `[all workspaces]`) |
-| `/agent [name\|id]` | Switch agent (no args opens the picker, active agents show `· running`; switching does not interrupt background agents) |
-| `/add-agent [name]` | Create a new agent bundle and switch to it |
+| `/agent [name\|id]` | Switch or add an agent (bare opens picker: `Enter` switch, `+ Add agent` create & switch; active agents show `· running`, switching does not interrupt background agents) |
 | `/goal <objective>` | Start goal mode for this session; the main agent will not finish with a normal summary before the goal completes |
 | `/model [preset]` | Switch, edit, or add model presets (bare opens picker: `Enter` switch, `e` edit, `+ Add model` create & switch; hot-swaps in memory without restarting MCP and persists to `agent.json`) |
 | `/reload [all]` | Reload configs, MCP servers, skills, and personas from disk for the current agent (or all with `all`), retiring active engines gracefully after in-flight turns finish |

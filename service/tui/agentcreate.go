@@ -20,15 +20,17 @@ const (
 	agentCreateTitleRuntime    = "Add Agent"
 	agentCreateSubtitleRuntime = "Enter a name for the new agent."
 	agentCreateHintRuntime     = "enter create · esc cancel"
+	agentCreateHintBack        = "enter create · esc back"
 )
 
-// agentCreatePage 维护 0-Agent 启动引导与运行期 /add-agent 的命名创建浮层状态与渲染。
+// agentCreatePage 维护 0-Agent 启动引导与 /agent 中 "+ Add agent" 的命名创建浮层状态与渲染。
 type agentCreatePage struct {
-	input       textinput.Model
-	visible     bool
-	busy        bool
-	dismissible bool
-	errText     string
+	input          textinput.Model
+	visible        bool
+	busy           bool
+	dismissible    bool
+	returnToAgents bool // true=按 Esc 退回 /agent 选择浮层（含启动选择器的不可取消模式）
+	errText        string
 }
 
 // newAgentCreatePage 创建默认隐藏的 Agent 命名创建浮层。
@@ -42,10 +44,11 @@ func (p *agentCreatePage) isDismissible() bool { return p.dismissible }
 
 func (p *agentCreatePage) boxSize() (int, int) { return agentCreateBoxWidth, agentCreateBoxHeight }
 
-func (p *agentCreatePage) open(dismissible bool) {
+func (p *agentCreatePage) open(dismissible, returnToAgents bool) {
 	p.visible = true
 	p.busy = false
 	p.dismissible = dismissible
+	p.returnToAgents = returnToAgents
 	p.errText = ""
 	p.input.Reset()
 	p.input.Focus()
@@ -60,9 +63,15 @@ func (p *agentCreatePage) View(termWidth, termHeight int) string {
 
 	title := agentCreateTitle
 	subtitle := agentCreateSubtitle
-	if p.dismissible {
+	hint := agentCreateHint
+	if p.dismissible || p.returnToAgents {
 		title = agentCreateTitleRuntime
 		subtitle = agentCreateSubtitleRuntime
+		if p.returnToAgents {
+			hint = agentCreateHintBack
+		} else {
+			hint = agentCreateHintRuntime
+		}
 	}
 
 	lines := []string{title, ""}
@@ -82,16 +91,12 @@ func (p *agentCreatePage) View(termWidth, termHeight int) string {
 		lines = append(lines, renderModalError(p.errText, textW)...)
 	}
 
-	hint := agentCreateHint
-	if p.dismissible {
-		hint = agentCreateHintRuntime
-	}
 	lines = append(lines, "", lipgloss.NewStyle().Foreground(cFgMuted).Render(hint))
 
 	return centerModalLines(lines, textW)
 }
 
-// handleKey 模态接管 Agent 命名创建浮层的输入、提交与关闭/退出。
+// handleKey 模态接管 Agent 命名创建浮层的输入、提交与关闭/返回/退出。
 func (p *agentCreatePage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
@@ -103,10 +108,20 @@ func (p *agentCreatePage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.C
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		if p.dismissible {
+		if p.returnToAgents || p.dismissible {
+			returnBack := p.returnToAgents
+			wasDismissible := p.dismissible
 			p.visible = false
 			p.errText = ""
+			p.returnToAgents = false
 			p.input.Blur()
+			if returnBack {
+				if wasDismissible {
+					t.openAgentPicker()
+				} else {
+					t.openStartupAgentPicker()
+				}
+			}
 			return t, nil
 		}
 		return t, tea.Quit

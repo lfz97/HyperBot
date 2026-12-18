@@ -63,7 +63,7 @@ func TestDispatchSlashGoal(t *testing.T) {
 			res.handled, res.prompt, res.keepInput)
 	}
 
-	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/add-agentx", "/resumeall", "/agentops", "/reloadx", "hello", "/", ""} {
+	for _, in := range []string{"/bogus", "/goalkeeper", "/new2", "/agentx", "/add-agent", "/resumeall", "/agentops", "/reloadx", "hello", "/", ""} {
 		if res := tt.dispatchSlash(in); res.handled {
 			t.Errorf("dispatchSlash(%q) handled=true, want false", in)
 		}
@@ -591,7 +591,7 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 }
 
-func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
+func TestAgentPickerAddAgentFlow(t *testing.T) {
 	e := &recordingView{
 		fakeView: fakeView{
 			bootstrap: &api.BootstrapState{
@@ -606,37 +606,65 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	tt.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	tt.syncBootstrapMeta()
 
-	// /a 仍优先命中 /agent，/ad 唯一命中 /add-agent
-	tt.ta.SetValue("/a")
-	tt.refilterSlashItems()
-	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/agent" {
-		t.Fatalf("/a selected=%q ok=%v, want /agent", sel, ok)
-	}
+	// 1. /add-agent 已移除：不再出现在命令补全里，dispatchSlash 返回未处理
 	tt.ta.SetValue("/ad")
 	tt.refilterSlashItems()
-	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/add-agent" {
-		t.Fatalf("/ad selected=%q ok=%v, want /add-agent", sel, ok)
+	if tt.slashPopup.isVisible() {
+		t.Fatal("/ad must no longer match removed /add-agent command")
+	}
+	if res := tt.dispatchSlash("/add-agent"); res.handled {
+		t.Fatalf("/add-agent must be unhandled, got %+v", res)
 	}
 	tt.ta.Reset()
-	tt.slashPopup.switchVisibility(false)
 
-	// 1. 裸 /add-agent 打开运行期可关闭浮层，Esc 关闭而不退出应用
-	if res := tt.dispatchSlash("/add-agent"); !res.handled || res.cmd != nil {
-		t.Fatalf("bare /add-agent = %+v, want handled with nil cmd", res)
+	// 2. /agent 打开选择器并展示 + Add agent；下移选中 + Add agent 后实时刷新不跳动焦点
+	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() {
+		t.Fatalf("bare /agent = %+v, want agentList visible", res)
 	}
-	if !tt.agentCreate.isVisible() || !tt.agentCreate.dismissible {
-		t.Fatalf("bare /add-agent must open dismissible modal: visible=%v dismissible=%v", tt.agentCreate.isVisible(), tt.agentCreate.dismissible)
+	if plain := ansi.Strip(tt.agentList.View(100, 24)); !strings.Contains(plain, agentAddLabel) {
+		t.Fatalf("agent picker missing %q:\n%s", agentAddLabel, plain)
 	}
-	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintRuntime) {
-		t.Fatalf("runtime /add-agent draw missing runtime copy:\n%s", plain)
+	tt.keyMsgHandler(specialKey(tea.KeyDown))
+	if !tt.agentList.isAddSelected() {
+		t.Fatalf("Down from last agent must select + Add agent, index=%d", tt.agentList.index)
+	}
+	e.bootstrap = &api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
+			{ID: "main", Name: "HyperBot", Model: "default", Running: true},
+			{ID: "peer", Name: "PeerBot", Model: "fast"},
+		},
+	}
+	liveFrame, ok := tt.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce while agentList open failed")
+	}
+	updated, _ := tt.applyFrame(liveFrame)
+	tt = updated.(*TUI)
+	if !tt.agentList.isAddSelected() || tt.agentList.index != 2 {
+		t.Fatalf("live bootstrap refresh must keep cursor on + Add agent (index 2), got index=%d", tt.agentList.index)
+	}
+
+	// 3. 回车进入 Add Agent 表单，Esc 关闭并返回 /agent 选择器
+	tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	if tt.agentList.isVisible() {
+		t.Fatal("agentList must close when entering Add Agent modal")
+	}
+	if !tt.agentCreate.isVisible() || !tt.agentCreate.dismissible || !tt.agentCreate.returnToAgents {
+		t.Fatalf("agentCreate state = visible:%v dismissible:%v returnToAgents:%v",
+			tt.agentCreate.isVisible(), tt.agentCreate.dismissible, tt.agentCreate.returnToAgents)
+	}
+	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintBack) {
+		t.Fatalf("Add Agent opened from /agent missing back hint:\n%s", plain)
 	}
 	m, escCmd := tt.keyMsgHandler(specialKey(tea.KeyEscape))
 	tt = m.(*TUI)
-	if escCmd != nil || tt.agentCreate.isVisible() {
-		t.Fatalf("esc in dismissible /add-agent must close modal with nil cmd: visible=%v cmd=%v", tt.agentCreate.isVisible(), escCmd)
+	if escCmd != nil || tt.agentCreate.isVisible() || !tt.agentList.isVisible() || !tt.agentList.dismissible {
+		t.Fatalf("esc from Add Agent must return to runtime agentList: cmd=%v createVisible=%v listVisible=%v dismissible=%v",
+			escCmd, tt.agentCreate.isVisible(), tt.agentList.isVisible(), tt.agentList.dismissible)
 	}
 
-	// 2. 弹窗提交：后端报错留在弹窗，改名重试成功后关闭弹窗、切入新 Agent 并弹通知
+	// 4. 表单提交：重复名报错留弹窗，修正后成功关闭弹窗、切入新 Agent 并写本地通知
 	e.createAgent = func(name string) (string, error) {
 		switch name {
 		case "dup":
@@ -646,25 +674,21 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 				State: api.BootReady,
 				Agents: []api.AgentSummary{
 					{ID: "main", Name: "HyperBot", Model: "default"},
+					{ID: "peer", Name: "PeerBot", Model: "fast"},
 					{ID: "ops-bot", Name: "Ops Bot", Model: "default"},
 				},
 			}
 			return "ops-bot", nil
-		case "Research Bot":
-			e.bootstrap = &api.BootstrapState{
-				State: api.BootReady,
-				Agents: []api.AgentSummary{
-					{ID: "main", Name: "HyperBot", Model: "default"},
-					{ID: "ops-bot", Name: "Ops Bot", Model: "default"},
-					{ID: "research-bot", Name: "Research Bot", Model: "default"},
-				},
-			}
-			return "research-bot", nil
 		default:
 			return "", errors.New("unexpected agent name: " + name)
 		}
 	}
-	tt.dispatchSlash("/add-agent")
+	// 当前在 main（index 0），上移一次直接回绕到末尾 + Add agent
+	tt.keyMsgHandler(specialKey(tea.KeyUp))
+	if !tt.agentList.isAddSelected() {
+		t.Fatalf("Up from index 0 must wrap to + Add agent, index=%d", tt.agentList.index)
+	}
+	tt.keyMsgHandler(specialKey(tea.KeyEnter))
 	for _, r := range "dup" {
 		tt.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
@@ -683,36 +707,33 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	_, cmd = tt.keyMsgHandler(specialKey(tea.KeyEnter))
 	m, _ = tt.Update(cmd())
 	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "ops-bot" {
-		t.Fatalf("after modal create expected ops-bot and closed modal, got visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
+	if tt.agentCreate.isVisible() || tt.agentCreate.returnToAgents || tt.currentTarget().AgentID != "ops-bot" {
+		t.Fatalf("after modal create expected ops-bot and closed modal, got visible=%v return=%v target=%+v",
+			tt.agentCreate.isVisible(), tt.agentCreate.returnToAgents, tt.currentTarget())
 	}
 	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params["id"] != "ops-bot" {
 		t.Fatalf("local notice after modal create = %+v", ln)
 	}
 
-	// 3. 运行中也支持一步命令 /add-agent <name>，失败时不开弹窗并写警告通知
-	tt.running = true
-	resDirect := tt.dispatchSlash("/add-agent Research Bot")
-	if !resDirect.handled || resDirect.cmd == nil {
-		t.Fatalf("/add-agent Research Bot must return createAgentCmd: %+v", resDirect)
+	// 5. 启动不可取消 Select Agent 选择器也能进入 + Add agent，保持空白画布且 Esc 返回选择器不退出
+	tt.openStartupAgentPicker()
+	tt.keyMsgHandler(specialKey(tea.KeyUp))
+	if !tt.agentList.isAddSelected() {
+		t.Fatalf("startup picker Up must wrap to + Add agent, index=%d", tt.agentList.index)
 	}
-	m, _ = tt.Update(resDirect.cmd())
+	tt.keyMsgHandler(specialKey(tea.KeyEnter))
+	if !tt.agentCreate.isVisible() || tt.agentCreate.isDismissible() || !tt.agentCreate.returnToAgents {
+		t.Fatalf("startup + Add agent must open non-dismissible create modal with returnToAgents: visible=%v dismissible=%v return=%v",
+			tt.agentCreate.isVisible(), tt.agentCreate.isDismissible(), tt.agentCreate.returnToAgents)
+	}
+	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintBack) {
+		t.Fatalf("startup Add Agent draw missing back copy:\n%s", plain)
+	}
+	m, bootEscCmd := tt.keyMsgHandler(specialKey(tea.KeyEscape))
 	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "research-bot" {
-		t.Fatalf("direct /add-agent expected switch to research-bot without opening modal, visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
-	}
-	if len(e.createAgentCalls) != 3 || e.createAgentCalls[2] != "Research Bot" {
-		t.Fatalf("createAgentCalls = %v", e.createAgentCalls)
-	}
-
-	resFail := tt.dispatchSlash("/add-agent dup")
-	m, _ = tt.Update(resFail.cmd())
-	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "research-bot" {
-		t.Fatalf("failed direct /add-agent must not open modal or switch target: visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
-	}
-	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "agent_create_failed" {
-		t.Fatalf("failed direct /add-agent notice = %+v, want warning agent_create_failed", ln)
+	if bootEscCmd != nil || tt.agentCreate.isVisible() || !tt.agentList.isVisible() || tt.agentList.isDismissible() {
+		t.Fatalf("esc from startup Add Agent must return to non-dismissible agentList: cmd=%v createVisible=%v listVisible=%v dismissible=%v",
+			bootEscCmd, tt.agentCreate.isVisible(), tt.agentList.isVisible(), tt.agentList.isDismissible())
 	}
 
 	if got := noticeText("agent_created", map[string]string{"id": "ops-bot"}); got != "created agent ops-bot" {

@@ -178,7 +178,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 		t.Fatalf("CreateAgent sibling touched broken main/agent.json: %q", afterValidCreate)
 	}
 
-	// 2. BootConfigNeeded 场景下经 UpdateConfig(/config) 保存时同样不能覆盖已存在的损坏 main/agent.json
+	// 2. BootConfigNeeded 场景下经首次 UpdateConfig 保存时同样不能覆盖已存在的损坏 main/agent.json
 	m.APIKey = PlaceholderAPIKey
 	cfg.Models[DefaultModelPreset] = m
 	writeGatewayJSONForTest(t, cfgPath, cfg)
@@ -280,33 +280,35 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 		t.Fatalf("expected draft agent after Reload, got %v", testAgentIDs(gw))
 	}
 
-	// 3. 把运行中 ops 的 agent.json 改坏：先启动 ops，再破坏文件后 Reload，发出 agent_ignored 告警且 ops 保留上一份有效配置继续运行
+	// 3. 把空闲 ops 的 agent.json 改坏：先启动 ops，再破坏文件后 Reload，发出 agent_ignored 告警并淘汰损坏的 ops，其余有效 Agent 不受影响
 	mustEnsureAgent(t, gw, "ops")
 	opsManifest := agentManifestPath(cfgDir, "ops")
 	if err := os.WriteFile(opsManifest, []byte(`{"name":"Broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
-		t.Fatalf("Reload with broken ops should succeed via fallback/ignore: %v", err)
+		t.Fatalf("Reload with broken ops should skip broken agent with warning: %v", err)
 	}
 	vOps := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "uid-hotdir", SessionID: "s-ops"}}
 	if n := readNotice(t, vOps); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "ops") {
 		t.Fatalf("expected agent_ignored warning for ops, got %+v", n)
 	}
-	if !containsString(testAgentIDs(gw), "ops") {
-		t.Fatalf("ops must stay alive on previous valid config, got %v", testAgentIDs(gw))
+	if containsString(testAgentIDs(gw), "ops") {
+		t.Fatalf("broken ops must be skipped on Reload, got %v", testAgentIDs(gw))
 	}
-	if !vOps.SubmitInput("ops still runs") {
-		t.Fatal("Submit on ops with broken edit must still run on previous valid config")
+	if _, shOps := fakeStats(getOrCreateEng("ops")); shOps != 1 {
+		t.Fatalf("evicted broken ops engine must shut down, got %d", shOps)
 	}
-	waitKeyIdle(t, gw, vOps.key)
 
-	// 修复 ops/agent.json 后显式 Reload 驱逐旧实例，下次使用时用新名字重新 Start
+	// 修复 ops/agent.json 后显式 Reload 恢复注册，下次使用时按新名字惰性 Start
 	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{Name: "FixedOps", Model: "alt"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("ops"); err != nil {
 		t.Fatalf("Reload(ops) after fix: %v", err)
+	}
+	if !containsString(testAgentIDs(gw), "ops") {
+		t.Fatalf("ops must recover after fix and Reload(ops), got %v", testAgentIDs(gw))
 	}
 	if !vOps.SubmitInput("ops fixed") {
 		t.Fatal("Submit after fixing ops failed")
@@ -323,7 +325,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 		t.Fatalf("ops last started name = %q, want FixedOps", lastStartedName)
 	}
 
-	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，Reload 后 ops 必须按失效淘汰退役，而不应靠 prev 硬保导致整次重载失败
+	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，Reload 后 ops 必须按失效淘汰
 	diskCfg, err := LoadGatewayConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)

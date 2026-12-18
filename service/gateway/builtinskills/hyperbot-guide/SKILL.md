@@ -9,9 +9,9 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 
 ## 1. Host Management Tools & Boundaries
 
-- **Workflow**: Inspect first with `gateway_list_agents` (existing agent IDs and model preset names) and `mcp_list`. Create new agents via `gateway_add_agent` (validates atomically, writes `agents/<id>/agent.json` and optional persona files, and registers the agent to start lazily on first use). Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates, persists atomically to `<config_dir>/agents/<agent-id>/agent.json`, and retires/rebuilds only that agent for the next turn). Host tools never modify `gateway.json`.
+- **Workflow**: Inspect first with `gateway_list_agents` (existing agent IDs and model preset names) and `mcp_list`. Create new agents via `gateway_add_agent` (validates atomically, writes `agents/<id>/agent.json` and optional persona files, and registers the agent to start lazily on first use). Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates and persists atomically to `<config_dir>/agents/<agent-id>/agent.json` without interrupting active runs). Host tools never modify `gateway.json`.
 - **MCP secrets & uniqueness**: `mcp_upsert` preserves stored values for omitted fields. **Omit `headers` entirely** when updating other fields so existing secret headers stay intact; passing the masked `***` placeholder is rejected. Server names must be unique across `http` and `stdin` for an agent.
-- **Next-turn activation & `/reload`**: Host-tool MCP changes take effect automatically on the **next user turn**, never mid-turn. Newly created/edited skills or manually edited config/persona files take effect after the user runs `/reload` (reloads the current agent) or `/reload all`. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and tell the user whether it applies next turn or after `/reload`.
+- **Activation via `/reload`**: Changes to MCP servers (`mcp_upsert` / `mcp_remove`), newly created/edited skills, or manually edited config/persona files take effect after the user runs `/reload` (reloads the current agent) or `/reload all`. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and ask the user to run `/reload`.
 - **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers unless explicitly requested.
 - **Refusal boundaries**:
   - **Never modify `gateway.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `observability`).
@@ -57,7 +57,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - Check context compaction outcomes:
     `grep "Pre-LLM context compaction result" <config_dir>/hyperbot.log`
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).
-  - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` (effective next turn).
+  - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.
   - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas for the current agent or all agents without stopping active turns.

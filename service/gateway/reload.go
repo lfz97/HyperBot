@@ -3,7 +3,6 @@ package gateway
 import (
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -74,50 +73,6 @@ func (g *Gateway) busyAgentIDsLocked(evictIDs []string, evictAll bool) []string 
 
 // agentsUsingTargetPreset 预估 UpdateConfig(agentID) 写盘后会受影响的全部 Agent 范围，
 // 供写盘前拒绝忙碌中的共享预设修改，避免污染磁盘配置。
-func agentsUsingTargetPreset(cfg *GatewayConfig, agentID string) ([]string, bool) {
-	if cfg == nil {
-		return nil, true
-	}
-	agentID = strings.TrimSpace(agentID)
-	var targetPreset string
-	if agentID == "" {
-		targetPreset = defaultPresetForEmptyTarget(cfg, cfg.Agents)
-	} else if ag, ok := cfg.Agents[agentID]; ok {
-		targetPreset = strings.TrimSpace(ag.Model)
-		if targetPreset == "" {
-			targetPreset = DefaultModelPreset
-		}
-	} else if len(cfg.Agents) > 0 {
-		// 未知 Agent 交由后续 saveModelFields 返回明确错误，不误拦其他运行中预设。
-		return []string{agentID}, false
-	} else {
-		return nil, false
-	}
-
-	seen := make(map[string]bool)
-	var affected []string
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			affected = append(affected, id)
-		}
-	}
-	if agentID != "" {
-		add(agentID)
-	}
-	for id, ag := range cfg.Agents {
-		preset := strings.TrimSpace(ag.Model)
-		if preset == "" {
-			preset = DefaultModelPreset
-		}
-		if preset == targetPreset {
-			add(id)
-		}
-	}
-	sort.Strings(affected)
-	return affected, false
-}
-
 func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
 	ids := strings.Join(busy, ", ")
 	g.setGlobalNotice(engine.Notice{
@@ -128,13 +83,25 @@ func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
 	return fmt.Errorf("agent is running (%s), try %s later", ids, cmd)
 }
 
-// updateCatalogLocked 用新配置替换目录快照；被移除、显式传入 evictIDs 或 evictAll=true 命中的运行中引擎
-// 转入退役队列等待各自在途轮次结束后关闭，其余未受影响的 Agent 保持原样运行。调用方须持 reloadMu。
-func (g *Gateway) updateCatalogLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool) error {
-	return g.updateCatalogGuardedLocked(cfg, evictIDs, evictAll, false)
+// setCatalogLocked 仅替换网关目录快照而不驱逐运行中的 Engine（供新增 Agent 或待 /reload 生效的改盘使用）。
+// 调用方须持 reloadMu。
+func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
+	if cfg == nil {
+		return fmt.Errorf("gateway config is nil")
+	}
+	g.mu.Lock()
+	if g.closing {
+		g.mu.Unlock()
+		return fmt.Errorf("gateway is closing")
+	}
+	g.catalog = cfg.Clone()
+	g.mu.Unlock()
+	return nil
 }
 
-func (g *Gateway) updateCatalogGuardedLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool, rejectBusy bool) error {
+// evictAgentsLocked 校验目标与被删除 Agent 均空闲后，删除对应运行槽位并立即关闭其 Engine 实例，
+// 同时更新目录快照；后续请求再经惰性启动按新配置拉起。调用方须持 reloadMu。
+func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool) error {
 	if cfg == nil {
 		return fmt.Errorf("gateway config is nil")
 	}
@@ -154,28 +121,27 @@ func (g *Gateway) updateCatalogGuardedLocked(cfg *GatewayConfig, evictIDs []stri
 		g.mu.Unlock()
 		return fmt.Errorf("gateway is closing")
 	}
-	if rejectBusy {
-		checkAll := evictAll
-		var checkIDs []string
-		if !checkAll {
-			checkIDs = append(checkIDs, evictIDs...)
-			for id, slot := range g.agents {
-				if slot == nil {
-					continue
-				}
-				if _, stillValid := cfg.Agents[id]; !stillValid {
-					checkIDs = append(checkIDs, id)
-				}
+
+	checkAll := evictAll
+	var checkIDs []string
+	if !checkAll {
+		checkIDs = append(checkIDs, evictIDs...)
+		for id, slot := range g.agents {
+			if slot == nil {
+				continue
+			}
+			if _, stillValid := cfg.Agents[id]; !stillValid {
+				checkIDs = append(checkIDs, id)
 			}
 		}
-		if busy := g.busyAgentIDsLocked(checkIDs, checkAll); len(busy) > 0 {
-			g.mu.Unlock()
-			return &agentsBusyError{ids: busy}
-		}
+	}
+	if busy := g.busyAgentIDsLocked(checkIDs, checkAll); len(busy) > 0 {
+		g.mu.Unlock()
+		return &agentsBusyError{ids: busy}
 	}
 
-	var replaced []retiredEngine
-	retiredSet := make(map[Engine]bool)
+	var toShutdown []Engine
+	seen := make(map[Engine]bool)
 	for id, slot := range g.agents {
 		if slot == nil {
 			delete(g.agents, id)
@@ -183,75 +149,18 @@ func (g *Gateway) updateCatalogGuardedLocked(cfg *GatewayConfig, evictIDs []stri
 		}
 		_, stillValid := cfg.Agents[id]
 		if !stillValid || evictAll || evict[id] {
-			eng := slot.eng
-			slot.eng = nil
-			slot.info = engine.RuntimeInfo{}
-			slot.startFailed = ""
-			slot.gen++
-			if eng != nil && !retiredSet[eng] {
-				retiredSet[eng] = true
-				replaced = append(replaced, retiredEngine{eng: eng, agentID: id})
+			if slot.eng != nil && !seen[slot.eng] {
+				seen[slot.eng] = true
+				toShutdown = append(toShutdown, slot.eng)
 			}
-			if !stillValid && slot.starting == nil {
-				delete(g.agents, id)
-			}
+			delete(g.agents, id)
 		}
 	}
-
 	g.catalog = cfg.Clone()
-	g.retired = append(g.retired, replaced...)
-	toShutdown := g.takeIdleRetiredLocked()
 	g.mu.Unlock()
 
 	shutdownEngines(toShutdown)
 	return nil
-}
-
-// takeIdleRetiredLocked 按具体 Engine 实例指针与会话操作状态判定退役回收：即使同 agentID 已切到新实例上运行，
-// 旧实例只要自己的全部在途 turn 与 sessionOp 结束就会被立刻释放。调用方须持 g.mu，Shutdown 在锁外执行。
-func (g *Gateway) takeIdleRetiredLocked() []Engine {
-	if len(g.retired) == 0 {
-		return nil
-	}
-	busyEngines := make(map[Engine]bool)
-	busyOpAgentIDs := make(map[string]bool)
-	for key, room := range g.rooms {
-		room.mu.Lock()
-		activeEng := room.activeEng
-		busyOp := room.sessionOp
-		room.mu.Unlock()
-		if activeEng != nil {
-			busyEngines[activeEng] = true
-		}
-		if busyOp {
-			busyOpAgentIDs[key.AgentID] = true
-			if cur := g.activeEngineLocked(key.AgentID); cur != nil {
-				busyEngines[cur] = true
-			}
-		}
-	}
-	var ready []Engine
-	kept := g.retired[:0]
-	for _, r := range g.retired {
-		if r.eng == nil {
-			continue
-		}
-		if busyEngines[r.eng] || busyOpAgentIDs[r.agentID] {
-			kept = append(kept, r)
-			continue
-		}
-		ready = append(ready, r.eng)
-	}
-	g.retired = kept
-	return ready
-}
-
-// reapRetired 在锁外关闭已空闲的退役实例（每轮 Submit/sessionOp 收尾与配置重载后调用）。
-func (g *Gateway) reapRetired() {
-	g.mu.Lock()
-	ready := g.takeIdleRetiredLocked()
-	g.mu.Unlock()
-	shutdownEngines(ready)
 }
 
 // Reload 显式重读磁盘上的 gateway.json 与 agents/ 目录：
@@ -324,7 +233,7 @@ func (g *Gateway) Reload(agentID string) error {
 	}
 
 	_, inNew := cfg.Agents[agentID]
-	if err := g.updateCatalogGuardedLocked(cfg, evictIDs, evictAll, true); err != nil {
+	if err := g.evictAgentsLocked(cfg, evictIDs, evictAll); err != nil {
 		var busyErr *agentsBusyError
 		if errors.As(err, &busyErr) {
 			return g.rejectBusyAgents("busy_reload", "/reload", busyErr.ids)
@@ -376,7 +285,7 @@ func agentsUsingPreset(cfg *GatewayConfig, presetName string) []string {
 
 // applyModelUpdateLocked 更新目录快照，并对受影响且已启动的 Agent 仅在进程内调用 Engine.UpdateModel
 // 热换 LLMAgent 与模型快照（不重建 Runner、不杀 MCP、不断 localexec 作业）；
-// 正在惰性启动中的槽位递增 gen 重试，已从目录消失的 Agent 仍走退役回收。调用方须持 reloadMu。
+// 正在惰性启动中的槽位直接移出映射（旧启动完成后自动丢弃），已从目录消失且空闲的 Agent 立即关闭。调用方须持 reloadMu。
 func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []string) error {
 	if cfg == nil {
 		return fmt.Errorf("gateway config is nil")
@@ -391,7 +300,6 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 		model config.Model
 	}
 	var targets []hotTarget
-	var replaced []retiredEngine
 	var toShutdown []Engine
 
 	g.mu.Lock()
@@ -400,26 +308,19 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 		return fmt.Errorf("gateway is closing")
 	}
 
-	// 清理本次磁盘同步中已消失的 Agent 槽位
-	retiredSet := make(map[Engine]bool)
+	// 清理本次目录同步中已消失且空闲的 Agent 槽位
+	seenShutdown := make(map[Engine]bool)
 	for id, slot := range g.agents {
 		if slot == nil {
 			delete(g.agents, id)
 			continue
 		}
 		if _, stillValid := cfg.Agents[id]; !stillValid {
-			eng := slot.eng
-			slot.eng = nil
-			slot.info = engine.RuntimeInfo{}
-			slot.startFailed = ""
-			slot.gen++
-			if eng != nil && !retiredSet[eng] {
-				retiredSet[eng] = true
-				replaced = append(replaced, retiredEngine{eng: eng, agentID: id})
+			if slot.eng != nil && !seenShutdown[slot.eng] {
+				seenShutdown[slot.eng] = true
+				toShutdown = append(toShutdown, slot.eng)
 			}
-			if slot.starting == nil {
-				delete(g.agents, id)
-			}
+			delete(g.agents, id)
 		}
 	}
 
@@ -448,7 +349,8 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 			continue
 		}
 		if slot.starting != nil {
-			slot.gen++
+			delete(g.agents, id)
+			continue
 		}
 		if slot.eng != nil {
 			targets = append(targets, hotTarget{
@@ -457,11 +359,6 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 				model: cloneModel(mdl),
 			})
 		}
-	}
-
-	if len(replaced) > 0 {
-		g.retired = append(g.retired, replaced...)
-		toShutdown = g.takeIdleRetiredLocked()
 	}
 	g.mu.Unlock()
 
@@ -475,13 +372,13 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 				firstErr = err
 			}
 			// 兜底：若热换异常，驱逐该槽位保证下次使用从干净状态重建
-			_ = g.updateCatalogLocked(cfg, []string{tgt.id}, false)
+			_ = g.evictAgentsLocked(cfg, []string{tgt.id}, false)
 			continue
 		}
 		g.mu.Lock()
 		if slot := g.agents[tgt.id]; slot != nil && slot.eng == tgt.eng {
 			slot.info = info
-			slot.startFailed = ""
+			slot.startFailed = false
 		}
 		g.mu.Unlock()
 	}
@@ -690,66 +587,32 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 	return nil
 }
 
-// UpdateConfig 统一处理首次配置与运行期模型配置更新；首次启动失败直接返回错误以支持重试，
-// 运行期若目标 Agent 或共享同一模型预设的同级 Agent 正在运行则拒绝修改，否则原地热换受影响 Agent。
-func (g *Gateway) UpdateConfig(agentID string, vals map[string]string) error {
+// UpdateConfig 仅处理首次启动引导期（BootConfigNeeded）的模型初始化，写入预设并进入 BootReady；
+// 运行期模型切换与编辑统一经 /model（SwitchModel / SaveModelPreset）处理。
+func (g *Gateway) UpdateConfig(_ string, vals map[string]string) error {
 	if g.store == nil {
 		return engine.ErrEngineNotReady
 	}
-	agentID = strings.TrimSpace(agentID)
 	g.mu.Lock()
 	state := g.bootState
 	g.mu.Unlock()
-
-	switch state {
-	case BootConfigNeeded:
-		cfg, err := g.store.saveModelFields(agentID, vals)
-		if err != nil {
-			return err
-		}
-		notices := append([]engine.Notice(nil), g.initialNotices...)
-		if warnings := g.store.Warnings(); len(warnings) > 0 {
-			notices = append(notices, agentIgnoredNotice(warnings))
-		}
-		return g.loadAgents(cfg, notices)
-
-	case BootReady:
-		g.reloadMu.Lock()
-		defer g.reloadMu.Unlock()
-
-		g.mu.Lock()
-		oldCfg := g.catalog.Clone()
-		preEvictIDs, preEvictAll := agentsUsingTargetPreset(oldCfg, agentID)
-		busy := g.busyAgentIDsLocked(preEvictIDs, preEvictAll)
-		g.mu.Unlock()
-		if len(busy) > 0 {
-			return g.rejectBusyAgents("busy_config", "/model", busy)
-		}
-
-		cfg, err := g.store.saveModelFields(agentID, vals)
-		if err != nil {
-			return err
-		}
-		affectedIDs, evictAll := diffModelAffectedAgents(oldCfg, cfg)
-		if evictAll {
-			if err := g.updateCatalogLocked(cfg, affectedIDs, true); err != nil {
-				return err
-			}
-		} else {
-			if err := g.applyModelUpdateLocked(cfg, affectedIDs); err != nil {
-				return err
-			}
-		}
-		if warnings := g.store.Warnings(); len(warnings) > 0 {
-			g.setGlobalNotice(agentIgnoredNotice(warnings))
-		} else {
-			g.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: "config_updated"})
-		}
-		return nil
-
-	default:
-		return fmt.Errorf("engine is not ready for config update (state=%q)", state)
+	if state != BootConfigNeeded {
+		return fmt.Errorf("initial setup only (state=%q); use /model at runtime", state)
 	}
+
+	preset := DefaultModelPreset
+	if snap := g.store.Snapshot(); snap != nil && len(snap.Models) > 0 {
+		preset = defaultModelPresetFor(snap.Models)
+	}
+	cfg, err := g.store.saveModelPreset(preset, vals, presetSaveUpsert)
+	if err != nil {
+		return err
+	}
+	notices := append([]engine.Notice(nil), g.initialNotices...)
+	if warnings := g.store.Warnings(); len(warnings) > 0 {
+		notices = append(notices, agentIgnoredNotice(warnings))
+	}
+	return g.loadAgents(cfg, notices)
 }
 
 // CreateAgent 按名称派生合法 ID、校验并在 agents/<id>/agent.json 原子落盘后更新网关目录（永不覆盖已存在文件）。
@@ -784,7 +647,7 @@ func (g *Gateway) CreateAgent(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := g.updateCatalogLocked(updated, nil, false); err != nil {
+	if err := g.setCatalogLocked(updated); err != nil {
 		return "", fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
 	}
 	return id, nil
@@ -813,43 +676,4 @@ func deriveAgentID(name string) string {
 		return "agent-" + uuid.NewString()[:8]
 	}
 	return id
-}
-
-func diffModelAffectedAgents(oldCfg, newCfg *GatewayConfig) ([]string, bool) {
-	if oldCfg == nil || newCfg == nil {
-		return nil, true
-	}
-	changedModels := make(map[string]bool)
-	for name, newM := range newCfg.Models {
-		oldM, ok := oldCfg.Models[name]
-		if !ok || !reflect.DeepEqual(oldM, newM) {
-			changedModels[name] = true
-		}
-	}
-	for name := range oldCfg.Models {
-		if _, ok := newCfg.Models[name]; !ok {
-			changedModels[name] = true
-		}
-	}
-
-	seen := make(map[string]bool)
-	var affected []string
-	add := func(id string) {
-		if !seen[id] {
-			seen[id] = true
-			affected = append(affected, id)
-		}
-	}
-	for id, newAg := range newCfg.Agents {
-		oldAg, ok := oldCfg.Agents[id]
-		if !ok || !reflect.DeepEqual(oldAg, newAg) || changedModels[oldAg.Model] || changedModels[newAg.Model] {
-			add(id)
-		}
-	}
-	for id := range oldCfg.Agents {
-		if _, ok := newCfg.Agents[id]; !ok {
-			add(id)
-		}
-	}
-	return affected, false
 }

@@ -42,7 +42,6 @@ type Gateway struct {
 
 	catalog *GatewayConfig
 	agents  map[string]*agentSlot
-	retired []retiredEngine
 
 	rooms map[SessionKey]*sessionRoom
 
@@ -61,22 +60,9 @@ var _ Engine = (*engine.Engine)(nil)
 type agentSlot struct {
 	eng         Engine
 	info        engine.RuntimeInfo
-	gen         uint64
-	starting    *agentStartFlight
-	startFailed string
-}
-
-// retiredEngine 是已被替换或移除、但可能仍有在途 turn 的旧实例，等该 Agent 全部房间空闲后回收。
-type retiredEngine struct {
-	eng     Engine
-	agentID string
-}
-
-// agentStartFlight 表示单个 Agent 正在进行中的惰性启动调用，供同 Agent 并发请求共享等待结果。
-type agentStartFlight struct {
-	done chan struct{}
-	eng  Engine
-	err  error
+	starting    chan struct{} // 惰性 Start 进行中非 nil，结束后关闭唤醒等待方
+	startErr    error
+	startFailed bool // 抑制 StartupInfoJSON 每 30ms 轮询失败重入
 }
 
 // newEngine 为每个主 Agent 注入宿主工具与内置运维技能，再经工厂构造实例。
@@ -185,8 +171,7 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 		if slot == nil {
 			continue
 		}
-		slot.gen++
-		slot.startFailed = ""
+		slot.startFailed = false
 	}
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
 	for _, n := range notices {
@@ -217,20 +202,10 @@ func (g *Gateway) Close() {
 				allEngines = append(allEngines, slot.eng)
 			}
 		}
-		for _, r := range g.retired {
-			if r.eng != nil {
-				allEngines = append(allEngines, r.eng)
-			}
-		}
-		g.retired = nil
 		for key, room := range g.rooms {
-			agentEng := g.activeEngineLocked(key.AgentID)
+			eng := g.activeEngineLocked(key.AgentID)
 			room.mu.Lock()
 			if room.activeReqID != "" {
-				eng := room.activeEng
-				if eng == nil {
-					eng = agentEng
-				}
 				targets = append(targets, cancelTarget{
 					eng:    eng,
 					reqID:  room.activeReqID,
@@ -313,40 +288,33 @@ func (g *Gateway) activeEngineLocked(agentID string) Engine {
 	return nil
 }
 
-func (g *Gateway) pruneAgentSlotLocked(agentID string) {
-	slot := g.agents[agentID]
-	if slot != nil && slot.eng == nil && slot.starting == nil && !g.hasConfiguredAgentLocked(agentID) {
-		delete(g.agents, agentID)
-	}
-}
-
-// startAgentFlightLocked 在持有 g.mu 时查表或拉起单飞惰性启动；仅当已就绪或正在启动时返回对应引用。
-func (g *Gateway) startAgentFlightLocked(agentID string, notifyOnErr bool) (Engine, *agentStartFlight, error) {
+// triggerStartLocked 在持有 g.mu 时返回就绪实例或拉起/复用惰性启动；调用方须持 g.mu。
+func (g *Gateway) triggerStartLocked(agentID string, notifyOnErr bool) (Engine, *agentSlot, chan struct{}, error) {
 	if g.closing {
-		return nil, nil, fmt.Errorf("gateway is closing")
+		return nil, nil, nil, fmt.Errorf("gateway is closing")
 	}
 	if slot := g.agents[agentID]; slot != nil {
 		if slot.eng != nil {
-			return slot.eng, nil, nil
+			return slot.eng, slot, nil, nil
 		}
 		if slot.starting != nil {
-			return nil, slot.starting, nil
+			return nil, slot, slot.starting, nil
 		}
 	}
 	if !g.hasConfiguredAgentLocked(agentID) {
-		return nil, nil, engine.ErrEngineNotReady
+		return nil, nil, nil, engine.ErrEngineNotReady
 	}
 	cfg := g.catalog.Clone()
 	slot := g.getOrCreateAgentSlotLocked(agentID)
-	gen := slot.gen
-	fl := &agentStartFlight{done: make(chan struct{})}
-	slot.starting = fl
+	done := make(chan struct{})
+	slot.starting = done
+	slot.startErr = nil
 	g.wg.Add(1)
-	go g.runStartFlight(agentID, fl, cfg, gen, notifyOnErr)
-	return nil, fl, nil
+	go g.startAgentAsync(agentID, slot, done, cfg, notifyOnErr)
+	return nil, slot, done, nil
 }
 
-// ensureAgent 按 agentID 单飞惰性启动（或复用已启动/进行中的）Engine 实例。
+// ensureAgent 按 agentID 惰性启动（或复用已启动/进行中的）Engine 实例。
 func (g *Gateway) ensureAgent(ctx context.Context, agentID string) (Engine, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -364,126 +332,89 @@ func (g *Gateway) ensureAgent(ctx context.Context, agentID string) (Engine, erro
 		g.mu.Unlock()
 		return nil, err
 	}
-	eng, fl, err := g.startAgentFlightLocked(agentID, false)
+	eng, slot, done, err := g.triggerStartLocked(agentID, false)
 	g.mu.Unlock()
 	if err != nil || eng != nil {
 		return eng, err
 	}
 	select {
-	case <-fl.done:
-		return fl.eng, fl.err
+	case <-done:
+		g.mu.Lock()
+		resEng, resErr := slot.eng, slot.startErr
+		g.mu.Unlock()
+		return resEng, resErr
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-func (g *Gateway) runStartFlight(agentID string, fl *agentStartFlight, cfg *GatewayConfig, gen uint64, notifyOnErr bool) {
+func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan struct{}, cfg *GatewayConfig, notifyOnErr bool) {
 	defer g.wg.Done()
 
 	var eng Engine
 	var info engine.RuntimeInfo
 	var notices []engine.Notice
-	var finalErr error
+	var startErr error
 
-	storeOpts := g.store.Options()
-	for {
-		engCfg, err := cfg.ResolveAgentConfig(agentID, storeOpts)
-		if err != nil {
-			finalErr = err
-			break
-		}
+	engCfg, err := cfg.ResolveAgentConfig(agentID, g.store.Options())
+	if err != nil {
+		startErr = err
+	} else {
 		eng = g.newEngine(agentID)
 		if eng == nil {
-			finalErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)
-			break
-		}
-		eng.SetSink(g.hub.agentSink(agentID))
-		info, notices, err = eng.Start(g.closeCtx, engCfg)
-		if err != nil {
-			eng.SetSink(nil)
-			eng.Shutdown()
-			eng = nil
-			g.mu.Lock()
-			slot := g.agents[agentID]
-			if !g.closing && slot != nil && slot.gen != gen && g.hasConfiguredAgentLocked(agentID) {
-				cfg = g.catalog.Clone()
-				gen = slot.gen
-				g.mu.Unlock()
-				continue
-			}
-			g.mu.Unlock()
-			finalErr = fmt.Errorf("start agent %q: %w", agentID, err)
-			break
-		}
-
-		g.mu.Lock()
-		if g.closing {
-			if slot := g.agents[agentID]; slot != nil && slot.starting == fl {
-				slot.starting = nil
-			}
-			fl.err = fmt.Errorf("gateway is closing")
-			close(fl.done)
-			g.mu.Unlock()
-			eng.SetSink(nil)
-			eng.Shutdown()
-			return
-		}
-		slot := g.agents[agentID]
-		if slot == nil || slot.gen != gen {
-			if !g.hasConfiguredAgentLocked(agentID) {
-				if slot != nil && slot.starting == fl {
-					slot.starting = nil
-				}
-				g.pruneAgentSlotLocked(agentID)
-				fl.err = fmt.Errorf("agent %q not found", agentID)
-				close(fl.done)
-				g.mu.Unlock()
+			startErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)
+		} else {
+			eng.SetSink(g.hub.agentSink(agentID))
+			info, notices, err = eng.Start(g.closeCtx, engCfg)
+			if err != nil {
 				eng.SetSink(nil)
 				eng.Shutdown()
-				return
+				eng = nil
+				startErr = fmt.Errorf("start agent %q: %w", agentID, err)
 			}
-			cfg = g.catalog.Clone()
-			gen = g.getOrCreateAgentSlotLocked(agentID).gen
-			g.mu.Unlock()
-			eng.SetSink(nil)
-			eng.Shutdown()
-			eng = nil
-			continue
 		}
+	}
+
+	var discard Engine
+	g.mu.Lock()
+	if startErr != nil {
+		slot.startErr = startErr
+		slot.startFailed = true
+		slot.starting = nil
+		if g.agents[agentID] == slot {
+			if !g.hasConfiguredAgentLocked(agentID) {
+				delete(g.agents, agentID)
+			} else if notifyOnErr && !g.closing {
+				g.applyGlobalNoticeLocked(engine.Notice{
+					Kind:   engine.NoticeWarning,
+					Code:   "agent_start_failed",
+					Params: map[string]string{"id": agentID, "err": startErr.Error()},
+				})
+			}
+		}
+	} else if g.closing || g.agents[agentID] != slot || !g.hasConfiguredAgentLocked(agentID) {
+		slot.startErr = fmt.Errorf("agent %q not available", agentID)
+		slot.starting = nil
+		if g.agents[agentID] == slot && !g.hasConfiguredAgentLocked(agentID) {
+			delete(g.agents, agentID)
+		}
+		discard = eng
+	} else {
 		slot.eng = eng
 		slot.info = info
-		slot.startFailed = ""
-		if slot.starting == fl {
-			slot.starting = nil
-		}
+		slot.startFailed = false
+		slot.starting = nil
 		for _, n := range notices {
 			g.applyGlobalNoticeLocked(n)
 		}
-		fl.eng = eng
-		close(fl.done)
-		g.mu.Unlock()
-		return
 	}
-
-	g.mu.Lock()
-	slot := g.agents[agentID]
-	if slot != nil && slot.starting == fl {
-		slot.starting = nil
-	}
-	if !g.closing && slot != nil && slot.gen == gen && g.hasConfiguredAgentLocked(agentID) {
-		slot.startFailed = finalErr.Error()
-		if notifyOnErr {
-			g.applyGlobalNoticeLocked(engine.Notice{
-				Kind:   engine.NoticeWarning,
-				Code:   "agent_start_failed",
-				Params: map[string]string{"id": agentID, "err": finalErr.Error()},
-			})
-		}
-	}
-	g.pruneAgentSlotLocked(agentID)
-	fl.err = finalErr
-	close(fl.done)
+	close(done)
 	g.mu.Unlock()
+
+	if discard != nil {
+		discard.SetSink(nil)
+		discard.Shutdown()
+	}
 }
 
 func (g *Gateway) normalizeKey(key SessionKey) SessionKey {

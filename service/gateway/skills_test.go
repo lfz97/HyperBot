@@ -57,7 +57,6 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"agent_ignored",
 		"headers",
 		"***",
-		"next user turn",
 		"SOUL.md",
 		"AGENTS.md",
 		"USER.md",

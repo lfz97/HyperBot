@@ -156,7 +156,7 @@ Any valid directory containing `agent.json` is registered as an agent (even `{}`
 }
 ```
 
-MCP servers can also be inspected and updated conversationally through the built-in `mcp_list`, `mcp_upsert`, and `mcp_remove` host tools, or edited on disk and reloaded via `/reload`.
+MCP servers can also be inspected and updated conversationally through the built-in `mcp_list`, `mcp_upsert`, and `mcp_remove` host tools or edited on disk, then activated via `/reload`.
 
 ## Upgrading from v3 (Breaking Changes)
 

@@ -335,8 +335,8 @@ func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
 	}
 	slot := g.agents[agentID]
 	if slot == nil || slot.eng == nil {
-		if g.hasConfiguredAgentLocked(agentID) && (slot == nil || (slot.startFailed == "" && slot.starting == nil)) {
-			_, _, _ = g.startAgentFlightLocked(agentID, true)
+		if g.hasConfiguredAgentLocked(agentID) && (slot == nil || (!slot.startFailed && slot.starting == nil)) {
+			_, _, _, _ = g.triggerStartLocked(agentID, true)
 		}
 		g.mu.Unlock()
 		return "", false

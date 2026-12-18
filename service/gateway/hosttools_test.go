@@ -199,7 +199,7 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	mustEnsureAgent(t, gw, "main")
 	mustEnsureAgent(t, gw, "ops")
 
-	// 不带 headers 的更新必须保留已存密钥，并驱逐 ops（不驱逐无关 main）
+	// 不带 headers 的更新必须保留已存密钥并写盘，绝不驱逐运行中实例（等待用户显式 /reload 生效）
 	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
 		`{"agent_id":"ops","kind":"http","name":"rea","timeout":600}`); err != nil {
 		t.Fatalf("mcp_upsert: %v", err)
@@ -208,8 +208,8 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	if len(ag.HttpMcp) != 1 || ag.HttpMcp[0].Headers["Authorization"] != "Bearer super-secret" || ag.HttpMcp[0].Timeout != 600 {
 		t.Fatalf("upsert lost stored headers or timeout: %+v", ag.HttpMcp)
 	}
-	if _, shOps := fakeStats(engines["ops"]); shOps != 1 {
-		t.Fatalf("MCP change must evict target engine ops, shutdowns = %d", shOps)
+	if _, shOps := fakeStats(engines["ops"]); shOps != 0 {
+		t.Fatalf("mcp_upsert must not evict running ops before /reload, shutdowns = %d", shOps)
 	}
 	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
 		t.Fatalf("MCP change on ops must not touch running main: start=%d shutdown=%d", stMain, shMain)
@@ -265,10 +265,19 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 		`{"agent_id":"ops","kind":"http","name":"rea"}`); err == nil {
 		t.Fatal("removing a missing server must fail")
 	}
-	// 再次调用 ops 时按最新 MCP 配置惰性重启
+	// 显式 /reload ops 后旧实例关闭，再次使用时按最新 MCP 配置惰性重启
+	if err := gw.Reload("ops"); err != nil {
+		t.Fatalf("Reload(ops): %v", err)
+	}
+	if _, shOps := fakeStats(engines["ops"]); shOps != 1 {
+		t.Fatalf("Reload(ops) must shut down old ops engine once, shutdowns=%d", shOps)
+	}
 	mustEnsureAgent(t, gw, "ops")
 	if stOps, _ := fakeStats(engines["ops"]); stOps != 2 {
-		t.Fatalf("ops must lazily restart with updated MCP config, startCalls=%d", stOps)
+		t.Fatalf("ops must lazily restart with updated MCP config after /reload, startCalls=%d", stOps)
+	}
+	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
+		t.Fatalf("Reload(ops) must not disturb running main: start=%d shutdown=%d", stMain, shMain)
 	}
 }
 
@@ -279,7 +288,7 @@ func fakeStats(f *fakeEngine) (startCalls, shutdowns int) {
 	return f.startCalls, f.shutdowns
 }
 
-func TestHostToolReloadRetiresBusyEngineWhileDirectReloadRejectsBusy(t *testing.T) {
+func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) {
 	oldEng := newFakeEngine()
 	newEng := newFakeEngine()
 	started := make(chan struct{})
@@ -326,7 +335,7 @@ func TestHostToolReloadRetiresBusyEngineWhileDirectReloadRejectsBusy(t *testing.
 		t.Fatal("turn did not start")
 	}
 
-	// 1. 运行中显式 Reload("") / Reload(agentID) 直接拒绝，保持 oldEng 活跃不进退役队列
+	// 1. 运行中显式 Reload("") / Reload(agentID) 直接拒绝，保持 oldEng 活跃
 	store.opts.WorkDir = "/ws-b"
 	for _, target := range []string{"", testAgentID} {
 		if err := gw.Reload(target); err == nil {
@@ -338,59 +347,49 @@ func TestHostToolReloadRetiresBusyEngineWhileDirectReloadRejectsBusy(t *testing.
 	}
 	gw.mu.Lock()
 	activeBefore := gw.activeEngineLocked(testAgentID)
-	retiredBefore := len(gw.retired)
 	gw.mu.Unlock()
-	if activeBefore != oldEng || retiredBefore != 0 {
-		t.Fatalf("rejected mid-turn Reload must leave active=oldEng retired=0, got active=%v retired=%d", activeBefore == oldEng, retiredBefore)
+	if activeBefore != oldEng {
+		t.Fatalf("rejected mid-turn Reload must leave active=oldEng, got %v", activeBefore == oldEng)
 	}
 
-	// 2. turn 内宿主工具（mcp_upsert）触发的 updateCatalogLocked 仍走优雅退役：oldEng 进 retired 不被强杀，新实例按需惰性创建
-	if _, err := gw.toolUpsertMCP(context.Background(), testAgentID, mcpUpsertRequest{
+	// 2. turn 内宿主工具（mcp_upsert）原子写盘并登记目录、提示 /reload 生效，绝不中途驱逐或关闭 oldEng
+	res, err := gw.toolUpsertMCP(context.Background(), testAgentID, mcpUpsertRequest{
 		Kind:     "http",
 		Name:     "docs",
 		Endpoint: "https://mcp.example.com",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("toolUpsertMCP mid-turn: %v", err)
 	}
+	if res["status"] != "saved" || !strings.Contains(res["note"], "/reload") {
+		t.Fatalf("unexpected mcp_upsert result = %+v", res)
+	}
 	if _, sh := fakeStats(oldEng); sh != 0 {
-		t.Fatal("busy retired engine must not be shut down mid-turn")
+		t.Fatal("mid-turn mcp_upsert must not shut down running oldEng")
 	}
 	if st, _ := fakeStats(newEng); st != 0 {
-		t.Fatalf("replacement engine must remain lazily unstarted before next use, got %d", st)
+		t.Fatalf("new engine must not start before /reload, got %d", st)
 	}
 	gw.mu.Lock()
-	active := gw.activeEngineLocked(testAgentID)
-	retiredCount := len(gw.retired)
+	activeMid := gw.activeEngineLocked(testAgentID)
 	gw.mu.Unlock()
-	if active != nil || retiredCount != 1 {
-		t.Fatalf("active=%v retired=%d, want nil active (lazy) and one retired", active != nil, retiredCount)
+	if activeMid != oldEng {
+		t.Fatal("mid-turn mcp_upsert must keep oldEng active")
 	}
 
-	// 在旧轮次仍在跑时，新会话触发新实例惰性启动，两者并发隔离运行
-	mustEnsureAgent(t, gw, testAgentID)
-	if st, _ := fakeStats(newEng); st != 1 {
-		t.Fatalf("replacement engine must start lazily on demand, got %d", st)
-	}
-	if _, sh := fakeStats(oldEng); sh != 0 {
-		t.Fatal("old retired engine must still stay alive until its turn ends")
-	}
-
+	// 3. 轮次结束空闲后执行 /reload：立即关闭 oldEng，下次使用按最新 MCP 配置惰性启动 newEng
 	close(release)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, sh := fakeStats(oldEng); sh == 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	waitKeyIdle(t, gw, key)
+
+	if err := gw.Reload(testAgentID); err != nil {
+		t.Fatalf("idle Reload(%s): %v", testAgentID, err)
 	}
 	if _, sh := fakeStats(oldEng); sh != 1 {
-		t.Fatalf("retired engine must be reaped once idle, shutdowns=%d", sh)
+		t.Fatalf("idle Reload must shut down oldEng once, shutdowns=%d", sh)
 	}
-	gw.mu.Lock()
-	n := len(gw.retired)
-	gw.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("retired list must be drained, got %d", n)
+	mustEnsureAgent(t, gw, testAgentID)
+	if st, _ := fakeStats(newEng); st != 1 || len(newEng.startedCfgs) != 1 || len(newEng.startedCfgs[0].HttpMcp) != 1 {
+		t.Fatalf("newEng must lazily start with updated MCP config, startCalls=%d cfgs=%+v", st, newEng.startedCfgs)
 	}
 }
 

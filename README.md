@@ -164,7 +164,7 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 | `type` | `sse` 或 `streamable_http`（仅 `http_mcp`，缺省默认为 `streamable_http`） |
 | `timeout` | **单次工具调用**的上限（秒），不是连接超时；`<= 0` 默认 120s，长耗时 server（扫描/分析类）务必调大 |
 
-可通过对话让主 Agent 调用内置 `mcp_list` / `mcp_upsert` / `mcp_remove` 工具维护自身 MCP 清单，或手动修改 `agent.json` 后在 TUI 中执行 `/reload`。
+可通过对话让主 Agent 调用内置 `mcp_list` / `mcp_upsert` / `mcp_remove` 工具维护自身 MCP 清单，或手动修改 `agent.json`，修改后在 TUI 中执行 `/reload` 生效。
 
 ### 3. 可观测性（可选，Langfuse）
 

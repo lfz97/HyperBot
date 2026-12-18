@@ -137,9 +137,8 @@ func writeAgentManifestAtomic(configDir, agentID string, ag AgentConfig) error {
 }
 
 // scanAgentsDir 按「约定大于配置」扫描 <configDir>/agents/<agent-id>/agent.json。
-// 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法或模型引用无效的文件夹记录告警并忽略；
-// 若已运行中的 Agent 在新磁盘版本损坏（且旧配置在当前模型池下仍有效），热重载阶段保留旧配置避免强杀正在对话的实例。
-func scanAgentsDir(configDir string, models map[string]config.Model, prev map[string]AgentConfig) (map[string]AgentConfig, []string) {
+// 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法或模型引用无效的文件夹记录告警并忽略。
+func scanAgentsDir(configDir string, models map[string]config.Model) (map[string]AgentConfig, []string) {
 	agents := make(map[string]AgentConfig)
 	if strings.TrimSpace(configDir) == "" {
 		return agents, nil
@@ -156,15 +155,6 @@ func scanAgentsDir(configDir string, models map[string]config.Model, prev map[st
 	}
 
 	var warnings []string
-	keepPrev := func(id string) {
-		if prev == nil {
-			return
-		}
-		if old, ok := prev[id]; ok && ValidateAgentConfig(id, old, models) == nil {
-			agents[id] = cloneAgentConfig(old)
-		}
-	}
-
 	for _, entry := range entries {
 		name := entry.Name()
 		info, err := os.Stat(filepath.Join(agentsRoot, name))
@@ -180,7 +170,6 @@ func scanAgentsDir(configDir string, models map[string]config.Model, prev map[st
 			msg := fmt.Sprintf("%s: stat %s: %v", name, DefaultAgentFile, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
-			keepPrev(name)
 			continue
 		}
 		if !agentIDPattern.MatchString(name) {
@@ -194,14 +183,12 @@ func scanAgentsDir(configDir string, models map[string]config.Model, prev map[st
 			msg := fmt.Sprintf("%s: %v", name, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
-			keepPrev(name)
 			continue
 		}
 		if err := ValidateAgentConfig(name, ag, models); err != nil {
 			msg := err.Error()
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
-			keepPrev(name)
 			continue
 		}
 		agents[name] = ag

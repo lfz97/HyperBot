@@ -221,11 +221,11 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	}
 
 	// 校验失败不写盘
-	if _, err := store.saveModelFields("main", map[string]string{"model": ""}); err == nil {
-		t.Fatal("invalid saveModelFields must fail")
+	if _, err := store.saveModelPreset(DefaultModelPreset, map[string]string{"model": ""}, presetSaveUpsert); err == nil {
+		t.Fatal("invalid saveModelPreset must fail")
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("failed saveModelFields must not create file, stat err = %v", err)
+		t.Fatalf("failed saveModelPreset must not create file, stat err = %v", err)
 	}
 
 	// 首次保存从模板新建 gateway.json，不自动生成 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
@@ -239,12 +239,12 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		"reasoning_effort": "high",
 		"vision":           "true",
 	}
-	saved, err := store.saveModelFields("main", firstVals)
+	saved, err := store.saveModelPreset(DefaultModelPreset, firstVals, presetSaveUpsert)
 	if err != nil {
-		t.Fatalf("saveModelFields(create): %v", err)
+		t.Fatalf("saveModelPreset(create): %v", err)
 	}
 	if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); !os.IsNotExist(err) {
-		t.Fatalf("agents/main/agent.json must NOT be auto-created by saveModelFields, stat err=%v", err)
+		t.Fatalf("agents/main/agent.json must NOT be auto-created by saveModelPreset, stat err=%v", err)
 	}
 	rawSaved, _ := os.ReadFile(cfgPath)
 	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
@@ -283,7 +283,7 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		t.Fatalf("second Reload failed: %v", err)
 	}
 
-	// 局部更新 main 模型，不得破坏 auth_header/maxtokens/mcp/observability/ops
+	// 局部更新 default 预设，不得破坏 auth_header/maxtokens/mcp/observability/ops
 	updatedVals := map[string]string{
 		"model":            "deepseek-chat",
 		"baseurl":          "https://api.deepseek.com",
@@ -293,14 +293,14 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		"reasoning_effort": "",
 		"vision":           "false",
 	}
-	afterPatch, err := store.saveModelFields("main", updatedVals)
+	afterPatch, err := store.saveModelPreset(DefaultModelPreset, updatedVals, presetSaveUpdate)
 	if err != nil {
-		t.Fatalf("saveModelFields(patch): %v", err)
+		t.Fatalf("saveModelPreset(patch): %v", err)
 	}
 	if !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
 		afterPatch.Models["default"].AuthHeader != "Authorization" ||
 		len(afterPatch.Agents["main"].HttpMcp) != 1 {
-		t.Fatalf("saveModelFields clobbered preserved sections: %+v", afterPatch)
+		t.Fatalf("saveModelPreset clobbered preserved sections: %+v", afterPatch)
 	}
 
 	// 写入非法 JSON 时 Reload 报错但保留原快照

@@ -111,7 +111,7 @@ func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
 	return &cfg, nil
 }
 
-func loadGatewayAndScan(path string, prev map[string]AgentConfig) (*GatewayConfig, []string, error) {
+func loadDiskConfig(path string) (*GatewayConfig, []string, error) {
 	cfg, err := LoadGatewayConfigRaw(path)
 	if err != nil {
 		return nil, nil, err
@@ -119,14 +119,14 @@ func loadGatewayAndScan(path string, prev map[string]AgentConfig) (*GatewayConfi
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("invalid gateway config: %w", err)
 	}
-	agents, warnings := scanAgentsDir(filepath.Dir(path), cfg.Models, prev)
+	agents, warnings := scanAgentsDir(filepath.Dir(path), cfg.Models)
 	cfg.Agents = agents
 	return cfg, warnings, nil
 }
 
 // LoadGatewayConfig 从磁盘加载 gateway.json，并扫描同级 agents/ 下的有效 Agent 目录。
 func LoadGatewayConfig(path string) (*GatewayConfig, error) {
-	cfg, _, err := loadGatewayAndScan(path, nil)
+	cfg, _, err := loadDiskConfig(path)
 	return cfg, err
 }
 
@@ -394,19 +394,6 @@ func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
 		return m, true
 	}
 	return cfg.Models[defaultModelPresetFor(cfg.Models)], true
-}
-
-func defaultPresetForEmptyTarget(cfg *GatewayConfig, agents map[string]AgentConfig) string {
-	if len(agents) > 0 {
-		id := sortedAgentIDs(agents)[0]
-		if preset := strings.TrimSpace(agents[id].Model); preset != "" {
-			return preset
-		}
-	}
-	if cfg == nil {
-		return DefaultModelPreset
-	}
-	return defaultModelPresetFor(cfg.Models)
 }
 
 // appendUniquePath 追加非空且不重复的路径，保持优先级顺序。

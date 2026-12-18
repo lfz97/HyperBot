@@ -92,8 +92,7 @@ type mcpRemoveRequest struct {
 }
 
 // hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 目录，不碰 gateway.json）。
-// 这些工具在 turn 内执行：只走 reloadMu 与 ConfigStore 自己的锁，绝不获取调用方会话的空闲锁，
-// 也不会 Shutdown 正在执行本次调用的 Engine（MCP 变更是非结构性的，下一轮即生效）。
+// 这些工具在 turn 内只更新磁盘清单与目录快照（绝不驱逐或关闭在途 Engine），MCP 变更统一下次 /reload 生效。
 func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return []tool.Tool{
 		function.NewFunctionTool(
@@ -123,7 +122,7 @@ func (g *Gateway) hostTools(agentID string) []tool.Tool {
 				return g.toolUpsertMCP(ctx, agentID, req)
 			},
 			function.WithName("mcp_upsert"),
-			function.WithDescription("Add or update one MCP server in an agent's agent.json, then validate, atomically persist and hot-apply without touching gateway.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. The change takes effect on the next turn."),
+			function.WithDescription("Add or update one MCP server in an agent's agent.json and validate atomically without touching gateway.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Ask the user to run /reload (or /reload all) to apply the MCP change."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -131,7 +130,7 @@ func (g *Gateway) hostTools(agentID string) []tool.Tool {
 				return g.toolRemoveMCP(ctx, agentID, req)
 			},
 			function.WithName("mcp_remove"),
-			function.WithDescription("Remove one MCP server from an agent's agent.json, then atomically persist and hot-apply without touching gateway.json. The change takes effect on the next turn."),
+			function.WithDescription("Remove one MCP server from an agent's agent.json and validate atomically without touching gateway.json. Ask the user to run /reload (or /reload all) to apply the MCP change."),
 			function.WithConcurrencySafe(false),
 		),
 	}
@@ -196,7 +195,7 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 	if err != nil {
 		return nil, err
 	}
-	if err := g.updateCatalogLocked(updated, nil, false); err != nil {
+	if err := g.setCatalogLocked(updated); err != nil {
 		return nil, fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
 	}
 	return map[string]string{
@@ -327,10 +326,16 @@ func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpser
 	if err != nil {
 		return nil, err
 	}
-	if err := g.updateCatalogLocked(updated, []string{targetID}, false); err != nil {
-		return nil, fmt.Errorf("MCP change persisted but failed to apply: %w", err)
+	if err := g.setCatalogLocked(updated); err != nil {
+		return nil, fmt.Errorf("MCP change persisted but failed to register: %w", err)
 	}
-	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "applied"}, nil
+	return map[string]string{
+		"agent_id": targetID,
+		"kind":     kind,
+		"name":     name,
+		"status":   "saved",
+		"note":     "Run /reload to apply MCP changes.",
+	}, nil
 }
 
 func upsertHTTPMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
@@ -471,8 +476,14 @@ func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemov
 	if err != nil {
 		return nil, err
 	}
-	if err := g.updateCatalogLocked(updated, []string{targetID}, false); err != nil {
-		return nil, fmt.Errorf("MCP removal persisted but failed to apply: %w", err)
+	if err := g.setCatalogLocked(updated); err != nil {
+		return nil, fmt.Errorf("MCP removal persisted but failed to register: %w", err)
 	}
-	return map[string]string{"agent_id": targetID, "kind": kind, "name": name, "status": "removed"}, nil
+	return map[string]string{
+		"agent_id": targetID,
+		"kind":     kind,
+		"name":     name,
+		"status":   "removed",
+		"note":     "Run /reload to apply MCP changes.",
+	}, nil
 }

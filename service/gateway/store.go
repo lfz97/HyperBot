@@ -29,13 +29,6 @@ func (s *ConfigStore) configDir() string {
 	return dir
 }
 
-func (s *ConfigStore) currentAgentsLocked() map[string]AgentConfig {
-	if s.current == nil {
-		return nil
-	}
-	return s.current.Agents
-}
-
 // NewConfigStore 构造基于 gateway.json 与 agents/ 目录的配置存储。
 func NewConfigStore(opts StoreOptions) *ConfigStore {
 	if opts.ConfigPath == "" && opts.ConfigDir != "" {
@@ -95,7 +88,7 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	if err != nil {
 		return BootstrapLoadResult{}, err
 	}
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, nil)
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
@@ -127,17 +120,7 @@ func (s *ConfigStore) reloadFromDisk(accept func(*GatewayConfig) error) (*Gatewa
 		return nil, fmt.Errorf("stat gateway config: %w", err)
 	}
 
-	s.mu.Lock()
-	var prevAgents map[string]AgentConfig
-	if s.current != nil && len(s.current.Agents) > 0 {
-		prevAgents = make(map[string]AgentConfig, len(s.current.Agents))
-		for id, ag := range s.current.Agents {
-			prevAgents[id] = cloneAgentConfig(ag)
-		}
-	}
-	s.mu.Unlock()
-
-	cfg, warnings, err := loadGatewayAndScan(s.opts.ConfigPath, prevAgents)
+	cfg, warnings, err := loadDiskConfig(s.opts.ConfigPath)
 	if err != nil {
 		return nil, err
 	}
@@ -233,20 +216,15 @@ func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool)
 // ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
 func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	var cfg *GatewayConfig
-	var configDir string
 	if s != nil {
 		s.mu.Lock()
 		if s.current != nil {
 			cfg = s.current.Clone()
 		}
 		path := s.opts.ConfigPath
-		configDir = s.configDir()
 		s.mu.Unlock()
 		if cfg == nil && strings.TrimSpace(path) != "" {
 			if loaded, err := LoadGatewayConfigRaw(path); err == nil {
-				if agents, _ := scanAgentsDir(configDir, loaded.Models, nil); len(agents) > 0 {
-					loaded.Agents = agents
-				}
 				cfg = loaded
 			}
 		}
@@ -255,38 +233,20 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 		cfg = DefaultGatewayConfig()
 	}
 
-	var preset string
-	targetID := strings.TrimSpace(agentID)
-	if targetID == "" {
-		preset = defaultPresetForEmptyTarget(cfg, cfg.Agents)
-	} else if len(cfg.Agents) > 0 {
-		if ag, ok := cfg.Agents[targetID]; ok {
-			preset = ag.Model
-		} else {
-			preset = defaultPresetForEmptyTarget(cfg, cfg.Agents)
-		}
-	} else if configDir != "" {
-		if ag, err := loadAgentManifest(agentManifestPath(configDir, targetID)); err == nil && ag.Model != "" {
-			preset = ag.Model
+	preset := defaultModelPresetFor(cfg.Models)
+	if targetID := strings.TrimSpace(agentID); targetID != "" {
+		if ag, ok := cfg.Agents[targetID]; ok && strings.TrimSpace(ag.Model) != "" {
+			preset = strings.TrimSpace(ag.Model)
 		}
 	}
 
-	var m config.Model
-	found := false
-	if preset != "" {
-		if pm, ok := cfg.Models[preset]; ok {
-			m = pm
-			found = true
-		}
+	m, ok := cfg.Models[preset]
+	if !ok && len(cfg.Models) > 0 {
+		m, ok = cfg.Models[defaultModelPresetFor(cfg.Models)]
 	}
-	if !found && len(cfg.Models) > 0 {
-		m = cfg.Models[defaultModelPresetFor(cfg.Models)]
-		found = true
-	}
-	if !found {
+	if !ok {
 		m = defaultModelTemplate()
 	}
-
 	return formatModelFields(m)
 }
 
@@ -403,12 +363,7 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var cfg *GatewayConfig
-	if mode == presetSaveUpsert {
-		cfg, err = s.loadForModelSaveLocked()
-	} else {
-		cfg, err = s.loadOrTemplateLocked()
-	}
+	cfg, err := s.loadGatewayFileLocked(mode != presetSaveUpsert)
 	if err != nil {
 		return nil, err
 	}
@@ -444,87 +399,11 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 		return nil, err
 	}
 
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, s.currentAgentsLocked())
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
 	return s.persistLocked(cfg, warnings)
-}
-
-// saveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设，完整保留其余宿主段与各 Agent 清单。
-func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*GatewayConfig, error) {
-	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, fmt.Errorf("gateway config path is not configured")
-	}
-	parsed, err := parseModelFieldMap(vals)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	cfg, err := s.loadForModelSaveLocked()
-	if err != nil {
-		return nil, err
-	}
-	cfg.Agents = nil
-
-	configDir := s.configDir()
-	preAgents, _ := scanAgentsDir(configDir, cfg.Models, s.currentAgentsLocked())
-	targetID := strings.TrimSpace(agentID)
-	if len(preAgents) > 0 && targetID != "" {
-		if _, ok := preAgents[targetID]; !ok {
-			return nil, fmt.Errorf("agent %q not found", targetID)
-		}
-	}
-
-	presetName := s.targetPresetForModelSaveLocked(configDir, cfg, targetID, preAgents)
-	if cfg.Models == nil {
-		cfg.Models = map[string]config.Model{}
-	}
-	m, ok := cfg.Models[presetName]
-	if !ok {
-		m = defaultModelTemplate()
-	}
-	applyParsedModelFields(&m, parsed)
-	cfg.Models[presetName] = m
-
-	cfg.Normalize()
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
-	agents, warnings := scanAgentsDir(configDir, cfg.Models, s.currentAgentsLocked())
-	if len(agents) > 0 {
-		cfg.Agents = agents
-	}
-
-	saved, err := s.persistLocked(cfg, warnings)
-	if err != nil {
-		return nil, err
-	}
-	return saved, nil
-}
-
-func (s *ConfigStore) targetPresetForModelSaveLocked(configDir string, cfg *GatewayConfig, targetID string, preAgents map[string]AgentConfig) string {
-	if targetID == "" {
-		return defaultPresetForEmptyTarget(cfg, preAgents)
-	}
-	if configDir != "" {
-		if ag, err := loadAgentManifest(agentManifestPath(configDir, targetID)); err == nil && ag.Model != "" {
-			return ag.Model
-		}
-	}
-	if ag, ok := preAgents[targetID]; ok && ag.Model != "" {
-		return ag.Model
-	}
-	if s.current != nil {
-		if ag, ok := s.current.Agents[targetID]; ok && ag.Model != "" {
-			return ag.Model
-		}
-	}
-	return defaultModelPresetFor(cfg.Models)
 }
 
 // CreateAgent 在 <ConfigDir>/agents/<agentID>/ 下先校验再原子写入 agent.json 与可选人设文件，绝不改写 gateway.json。
@@ -540,7 +419,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cfg, err := s.loadOrTemplateLocked()
+	cfg, err := s.loadGatewayFileLocked(true)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +463,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		return nil, err
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models, s.currentAgentsLocked())
+	agents, warnings := scanAgentsDir(configDir, cfg.Models)
 	cfg.Agents = agents
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
@@ -607,7 +486,7 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cfg, err := s.loadOrTemplateLocked()
+	cfg, err := s.loadGatewayFileLocked(true)
 	if err != nil {
 		return nil, err
 	}
@@ -630,15 +509,15 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 		return nil, err
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models, s.currentAgentsLocked())
+	agents, warnings := scanAgentsDir(configDir, cfg.Models)
 	cfg.Agents = agents
 	s.current = cfg.Clone()
 	s.warnings = append([]string(nil), warnings...)
 	return cfg.Clone(), nil
 }
 
-// loadOrTemplateLocked 读取已有宿主配置，缺失时用默认模板，调用方须持 s.mu。
-func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
+// loadGatewayFileLocked 读取已有宿主配置，文件不存在时回退默认模板，调用方须持 s.mu。
+func (s *ConfigStore) loadGatewayFileLocked(validate bool) (*GatewayConfig, error) {
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("stat gateway config: %w", err)
@@ -649,23 +528,10 @@ func (s *ConfigStore) loadOrTemplateLocked() (*GatewayConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid gateway config: %w", err)
-	}
-	return cfg, nil
-}
-
-// loadForModelSaveLocked 用于 /config 写回：允许修复尚未配置完整模型的现有文件。调用方须持 s.mu。
-func (s *ConfigStore) loadForModelSaveLocked() (*GatewayConfig, error) {
-	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
-		if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("stat gateway config: %w", err)
+	if validate {
+		if err := cfg.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid gateway config: %w", err)
 		}
-		return DefaultGatewayConfig(), nil
-	}
-	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
-	if err != nil {
-		return nil, err
 	}
 	return cfg, nil
 }

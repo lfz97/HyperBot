@@ -30,7 +30,6 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		g.mu.Unlock()
 		return "", false
 	}
-	eng := g.activeEngineLocked(key.AgentID)
 	room := g.rooms[key]
 	if room == nil {
 		room = g.newRoomLocked(key)
@@ -68,14 +67,13 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
-	room.activeEng = eng
 	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: prompt}, g.nextVersion())
 	room.requestTodoDismissLocked()
 	g.wg.Add(1)
 	room.mu.Unlock()
 	g.mu.Unlock()
 
-	go g.runSessionLoop(key, room, eng, reqID, turnCtx, turnCancel, prompt)
+	go g.runSessionLoop(key, room, reqID, turnCtx, turnCancel, prompt)
 
 	return reqID, true
 }
@@ -83,7 +81,6 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 func (g *Gateway) runSessionLoop(
 	key SessionKey,
 	room *sessionRoom,
-	eng Engine,
 	reqID string,
 	turnCtx context.Context,
 	turnCancel context.CancelFunc,
@@ -94,11 +91,10 @@ func (g *Gateway) runSessionLoop(
 	curReqID := reqID
 	curCtx := turnCtx
 	curCancel := turnCancel
-	curEng := eng
 	curPrompt := prompt
 
 	for {
-		latest, err := g.ensureAgent(curCtx, key.AgentID)
+		curEng, err := g.ensureAgent(curCtx, key.AgentID)
 		if err != nil {
 			curCancel()
 			var continuing bool
@@ -108,13 +104,12 @@ func (g *Gateway) runSessionLoop(
 			room.clearInflightSteerLocked()
 			if cancelled {
 				if room.activeReqID == curReqID {
-					nextID, nextCtx, nextCancel, nextEng, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
+					nextID, nextCtx, nextCancel, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
 					if ok {
-						curReqID, curCtx, curCancel, curEng, curPrompt, continuing = nextID, nextCtx, nextCancel, nextEng, nextPrompt, true
+						curReqID, curCtx, curCancel, curPrompt, continuing = nextID, nextCtx, nextCancel, nextPrompt, true
 					} else {
 						room.activeReqID = ""
 						room.activeCancel = nil
-						room.activeEng = nil
 						room.applyNoticeLocked(engine.Notice{
 							Kind:  NoticeCancelled,
 							SetAt: time.Now(),
@@ -125,7 +120,6 @@ func (g *Gateway) runSessionLoop(
 				if room.activeReqID == curReqID {
 					room.activeReqID = ""
 					room.activeCancel = nil
-					room.activeEng = nil
 				}
 				errText := err.Error()
 				if errors.Is(err, engine.ErrEngineNotReady) {
@@ -138,20 +132,10 @@ func (g *Gateway) runSessionLoop(
 			}
 			room.mu.Unlock()
 			g.mu.Unlock()
-			g.reapRetired()
 			if continuing {
 				continue
 			}
 			return
-		}
-		if latest != curEng {
-			curEng = latest
-			room.mu.Lock()
-			if room.activeReqID == curReqID {
-				room.activeEng = curEng
-			}
-			room.mu.Unlock()
-			g.reapRetired()
 		}
 
 		outcome := curEng.RunTurn(curCtx, engine.TurnRequest{
@@ -168,15 +152,14 @@ func (g *Gateway) runSessionLoop(
 		room.clearInflightSteerLocked()
 		if room.activeReqID == curReqID {
 			if outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled {
-				nextID, nextCtx, nextCancel, nextEng, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
+				nextID, nextCtx, nextCancel, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
 				if ok {
-					curReqID, curCtx, curCancel, curEng, curPrompt, continuing = nextID, nextCtx, nextCancel, nextEng, nextPrompt, true
+					curReqID, curCtx, curCancel, curPrompt, continuing = nextID, nextCtx, nextCancel, nextPrompt, true
 				}
 			}
 			if !continuing {
 				room.activeReqID = ""
 				room.activeCancel = nil
-				room.activeEng = nil
 				if outcome == engine.TurnOutcomeCancelled {
 					room.applyNoticeLocked(engine.Notice{
 						Kind:  NoticeCancelled,
@@ -187,8 +170,6 @@ func (g *Gateway) runSessionLoop(
 		}
 		room.mu.Unlock()
 		g.mu.Unlock()
-		// 本轮结束后回收已空闲的退役实例（结构性重建留下的旧 Engine）
-		g.reapRetired()
 		if continuing {
 			continue
 		}
@@ -200,27 +181,25 @@ func (g *Gateway) runSessionLoop(
 func (g *Gateway) tryStartQueuedTurnLocked(
 	room *sessionRoom,
 	agentID string,
-) (string, context.Context, context.CancelFunc, Engine, string, bool) {
+) (string, context.Context, context.CancelFunc, string, bool) {
 	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
-		return "", nil, nil, nil, "", false
+		return "", nil, nil, "", false
 	}
 	nextItems := room.drainQueuedLocked()
 	if len(nextItems) == 0 {
-		return "", nil, nil, nil, "", false
+		return "", nil, nil, "", false
 	}
 	nextPrompt := strings.Join(nextItems, "\n\n")
 	if strings.TrimSpace(nextPrompt) == "" {
-		return "", nil, nil, nil, "", false
+		return "", nil, nil, "", false
 	}
 	nextReqID := uuid.NewString()
 	nextCtx, nextCancel := context.WithCancel(context.Background())
-	nextEng := g.activeEngineLocked(agentID)
 	room.activeReqID = nextReqID
 	room.activeCancel = nextCancel
-	room.activeEng = nextEng
 	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: nextPrompt}, g.nextVersion())
 	room.requestTodoDismissLocked()
-	return nextReqID, nextCtx, nextCancel, nextEng, nextPrompt, true
+	return nextReqID, nextCtx, nextCancel, nextPrompt, true
 }
 
 func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
@@ -230,7 +209,7 @@ func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
 	}
 	g.mu.Lock()
 	room := g.rooms[key]
-	agentEng := g.activeEngineLocked(key.AgentID)
+	eng := g.activeEngineLocked(key.AgentID)
 	if room == nil {
 		g.mu.Unlock()
 		return nil, false
@@ -238,10 +217,6 @@ func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
 	room.mu.Lock()
 	reqID := room.activeReqID
 	cancel := room.activeCancel
-	eng := room.activeEng
-	if eng == nil {
-		eng = agentEng
-	}
 	recalled := room.drainQueuedLocked()
 	room.mu.Unlock()
 	g.mu.Unlock()
@@ -357,7 +332,6 @@ func (g *Gateway) endSessionOp(room *sessionRoom) {
 		room.sessionOp = false
 		room.mu.Unlock()
 	}
-	g.reapRetired()
 	g.wg.Done()
 }
 

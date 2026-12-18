@@ -69,9 +69,11 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 	return e.runtime.runtimeInfo()
 }
 
-// runtimeState 拥有配置快照、Agent、工具、存储及其生命周期；全部资产在 Start 中一次性装配并在就绪后只读。
+// runtimeState 拥有配置快照、常驻基础设施与可热替换的模型层（mainAgent/worker 与 config.Model）。
+// SQLite/localexec/MCP/Runner/skills/prompt 在 Start 一次性装配后只读；模型变更经 applyModel 纯内存热换。
 type runtimeState struct {
 	config      configStore
+	modelMu     sync.Mutex // 串行化运行期 UpdateModel，避免并发替换错序
 	agentID     string
 	agentName   string
 	workspace   string
@@ -85,8 +87,8 @@ type runtimeState struct {
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository
 	agentRunner     *Agentrunner
-	mainAgent       *llmagent.LLMAgent
-	worker          *llmagent.LLMAgent
+	mainAgent       atomic.Pointer[llmagent.LLMAgent]
+	worker          atomic.Pointer[llmagent.LLMAgent]
 	sessionService  session.Service
 	memoryService   memory.Service
 	systemPrompt    string
@@ -116,23 +118,26 @@ type Agentrunner struct {
 	Runner runner.ManagedRunner // 需支持按 requestID 取消与状态查询
 }
 
-// newRunner 创建包含主 agent 与 Worker 的 Runner 及后台任务服务。
-// 保留工厂仅用于打破 Runner 与 taskrun.Manager（向主 agent 注入 tasks.Tools）的构造顺序依赖，实际实例在 Start 期一次性装配完毕。
+// newRunner 创建常驻 Runner 骨架与后台 taskrun.Manager（必须在首次 applyModel 前调用，主 Agent 依赖 tasks.Tools）。
+// 通过 AgentFactory 每次按需读取原子指针 mainAgent/worker，既解开 Runner->tasks->mainAgent 构造顺序，
+// 也支撑运行期 UpdateModel 仅热替换 LLMAgent 而不重建 Runner/MCP/SQLite。
 func (r *runtimeState) newRunner() error {
 	Runner := runner.NewRunnerWithAgentFactory(
 		r.agentID,
 		r.agentID,
 		func(ctx context.Context, ro ag.RunOptions) (ag.Agent, error) {
-			if r.mainAgent == nil {
+			agInst := r.mainAgent.Load()
+			if agInst == nil {
 				return nil, errors.New("main agent is not initialized")
 			}
-			return r.mainAgent, nil
+			return agInst, nil
 		},
 		runner.WithAgentFactory(workerAgentName, func(ctx context.Context, ro ag.RunOptions) (ag.Agent, error) {
-			if r.worker == nil {
+			agInst := r.worker.Load()
+			if agInst == nil {
 				return nil, errors.New("worker is not initialized")
 			}
-			return r.worker, nil
+			return agInst, nil
 		}),
 		runner.WithSessionService(r.sessionService),
 		runner.WithMemoryService(r.memoryService),

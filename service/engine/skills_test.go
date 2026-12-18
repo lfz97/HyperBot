@@ -254,7 +254,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("SkillItems() = %+v, want empty", items)
 	}
 
-	mainAgent := r.mainAgent
+	mainAgent := r.mainAgent.Load()
 	mainLoad := findTool(mainAgent.Tools(), "skill_load")
 	if !skillEnumHas(mainLoad, "host-guide") {
 		t.Fatal("main agent skill_load schema must include host-guide")
@@ -271,7 +271,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("main skill_load result = %v, want %q", res, "loaded: host-guide")
 	}
 
-	workerAgent := r.worker
+	workerAgent := r.worker.Load()
 	workerLoad := findTool(workerAgent.Tools(), "skill_load")
 	if skillEnumHas(workerLoad, "host-guide") {
 		t.Fatal("worker skill_load schema must not include host-guide")
@@ -312,7 +312,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("SkillItems() len = %d, want 2 (%+v)", len(items), items)
 	}
 
-	mainAgent2 := e2.runtime.mainAgent
+	mainAgent2 := e2.runtime.mainAgent.Load()
 	mainLoad2 := findTool(mainAgent2.Tools(), "skill_load")
 	if !skillEnumHas(mainLoad2, "custom-tool") || !skillEnumHas(mainLoad2, "host-guide") {
 		t.Fatal("main agent must see both custom-tool and host-guide after reload")
@@ -322,7 +322,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 		t.Fatalf("user skill did not override host-guide: sk=%+v err=%v", skGuide, err)
 	}
 
-	workerAgent2 := e2.runtime.worker
+	workerAgent2 := e2.runtime.worker.Load()
 	workerLoad2 := findTool(workerAgent2.Tools(), "skill_load")
 	if !skillEnumHas(workerLoad2, "custom-tool") {
 		t.Fatal("worker must see user skill custom-tool after reload")

@@ -14,6 +14,13 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 )
 
+type fakeSaveModelCall struct {
+	agentID string
+	preset  string
+	vals    map[string]string
+	isNew   bool
+}
+
 // fakeView 提供单测与基准使用的假网关实现。
 type fakeView struct {
 	records             []string
@@ -24,9 +31,15 @@ type fakeView struct {
 	drainCalls          int
 	interruptCalls      int
 	configJSON          string
+	modelsJSON          string
+	modelPresetJSON     map[string]string
 	bootstrapJSON       string
 	resumeJSON          string
 	updateConfig        func(vals map[string]string) error
+	switchModelCalls    [][2]string
+	switchModelErr      error
+	saveModelCalls      []fakeSaveModelCall
+	saveModelErr        error
 	denyNew             bool
 	denyClear           bool
 	newCalls            int
@@ -168,6 +181,37 @@ func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
 		return f.updateConfig(vals)
 	}
 	return nil
+}
+func (f *fakeView) ModelsJSON(agentID string) string {
+	if f.modelsJSON == "" {
+		return `[{"preset":"default","model":"deepseek-reasoner","apitype":"openai","contextWindow":1000000,"vision":false,"current":true}]`
+	}
+	return f.modelsJSON
+}
+func (f *fakeView) ModelPresetJSON(preset string) string {
+	if f.modelPresetJSON != nil {
+		if raw, ok := f.modelPresetJSON[preset]; ok {
+			return raw
+		}
+	}
+	return fmt.Sprintf(`{"preset":%q,"fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-test","apitype":"openai","contextwindow":"1000000","reasoning_effort":"","vision":"false"}}`, preset)
+}
+func (f *fakeView) SwitchModel(agentID, preset string) error {
+	f.switchModelCalls = append(f.switchModelCalls, [2]string{agentID, preset})
+	return f.switchModelErr
+}
+func (f *fakeView) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+	cp := make(map[string]string, len(vals))
+	for k, v := range vals {
+		cp[k] = v
+	}
+	f.saveModelCalls = append(f.saveModelCalls, fakeSaveModelCall{
+		agentID: agentID,
+		preset:  preset,
+		vals:    cp,
+		isNew:   isNew,
+	})
+	return f.saveModelErr
 }
 func (f *fakeView) Reload(agentID string) error {
 	f.reloadCalls = append(f.reloadCalls, agentID)

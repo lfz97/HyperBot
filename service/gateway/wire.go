@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"HyperBot/service/engine"
@@ -71,6 +72,16 @@ type AgentSummary struct {
 type BootstrapState struct {
 	State  string         `json:"state"`
 	Agents []AgentSummary `json:"agents"`
+}
+
+// ModelPresetItem 描述 /model 选择浮层中的单个模型预设摘要（脱敏，不含密钥与鉴权 URL）。
+type ModelPresetItem struct {
+	Preset        string `json:"preset"`
+	Model         string `json:"model"`
+	APIType       string `json:"apitype"`
+	ContextWindow int    `json:"contextWindow"`
+	Vision        bool   `json:"vision"`
+	Current       bool   `json:"current,omitempty"`
 }
 
 // wireRecord 是 EngineView 的消息日志 JSON 协议。
@@ -239,6 +250,73 @@ func (g *Gateway) ConfigJSON(agentID string) string {
 	}{state, fields})
 	if err != nil {
 		return `{"state":"` + state + `"}`
+	}
+	return string(b)
+}
+
+// ModelsJSON 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
+func (g *Gateway) ModelsJSON(agentID string) string {
+	g.mu.Lock()
+	cfg := g.catalog.Clone()
+	g.mu.Unlock()
+	if cfg == nil && g.store != nil {
+		cfg = g.store.Snapshot()
+	}
+	if cfg == nil || len(cfg.Models) == 0 {
+		return "[]"
+	}
+
+	var currentPreset string
+	targetID := strings.TrimSpace(agentID)
+	if targetID != "" {
+		if ag, ok := cfg.Agents[targetID]; ok {
+			currentPreset = strings.TrimSpace(ag.Model)
+			if currentPreset == "" {
+				currentPreset = DefaultModelPreset
+			}
+		}
+	}
+
+	names := make([]string, 0, len(cfg.Models))
+	for name := range cfg.Models {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	items := make([]ModelPresetItem, 0, len(names))
+	for _, name := range names {
+		m := cfg.Models[name]
+		items = append(items, ModelPresetItem{
+			Preset:        name,
+			Model:         m.Model,
+			APIType:       m.APIType,
+			ContextWindow: m.ContextWindow,
+			Vision:        m.Vision,
+			Current:       name == currentPreset,
+		})
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// ModelPresetJSON 返回指定命名模型预设的 7 项表单字段（供 /model 内按 e 编辑使用）。
+func (g *Gateway) ModelPresetJSON(preset string) string {
+	preset = strings.TrimSpace(preset)
+	var fields map[string]string
+	if g.store != nil && preset != "" {
+		if f, ok := g.store.ModelPresetFields(preset); ok {
+			fields = f
+		}
+	}
+	b, err := json.Marshal(struct {
+		Preset string            `json:"preset"`
+		Fields map[string]string `json:"fields,omitempty"`
+	}{preset, fields})
+	if err != nil {
+		return "{}"
 	}
 	return string(b)
 }

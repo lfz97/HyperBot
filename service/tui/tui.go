@@ -41,6 +41,7 @@ type TUI struct {
 	resume      *resumeList
 	agentList   *agentList
 	agentCreate *agentCreatePage
+	modelList   *modelList
 	cfgPage     *configPage
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
@@ -90,6 +91,7 @@ func NewTui(view EngineView, opts ...Option) *TUI {
 		resume:      newResumeList(),
 		agentList:   newAgentList(),
 		agentCreate: newAgentCreatePage(),
+		modelList:   newModelList(),
 		cfgPage:     newConfigPage(),
 		pull:        newPullState(),
 		expand:      newExpandState(),
@@ -194,6 +196,45 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return t, nil
 		}
 		page.visible = false
+		page.returnToModels = false
+		t.syncBootstrapMeta()
+		t.bannerGen.Add(1)
+		t.forceCompose.Store(true)
+		t.vp.GotoBottom()
+		t.recalcComponentSize()
+		return t, nil
+
+	case modelSwitchedMsg:
+		if ml := t.modelList; ml != nil {
+			ml.busy = false
+			if m.err != nil {
+				if ml.isVisible() {
+					ml.errText = m.err.Error()
+				}
+				return t, nil
+			}
+			ml.visible = false
+			ml.errText = ""
+		} else if m.err != nil {
+			return t, nil
+		}
+		t.syncBootstrapMeta()
+		t.bannerGen.Add(1)
+		t.forceCompose.Store(true)
+		t.vp.GotoBottom()
+		t.recalcComponentSize()
+		return t, nil
+
+	case modelSavedMsg:
+		page := t.cfgPage
+		page.busy = false
+		if m.err != nil {
+			page.errText = m.err.Error()
+			return t, nil
+		}
+		page.visible = false
+		page.returnToModels = false
+		t.syncBootstrapMeta()
 		t.bannerGen.Add(1)
 		t.forceCompose.Store(true)
 		t.vp.GotoBottom()

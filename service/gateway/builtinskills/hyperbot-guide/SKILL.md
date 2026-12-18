@@ -15,7 +15,7 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 - **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers unless explicitly requested.
 - **Refusal boundaries**:
   - **Never modify `gateway.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `observability`).
-  - Editing model presets, API keys, `auth_header`, `observability`, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/config` (core model fields) or manual `gateway.json` / filesystem editing followed by `/reload` or `/reload all` (note that `observability` changes require a full process restart).
+  - Editing model presets, API keys, `auth_header`, `observability`, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/model` (switch, add, or edit model presets in-app) or manual `gateway.json` / filesystem editing followed by `/reload` or `/reload all` (note that `observability` changes require a full process restart).
 
 ## 2. Agent Packages, Skills & Persona Files
 
@@ -59,7 +59,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` (effective next turn).
 - **TUI slash commands** (for answering user questions):
-  - `/config` — interactive form for 7 core model fields (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`).
+  - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.
   - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas for the current agent or all agents without stopping active turns.
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns.
   - `/add-agent` / `/add-agent <name>` — create a new agent interactively or by name and switch to it.

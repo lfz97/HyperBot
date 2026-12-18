@@ -331,8 +331,8 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	if snap := e.runtime.config.snapshot(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
 		t.Fatalf("Start did not deep-clone SkillDirs: %+v", snap.SkillDirs)
 	}
-	if e.runtime.mainAgent == nil || e.runtime.worker == nil {
-		t.Fatalf("Start must initialize both mainAgent (%v) and worker (%v)", e.runtime.mainAgent, e.runtime.worker)
+	if e.runtime.mainAgent.Load() == nil || e.runtime.worker.Load() == nil {
+		t.Fatalf("Start must initialize both mainAgent (%v) and worker (%v)", e.runtime.mainAgent.Load(), e.runtime.worker.Load())
 	}
 	if e.runtime.sessionService == nil || e.runtime.memoryService == nil {
 		t.Fatal("sessionService and memoryService must be initialized after Start")
@@ -460,5 +460,119 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Fatalf("concurrent read error: %v", err)
+	}
+}
+
+func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) {
+	e := New()
+	if _, err := e.UpdateModel(config.Model{Model: "x", APIType: config.APITypeOpenAI}); !errors.Is(err, ErrEngineNotReady) {
+		t.Fatalf("UpdateModel before Start = %v, want ErrEngineNotReady", err)
+	}
+
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "agents", "main")
+	cwd := filepath.Join(root, "cwd")
+	for _, d := range []string{dataDir, cwd} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initialCfg := &config.Config{
+		AgentID:   "main",
+		AgentName: "HyperBot",
+		Workspace: cwd,
+		DataDir:   dataDir,
+		OutputDir: filepath.Join(root, "output"),
+		Model: config.Model{
+			Model:         "deepseek-reasoner",
+			BaseURL:       "https://api.deepseek.com",
+			APIKey:        "sk-old",
+			APIType:       config.APITypeOpenAI,
+			ContextWindow: 1000000,
+			MaxTokens:     25600,
+			Vision:        false,
+		},
+		HttpMcp: []config.HttpMCP{{
+			Name:     "http1",
+			Enabled:  true,
+			Type:     config.Streamable_HTTP,
+			Endpoint: "http://127.0.0.1:19999/mcp",
+		}},
+	}
+	if _, _, err := e.Start(context.Background(), initialCfg); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(e.Shutdown)
+
+	// 记录基础设施实例与初代 LLMAgent 指针，确认热换只换 LLMAgent 不动 Runner/MCP/DB/localexec/tasks。
+	origRunner := e.runtime.agentRunner
+	origSess := e.runtime.sessionService
+	origMem := e.runtime.memoryService
+	origTasks := e.runtime.tasks
+	origMCP := e.runtime.mcpToolsets[0]
+	origLocalExec := e.runtime.builtinToolsets[0]
+	origMain := e.runtime.mainAgent.Load()
+	origWorker := e.runtime.worker.Load()
+
+	// 1. 非法协议更新必须失败且零副作用：旧模型与旧 Agent 保持原样。
+	if _, err := e.UpdateModel(config.Model{Model: "bad", APIType: "bogus"}); err == nil {
+		t.Fatal("UpdateModel with unsupported APIType must fail")
+	}
+	if e.runtime.mainAgent.Load() != origMain || e.runtime.worker.Load() != origWorker {
+		t.Fatal("failed UpdateModel must not replace mainAgent or worker")
+	}
+	if got := e.StartupInfo().Model; got != "deepseek-reasoner" {
+		t.Fatalf("failed UpdateModel mutated StartupInfo.Model = %q", got)
+	}
+
+	// 2. 合法模型更新（切协议 + 开 Vision + 改 ContextWindow）：重建一对 LLMAgent，基础设施原样复用。
+	maxImg := 42
+	nextModel := config.Model{
+		Model:           "claude-sonnet-4-6",
+		BaseURL:         "https://api.anthropic.com",
+		APIKey:          "sk-ant",
+		APIType:         config.APITypeAnthropic,
+		ContextWindow:   200000,
+		MaxTokens:       16000,
+		ReasoningEffort: "high",
+		Vision:          true,
+		MaxViewImages:   &maxImg,
+	}
+	info, err := e.UpdateModel(nextModel)
+	if err != nil {
+		t.Fatalf("UpdateModel: %v", err)
+	}
+	// 写后篡改调用方指针不应污染内部快照
+	maxImg = 999
+
+	if info.Model != "claude-sonnet-4-6" || info.ContextWindow != 200000 || info.Endpoint != "api.anthropic.com" {
+		t.Fatalf("StartupInfo after UpdateModel = %+v", info)
+	}
+	if e.runtime.mainAgent.Load() == origMain || e.runtime.worker.Load() == origWorker {
+		t.Fatal("UpdateModel must publish fresh mainAgent and worker instances")
+	}
+	if e.runtime.agentRunner != origRunner || e.runtime.sessionService != origSess ||
+		e.runtime.memoryService != origMem || e.runtime.tasks != origTasks ||
+		e.runtime.mcpToolsets[0] != origMCP || e.runtime.builtinToolsets[0] != origLocalExec {
+		t.Fatal("UpdateModel must preserve Runner, SQLite, tasks, MCP, and localexec instances")
+	}
+	if got := e.runtime.config.snapshot().Model.MaxViewImagesLimit(); got != 42 {
+		t.Fatalf("MaxViewImagesLimit after UpdateModel = %d, want 42 (deep-cloned)", got)
+	}
+
+	// Vision=true 后新主 Agent 必须挂上 view_image 工具，Worker 依然不挂。
+	hasTool := func(tools []tool.Tool, name string) bool {
+		for _, tl := range tools {
+			if tl != nil && tl.Declaration() != nil && tl.Declaration().Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasTool(e.runtime.mainAgent.Load().Tools(), "view_image") {
+		t.Fatal("mainAgent must expose view_image after UpdateModel(Vision=true)")
+	}
+	if hasTool(e.runtime.worker.Load().Tools(), "view_image") {
+		t.Fatal("worker must not expose view_image even when Vision=true")
 	}
 }

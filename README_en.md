@@ -49,7 +49,7 @@ First-run startup flow:
 | `/agent [name\|id]` | Switch agent (no args opens the picker, active agents show `· running`; switching does not interrupt background agents) |
 | `/add-agent [name]` | Create a new agent bundle and switch to it |
 | `/goal <objective>` | Start goal mode for this session; the main agent will not finish with a normal summary before the goal completes |
-| `/config` | Edit the 7 model fields for the current agent's model preset |
+| `/model [preset]` | Switch, edit, or add model presets (bare opens picker: `Enter` switch, `e` edit, `+ Add model` create & switch; hot-swaps in memory without restarting MCP and persists to `agent.json`) |
 | `/reload [all]` | Reload configs, MCP servers, skills, and personas from disk for the current agent (or all with `all`), retiring active engines gracefully after in-flight turns finish |
 | Click `▸` header | Expand/collapse thinking and tool blocks |
 | `/exit` | Quit |
@@ -91,7 +91,7 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 
 ### 1. `.hyperbot/gateway.json` (Host models & observability)
 
-Managed via the first-run setup / `/config` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
+Managed via the first-run setup / `/model` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
 
 ```json
 {

@@ -50,7 +50,7 @@ go build -o HyperBot ./cmd
 | `/agent [name\|id]` | 切换当前 Agent（无参打开选择器，运行中 Agent 尾部带 `· running` 标记；切换不中断后台运行中的 Agent） |
 | `/add-agent [name]` | 创建新的 Agent 目录包并立即切换过去 |
 | `/goal <objective>` | 为当前会话启动目标模式；目标未完成前主 Agent 不会以普通总结结束 |
-| `/config` | 打开当前 Agent 对应模型预设的 7 项配置页 |
+| `/model [preset]` | 切换、编辑或新增模型预设（无参打开选择器：`Enter` 切换、`e` 编辑、`+ Add model` 新增并切换；热更新不重启 MCP，并写回 `agent.json`） |
 | `/reload [all]` | 显式重载磁盘上的配置、MCP、技能与人设（无参仅重载当前 Agent，`/reload all` 重载全部；不中断在途轮次，旧实例在本轮结束后优雅回收） |
 | 鼠标左键点击 ▸ 头部 | 展开/收起思考块与工具块（默认折叠） |
 | `/exit` | 退出 |
@@ -92,7 +92,7 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 
 ### 1. `gateway.json`（宿主模型池与可观测性）
 
-通过首次配置页或 `/config` 维护，也可手动编辑后执行 `/reload`（`observability` 段改动需重启进程生效）：
+通过首次配置页或 `/model` 维护，也可手动编辑后执行 `/reload`（`observability` 段改动需重启进程生效）：
 
 ```json
 {

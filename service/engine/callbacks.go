@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
@@ -15,12 +16,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-func (r *runtimeState) newTokenClamp() *TokenClampConfig {
-	cfg := r.config.snapshot()
-	if cfg == nil {
-		return nil
-	}
-	modelConfig := cfg.Model
+func newTokenClampFor(modelConfig config.Model) *TokenClampConfig {
 	counter, _ := tiktoken.New(modelConfig.Model)
 	return &TokenClampConfig{
 		Counter:       counter,
@@ -29,14 +25,30 @@ func (r *runtimeState) newTokenClamp() *TokenClampConfig {
 	}
 }
 
+func (r *runtimeState) newTokenClamp() *TokenClampConfig {
+	cfg := r.config.snapshot()
+	if cfg == nil {
+		return nil
+	}
+	return newTokenClampFor(cfg.Model)
+}
+
 // mainCallbacks 构建主 agent 的全量框架回调（WithModelCallbacks/WithToolCallbacks 为整体覆盖语义）。
 func (r *runtimeState) mainCallbacks() []llmagent.Option {
+	var modelConfig config.Model
+	if cfg := r.config.snapshot(); cfg != nil {
+		modelConfig = cfg.Model
+	}
+	return r.mainCallbacksWith(modelConfig)
+}
+
+func (r *runtimeState) mainCallbacksWith(modelConfig config.Model) []llmagent.Option {
 	opts := []llmagent.Option{
-		llmagent.WithModelCallbacks(r.mainModelCallbacks()),
+		llmagent.WithModelCallbacks(r.mainModelCallbacksWith(modelConfig)),
 	}
 	// 所有 AfterTool 回调必须注册在同一次 WithToolCallbacks 里（整体覆盖语义）。
 	toolCallbacks := tool.NewCallbacks().RegisterAfterTool(r.todoSnapshotAfterTool)
-	if cfg := r.config.snapshot(); cfg != nil && cfg.Model.Vision {
+	if modelConfig.Vision {
 		toolCallbacks.RegisterAfterTool(viewSteerAfterTool(r.enqueueViewImage))
 	}
 	opts = append(opts, llmagent.WithToolCallbacks(toolCallbacks))
@@ -65,10 +77,18 @@ func (r *runtimeState) todoSnapshotAfterTool(
 }
 
 // mainModelCallbacks 构建主 agent 的模型回调。max_tokens 钳制参数是本次装配时的
-// 配置快照，直接由闭包捕获：不放进 runtimeState 字段，避免 refresh 覆盖快照时与
+// 配置快照，直接由闭包捕获：不放进 runtimeState 字段，避免热换模型更新快照时与
 // 上一代 agent 的在途 BeforeModel 回调并发读写同一份状态。
 func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
-	clamp := r.newTokenClamp()
+	var modelConfig config.Model
+	if cfg := r.config.snapshot(); cfg != nil {
+		modelConfig = cfg.Model
+	}
+	return r.mainModelCallbacksWith(modelConfig)
+}
+
+func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.Callbacks {
+	clamp := newTokenClampFor(modelConfig)
 	workspace := r.workspace
 	return model.NewCallbacks().RegisterBeforeModel(
 		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
@@ -102,7 +122,15 @@ func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
 
 // workerCallbacks 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
 func (r *runtimeState) workerCallbacks() []llmagent.Option {
-	clamp := r.newTokenClamp()
+	var modelConfig config.Model
+	if cfg := r.config.snapshot(); cfg != nil {
+		modelConfig = cfg.Model
+	}
+	return r.workerCallbacksWith(modelConfig)
+}
+
+func (r *runtimeState) workerCallbacksWith(modelConfig config.Model) []llmagent.Option {
+	clamp := newTokenClampFor(modelConfig)
 	workspace := r.workspace
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(

@@ -289,7 +289,7 @@ func TestPullSteerIntegrationWithAfterToolMessagesAndViewImage(t *testing.T) {
 		llmagent.WithToolCallbacks(toolCallbacks),
 		llmagent.WithEnableParallelTools(true),
 	)
-	r.mainAgent = mainAg
+	r.mainAgent.Store(mainAg)
 	e.ready.Store(true)
 
 	_ = imgPath

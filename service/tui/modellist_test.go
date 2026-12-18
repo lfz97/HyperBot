@@ -1,0 +1,189 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func TestModelListAlignedColumnsAndNoCurrentTag(t *testing.T) {
+	items := []wireModelPreset{
+		{Preset: "claude", Model: "claude-sonnet-4-6", APIType: "anthropic", ContextWindow: 200000, Vision: true},
+		{Preset: "default", Model: "deepseek-reasoner", APIType: "openai", ContextWindow: 1000000, Vision: false, Current: true},
+		{Preset: "gpt4o", Model: "gpt-4o", APIType: "openai", ContextWindow: 128000, Vision: true},
+	}
+
+	ml := newModelList()
+	ml.open(items)
+	if !ml.isVisible() {
+		t.Fatal("modelList must be visible after open")
+	}
+	// 打开时默认光标落在 current 预设（index 1），但界面不渲染 "· current" 标记。
+	if ml.index != 1 {
+		t.Fatalf("initial index = %d, want 1 (current preset)", ml.index)
+	}
+
+	plain := ansi.Strip(ml.View(100, 24))
+	if strings.Contains(plain, "current") {
+		t.Fatalf("modelList must not display current tag:\n%s", plain)
+	}
+	if !strings.Contains(plain, modelAddLabel) {
+		t.Fatalf("modelList missing %q:\n%s", modelAddLabel, plain)
+	}
+
+	// 验证每列起始显示列完全对齐（Model 列、API Type 列、Context 尾部 'k' 列）。
+	var rowClaude, rowDefault, rowGPT string
+	for _, ln := range strings.Split(plain, "\n") {
+		switch {
+		case strings.Contains(ln, "claude-sonnet-4-6"):
+			rowClaude = ln
+		case strings.Contains(ln, "deepseek-reasoner"):
+			rowDefault = ln
+		case strings.Contains(ln, "gpt-4o"):
+			rowGPT = ln
+		}
+	}
+	if rowClaude == "" || rowDefault == "" || rowGPT == "" {
+		t.Fatalf("missing expected model rows in View:\n%s", plain)
+	}
+	colOf := func(line, substr string) int {
+		idx := strings.Index(line, substr)
+		if idx < 0 {
+			t.Fatalf("%q not found in %q", substr, line)
+		}
+		return len([]rune(line[:idx]))
+	}
+	if colOf(rowClaude, "claude-sonnet-4-6") != colOf(rowDefault, "deepseek-reasoner") ||
+		colOf(rowDefault, "deepseek-reasoner") != colOf(rowGPT, "gpt-4o") {
+		t.Fatalf("model column misaligned:\n%s\n%s\n%s", rowClaude, rowDefault, rowGPT)
+	}
+	if colOf(rowClaude, "anthropic") != colOf(rowDefault, "openai") ||
+		colOf(rowDefault, "openai") != colOf(rowGPT, "openai") {
+		t.Fatalf("apitype column misaligned:\n%s\n%s\n%s", rowClaude, rowDefault, rowGPT)
+	}
+	// Context 右对齐：'k' 落在同一列
+	kCol := func(line, val string) int {
+		return colOf(line, val) + len([]rune(val)) - 1
+	}
+	if kCol(rowClaude, "200k") != kCol(rowDefault, "1000k") || kCol(rowDefault, "1000k") != kCol(rowGPT, "128k") {
+		t.Fatalf("context column right-alignment broken:\n%s\n%s\n%s", rowClaude, rowDefault, rowGPT)
+	}
+
+	// 窄终端优雅降级：不 panic 且仍保留预设名与 "+ Add model"
+	narrow := ansi.Strip(ml.View(36, 16))
+	if !strings.Contains(narrow, "default") || !strings.Contains(narrow, modelAddLabel) {
+		t.Fatalf("narrow modelList View degraded improperly:\n%s", narrow)
+	}
+}
+
+func TestModelListSwitchAddAndEditFlows(t *testing.T) {
+	fv := &fakeView{
+		modelsJSON: `[
+			{"preset":"claude","model":"claude-sonnet-4-6","apitype":"anthropic","contextWindow":200000,"vision":true},
+			{"preset":"default","model":"deepseek-reasoner","apitype":"openai","contextWindow":1000000,"vision":false,"current":true}
+		]`,
+		modelPresetJSON: map[string]string{
+			"claude": `{"preset":"claude","fields":{"model":"claude-sonnet-4-6","baseurl":"https://api.anthropic.com","apikey":"sk-ant","apitype":"anthropic","contextwindow":"200000","reasoning_effort":"high","vision":"true"}}`,
+		},
+	}
+	tu := NewTui(fv, WithUserID("uid-test"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
+
+	// 1. 打开 /model -> 光标在 default(1) -> Up 到 claude(0) -> Enter 切换
+	tu.openModelPicker()
+	if tu.modelList.index != 1 {
+		t.Fatalf("initial modelList index = %d, want 1", tu.modelList.index)
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp})
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter on model preset must return switchModelCmd")
+	}
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if tu.modelList.isVisible() {
+		t.Fatal("modelList must close after successful switch")
+	}
+	if len(fv.switchModelCalls) != 1 || fv.switchModelCalls[0] != [2]string{"main", "claude"} {
+		t.Fatalf("switchModelCalls = %+v, want [[main claude]]", fv.switchModelCalls)
+	}
+
+	// 2. 打开 /model -> Down 移到 "+ Add model"(index 2) -> Enter 进入 8 字段 Add 表单 -> 填字段提交
+	tu.openModelPicker()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !tu.modelList.isAddSelected() {
+		t.Fatalf("Down from last preset must select + Add model, index=%d", tu.modelList.index)
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd || len(tu.cfgPage.fields) != 8 {
+		t.Fatalf("Add model must open 8-field add cfgPage, visible=%v mode=%v fields=%d",
+			tu.cfgPage.isVisible(), tu.cfgPage.mode, len(tu.cfgPage.fields))
+	}
+	addView := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
+	if !strings.Contains(addView, configTitleAdd) || !strings.Contains(addView, "Preset") || !strings.Contains(addView, configHintAdd) {
+		t.Fatalf("Add model View missing title/Preset/hint:\n%s", addView)
+	}
+	// 填写 Preset/Model/BaseURL/APIKey 并提交
+	typeStr := func(s string) {
+		for _, r := range s {
+			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	typeStr("gpt4o")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeStr("gpt-4o")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeStr("https://api.openai.com/v1")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeStr("sk-oai")
+
+	genBefore := tu.bannerGen.Load()
+	_, saveCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if saveCmd == nil {
+		t.Fatal("Enter in add mode must return saveModelPresetCmd")
+	}
+	m, _ = tu.Update(saveCmd())
+	tu = m.(*TUI)
+	if tu.cfgPage.isVisible() {
+		t.Fatal("cfgPage must close after successful add")
+	}
+	if len(fv.saveModelCalls) != 1 || !fv.saveModelCalls[0].isNew || fv.saveModelCalls[0].preset != "gpt4o" || fv.saveModelCalls[0].vals["model"] != "gpt-4o" {
+		t.Fatalf("saveModelCalls after add = %+v", fv.saveModelCalls)
+	}
+	if tu.bannerGen.Load() != genBefore+1 {
+		t.Fatal("modelSavedMsg must bump bannerGen")
+	}
+
+	// 3. 打开 /model -> Up 到 claude -> 按 e 编辑 -> 模拟保存失败错误展示在表单内，随后成功保存
+	tu.openModelPicker()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit || tu.cfgPage.preset != "claude" || len(tu.cfgPage.fields) != 7 {
+		t.Fatalf("e on claude must open 7-field edit cfgPage, visible=%v mode=%v preset=%q fields=%d",
+			tu.cfgPage.isVisible(), tu.cfgPage.mode, tu.cfgPage.preset, len(tu.cfgPage.fields))
+	}
+	fv.saveModelErr = errors.New("agent is running")
+	_, editFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = tu.Update(editFailCmd())
+	tu = m.(*TUI)
+	if !tu.cfgPage.isVisible() || !strings.Contains(tu.cfgPage.errText, "agent is running") {
+		t.Fatalf("failed edit must stay open with error, visible=%v err=%q", tu.cfgPage.isVisible(), tu.cfgPage.errText)
+	}
+
+	fv.saveModelErr = nil
+	_, editOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = tu.Update(editOKCmd())
+	tu = m.(*TUI)
+	if tu.cfgPage.isVisible() {
+		t.Fatal("successful edit must close cfgPage")
+	}
+	lastSave := fv.saveModelCalls[len(fv.saveModelCalls)-1]
+	if lastSave.isNew || lastSave.preset != "claude" || lastSave.vals["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("last saveModelCall = %+v", lastSave)
+	}
+}

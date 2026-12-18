@@ -15,11 +15,9 @@ const (
 	configMinTextW     = 30
 	configTitleFirst   = "First Startup · Model Config"
 	configTitleAdd     = "Add Model"
-	configTitleRuntime = "Model Config"
 	configHintFirst    = "←/→ toggle · tab/↑/↓ switch · enter save & start · esc quit"
 	configHintAdd      = "←/→ toggle · tab/↑/↓ switch · enter save & switch · esc back"
 	configHintEdit     = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
-	configHintRuntime  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
 	configAdvancedHint = "advanced (auth_header/langfuse/mcp): gateway.json & agents/<id>/agent.json"
 
 	configLabelW    = 15
@@ -155,16 +153,12 @@ func (p *configPage) loadFields(includePreset bool, prefill map[string]string) {
 	}
 }
 
-// open 清空旧状态、设置可关闭策略并灌入预填值后打开配置页（用于首次启动强制配置）。
-func (p *configPage) open(prefill map[string]string, dismissible bool) {
-	p.dismissible = dismissible
+// open 清空旧状态并灌入预填值后打开不可取消的首次启动配置页。
+func (p *configPage) open(prefill map[string]string) {
+	p.dismissible = false
 	p.preset = ""
 	p.returnToModels = false
-	if dismissible {
-		p.mode = configModeEdit
-	} else {
-		p.mode = configModeFirst
-	}
+	p.mode = configModeFirst
 	p.loadFields(false, prefill)
 	p.visible = true
 }
@@ -223,19 +217,12 @@ func (p *configPage) titleAndHint() (string, string) {
 	case configModeAdd:
 		return configTitleAdd, configHintAdd
 	case configModeEdit:
-		title := configTitleRuntime
+		title := "Edit Model"
 		if p.preset != "" {
 			title = "Edit Model · " + p.preset
 		}
-		hint := configHintRuntime
-		if p.returnToModels {
-			hint = configHintEdit
-		}
-		return title, hint
+		return title, configHintEdit
 	default:
-		if p.dismissible {
-			return configTitleRuntime, configHintRuntime
-		}
 		return configTitleFirst, configHintFirst
 	}
 }
@@ -271,13 +258,7 @@ func (p *configPage) View(termWidth, termHeight int) string {
 		// 装配错误可能很长（模型/目录/SQLite 失败），按配置页宽度折行完整展示，
 		// 而不是截成一行让用户看不到真正原因。续行悬挂缩进 2 列对齐 ✗ 之后。
 		lines = append(lines, "")
-		for i, ln := range strings.Split(wrapStatusText(p.errText, textW-2), "\n") {
-			prefix := "  "
-			if i == 0 {
-				prefix = "✗ "
-			}
-			lines = append(lines, colorText(cError, prefix+ln))
-		}
+		lines = append(lines, renderModalError(p.errText, textW)...)
 	}
 	lines = append(lines, "",
 		lipgloss.NewStyle().Foreground(cFgMuted).Render(hint),
@@ -318,12 +299,12 @@ func (f *configField) viewValue(focused bool, valueW int) string {
 		if f.placeholder == "" {
 			return ""
 		}
-		ph, _ := truncateByWidth(f.placeholder, valueW)
+		ph, _ := truncateW(f.placeholder, valueW)
 		return lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(ph)
 	}
 
 	raw := strings.TrimRight(f.input.View(), " ")
-	text, _ := truncateByWidth(raw, valueW)
+	text, _ := truncateW(raw, valueW)
 	color := cFgSubtle
 	if focused {
 		color = cFgBase
@@ -372,10 +353,7 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case configModeAdd:
 			return t, t.saveModelPresetCmd(t.currentTarget().agentID, vals["preset"], vals, true)
 		case configModeEdit:
-			if page.preset != "" {
-				return t, t.saveModelPresetCmd(t.currentTarget().agentID, page.preset, vals, false)
-			}
-			return t, t.updateConfigCmd(t.currentTarget().agentID, vals)
+			return t, t.saveModelPresetCmd(t.currentTarget().agentID, page.preset, vals, false)
 		default:
 			return t, t.updateConfigCmd(t.currentTarget().agentID, vals)
 		}

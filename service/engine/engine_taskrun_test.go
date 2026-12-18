@@ -124,7 +124,7 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
@@ -151,7 +151,7 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	inv := agent.NewInvocation(agent.WithInvocationSession(sess))
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
-	cbs := e.runtime.mainModelCallbacks()
+	cbs := e.runtime.mainModelCallbacksWith(e.runtime.config.Load().Model)
 	afterRes, err := cbs.RunAfterModel(ctx, &model.AfterModelArgs{
 		Response: &model.Response{
 			Done: true,

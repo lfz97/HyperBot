@@ -5,58 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
-
-type fatalPullView struct {
-	*fakeView
-	composeCalls int
-}
-
-func (v *fatalPullView) RunStateJSON(agentID, userID, sessionID string) string {
-	return `{"running":false,"fatal":{"text":"fatal exploded"}}`
-}
-
-func (v *fatalPullView) Records(agentID, userID, sessionID string) []string {
-	v.composeCalls++
-	return nil
-}
-
-func TestPullOnceComposesSameFatalOnlyOnce(t *testing.T) {
-	engine := &fatalPullView{fakeView: &fakeView{}}
-	tu := NewTui(engine)
-	const width = 80
-
-	// 预设版本与宽度，确保首次重组仅由 fatal 触发。
-	tu.pull.seenVersion = engine.Version("", "", "")
-	tu.pull.composedWidth = width
-
-	first, ok := tu.pullOnce(width)
-	if !ok {
-		t.Fatal("first pull failed")
-	}
-	if got := engine.composeCalls; got != 1 {
-		t.Fatalf("first fatal triggered %d composes, want 1", got)
-	}
-	if !strings.Contains(first.view, "fatal exploded") {
-		t.Fatalf("first fatal missing from composed view: %q", first.view)
-	}
-
-	// 清零上次重组时间使节流窗口立即过期，验证相同 fatal 不再重组。
-	tu.pull.lastCompose = time.Time{}
-	if _, ok := tu.pullOnce(width); !ok {
-		t.Fatal("second pull failed")
-	}
-	if got := engine.composeCalls; got != 1 {
-		t.Fatalf("identical fatal triggered another compose: got %d composes, want 1", got)
-	}
-	if tu.pull.pending {
-		t.Fatal("identical fatal left another compose pending")
-	}
-}
 
 func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	fake := &fakeView{}

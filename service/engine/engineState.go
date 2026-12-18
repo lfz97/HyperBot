@@ -8,15 +8,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// activeRun 是一轮执行在引擎内的轻量状态：请求 ID、可取消上下文与重试控制器。
+// activeRun 是一轮执行在引擎内的轻量状态：请求 ID 与可取消上下文。
 type activeRun struct {
 	reqID  string
 	ctx    context.Context
 	cancel context.CancelFunc
-
-	// retryMu 只保护 retry：执行 goroutine 与 Cancel/Shutdown 并发访问。
-	retryMu sync.Mutex
-	retry   retryController
 }
 
 func newActiveRun(parent context.Context, reqID string) *activeRun {
@@ -31,47 +27,7 @@ func newActiveRun(parent context.Context, reqID string) *activeRun {
 		reqID:  reqID,
 		ctx:    ctx,
 		cancel: cancel,
-		retry:  newRetryController(defaultErrorMaxTimes, defaultErrorSleepGap),
 	}
-}
-
-// requestCancel 置位取消意图，供 RunTurn 在边界处消费。
-func (r *activeRun) requestCancel() {
-	r.retryMu.Lock()
-	r.retry.cancelRequested = true
-	r.retryMu.Unlock()
-}
-
-func (r *activeRun) consumeCancelRequested() bool {
-	r.retryMu.Lock()
-	defer r.retryMu.Unlock()
-	requested := r.retry.cancelRequested
-	r.retry.cancelRequested = false
-	return requested
-}
-
-func (r *activeRun) retryFail() (n int, exhausted bool) {
-	r.retryMu.Lock()
-	defer r.retryMu.Unlock()
-	return r.retry.fail()
-}
-
-func (r *activeRun) retryRecharge() {
-	r.retryMu.Lock()
-	defer r.retryMu.Unlock()
-	r.retry.recharge()
-}
-
-func (r *activeRun) retryBackoff() time.Duration {
-	r.retryMu.Lock()
-	defer r.retryMu.Unlock()
-	return r.retry.backoff()
-}
-
-func (r *activeRun) retryLimit() int {
-	r.retryMu.Lock()
-	defer r.retryMu.Unlock()
-	return r.retry.limit()
 }
 
 // runRegistry 按 requestID 登记并发在途运行，供 Cancel 与 Shutdown 管理生命周期。
@@ -124,7 +80,6 @@ func (r *runRegistry) cancel(reqID string) *activeRun {
 	if ar == nil {
 		return nil
 	}
-	ar.requestCancel()
 	ar.cancel()
 	return ar
 }
@@ -139,7 +94,6 @@ func (r *runRegistry) beginShutdownAndCancelAll() []*activeRun {
 	r.mu.Unlock()
 
 	for _, ar := range all {
-		ar.requestCancel()
 		ar.cancel()
 	}
 	return all

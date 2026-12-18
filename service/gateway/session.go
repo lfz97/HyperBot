@@ -97,45 +97,20 @@ func (g *Gateway) runSessionLoop(
 		curEng, err := g.ensureAgent(curCtx, key.AgentID)
 		if err != nil {
 			curCancel()
-			var continuing bool
 			cancelled := errors.Is(err, context.Canceled) || curCtx.Err() != nil
-			g.mu.Lock()
-			room.mu.Lock()
-			room.clearInflightSteerLocked()
-			if cancelled {
-				if room.activeReqID == curReqID {
-					nextID, nextCtx, nextCancel, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
-					if ok {
-						curReqID, curCtx, curCancel, curPrompt, continuing = nextID, nextCtx, nextCancel, nextPrompt, true
-					} else {
-						room.activeReqID = ""
-						room.activeCancel = nil
-						room.applyNoticeLocked(engine.Notice{
-							Kind:  NoticeCancelled,
-							SetAt: time.Now(),
-						})
-					}
-				}
-			} else {
-				if room.activeReqID == curReqID {
-					room.activeReqID = ""
-					room.activeCancel = nil
-				}
-				errText := err.Error()
+			errText := ""
+			if !cancelled {
+				errText = err.Error()
 				if errors.Is(err, engine.ErrEngineNotReady) {
 					errText = fmt.Sprintf("agent %q was removed during config reload", key.AgentID)
 				}
-				room.appendRecordLocked(engine.Record{
-					Type: engine.RecError,
-					Text: errText,
-				}, g.nextVersion())
 			}
-			room.mu.Unlock()
-			g.mu.Unlock()
-			if continuing {
-				continue
+			nextID, nextCtx, nextCancel, nextPrompt, continuing := g.finishTurnStep(room, key.AgentID, curReqID, cancelled, cancelled, errText)
+			if !continuing {
+				return
 			}
-			return
+			curReqID, curCtx, curCancel, curPrompt = nextID, nextCtx, nextCancel, nextPrompt
+			continue
 		}
 
 		outcome := curEng.RunTurn(curCtx, engine.TurnRequest{
@@ -146,35 +121,60 @@ func (g *Gateway) runSessionLoop(
 		})
 		curCancel()
 
-		var continuing bool
-		g.mu.Lock()
-		room.mu.Lock()
-		room.clearInflightSteerLocked()
-		if room.activeReqID == curReqID {
-			if outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled {
-				nextID, nextCtx, nextCancel, nextPrompt, ok := g.tryStartQueuedTurnLocked(room, key.AgentID)
-				if ok {
-					curReqID, curCtx, curCancel, curPrompt, continuing = nextID, nextCtx, nextCancel, nextPrompt, true
-				}
-			}
-			if !continuing {
-				room.activeReqID = ""
-				room.activeCancel = nil
-				if outcome == engine.TurnOutcomeCancelled {
-					room.applyNoticeLocked(engine.Notice{
-						Kind:  NoticeCancelled,
-						SetAt: time.Now(),
-					})
-				}
-			}
+		tryContinue := outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled
+		cancelled := outcome == engine.TurnOutcomeCancelled
+		nextID, nextCtx, nextCancel, nextPrompt, continuing := g.finishTurnStep(room, key.AgentID, curReqID, cancelled, tryContinue, "")
+		if !continuing {
+			return
 		}
-		room.mu.Unlock()
-		g.mu.Unlock()
-		if continuing {
-			continue
-		}
-		return
+		curReqID, curCtx, curCancel, curPrompt = nextID, nextCtx, nextCancel, nextPrompt
 	}
+}
+
+func (g *Gateway) finishTurnStep(
+	room *sessionRoom,
+	agentID string,
+	reqID string,
+	cancelled bool,
+	tryContinue bool,
+	errText string,
+) (string, context.Context, context.CancelFunc, string, bool) {
+	var nextID, nextPrompt string
+	var nextCtx context.Context
+	var nextCancel context.CancelFunc
+	var continuing bool
+
+	g.mu.Lock()
+	room.mu.Lock()
+	room.clearInflightSteerLocked()
+	if room.activeReqID == reqID {
+		if tryContinue {
+			nextID, nextCtx, nextCancel, nextPrompt, continuing = g.tryStartQueuedTurnLocked(room, agentID)
+		}
+		if !continuing {
+			room.activeReqID = ""
+			room.activeCancel = nil
+			if cancelled {
+				room.applyNoticeLocked(engine.Notice{
+					Kind:  NoticeCancelled,
+					SetAt: time.Now(),
+				})
+			} else if errText != "" {
+				room.appendRecordLocked(engine.Record{
+					Type: engine.RecError,
+					Text: errText,
+				}, g.nextVersion())
+			}
+		}
+	} else if errText != "" {
+		room.appendRecordLocked(engine.Record{
+			Type: engine.RecError,
+			Text: errText,
+		}, g.nextVersion())
+	}
+	room.mu.Unlock()
+	g.mu.Unlock()
+	return nextID, nextCtx, nextCancel, nextPrompt, continuing
 }
 
 // tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出待发队列以续跑下一轮。
@@ -231,12 +231,6 @@ func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
 		eng.Cancel(reqID)
 	}
 	return recalled, true
-}
-
-// InterruptKey 中断指定会话键的在途运行，空闲时返回 false。
-func (g *Gateway) InterruptKey(key SessionKey) bool {
-	_, ok := g.interruptRoom(key)
-	return ok
 }
 
 // InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
@@ -341,9 +335,18 @@ func (g *Gateway) SubmitInput(agentID, userID, sessionID, line string) bool {
 	return ok
 }
 
-// Interrupt 取消目标会话的在途运行，空闲时返回 false。
-func (g *Gateway) Interrupt(agentID, userID, sessionID string) bool {
-	return g.InterruptKey(keyOf(agentID, userID, sessionID))
+func requireSessionKey(agentID, userID, sessionID string) (SessionKey, error) {
+	key := normalizeSessionKey(keyOf(agentID, userID, sessionID))
+	switch {
+	case key.AgentID == "":
+		return key, fmt.Errorf("agent id is required")
+	case key.UserID == "":
+		return key, fmt.Errorf("user id is required")
+	case key.SessionID == "":
+		return key, fmt.Errorf("session id is required")
+	default:
+		return key, nil
+	}
 }
 
 // NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
@@ -370,15 +373,9 @@ func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
 // CheckoutSession 在 /resume 时从持久化存储加载历史并水合到目标房间；
 // 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
 func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
-	key := normalizeSessionKey(keyOf(agentID, userID, sessionID))
-	if key.AgentID == "" {
-		return fmt.Errorf("agent id is required")
-	}
-	if key.UserID == "" {
-		return fmt.Errorf("user id is required")
-	}
-	if key.SessionID == "" {
-		return fmt.Errorf("session id is required")
+	key, err := requireSessionKey(agentID, userID, sessionID)
+	if err != nil {
+		return err
 	}
 	if !g.hasConfiguredAgent(key.AgentID) {
 		g.setGlobalNotice(engine.Notice{
@@ -447,15 +444,9 @@ func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error 
 		g.noticeForKey(keyOf(agentID, userID, sessionID), engine.Notice{Kind: engine.NoticeWarning, Code: "goal_usage"})
 		return fmt.Errorf("goal objective is required")
 	}
-	key := normalizeSessionKey(keyOf(agentID, userID, sessionID))
-	if key.AgentID == "" {
-		return fmt.Errorf("agent id is required")
-	}
-	if key.UserID == "" {
-		return fmt.Errorf("user id is required")
-	}
-	if key.SessionID == "" {
-		return fmt.Errorf("session id is required")
+	key, err := requireSessionKey(agentID, userID, sessionID)
+	if err != nil {
+		return err
 	}
 	if !g.hasConfiguredAgent(key.AgentID) {
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
@@ -468,8 +459,7 @@ func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error 
 	}
 	defer g.endSessionOp(room)
 
-	eng, err := g.ensureAgent(context.Background(), key.AgentID)
-	if err != nil {
+	reportGoalErr := func(err error) error {
 		if errors.Is(err, engine.ErrEngineNotReady) {
 			g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
 		} else {
@@ -481,17 +471,13 @@ func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error 
 		}
 		return err
 	}
+
+	eng, err := g.ensureAgent(context.Background(), key.AgentID)
+	if err != nil {
+		return reportGoalErr(err)
+	}
 	if err := eng.StartGoal(context.Background(), key.UserID, key.SessionID, objective); err != nil {
-		if errors.Is(err, engine.ErrEngineNotReady) {
-			g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
-		} else {
-			g.noticeForKey(key, engine.Notice{
-				Kind:   engine.NoticeWarning,
-				Code:   "goal_failed",
-				Params: map[string]string{"err": err.Error()},
-			})
-		}
-		return err
+		return reportGoalErr(err)
 	}
 	g.noticeForKey(key, engine.Notice{Kind: engine.NoticeSuccess, Code: "goal_started"})
 	return nil

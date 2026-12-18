@@ -71,8 +71,6 @@ func (g *Gateway) busyAgentIDsLocked(evictIDs []string, evictAll bool) []string 
 	return ids
 }
 
-// agentsUsingTargetPreset 预估 UpdateConfig(agentID) 写盘后会受影响的全部 Agent 范围，
-// 供写盘前拒绝忙碌中的共享预设修改，避免污染磁盘配置。
 func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
 	ids := strings.Join(busy, ", ")
 	g.setGlobalNotice(engine.Notice{
@@ -356,7 +354,7 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 			targets = append(targets, hotTarget{
 				id:    id,
 				eng:   slot.eng,
-				model: cloneModel(mdl),
+				model: mdl.Clone(),
 			})
 		}
 	}

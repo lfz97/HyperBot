@@ -104,7 +104,6 @@ func TestFullWidthRendering(t *testing.T) {
 		"summary":  summaryView(longSentence, fullW),
 		"body":     renderBody(longSentence, fullW),
 		"user":     userBlock(longSentence, fullW),
-		"fatal":    renderFatal(longSentence, fullW),
 	} {
 		maxW := 0
 		for _, ln := range strings.Split(rendered, "\n") {
@@ -167,7 +166,7 @@ func TestFullWidthRendering(t *testing.T) {
 func TestComposeHintFitsWidth(t *testing.T) {
 	for _, w := range []int{120, 80, 71, 70, 60, 52, 51, 40, 24, 20, 0} {
 		for _, running := range []bool{false, true} {
-			h := ansi.Strip(composeHint(running, w))
+			h := ansi.Strip(composeHintForWidth(running, w-hintSpinnerW))
 			limit := max(1, w-hintSpinnerW)
 			if got := ansi.StringWidth(h); got > limit {
 				t.Errorf("w=%d running=%v: hint width %d > %d: %q", w, running, got, limit, h)

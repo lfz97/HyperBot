@@ -4,15 +4,9 @@ import (
 	"encoding/json"
 )
 
-// wireFatal 描述引擎终态错误。
-type wireFatal struct {
-	Text string `json:"text"`
-}
-
 // wireRunState 对应引擎侧运行状态快照。
 type wireRunState struct {
-	Running bool       `json:"running"`
-	Fatal   *wireFatal `json:"fatal"`
+	Running bool `json:"running"`
 }
 
 // wireNotice 对应引擎侧通知栏快照。
@@ -20,7 +14,6 @@ type wireNotice struct {
 	Kind   string            `json:"kind"` // none | new_conversation | cancelled | success | warning
 	Code   string            `json:"code,omitempty"`
 	Params map[string]string `json:"params,omitempty"`
-	Source string            `json:"source,omitempty"`
 	SetAt  string            `json:"setAt"` // RFC3339
 }
 
@@ -53,7 +46,6 @@ type frameMsg struct {
 	queued          string
 	notice          string
 	running         bool
-	fatal           *wireFatal
 	bootField       map[string]string // 非 nil 表示首次启动待配置，触发一次开页
 	bootAgent       string            // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
 	bootNeedsPick   bool              // true 表示启动就绪后应先展示 Agent 选择浮层
@@ -82,8 +74,7 @@ type configAppliedMsg struct {
 
 // reloadDoneMsg 携带显式 /reload 执行结果。
 type reloadDoneMsg struct {
-	agentID string
-	err     error
+	err error
 }
 
 // agentCreatedMsg 携带引导创建 Agent 的执行结果。
@@ -94,16 +85,11 @@ type agentCreatedMsg struct {
 
 // modelSwitchedMsg 携带 /model 切换预设的执行结果。
 type modelSwitchedMsg struct {
-	preset string
-	err    error
+	err error
 }
 
-// modelSavedMsg 携带 /model 新增或编辑预设的执行结果。
-type modelSavedMsg struct {
-	preset string
-	isNew  bool
-	err    error
-}
+// modelSavedMsg 携带 /model 新增或编辑预设的执行结果（与 configAppliedMsg 共用处理分支）。
+type modelSavedMsg = configAppliedMsg
 
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}

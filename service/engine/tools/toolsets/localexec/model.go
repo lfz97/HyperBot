@@ -2,12 +2,9 @@ package localexec
 
 import (
 	"bytes"
-	"os"
-
 	"io"
-
+	"os"
 	"os/exec"
-
 	"sync"
 	"time"
 )
@@ -61,7 +58,15 @@ type Job struct {
 	startedAt time.Time
 	endedAt   time.Time
 
-	mu sync.Mutex
+	done     chan struct{}
+	doneOnce sync.Once
+	mu       sync.Mutex
+}
+
+func (j *Job) closeDone() {
+	if j != nil && j.done != nil {
+		j.doneOnce.Do(func() { close(j.done) })
+	}
 }
 
 // Manager 管理所有命令任务的生命周期与输出缓存。

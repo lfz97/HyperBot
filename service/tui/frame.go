@@ -40,14 +40,8 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.fatal != nil && !t.fatalHandled {
-		// 终态错误渲染后等待任意键退出，保证用户能看到完整诊断信息
-		t.fatalHandled = true
-		t.waitingKey = true
-	}
-
 	if m.bootField != nil {
-		t.cfgPage.open(m.bootField, false)
+		t.cfgPage.open(m.bootField)
 	}
 	t.recordBootstrapMeta(wireBootstrap{Agents: m.agents})
 	if t.agentList != nil && t.agentList.isVisible() && len(m.agents) > 0 {

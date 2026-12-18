@@ -6,13 +6,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// keyMsgHandler 按终态等待、模态浮层、主输入框的优先级分发按键事件。
+// keyMsgHandler 按模态浮层、主输入框的优先级分发按键事件。
 func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
-
-	if t.waitingKey {
-		return t, tea.Quit
-	}
 
 	if t.cfgPage.isVisible() {
 		return t.configPageKeyHandler(m)

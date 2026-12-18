@@ -114,8 +114,8 @@ func newTestRunEngine(fake *fakeManagedRunner) (*Engine, *recordingSink) {
 	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{})
-	e.runtime.agentRunner = &Agentrunner{Runner: fake}
+	e.runtime.config.Store(&config.Config{})
+	e.runtime.agentRunner = fake
 	return e, sink
 }
 
@@ -222,20 +222,13 @@ func TestPendingCancelNotLeakedToNextRun(t *testing.T) {
 func TestRetryIsCleanEmptyInvocation(t *testing.T) {
 	fake := newFakeManagedRunner()
 	e, sink := newTestRunEngine(fake)
+	e.retryGap = 5 * time.Millisecond
 
 	done := make(chan TurnOutcome, 1)
 	go func() {
 		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r-retry", Prompt: "Q1"})
 	}()
 	reqID := <-fake.runCalled
-
-	// 缩短退避间隔以加速测试（控制器随运行创建）
-	e.runs.mu.Lock()
-	cur := e.runs.runs[reqID]
-	e.runs.mu.Unlock()
-	cur.retryMu.Lock()
-	cur.retry.gap = 5 * time.Millisecond
-	cur.retryMu.Unlock()
 
 	fake.sendAndClose(reqID, &event.Event{Response: &model.Response{
 		Done:  true,
@@ -273,37 +266,38 @@ func TestCancelIdleReturnsFalse(t *testing.T) {
 func TestRetryStateIsPerRun(t *testing.T) {
 	fake := newFakeManagedRunner()
 	e, _ := newTestRunEngine(fake)
+	e.retryGap = time.Millisecond
 
+	failErr := func() *event.Event {
+		return &event.Event{Response: &model.Response{
+			Done:  true,
+			Error: &model.ResponseError{Type: "api_error", Message: "boom"},
+		}}
+	}
+
+	// 第一轮连续失败 2 次后第 3 次成功（恰好未耗尽 defaultErrorMaxTimes=3）
 	done := make(chan TurnOutcome, 1)
 	go func() {
 		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r1", Prompt: "first"})
 	}()
-	req1 := <-fake.runCalled
-	e.runs.mu.Lock()
-	cur := e.runs.runs[req1]
-	e.runs.mu.Unlock()
-	cur.retryMu.Lock()
-	cur.retry.streak = 2
-	cur.retryMu.Unlock()
-	fake.closeRun(req1)
-	<-done
+	fake.sendAndClose(<-fake.runCalled, failErr())
+	fake.sendAndClose(<-fake.runCalled, failErr())
+	fake.closeRun(<-fake.runCalled)
+	if out := <-done; out != TurnOutcomeCompleted {
+		t.Fatalf("first run outcome = %q, want completed", out)
+	}
 
+	// 第二轮同样允许连续失败 2 次再成功，证明上一轮失败计数不串台
 	done2 := make(chan TurnOutcome, 1)
 	go func() {
 		done2 <- e.RunTurn(context.Background(), TurnRequest{UserID: "default-user", SessionID: "s1", RequestID: "r2", Prompt: "next"})
 	}()
-	req2 := <-fake.runCalled
-	e.runs.mu.Lock()
-	next := e.runs.runs[req2]
-	e.runs.mu.Unlock()
-	next.retryMu.Lock()
-	streak, cancel := next.retry.streak, next.retry.cancelRequested
-	next.retryMu.Unlock()
-	if streak != 0 || cancel {
-		t.Fatalf("新一轮控制器必须全新: streak=%d cancel=%v", streak, cancel)
+	fake.sendAndClose(<-fake.runCalled, failErr())
+	fake.sendAndClose(<-fake.runCalled, failErr())
+	fake.closeRun(<-fake.runCalled)
+	if out := <-done2; out != TurnOutcomeCompleted {
+		t.Fatalf("second run outcome = %q, want completed (retry streak must be per-run)", out)
 	}
-	fake.closeRun(req2)
-	<-done2
 }
 
 // TestRunTurnConcurrentDifferentSessions 验证多会话并发执行时会话路由与事件派发互不干扰。

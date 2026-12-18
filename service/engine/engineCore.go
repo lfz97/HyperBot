@@ -100,15 +100,6 @@ func (e *Engine) UpdateModel(m config.Model) (RuntimeInfo, error) {
 	return e.runtime.runtimeInfo(), nil
 }
 
-func cloneModelConfig(m config.Model) config.Model {
-	cp := m
-	if m.MaxViewImages != nil {
-		limit := *m.MaxViewImages
-		cp.MaxViewImages = &limit
-	}
-	return cp
-}
-
 func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	if id := strings.TrimSpace(cfg.AgentID); id != "" {
 		r.agentID = id
@@ -124,7 +115,7 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	r.skillDirs = append([]string(nil), cfg.SkillDirs...)
 	r.agentPrompt = cfg.AgentPrompt
 	r.workerExtraPrompt = cfg.WorkerPrompt
-	r.config.replace(cfg)
+	r.config.Store(cfg)
 }
 
 // initWithConfig 仅在 Start 时调用一次：先建立全部常驻基础设施，再经 applyModel 装配初始模型层。
@@ -161,7 +152,7 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 // applyModel 纯内存构造新的一对 LLMAgent（mainAgent + worker）并原子发布模型快照与指针；
 // 由 initWithConfig（首次启动）与 Engine.UpdateModel（运行期热换）共用，任一步失败均不污染旧状态。
 func (r *runtimeState) applyModel(m config.Model) error {
-	nextModel := cloneModelConfig(m)
+	nextModel := m.Clone()
 	mainAgent, err := r.initMainAgentWith(nextModel)
 	if err != nil {
 		return err
@@ -170,12 +161,12 @@ func (r *runtimeState) applyModel(m config.Model) error {
 	if err != nil {
 		return err
 	}
-	nextCfg := r.config.snapshot().Clone()
+	nextCfg := r.config.Load().Clone()
 	if nextCfg == nil {
 		nextCfg = &config.Config{}
 	}
 	nextCfg.Model = nextModel
-	r.config.replace(nextCfg)
+	r.config.Store(nextCfg)
 	r.mainAgent.Store(mainAgent)
 	r.worker.Store(worker)
 	return nil
@@ -189,8 +180,8 @@ func (r *runtimeState) close() {
 	if r.tasks != nil {
 		r.tasks.Close()
 	}
-	if r.agentRunner != nil && r.agentRunner.Runner != nil {
-		r.agentRunner.Runner.Close()
+	if r.agentRunner != nil {
+		r.agentRunner.Close()
 	}
 	for _, ts := range r.mcpToolsets {
 		ts.Close()
@@ -213,9 +204,9 @@ func (r *runtimeState) close() {
 func (e *Engine) Shutdown() {
 	e.shutdownOnce.Do(func() {
 		cancelled := e.runs.beginShutdownAndCancelAll()
-		if runner := e.runtime.agentRunner; runner != nil && runner.Runner != nil {
+		if r := e.runtime.agentRunner; r != nil {
 			for _, ar := range cancelled {
-				runner.Runner.Cancel(ar.reqID)
+				r.Cancel(ar.reqID)
 			}
 		}
 		if !e.runs.wait(turnShutdownTimeout) {
@@ -244,7 +235,7 @@ func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective str
 	if sessionID == "" {
 		return fmt.Errorf("session id is required")
 	}
-	cfg := e.runtime.config.snapshot()
+	cfg := e.runtime.config.Load()
 	if cfg == nil || e.runtime.sessionService == nil {
 		return ErrEngineNotReady
 	}
@@ -263,7 +254,7 @@ func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective str
 // runtimeInfo 收集当前环境与能力统计原始数据（排版与缩写由下游决定）。
 func (r *runtimeState) runtimeInfo() RuntimeInfo {
 	var modelCfg config.Model
-	if cfg := r.config.snapshot(); cfg != nil {
+	if cfg := r.config.Load(); cfg != nil {
 		modelCfg = cfg.Model
 	}
 	skills := 0

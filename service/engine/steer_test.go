@@ -217,7 +217,7 @@ func TestPullSteerIntegrationWithAfterToolMessagesAndViewImage(t *testing.T) {
 	r.agentID = "main"
 	r.workspace = ws
 	r.sessionService = inmemory.NewSessionService()
-	r.config.replace(&config.Config{Model: config.Model{
+	r.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		ContextWindow: 32768,
@@ -368,10 +368,10 @@ func TestAgentRunOnceDoesNotRechargeRetryOnSteerConsumedEvent(t *testing.T) {
 
 	e := New()
 	e.SetSink(sink)
-	e.runtime.agentRunner = &Agentrunner{Runner: r}
+	e.runtime.agentRunner = r
 
 	ar := newActiveRun(context.Background(), "req-retry")
-	ar.retryFail() // 模拟此前已失败 1 次，streak=1
+	streak := 1
 
 	go func() {
 		reqID := <-r.runCalled
@@ -383,11 +383,11 @@ func TestAgentRunOnceDoesNotRechargeRetryOnSteerConsumedEvent(t *testing.T) {
 		close(ch)
 	}()
 
-	status := e.agentRunOnce(ar, EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-retry"}, "hello")
+	status := e.agentRunOnce(ar, EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-retry"}, "hello", &streak)
 	if status != runOnceFailed {
 		t.Fatalf("status = %v, want runOnceFailed", status)
 	}
-	if ar.retry.streak != 1 {
-		t.Fatalf("retry streak = %d, want 1 (steer consumed event must not recharge retry)", ar.retry.streak)
+	if streak != 1 {
+		t.Fatalf("retry streak = %d, want 1 (steer consumed event must not recharge retry)", streak)
 	}
 }

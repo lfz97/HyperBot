@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
@@ -85,9 +86,6 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	}
 	// 末尾活跃流式尾段暂用伪 ID，待定稿或边界记录冲刷。
 	blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, tailThinkID)
-	if st.lastFatal != nil && st.lastFatal.Text != "" {
-		blocks = append(blocks, viewBlock{text: renderFatal(st.lastFatal.Text, w)})
-	}
 	st.todo = renderTodoBar(t.fetchTodo(st.target), w)
 	return composeBlocks(blocks)
 }
@@ -196,18 +194,18 @@ func stripGlamourPad(out string) string {
 func renderNotice(kind, code string, params map[string]string) string {
 	switch kind {
 	case "new_conversation":
-		return noticeNewConversation()
+		return colorText(cInfo, "new conversation started")
 	case "cancelled":
-		return noticeCancelled()
+		return colorText(cWarning, "session cancelled")
 	case "cleared":
-		return noticeCleared()
+		return colorText(cInfo, "history cleared")
 	}
 	text := noticeText(code, params)
 	if text == "" {
 		return ""
 	}
 	if kind == "success" {
-		return noticeSuccess(text)
+		return colorText(cSuccessSubtle, text)
 	}
 	if kind == "warning" {
 		return noticeWarning(text)
@@ -232,11 +230,6 @@ func noticeText(code string, params map[string]string) string {
 			return "agent is running (" + ids + "), try /reload later"
 		}
 		return "agent is running, try /reload later"
-	case "busy_config":
-		if ids := p("agents"); ids != "" {
-			return "agent is running (" + ids + "), try /model later"
-		}
-		return "agent is running, try /model later"
 	case "busy_model":
 		if ids := p("agents"); ids != "" {
 			return "agent is running (" + ids + "), try /model later"
@@ -274,8 +267,6 @@ func noticeText(code string, params map[string]string) string {
 		return "created agent " + p("id")
 	case "agent_create_failed":
 		return "failed to create agent: " + p("err")
-	case "config_updated":
-		return "config updated"
 	case "config_reloaded":
 		return "config reloaded"
 	case "agent_reloaded":
@@ -328,11 +319,6 @@ func noticeText(code string, params map[string]string) string {
 
 const hintSpinnerW = 12 // 底部 spinner 固定占宽，hint 须扣除该宽度
 
-// composeHint 按可用宽度逐档降级生成底部常驻操作提示。
-func composeHint(running bool, w int) string {
-	return composeHintForWidth(running, w-hintSpinnerW)
-}
-
 // composeHintForWidth 在给定右侧剩余宽度下逐档降级生成底部常驻操作提示。
 func composeHintForWidth(running bool, avail int) string {
 	full := "type / for commands · click ▸ to expand"
@@ -355,27 +341,29 @@ func composeHintForWidth(running bool, avail int) string {
 	return noticeSub("▸")
 }
 
-// renderFatal 渲染并折行终端终态错误提示。
-func renderFatal(text string, w int) string {
-	return errText(text, w)
-}
+var (
+	glamourMu        sync.Mutex
+	glamourRenderers = map[int]*glamour.TermRenderer{}
+)
 
-// newGlamourRenderer 创建终端 markdown 渲染器（过窄宽度回退至 80）。
-func newGlamourRenderer(w int) (*glamour.TermRenderer, error) {
+// renderMarkdownMain 渲染助手 markdown 正文，按归一化宽度复用 glamour 渲染器。
+func renderMarkdownMain(content string, w int) (string, error) {
 	if w < 40 {
 		w = 80
 	}
-	return glamour.NewTermRenderer(
-		glamour.WithStyles(markdownStyle()),
-		glamour.WithWordWrap(w),
-	)
-}
-
-// renderMarkdownMain 渲染助手 markdown 正文。
-func renderMarkdownMain(content string, w int) (string, error) {
-	r, err := newGlamourRenderer(w)
-	if err != nil {
-		return "", err
+	glamourMu.Lock()
+	defer glamourMu.Unlock()
+	r := glamourRenderers[w]
+	if r == nil {
+		var err error
+		r, err = glamour.NewTermRenderer(
+			glamour.WithStyles(markdownStyle()),
+			glamour.WithWordWrap(w),
+		)
+		if err != nil {
+			return "", err
+		}
+		glamourRenderers[w] = r
 	}
 	return r.Render(content)
 }

@@ -22,7 +22,7 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 		"reasoning_effort": "max",
 		"vision":           "true",
 	}
-	tu.cfgPage.open(prefill, false)
+	tu.cfgPage.open(prefill)
 	if !tu.cfgPage.isVisible() {
 		t.Fatal("configPage must be visible after open")
 	}

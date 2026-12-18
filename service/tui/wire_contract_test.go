@@ -24,8 +24,8 @@ func TestWireRunStateFixture(t *testing.T) {
 	if err := json.Unmarshal(readWireFixture(t, "runstate.json"), &rs); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if !rs.Running || rs.Fatal == nil || rs.Fatal.Text != "boom" {
-		t.Fatalf("runstate=%+v, want running with fatal text", rs)
+	if !rs.Running {
+		t.Fatalf("runstate=%+v, want running", rs)
 	}
 }
 

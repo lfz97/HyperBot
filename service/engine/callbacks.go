@@ -25,23 +25,7 @@ func newTokenClampFor(modelConfig config.Model) *TokenClampConfig {
 	}
 }
 
-func (r *runtimeState) newTokenClamp() *TokenClampConfig {
-	cfg := r.config.snapshot()
-	if cfg == nil {
-		return nil
-	}
-	return newTokenClampFor(cfg.Model)
-}
-
-// mainCallbacks 构建主 agent 的全量框架回调（WithModelCallbacks/WithToolCallbacks 为整体覆盖语义）。
-func (r *runtimeState) mainCallbacks() []llmagent.Option {
-	var modelConfig config.Model
-	if cfg := r.config.snapshot(); cfg != nil {
-		modelConfig = cfg.Model
-	}
-	return r.mainCallbacksWith(modelConfig)
-}
-
+// mainCallbacksWith 构建主 agent 的全量框架回调（WithModelCallbacks/WithToolCallbacks 为整体覆盖语义）。
 func (r *runtimeState) mainCallbacksWith(modelConfig config.Model) []llmagent.Option {
 	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(r.mainModelCallbacksWith(modelConfig)),
@@ -76,17 +60,9 @@ func (r *runtimeState) todoSnapshotAfterTool(
 	return nil, nil
 }
 
-// mainModelCallbacks 构建主 agent 的模型回调。max_tokens 钳制参数是本次装配时的
+// mainModelCallbacksWith 构建主 agent 的模型回调。max_tokens 钳制参数是本次装配时的
 // 配置快照，直接由闭包捕获：不放进 runtimeState 字段，避免热换模型更新快照时与
 // 上一代 agent 的在途 BeforeModel 回调并发读写同一份状态。
-func (r *runtimeState) mainModelCallbacks() *model.Callbacks {
-	var modelConfig config.Model
-	if cfg := r.config.snapshot(); cfg != nil {
-		modelConfig = cfg.Model
-	}
-	return r.mainModelCallbacksWith(modelConfig)
-}
-
 func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.Callbacks {
 	clamp := newTokenClampFor(modelConfig)
 	workspace := r.workspace
@@ -120,15 +96,7 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.C
 	)
 }
 
-// workerCallbacks 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
-func (r *runtimeState) workerCallbacks() []llmagent.Option {
-	var modelConfig config.Model
-	if cfg := r.config.snapshot(); cfg != nil {
-		modelConfig = cfg.Model
-	}
-	return r.workerCallbacksWith(modelConfig)
-}
-
+// workerCallbacksWith 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
 func (r *runtimeState) workerCallbacksWith(modelConfig config.Model) []llmagent.Option {
 	clamp := newTokenClampFor(modelConfig)
 	workspace := r.workspace
@@ -144,7 +112,6 @@ func (r *runtimeState) workerCallbacksWith(modelConfig config.Model) []llmagent.
 				injectBaseStatus(ctx, workspace, &status)
 
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
-				trimViewImages(args.Request.Messages, r.viewImageLimit())
 				clampMaxTokens(ctx, args.Request, clamp)
 				return nil, nil
 			},

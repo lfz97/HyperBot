@@ -124,12 +124,6 @@ func loadDiskConfig(path string) (*GatewayConfig, []string, error) {
 	return cfg, warnings, nil
 }
 
-// LoadGatewayConfig 从磁盘加载 gateway.json，并扫描同级 agents/ 下的有效 Agent 目录。
-func LoadGatewayConfig(path string) (*GatewayConfig, error) {
-	cfg, _, err := loadDiskConfig(path)
-	return cfg, err
-}
-
 // ValidateAPIType 校验模型协议类型是否为受支持的值。
 func ValidateAPIType(apiType string) error {
 	switch strings.ToLower(strings.TrimSpace(apiType)) {
@@ -239,7 +233,7 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 	if c.Models != nil {
 		cp.Models = make(map[string]config.Model, len(c.Models))
 		for k, m := range c.Models {
-			cp.Models[k] = cloneModel(m)
+			cp.Models[k] = m.Clone()
 		}
 	}
 	if c.Agents != nil {
@@ -249,49 +243,6 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 		}
 	}
 	return &cp
-}
-
-func cloneModel(m config.Model) config.Model {
-	cp := m
-	if m.MaxViewImages != nil {
-		limit := *m.MaxViewImages
-		cp.MaxViewImages = &limit
-	}
-	return cp
-}
-
-func cloneHttpMCPs(src []config.HttpMCP) []config.HttpMCP {
-	if src == nil {
-		return nil
-	}
-	out := make([]config.HttpMCP, len(src))
-	for i, h := range src {
-		out[i] = h
-		if len(h.Headers) > 0 {
-			hdrs := make(map[string]string, len(h.Headers))
-			for k, v := range h.Headers {
-				hdrs[k] = v
-			}
-			out[i].Headers = hdrs
-		}
-	}
-	return out
-}
-
-func cloneStdinMCPs(src []config.StdinMCP) []config.StdinMCP {
-	if src == nil {
-		return nil
-	}
-	out := make([]config.StdinMCP, len(src))
-	for i, s := range src {
-		out[i] = s
-		if len(s.Args) > 0 {
-			out[i].Args = append([]string(nil), s.Args...)
-		} else if s.Args != nil {
-			out[i].Args = []string{}
-		}
-	}
-	return out
 }
 
 // AgentDisplayName 返回 Agent 的展示名（缺省回退为 id 本身）。
@@ -330,7 +281,7 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	if !ok {
 		return nil, fmt.Errorf("agent %q references unknown model preset %q", agentID, presetName)
 	}
-	mdl := cloneModel(preset)
+	mdl := preset.Clone()
 	NormalizeModel(&mdl)
 
 	name := c.AgentDisplayName(agentID)
@@ -354,8 +305,8 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		AgentPrompt:  agentPrompt,
 		WorkerPrompt: workerPrompt,
 		Model:        mdl,
-		HttpMcp:      cloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:     cloneStdinMCPs(ag.StdinMcp),
+		HttpMcp:      config.CloneHttpMCPs(ag.HttpMcp),
+		StdinMcp:     config.CloneStdinMCPs(ag.StdinMcp),
 	}, nil
 }
 

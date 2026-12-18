@@ -55,7 +55,7 @@ func newViewTestEngine(r *fakeSteerRunner) *Engine {
 		r = &fakeSteerRunner{}
 	}
 	e := New()
-	e.runtime.agentRunner = &Agentrunner{Runner: r}
+	e.runtime.agentRunner = r
 	return e
 }
 
@@ -97,7 +97,7 @@ func TestEnqueueViewImageRequiresActiveRun(t *testing.T) {
 }
 
 func setViewLimit(e *Engine, limit int) {
-	e.runtime.config.replace(&config.Config{Model: config.Model{MaxViewImages: &limit}})
+	e.runtime.config.Store(&config.Config{Model: config.Model{MaxViewImages: &limit}})
 }
 
 func TestEnqueueViewImageUsesConfiguredLimit(t *testing.T) {
@@ -243,7 +243,7 @@ func TestEmitChoiceDropsViewMarkerMessage(t *testing.T) {
 	e := newViewTestEngine(nil)
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{})
+	e.runtime.config.Store(&config.Config{})
 
 	e.emitChoice(EventScope{SessionID: "s1"}, model.Choice{Index: 0, Message: viewMarkerMessage()}, false)
 

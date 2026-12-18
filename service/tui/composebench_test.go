@@ -108,11 +108,6 @@ func (f *fakeView) SubmitInput(agentID, userID, sessionID, line string) bool {
 	f.key(agentID, userID, sessionID)
 	return true
 }
-func (f *fakeView) Interrupt(agentID, userID, sessionID string) bool {
-	f.key(agentID, userID, sessionID)
-	f.interruptCalls++
-	return true
-}
 func (f *fakeView) PopLastQueued(agentID, userID, sessionID string) (string, bool) {
 	f.key(agentID, userID, sessionID)
 	f.popCalls++

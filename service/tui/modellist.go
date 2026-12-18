@@ -153,18 +153,9 @@ func (m *modelList) View(termWidth, termHeight int) string {
 	errBlock := ""
 	errLines := 0
 	if m.errText != "" {
-		wrapped := strings.Split(wrapStatusText(m.errText, textW-2), "\n")
-		var eb strings.Builder
-		eb.WriteByte('\n')
-		for i, ln := range wrapped {
-			prefix := "  "
-			if i == 0 {
-				prefix = "✗ "
-			}
-			eb.WriteString(colorText(cError, prefix+ln) + "\n")
-		}
-		errBlock = eb.String()
-		errLines = 1 + len(wrapped)
+		errs := renderModalError(m.errText, textW)
+		errBlock = "\n" + strings.Join(errs, "\n") + "\n"
+		errLines = 1 + len(errs)
 	}
 
 	// 行数：预设行 + (有预设时 1 空行) + "+ Add model" 行 + 标题与空行 + 错误行
@@ -281,31 +272,18 @@ doneDrop:
 }
 
 func fitCellLeft(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	sw := lipgloss.Width(s)
-	if sw > w {
-		s, sw = truncateByWidth(s, w)
-	}
-	if sw < w {
-		s += strings.Repeat(" ", w-sw)
-	}
-	return s
+	return padRightW(s, w)
 }
 
 func fitCellRight(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	sw := lipgloss.Width(s)
-	if sw > w {
-		s, sw = truncateByWidth(s, w)
-	}
+	out, sw := truncateW(s, w)
 	if sw < w {
-		s = strings.Repeat(" ", w-sw) + s
+		return strings.Repeat(" ", w-sw) + out
 	}
-	return s
+	return out
 }
 
 func (m *modelList) renderItems(textW int) string {
@@ -343,7 +321,7 @@ func (m *modelList) renderItems(textW int) string {
 
 		if selected {
 			line := strings.TrimRight(presetCell+metaStr, " ")
-			b.WriteString(prefix + lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(line) + "\n")
+			b.WriteString(prefix + selectedItemStyle.Render(line) + "\n")
 		} else {
 			line := colorText(cFgBase, presetCell)
 			if metaStr != "" {
@@ -361,7 +339,7 @@ func (m *modelList) renderItems(textW int) string {
 	addBody := colorText(cFgSubtle, modelAddLabel)
 	if addSelected {
 		addPrefix = "▶ "
-		addBody = lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(modelAddLabel)
+		addBody = selectedItemStyle.Render(modelAddLabel)
 	}
 	b.WriteString(addPrefix + addBody + "\n")
 	return b.String()

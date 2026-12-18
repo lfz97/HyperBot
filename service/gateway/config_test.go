@@ -68,9 +68,9 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg, err := LoadGatewayConfig(path)
+	cfg, _, err := loadDiskConfig(path)
 	if err != nil {
-		t.Fatalf("LoadGatewayConfig: %v", err)
+		t.Fatalf("loadDiskConfig: %v", err)
 	}
 	if got := cfg.Models["default"]; got.Model != "deepseek-reasoner" || got.APIType != config.APITypeOpenAI || got.MaxViewImagesLimit() != 0 {
 		t.Fatalf("normalized default model = %+v", got)

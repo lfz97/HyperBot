@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/models"
 	functionTools "HyperBot/service/engine/tools/functions"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
@@ -26,7 +27,7 @@ type agentRole struct {
 	toolsets    []tool.ToolSet
 	skillRepo   skill.Repository
 	withGoal    bool
-	// 须通过 mainCallbacks/workerCallbacks 整体装配，避免回调相互覆盖
+	// 须通过 mainCallbacksWith/workerCallbacksWith 整体装配，避免回调相互覆盖
 	callbacks []llmagent.Option
 }
 
@@ -37,8 +38,7 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 	tools = append(tools, role.extraTools...)
 
 	mcps := r.mcpToolsets
-	toolsets := make([]tool.ToolSet, 0, 1+len(mcps)+len(role.toolsets))
-	toolsets = append(toolsets, r.builtinToolsets...)
+	toolsets := make([]tool.ToolSet, 0, len(role.toolsets)+len(mcps))
 	toolsets = append(toolsets, role.toolsets...)
 	toolsets = append(toolsets, mcps...)
 
@@ -78,11 +78,12 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 		))
 	}
 	opts = append(opts, role.callbacks...)
-	return configBaseAgent(
-		role.name,
-		modelConfig,
-		opts,
-	)
+	mdl, err := models.New(modelConfig, models.Options{AllowImageContent: modelConfig.Vision})
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, llmagent.WithModel(mdl))
+	return llmagent.New(role.name, opts...), nil
 }
 
 func buildGenerationConfig(modelConfig config.Model) model.GenerationConfig {
@@ -97,11 +98,6 @@ func buildGenerationConfig(modelConfig config.Model) model.GenerationConfig {
 		genCfg.ThinkingEnabled = &enabled
 	}
 	return genCfg
-}
-
-// initMainAgent 使用当前配置快照装配交互式主 agent。
-func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
-	return r.initMainAgentWith(r.config.snapshot().Model)
 }
 
 func (r *runtimeState) initMainAgentWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {
@@ -125,15 +121,11 @@ func (r *runtimeState) initMainAgentWith(modelConfig config.Model) (*llmagent.LL
 		prompt:      r.systemPrompt,
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.displayName()),
 		extraTools:  extra,
+		toolsets:    r.builtinToolsets,
 		skillRepo:   r.mainSkillRepo(),
 		withGoal:    true,
 		callbacks:   r.mainCallbacksWith(modelConfig),
 	}, modelConfig)
-}
-
-// initWorker 使用当前配置快照装配无状态后台执行 Worker agent。
-func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
-	return r.initWorkerWith(r.config.snapshot().Model)
 }
 
 func (r *runtimeState) initWorkerWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {

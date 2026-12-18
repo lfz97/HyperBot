@@ -22,7 +22,6 @@ type EngineView interface {
 	QueuedJSON(agentID, userID, sessionID string) string
 	SkillItemsJSON(agentID string) string
 	SubmitInput(agentID, userID, sessionID, line string) bool
-	Interrupt(agentID, userID, sessionID string) bool
 	PopLastQueued(agentID, userID, sessionID string) (string, bool)
 	DrainQueued(agentID, userID, sessionID string) []string
 	InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool)
@@ -147,11 +146,6 @@ func (t *TUI) submitInput(line string) bool {
 	return t.engine.SubmitInput(tgt.agentID, tgt.userID, tgt.sessionID, line)
 }
 
-func (t *TUI) interrupt() bool {
-	tgt := t.currentTarget()
-	return t.engine.Interrupt(tgt.agentID, tgt.userID, tgt.sessionID)
-}
-
 func (t *TUI) popLastQueued() (string, bool) {
 	tgt := t.currentTarget()
 	return t.engine.PopLastQueued(tgt.agentID, tgt.userID, tgt.sessionID)
@@ -251,7 +245,7 @@ func (t *TUI) updateConfigCmd(agentID string, vals map[string]string) tea.Cmd {
 // reloadCmd 异步执行网关配置与目录显式重载（/reload 重载当前 Agent，/reload all 传空串重载全部 Agent）。
 func (t *TUI) reloadCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
-		return reloadDoneMsg{agentID: agentID, err: t.engine.Reload(agentID)}
+		return reloadDoneMsg{err: t.engine.Reload(agentID)}
 	}
 }
 
@@ -300,13 +294,13 @@ func (t *TUI) fetchModelPresetFields(preset string) (map[string]string, bool) {
 // switchModelCmd 异步切换当前 Agent 的模型预设（写回 agent.json 并进程内热换）。
 func (t *TUI) switchModelCmd(agentID, preset string) tea.Cmd {
 	return func() tea.Msg {
-		return modelSwitchedMsg{preset: preset, err: t.engine.SwitchModel(agentID, preset)}
+		return modelSwitchedMsg{err: t.engine.SwitchModel(agentID, preset)}
 	}
 }
 
 // saveModelPresetCmd 异步新增或更新模型预设（新增时自动切换当前 Agent 并热换）。
 func (t *TUI) saveModelPresetCmd(agentID, preset string, vals map[string]string, isNew bool) tea.Cmd {
 	return func() tea.Msg {
-		return modelSavedMsg{preset: preset, isNew: isNew, err: t.engine.SaveModelPreset(agentID, preset, vals, isNew)}
+		return modelSavedMsg{err: t.engine.SaveModelPreset(agentID, preset, vals, isNew)}
 	}
 }

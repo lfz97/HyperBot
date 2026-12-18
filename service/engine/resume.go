@@ -21,7 +21,7 @@ func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta
 	if userID == "" {
 		return nil, fmt.Errorf("user id is required")
 	}
-	cfg := e.runtime.config.snapshot()
+	cfg := e.runtime.config.Load()
 	if cfg == nil || e.runtime.sessionService == nil {
 		return nil, ErrEngineNotReady
 	}
@@ -71,7 +71,7 @@ func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSn
 	if userID == "" {
 		return nil, fmt.Errorf("user id is required")
 	}
-	cfg := e.runtime.config.snapshot()
+	cfg := e.runtime.config.Load()
 	if cfg == nil || e.runtime.sessionService == nil {
 		return nil, ErrEngineNotReady
 	}

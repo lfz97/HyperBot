@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,8 +13,6 @@ import (
 
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
-
-	"trpc.group/trpc-go/trpc-agent-go/log"
 )
 
 // agentIDPattern 约束目录式 Agent 的主键：小写字母开头，仅字母/数字/下划线/短横，最长 32。
@@ -197,9 +196,7 @@ func scanAgentsDir(configDir string, models map[string]config.Model) (map[string
 }
 
 func warnLogf(format string, args ...any) {
-	if log.Default != nil {
-		log.Default.Warnf(format, args...)
-	}
+	log.Printf("WARN "+format, args...)
 }
 
 func defaultModelPresetFor(models map[string]config.Model) string {
@@ -219,8 +216,8 @@ func defaultModelPresetFor(models map[string]config.Model) string {
 
 func cloneAgentConfig(ag AgentConfig) AgentConfig {
 	cp := ag
-	cp.HttpMcp = cloneHttpMCPs(ag.HttpMcp)
-	cp.StdinMcp = cloneStdinMCPs(ag.StdinMcp)
+	cp.HttpMcp = config.CloneHttpMCPs(ag.HttpMcp)
+	cp.StdinMcp = config.CloneStdinMCPs(ag.StdinMcp)
 	return cp
 }
 

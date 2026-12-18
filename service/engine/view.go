@@ -55,7 +55,7 @@ func (v *viewSteer) clear(requestID string) {
 
 // viewImageLimit 返回当前配置的图片上限；未配置 config 时回退默认值。
 func (r *runtimeState) viewImageLimit() int {
-	if cfg := r.config.snapshot(); cfg != nil {
+	if cfg := r.config.Load(); cfg != nil {
 		return cfg.Model.MaxViewImagesLimit()
 	}
 	return config.DefaultMaxViewImages
@@ -123,7 +123,7 @@ func (r *runtimeState) enqueueViewImage(ctx context.Context, message model.Messa
 		return fmt.Errorf("too many image deliveries in this turn (max %d)", limit)
 	}
 	if err := runner.EnqueueUserMessage(
-		r.agentRunner.Runner,
+		r.agentRunner,
 		requestID,
 		message,
 	); err != nil {

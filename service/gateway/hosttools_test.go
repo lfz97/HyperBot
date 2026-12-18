@@ -420,7 +420,7 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 
 	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
 	cfgPath := gw.store.Options().ConfigPath
-	disk, err := LoadGatewayConfig(cfgPath)
+	disk, _, err := loadDiskConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}

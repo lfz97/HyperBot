@@ -326,7 +326,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 
 	// 4. 若从 gateway.json 删掉了 ops 使用的模型预设 "alt"，Reload 后 ops 必须按失效淘汰
-	diskCfg, err := LoadGatewayConfig(cfgPath)
+	diskCfg, _, err := loadDiskConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}

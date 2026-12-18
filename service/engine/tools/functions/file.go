@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -228,36 +229,39 @@ func readFileLines(workDir string, req readFileRequest) (map[string]string, erro
 	const overheadReserve = 512
 	limitBudget := modeltext.MaxInlineBytes - overheadReserve
 	singleLineTruncated := false
-	var formatted string
-	for {
-		formatted = formatCollected(collected)
-		if modeltext.Size(formatted) <= limitBudget {
-			break
-		}
-		if len(collected) > 1 {
-			collected = collected[:len(collected)-1]
-			budgetTruncated = true
-			continue
-		}
-		singleLineTruncated = true
+	formatted := formatCollected(collected)
+	if modeltext.Size(formatted) > limitBudget {
 		budgetTruncated = true
-		prefix := fmt.Sprintf("%d | ", startLine)
-		raw := []byte(collected[0])
-		capBytes := len(raw)
-		for capBytes > 0 {
-			capBytes /= 2
-			trimmed := modeltext.TrimPartialRune(raw[:capBytes])
-			if len(trimmed) == 0 && capBytes > 0 {
-				trimmed = raw[:capBytes]
-			}
-			candidate := prefix + string(trimmed)
-			if modeltext.Size(candidate) <= limitBudget || capBytes <= 1 {
-				collected[0] = string(trimmed)
-				formatted = candidate
-				break
+		if len(collected) > 1 {
+			firstExceed := sort.Search(len(collected), func(k int) bool {
+				return k > 0 && modeltext.Size(formatCollected(collected[:k])) > limitBudget
+			})
+			if firstExceed > 1 {
+				collected = collected[:firstExceed-1]
+				formatted = formatCollected(collected)
+			} else {
+				collected = collected[:1]
 			}
 		}
-		break
+		if len(collected) == 1 && modeltext.Size(formatCollected(collected)) > limitBudget {
+			singleLineTruncated = true
+			prefix := fmt.Sprintf("%d | ", startLine)
+			raw := []byte(collected[0])
+			capBytes := len(raw)
+			for capBytes > 0 {
+				capBytes /= 2
+				trimmed := modeltext.TrimPartialRune(raw[:capBytes])
+				if len(trimmed) == 0 && capBytes > 0 {
+					trimmed = raw[:capBytes]
+				}
+				candidate := prefix + string(trimmed)
+				if modeltext.Size(candidate) <= limitBudget || capBytes <= 1 {
+					collected[0] = string(trimmed)
+					formatted = candidate
+					break
+				}
+			}
+		}
 	}
 
 	actualEnd := startLine + len(collected) - 1
@@ -307,32 +311,26 @@ func editFileInDir(_ context.Context, workDir string, req editFileRequest) (map[
 		return nil, errors.New("`Old` cannot be empty")
 	}
 	target := resolvePath(workDir, req.Path)
+	perm := os.FileMode(0644)
+	if info, statErr := os.Stat(target); statErr == nil {
+		perm = info.Mode().Perm()
+	}
 	oldBytes, err := os.ReadFile(target)
 	if err != nil {
 		return nil, err
 	}
 	oldContent := string(oldBytes)
 
-	Indexes := []int{}
-	offset := 0
-	for {
-		idx := strings.Index(oldContent[offset:], req.Old)
-		if idx == -1 {
-			break
-		}
-		offset += idx
-		Indexes = append(Indexes, offset)
-		offset += len(req.Old)
-	}
-	if len(Indexes) == 0 {
+	count := strings.Count(oldContent, req.Old)
+	if count == 0 {
 		return nil, errors.New("`Old` content not found in file")
 	}
-	if !req.ReplaceAll && len(Indexes) > 1 {
+	if !req.ReplaceAll && count > 1 {
 		return nil, errors.New("multiple matches found for `Old`, but `ReplaceAll` is false")
 	}
 
 	newContent := strings.ReplaceAll(oldContent, req.Old, req.New)
-	err = os.WriteFile(target, []byte(newContent), 0644)
+	err = os.WriteFile(target, []byte(newContent), perm)
 	if err != nil {
 		return nil, err
 	}
@@ -551,10 +549,6 @@ type deleteFileRequest struct {
 	Path string `json:"Path" jsonschema:"description=Path of the file or directory to delete."`
 }
 
-func DeleteFile(ctx context.Context, req deleteFileRequest) (map[string]string, error) {
-	return deleteFileInDir(ctx, "", req)
-}
-
 func deleteFileInDir(_ context.Context, workDir string, req deleteFileRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` cannot be empty")
@@ -570,10 +564,6 @@ func deleteFileInDir(_ context.Context, workDir string, req deleteFileRequest) (
 
 type fileStatRequest struct {
 	Path string `json:"Path" jsonschema:"description=Path of the file or directory to inspect."`
-}
-
-func FileStat(ctx context.Context, req fileStatRequest) (map[string]string, error) {
-	return fileStatInDir(ctx, "", req)
 }
 
 func fileStatInDir(_ context.Context, workDir string, req fileStatRequest) (map[string]string, error) {
@@ -596,10 +586,6 @@ func fileStatInDir(_ context.Context, workDir string, req fileStatRequest) (map[
 type diffFilesRequest struct {
 	PathA string `json:"PathA" jsonschema:"description=Path of the first file to compare."`
 	PathB string `json:"PathB" jsonschema:"description=Path of the second file to compare."`
-}
-
-func DiffFiles(ctx context.Context, req diffFilesRequest) (map[string]string, error) {
-	return diffFilesInDir(ctx, "", req)
 }
 
 func diffFilesInDir(_ context.Context, workDir string, req diffFilesRequest) (map[string]string, error) {

@@ -11,6 +11,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
+const (
+	defaultErrorMaxTimes = 3
+	defaultErrorSleepGap = 3 * time.Second
+)
+
 type runOnceStatus int
 
 const (
@@ -55,17 +60,17 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	}
 
 	prompt := req.Prompt
+	streak := 0
 	for {
-		if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
+		if ar.ctx.Err() != nil {
 			return TurnOutcomeCancelled
 		}
 		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销。
-		switch e.agentRunOnce(ar, scope, prompt) {
+		switch e.agentRunOnce(ar, scope, prompt, &streak) {
 		case runOnceCancelled:
 			return TurnOutcomeCancelled
 		case runOnceCompleted:
-			// 取消后完成事件可能被已取消的 ctx 截断，需在此兜底消费取消标志。
-			if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
+			if ar.ctx.Err() != nil {
 				return TurnOutcomeCancelled
 			}
 			return TurnOutcomeCompleted
@@ -73,13 +78,13 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			e.runtime.sink.restoreSteer(scope)
 		}
 
-		n, exhausted := ar.retryFail()
-		if exhausted {
-			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", n))
+		streak++
+		if streak >= defaultErrorMaxTimes {
+			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", streak))
 			return TurnOutcomeFailed
 		}
-		backoff := ar.retryBackoff()
-		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, n, ar.retryLimit()))
+		backoff := e.errorSleepGap()
+		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, streak, defaultErrorMaxTimes))
 		if !e.retrySleep(ar, backoff) {
 			return TurnOutcomeCancelled
 		}
@@ -88,49 +93,48 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	}
 }
 
+func (e *Engine) errorSleepGap() time.Duration {
+	if e.retryGap > 0 {
+		return e.retryGap
+	}
+	return defaultErrorSleepGap
+}
+
 // Cancel 按 requestID 取消在途运行，空闲或找不到对应运行返回 false。
 func (e *Engine) Cancel(requestID string) bool {
 	ar := e.runs.cancel(requestID)
 	if ar == nil {
 		return false
 	}
-	if runner := e.runtime.agentRunner; runner != nil && runner.Runner != nil {
-		runner.Runner.Cancel(ar.reqID)
+	if r := e.runtime.agentRunner; r != nil {
+		r.Cancel(ar.reqID)
 	}
 	return true
 }
 
-// retrySleep 按短周期轮询执行可中断的退避等待，被取消时返回 false。
+// retrySleep 执行可中断的退避等待，被取消时返回 false。
 func (e *Engine) retrySleep(ar *activeRun, d time.Duration) bool {
-	const tick = 200 * time.Millisecond
-	deadline := time.Now().Add(d)
-	for {
-		if ar.consumeCancelRequested() || ar.ctx.Err() != nil {
-			return false
-		}
-		remain := time.Until(deadline)
-		if remain <= 0 {
-			return true
-		}
-		if remain > tick {
-			remain = tick
-		}
-		select {
-		case <-ar.ctx.Done():
-			return false
-		case <-time.After(remain):
-		}
+	if ar.ctx.Err() != nil {
+		return false
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ar.ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
 // agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件。
-func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string) runOnceStatus {
-	runner := e.runtime.agentRunner
-	if runner == nil || runner.Runner == nil {
+func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string, streak *int) runOnceStatus {
+	r := e.runtime.agentRunner
+	if r == nil {
 		e.runtime.sink.emitTyped(scope, RecError, "AgentRunner.Run failed: runner is not ready")
 		return runOnceFailed
 	}
-	eventChan, err := runner.Runner.Run(
+	eventChan, err := r.Run(
 		ar.ctx,
 		scope.UserID,
 		scope.SessionID,
@@ -144,7 +148,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		agent.WithLatencyDiagnosticsEvents(false),
 	)
 	if err != nil {
-		if ar.ctx.Err() != nil || ar.consumeCancelRequested() {
+		if ar.ctx.Err() != nil {
 			return runOnceCancelled
 		}
 		e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
@@ -169,8 +173,8 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {
 			steerEvt := isSteerConsumedEvent(event)
-			if !steerEvt {
-				ar.retryRecharge() // 收到流式响应即重置连续失败计数
+			if !steerEvt && streak != nil {
+				*streak = 0 // 收到流式响应即重置连续失败计数
 			}
 			for _, choice := range event.Response.Choices {
 				e.emitChoice(scope, choice, event.Response.IsPartial)
@@ -194,7 +198,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 
 func (e *Engine) emitChoice(scope EventScope, choice model.Choice, isPartial bool) {
 	stream := false
-	if cfg := e.runtime.config.snapshot(); cfg != nil {
+	if cfg := e.runtime.config.Load(); cfg != nil {
 		stream = cfg.Model.Stream
 	}
 	e.runtime.sink.emitChoice(scope, choice, isPartial, stream)

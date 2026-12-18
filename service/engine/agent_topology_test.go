@@ -29,7 +29,7 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	r.agentName = "HyperBot"
 	r.systemPrompt = "MAIN PROMPT"
 	r.workerPrompt = "WORKER PROMPT"
-	r.config.replace(&config.Config{Model: m})
+	r.config.Store(&config.Config{Model: m})
 	// 使用空临时目录构造 SkillRepo，避免 WithSkills 在 nil repo 时触发 panic
 	repo, err := skill.NewFSRepository(t.TempDir())
 	if err != nil {
@@ -72,11 +72,11 @@ func toolNameSet(tools []tool.Tool) map[string]bool {
 func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorker()
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 	}
 }
 
-// TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见。
+// TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见，且 Worker 不得混入主 agent 的 localexec。
 func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	if err := e.runtime.buildBuiltinAssets(); err != nil {
@@ -139,16 +139,41 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	if e.runtime.builtinToolsets[0] == e.runtime.workerToolsets[0] {
 		t.Fatal("main and worker must not share a localexec toolset instance")
 	}
+
+	m := e.runtime.config.Load().Model
+	main, err := e.runtime.initMainAgentWith(m)
+	if err != nil {
+		t.Fatalf("initMainAgentWith: %v", err)
+	}
+	worker, err := e.runtime.initWorkerWith(m)
+	if err != nil {
+		t.Fatalf("initWorkerWith: %v", err)
+	}
+	countTool := func(tools []tool.Tool, name string) int {
+		n := 0
+		for _, tl := range tools {
+			if d := tl.Declaration(); d != nil && d.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countTool(main.Tools(), "command_run"); got != 1 {
+		t.Fatalf("main command_run count = %d, want 1", got)
+	}
+	if got := countTool(worker.Tools(), "command_run"); got != 1 {
+		t.Fatalf("worker command_run count = %d, want 1 (must not inherit main's localexec)", got)
+	}
 }
 
 func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorker()
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -159,18 +184,18 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 		t.Fatal("worker must never see the view_image tool")
 	}
 
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err = e.runtime.initMainAgent()
+	main, err = e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent (vision): %v", err)
 	}
-	worker, err = e.runtime.initWorker()
+	worker, err = e.runtime.initWorkerWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initWorker (vision): %v", err)
 	}
@@ -184,14 +209,14 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 
 func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
@@ -205,14 +230,14 @@ func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
 
 func TestViewToolIsCallableThroughFramework(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "test-model",
 		MaxTokens:     1024,
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
@@ -275,7 +300,7 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	hostTool := functionTools.GetTodoTools()[0]
 	e := New(WithHostTools(hostTool))
 	e.runtime.agentID = "main"
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType: "openai", Model: "test-model", MaxTokens: 1024, ContextWindow: 8192,
 	}})
 	repo, err := skill.NewFSRepository(t.TempDir())
@@ -286,11 +311,11 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	e.runtime.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.runtime.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorker()
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}

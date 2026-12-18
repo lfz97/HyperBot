@@ -191,9 +191,18 @@ func spanByID(spans []blockSpan, id string) (blockSpan, bool) {
 	return blockSpan{}, false
 }
 
+func (t *TUI) hasVisibleModal() bool {
+	return t.cfgPage.isVisible() ||
+		(t.agentCreate != nil && t.agentCreate.isVisible()) ||
+		(t.modelList != nil && t.modelList.isVisible()) ||
+		(t.agentList != nil && t.agentList.isVisible()) ||
+		(t.slashPopup != nil && t.slashPopup.isVisible()) ||
+		(t.resume != nil && t.resume.isVisible())
+}
+
 // mouseClickHandler 处理消息区左键点击，切换块折叠态并设置滚动锚点。
 func (t *TUI) mouseClickHandler(m tea.MouseClickMsg) (tea.Model, tea.Cmd) {
-	if m.Button != tea.MouseLeft || t.slashPopup.isVisible() || t.resume.isVisible() {
+	if m.Button != tea.MouseLeft || t.hasVisibleModal() {
 		return t, nil
 	}
 	if m.Y >= t.vp.Height() { // 忽略视口下方点击，防止上滚回看时误命中屏幕外块头

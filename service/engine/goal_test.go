@@ -15,8 +15,8 @@ import (
 func newGoalTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	e := New()
-	e.runtime.config.replace(&config.Config{})
-	e.runtime.agentRunner = &Agentrunner{}
+	e.runtime.config.Store(&config.Config{})
+	e.runtime.agentRunner = nil
 	e.runtime.sessionService = inmemory.NewSessionService()
 	t.Cleanup(func() {
 		if e.runtime.sessionService != nil {
@@ -120,8 +120,8 @@ func TestStartGoalRejectsEmptyInputs(t *testing.T) {
 
 func TestStartGoalRequiresSessionService(t *testing.T) {
 	e := New()
-	e.runtime.config.replace(&config.Config{})
-	e.runtime.agentRunner = &Agentrunner{}
+	e.runtime.config.Store(&config.Config{})
+	e.runtime.agentRunner = nil
 
 	if err := e.StartGoal(context.Background(), "user", "session", "investigate"); !errors.Is(err, ErrEngineNotReady) {
 		t.Fatalf("nil session service err = %v, want ErrEngineNotReady", err)

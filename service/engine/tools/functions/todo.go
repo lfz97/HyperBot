@@ -15,9 +15,6 @@ import (
 // TodoWriteToolName 是框架内置 todo_write 工具的注册名，供引擎回调识别。
 const TodoWriteToolName = "todo_write"
 
-// todoWriteToolName 保留包内旧名，避免既有引用无谓改名。
-const todoWriteToolName = TodoWriteToolName
-
 // GetTodoTools 返回经精简格式化包装的 todo_write 任务清单工具（按 invocation branch 隔离）。
 func GetTodoTools() []tool.Tool {
 	return []tool.Tool{todoTool{Tool: todo.New(todo.WithClearOnAllDone(false))}}

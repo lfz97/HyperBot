@@ -28,7 +28,7 @@ func decodeJSON(t *testing.T, raw []byte) any {
 func TestWireFixturesMatchGatewayStructs(t *testing.T) {
 	ts := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	cases := map[string]any{
-		"runstate.json":   RunState{Running: true, Fatal: &Fatal{Text: "boom"}},
+		"runstate.json":   RunState{Running: true},
 		"notice.json":     engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new", SetAt: ts},
 		"startup.json":    StartupInfo{Model: "deepseek-reasoner", ContextWindow: 128000, Endpoint: "api.example.com", CWD: "~/workspace", Tools: 12, Skills: 3, MCP: 1, Agent: "main", Session: "abcd1234"},
 		"resumeitem.json":  ResumeItem{ID: "s-1", Title: "hello", UpdatedAt: "12-11 20:00", Current: true, Workspace: "/tmp/ws"},

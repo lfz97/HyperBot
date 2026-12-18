@@ -184,8 +184,8 @@ func (g *Gateway) toolAddAgent(ctx context.Context, req addAgentRequest) (map[st
 	ag := AgentConfig{
 		Name:     strings.TrimSpace(req.Name),
 		Model:    preset,
-		HttpMcp:  cloneHttpMCPs(req.HttpMcp),
-		StdinMcp: cloneStdinMCPs(req.StdinMcp),
+		HttpMcp:  config.CloneHttpMCPs(req.HttpMcp),
+		StdinMcp: config.CloneStdinMCPs(req.StdinMcp),
 	}
 	if ag.Name == "" {
 		ag.Name = id

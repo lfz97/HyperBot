@@ -41,7 +41,7 @@ Each agent lives in its own package directory under `<config_dir>/agents/<agent-
 - **Activation**: Report the written skill path and ask the user to run `/reload` (or `/reload all` for shared skills), which updates the TUI `/` menu on the next turn. A user skill named `hyperbot-guide` overrides this built-in guide.
 
 ### Persona Files
-Changes to `gateway.json`, `agents/*/agent.json`, skills, and persona files take effect after explicit `/reload` (current agent) or `/reload all` (all agents), retiring active turns gracefully without interrupting them. Each persona file is capped at 16000 runes and the assembled prompt at 32000 runes:
+Changes to `gateway.json`, `agents/*/agent.json`, skills, and persona files take effect after explicit `/reload` (current agent) or `/reload all` (all agents) once those agents are idle. Each persona file is capped at 16000 runes and the assembled prompt at 32000 runes:
 - `<data_dir>/SOUL.md` — persona, voice, and tone.
 - `<data_dir>/AGENTS.md` — operating rules, boundaries, and delivery standards.
 - `<data_dir>/USER.md` (falls back to `<config_dir>/USER.md`) — stable facts and preferences about the user.
@@ -60,7 +60,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.
-  - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas for the current agent or all agents without stopping active turns.
+  - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas once the targeted agent(s) are idle.
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns.
   - `/add-agent` / `/add-agent <name>` — create a new agent interactively or by name and switch to it.
   - `/resume` / `/resume all` — switch/restore sessions (`Tab` toggles current vs. all workspaces).

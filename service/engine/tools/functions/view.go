@@ -1,14 +1,14 @@
 package functionTools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"image"
 	"os"
 	"strings"
 
-	"github.com/h2non/filetype"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
@@ -52,13 +52,28 @@ func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (ma
 		return nil, errors.New("`Path` cannot be empty")
 	}
 	resolved := resolvePath(workDir, path)
-	format, err := checkImage(resolved)
+	info, err := os.Stat(resolved)
 	if err != nil {
 		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("path is a directory")
+	}
+	if info.Size() > maxInputBytes {
+		return nil, fmt.Errorf("image too large: %d bytes (max %d)", info.Size(), maxInputBytes)
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return nil, err
+	}
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("unsupported image type: %w (supported: png, jpeg, webp, gif)", err)
+	}
+	switch format {
+	case "png", "jpeg", "webp", "gif":
+	default:
+		return nil, fmt.Errorf("unsupported image type %q (supported: png, jpeg, webp, gif)", format)
 	}
 	out, outFormat, note, err := compressImage(data, format)
 	if err != nil {
@@ -77,48 +92,6 @@ func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (ma
 		result[viewImageNoteKey] = note
 	}
 	return result, nil
-}
-
-// viewImageFormats 限制允许的图片 MIME 白名单，并将 jpg 统一映射为 jpeg 以兼容各 provider。
-var viewImageFormats = map[string]string{
-	"image/png":  "png",
-	"image/jpeg": "jpeg",
-	"image/webp": "webp",
-	"image/gif":  "gif",
-}
-
-// checkImage 校验图片路径、体积上限并通过文件头魔数探测返回图片格式。
-func checkImage(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
-		return "", errors.New("path is a directory")
-	}
-	if info.Size() > maxInputBytes {
-		return "", fmt.Errorf("image too large: %d bytes (max %d)", info.Size(), maxInputBytes)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	head := make([]byte, 512)
-	n, err := io.ReadFull(f, head)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return "", err
-	}
-	kind, _ := filetype.Match(head[:n]) // 未知类型返回 Unknown 而非靠 err 区分
-	mime := kind.MIME.Value
-	if mime == "" {
-		mime = "unrecognized content"
-	}
-	format, ok := viewImageFormats[mime]
-	if !ok {
-		return "", fmt.Errorf("unsupported image type %q (supported: png, jpeg, webp, gif)", mime)
-	}
-	return format, nil
 }
 
 // ParseViewImageResult 从工具结果中提取可投递的压缩图片信息，无效或失败结果返回 false。

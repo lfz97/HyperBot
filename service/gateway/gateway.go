@@ -46,8 +46,6 @@ type Gateway struct {
 	rooms map[SessionKey]*sessionRoom
 
 	bootState    string
-	startupOK    bool
-	fatal        *Fatal
 	globalNotice engine.Notice
 
 	wg        sync.WaitGroup
@@ -177,7 +175,6 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	for _, n := range notices {
 		g.applyGlobalNoticeLocked(n)
 	}
-	g.startupOK = true
 	g.bootState = BootReady
 	g.mu.Unlock()
 	return nil
@@ -415,10 +412,6 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 		discard.SetSink(nil)
 		discard.Shutdown()
 	}
-}
-
-func (g *Gateway) normalizeKey(key SessionKey) SessionKey {
-	return normalizeSessionKey(key)
 }
 
 func normalizeSessionKey(key SessionKey) SessionKey {

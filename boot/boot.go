@@ -42,13 +42,7 @@ func Boot() error {
 	})
 
 	gw := gateway.New(gateway.Options{
-		Store: store,
-		EngineFactory: func(_ string, opts gateway.EngineOptions) gateway.Engine {
-			return engine.New(
-				engine.WithHostTools(opts.HostTools...),
-				engine.WithBuiltinSkills(opts.BuiltinSkills),
-			)
-		},
+		Store:          store,
 		InitialNotices: env.Notices,
 		OnObservability: func(obs config.Observability) []engine.Notice {
 			if ob != nil {

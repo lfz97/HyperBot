@@ -28,7 +28,7 @@ type sessionRoom struct {
 	version       uint64
 	notice        engine.Notice
 	todos         []todo.Item
-	todoDismissed string
+	todoDismissed bool
 
 	queued        []string
 	inflightSteer []string
@@ -103,31 +103,25 @@ func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
 	} else {
 		r.todos = append([]todo.Item(nil), items...)
 	}
-	r.todoDismissed = ""
+	r.todoDismissed = false
 }
 
 // requestTodoDismissLocked 在用户提交新输入时将“全部完成”的清单快照标记为隐藏。
 // 只影响展示策略，不触碰持久化会话状态。
 func (r *sessionRoom) requestTodoDismissLocked() {
-	if len(r.todos) == 0 || !allTodosCompleted(r.todos) {
-		return
-	}
-	if b, err := json.Marshal(r.todos); err == nil {
-		r.todoDismissed = string(b)
+	if allTodosCompleted(r.todos) {
+		r.todoDismissed = true
 	}
 }
 
 func (r *sessionRoom) todoJSON() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.todos) == 0 {
+	if len(r.todos) == 0 || r.todoDismissed {
 		return "[]"
 	}
 	b, err := json.Marshal(r.todos)
 	if err != nil {
-		return "[]"
-	}
-	if r.todoDismissed == string(b) && allTodosCompleted(r.todos) {
 		return "[]"
 	}
 	return string(b)

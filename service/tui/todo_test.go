@@ -38,7 +38,7 @@ func todoToolCallRecord(t *testing.T, typ, callID, argsJSON string) string {
 		Role: "assistant",
 		ToolCalls: []wireToolCallSpec{{
 			ID:       callID,
-			Function: wireToolFunction{Name: todoWriteToolName, Arguments: argsJSON},
+			Function: wireToolFunction{Name: "todo_write", Arguments: argsJSON},
 		}},
 	})
 }

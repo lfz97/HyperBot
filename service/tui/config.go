@@ -26,9 +26,9 @@ func LoadOrCreateConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("tui config path is required")
 	}
 
+	var cfg Config
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		var cfg Config
 		if err := json.Unmarshal(raw, &cfg); err != nil {
 			return Config{}, fmt.Errorf("parse tui config %s: %w", path, err)
 		}
@@ -36,17 +36,11 @@ func LoadOrCreateConfig(path string) (Config, error) {
 		if cfg.UserID != "" {
 			return cfg, nil
 		}
-		cfg.UserID = uuid.NewString()
-		if err := writeTUIConfigAtomic(path, cfg); err != nil {
-			return Config{}, err
-		}
-		return cfg, nil
-	}
-	if !os.IsNotExist(err) {
+	} else if !os.IsNotExist(err) {
 		return Config{}, fmt.Errorf("read tui config %s: %w", path, err)
 	}
 
-	cfg := Config{UserID: uuid.NewString()}
+	cfg.UserID = uuid.NewString()
 	if err := writeTUIConfigAtomic(path, cfg); err != nil {
 		return Config{}, err
 	}

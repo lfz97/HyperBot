@@ -87,7 +87,7 @@ func TestRenameAgentKeepsSessionHistory(t *testing.T) {
 	}
 
 	// 改展示名重载（重建新 Engine）：存储主键仍是 agentID，历史必须照常可见
-	renamed := e.runtime.config.snapshot().Clone()
+	renamed := e.runtime.config.Load().Clone()
 	renamed.AgentName = "代码审查员"
 	e.Shutdown()
 	e2 := New()

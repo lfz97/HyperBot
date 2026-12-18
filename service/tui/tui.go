@@ -68,12 +68,10 @@ type TUI struct {
 	toolRender *toolRenderer
 
 	// 以下状态仅在事件循环内读写。
-	viewText     string
-	todoText     string
-	queuedText   string
-	running      bool
-	fatalHandled bool
-	waitingKey   bool
+	viewText   string
+	todoText   string
+	queuedText string
+	running    bool
 }
 
 // NewTui 组装主界面与子组件，并注入引擎状态源。
@@ -197,11 +195,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		page.visible = false
 		page.returnToModels = false
-		t.syncBootstrapMeta()
-		t.bannerGen.Add(1)
-		t.forceCompose.Store(true)
-		t.vp.GotoBottom()
-		t.recalcComponentSize()
+		t.refreshAfterMutation(true)
 		return t, nil
 
 	case modelSwitchedMsg:
@@ -218,27 +212,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if m.err != nil {
 			return t, nil
 		}
-		t.syncBootstrapMeta()
-		t.bannerGen.Add(1)
-		t.forceCompose.Store(true)
-		t.vp.GotoBottom()
-		t.recalcComponentSize()
-		return t, nil
-
-	case modelSavedMsg:
-		page := t.cfgPage
-		page.busy = false
-		if m.err != nil {
-			page.errText = m.err.Error()
-			return t, nil
-		}
-		page.visible = false
-		page.returnToModels = false
-		t.syncBootstrapMeta()
-		t.bannerGen.Add(1)
-		t.forceCompose.Store(true)
-		t.vp.GotoBottom()
-		t.recalcComponentSize()
+		t.refreshAfterMutation(true)
 		return t, nil
 
 	case reloadDoneMsg:
@@ -247,10 +221,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if bs, ok := t.syncBootstrapMeta(); ok && cur != "" && !t.hasAgent(cur) && len(bs.Agents) > 0 {
 				t.enterAgent(bs.Agents[0].ID)
 			}
-			t.bannerGen.Add(1)
-			t.forceCompose.Store(true)
-			t.vp.GotoBottom()
-			t.recalcComponentSize()
+			t.refreshAfterMutation(false)
 		}
 		return t, nil
 
@@ -277,10 +248,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.syncBootstrapMeta()
 		t.enterAgent(m.agentID)
 		t.setLocalNotice("success", "agent_created", map[string]string{"id": m.agentID})
-		t.bannerGen.Add(1)
-		t.forceCompose.Store(true)
-		t.vp.GotoBottom()
-		t.recalcComponentSize()
+		t.refreshAfterMutation(false)
 		return t, nil
 
 	case pullSkipMsg: // 坏帧保活，仅续拉取链
@@ -296,6 +264,16 @@ func (t *TUI) View() tea.View {
 	v.MouseMode = tea.MouseModeCellMotion
 	v.AltScreen = true
 	return v
+}
+
+func (t *TUI) refreshAfterMutation(syncMeta bool) {
+	if syncMeta {
+		t.syncBootstrapMeta()
+	}
+	t.bannerGen.Add(1)
+	t.forceCompose.Store(true)
+	t.vp.GotoBottom()
+	t.recalcComponentSize()
 }
 
 // Run 启动 bubbletea 事件循环并阻塞至退出。

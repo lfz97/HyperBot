@@ -281,7 +281,8 @@ func (v testView) SubmitInput(line string) bool {
 	return v.gw.SubmitInput(v.key.AgentID, v.key.UserID, v.key.SessionID, line)
 }
 func (v testView) Interrupt() bool {
-	return v.gw.Interrupt(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	_, ok := v.gw.InterruptAndDrainQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return ok
 }
 func (v testView) PopLastQueued() (string, bool) {
 	return v.gw.PopLastQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
@@ -350,7 +351,7 @@ func readConfigState(t *testing.T, v testView) (string, map[string]string) {
 
 func waitKeyIdle(t *testing.T, gw *Gateway, key SessionKey) {
 	t.Helper()
-	key = gw.normalizeKey(key)
+	key = normalizeSessionKey(key)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		gw.mu.Lock()
@@ -475,15 +476,12 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 		t.Fatal("StartupInfoJSON must be false before config applied")
 	}
 
-	// 1. UpdateConfig 校验失败：返回错误供界面重试，不写盘、绝不置 fatal。
+	// 1. UpdateConfig 校验失败：返回错误供界面重试，不写盘。
 	if err := v.UpdateConfig(map[string]string{"model": ""}); err == nil {
 		t.Fatal("expected save config error")
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("failed UpdateConfig must not touch disk, stat err = %v", err)
-	}
-	if rs := readRunState(t, v); rs.Fatal != nil {
-		t.Fatalf("config error must not set fatal, got %+v", rs.Fatal)
 	}
 	if state, _ := readConfigState(t, v); state != BootConfigNeeded {
 		t.Fatalf("state after failed save = %q, want config", state)
@@ -501,9 +499,6 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	}
 	if err := v.UpdateConfig(placeholderVals); err == nil {
 		t.Fatal("expected placeholder apikey error")
-	}
-	if rs := readRunState(t, v); rs.Fatal != nil {
-		t.Fatalf("config validation error during first startup must not set fatal, got %+v", rs.Fatal)
 	}
 	if state, _ := readConfigState(t, v); state != BootConfigNeeded {
 		t.Fatalf("state after placeholder apikey = %q, want config", state)
@@ -1445,7 +1440,7 @@ func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
 	v := openTestView(gw, "sess-reload")
 
 	// 手动修改磁盘 gateway.json，Submit 不得自动重载，需显式调用 Reload("")
-	disk, err := LoadGatewayConfig(cfgPath)
+	disk, _, err := loadDiskConfig(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1939,8 +1934,8 @@ func TestReloadRejectedWhileTargetAgentBusy(t *testing.T) {
 		t.Fatalf("rejected mid-turn Reload must leave active=newEng, got active=%v", active == newEng)
 	}
 
-	if !gw.InterruptKey(key) {
-		t.Fatal("InterruptKey must succeed on running engine")
+	if _, ok := gw.InterruptAndDrainQueued(key.AgentID, key.UserID, key.SessionID); !ok {
+		t.Fatal("InterruptAndDrainQueued must succeed on running engine")
 	}
 	waitKeyIdle(t, gw, key)
 
@@ -1970,8 +1965,8 @@ func TestGatewayRejectsEmptyUserID(t *testing.T) {
 	if reqID, ok := gw.Submit(SessionKey{AgentID: testAgentID, UserID: "  ", SessionID: "s-1"}, "hi"); ok || reqID != "" {
 		t.Fatalf("Submit with empty userID = (%q, %v), want rejected", reqID, ok)
 	}
-	if gw.InterruptKey(SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}) {
-		t.Fatal("InterruptKey with empty userID must return false")
+	if _, ok := gw.InterruptAndDrainQueued(testAgentID, "", "s-1"); ok {
+		t.Fatal("InterruptAndDrainQueued with empty userID must return false")
 	}
 	if gw.NewSession(testAgentID, " ", "s-1") {
 		t.Fatal("NewSession with empty userID must return false")
@@ -2224,8 +2219,8 @@ func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
 			t.Fatal("timed out waiting for cold start entry")
 		}
 
-		if !gw.InterruptKey(key1) {
-			t.Fatal("InterruptKey(key1) during cold start must return true")
+		if _, ok := gw.InterruptAndDrainQueued(key1.AgentID, key1.UserID, key1.SessionID); !ok {
+			t.Fatal("InterruptAndDrainQueued(key1) during cold start must return true")
 		}
 		// 仅中断 key1 等待轮次，必须立刻结束，而不必等待 Start 完成
 		waitKeyIdle(t, gw, key1)

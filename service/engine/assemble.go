@@ -43,7 +43,7 @@ func (r *runtimeState) summarizerResolver() func(context.Context, *session.Sessi
 		sink := summaryFunc(func(text string) {
 			r.sink.emitTyped(scope, RecSummary, text)
 		})
-		return s.NewSummarizer(r.config.snapshot().Model, sink), nil
+		return s.NewSummarizer(r.config.Load().Model, sink), nil
 	}
 }
 

@@ -44,7 +44,7 @@ func (p *steerPullPlugin) Register(r *plugin.Registry) {
 
 // pullAndEnqueueSteer 在工具批次完成边界同步拉取主会话排队用户输入并注入当前 run 的 steer 队列。
 func (r *runtimeState) pullAndEnqueueSteer(ctx context.Context, inv *agent.Invocation) {
-	if inv == nil || inv.AgentName != r.agentID || inv.RunOptions.RequestID == "" || r.agentRunner == nil || r.agentRunner.Runner == nil {
+	if inv == nil || inv.AgentName != r.agentID || inv.RunOptions.RequestID == "" || r.agentRunner == nil {
 		return
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -69,7 +69,7 @@ func (r *runtimeState) pullAndEnqueueSteer(ctx context.Context, inv *agent.Invoc
 	}
 
 	merged := strings.Join(parts, "\n\n")
-	if err := runner.EnqueueUserMessage(r.agentRunner.Runner, inv.RunOptions.RequestID, model.NewUserMessage(merged)); err != nil {
+	if err := runner.EnqueueUserMessage(r.agentRunner, inv.RunOptions.RequestID, model.NewUserMessage(merged)); err != nil {
 		log.Warnf("pullAndEnqueueSteer failed (reqID=%s): %v", inv.RunOptions.RequestID, err)
 		r.sink.restoreSteer(scope)
 	}

@@ -27,8 +27,7 @@ type pullState struct {
 	bootPickSent   bool   // 启动多 Agent 选择只触发一次，避免后续帧覆盖光标
 	bootCreateSent bool   // 0-Agent 引导创建页只触发一次，避免后续帧重置用户输入
 	lastRunning    bool   // 上一帧运行态，用于运行结束（running -> idle）时刷新横幅
-	seenBannerGen  uint64 // 已应用的横幅代次（如 /config 保存后触发刷新）
-	lastFatal      *wireFatal
+	seenBannerGen  uint64 // 已应用的横幅代次（如 /model 保存后触发刷新）
 	view           string
 	spans          []blockSpan
 	todo           string
@@ -75,7 +74,6 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		st.seenVersion = 0
 		st.banner = ""
 		st.lastCompose = time.Time{}
-		st.lastFatal = nil
 		st.lastRunning = false
 		st.pending = true
 	}
@@ -102,11 +100,6 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 
 	if ver := t.fetchVersion(st.target); ver != st.seenVersion {
 		st.seenVersion = ver
-		st.pending = true
-	}
-	// fatal 不会递增记录版本，须显式触发重组。
-	if rs.Fatal != nil && (st.lastFatal == nil || *rs.Fatal != *st.lastFatal) {
-		st.lastFatal = rs.Fatal
 		st.pending = true
 	}
 	widthChanged := st.composedWidth != w && w > 0
@@ -176,7 +169,6 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		queued:          queued,
 		notice:          notice,
 		running:         rs.Running,
-		fatal:           rs.Fatal,
 		bootField:       bootField,
 		bootAgent:       bootAgent,
 		bootNeedsPick:   bootNeedsPick,

@@ -18,10 +18,22 @@ import (
 	"github.com/creack/pty"
 )
 
+var closedDoneChan = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
 // Submit 创建待执行的命令任务并返回任务 ID。
 func (m *Manager) Submit(opts SubmitOptions) string {
 	id := randomID()
-	job := &Job{SubmitOptions: opts, ID: id, status: StatusPending, createdAt: time.Now()}
+	job := &Job{
+		SubmitOptions: opts,
+		ID:            id,
+		status:        StatusPending,
+		createdAt:     time.Now(),
+		done:          make(chan struct{}),
+	}
 	m.mu.Lock()
 	m.jobs[id] = job
 	m.mu.Unlock()
@@ -32,152 +44,134 @@ func (m *Manager) Submit(opts SubmitOptions) string {
 func (m *Manager) Start(id string) error {
 	// Windows 不支持 PTY，降级使用普通 pipe
 	if runtime.GOOS == "windows" {
-		err := m.startCmdWithPipe(id)
-		return err
-	} else {
-		err := m.startCmdWithPty(id)
+		return m.startCmdWithPipe(id)
+	}
+	return m.startCmdWithPty(id)
+}
+
+// WaitChan 返回在任务进入终态（done/failed/killed）后关闭的只读通知通道。
+func (m *Manager) WaitChan(id string) <-chan struct{} {
+	job := m.get(id)
+	if job == nil || job.done == nil {
+		return closedDoneChan
+	}
+	return job.done
+}
+
+func (m *Manager) startJob(id string, launch func(job *Job, cmd *exec.Cmd) (func(error) error, error)) error {
+	job := m.get(id)
+	if job == nil {
+		return errors.New("job not found")
+	}
+	job.mu.Lock()
+	if job.status != StatusPending {
+		job.mu.Unlock()
+		return errors.New("job not in pending status")
+	}
+	if !m.tryAddWorker() {
+		job.status = StatusFailed
+		job.errStr = "manager closed"
+		job.mu.Unlock()
+		job.closeDone()
+		return errors.New("manager closed")
+	}
+	cmd := buildCmd(job.SubmitOptions)
+	waitExtra, err := launch(job, cmd)
+	if err != nil {
+		m.wg.Done()
+		job.status = StatusFailed
+		job.errStr = err.Error()
+		job.mu.Unlock()
+		job.closeDone()
 		return err
 	}
+	job.cmd = cmd
+	job.pid = cmd.Process.Pid
+	job.status = StatusRunning
+	job.startedAt = time.Now()
+	job.mu.Unlock()
 
+	go func() {
+		defer m.wg.Done()
+		err := cmd.Wait()
+		if waitExtra != nil {
+			err = waitExtra(err)
+		}
+		job.mu.Lock()
+		job.endedAt = time.Now()
+		job.pid = 0
+		if err != nil {
+			if job.status != StatusKilled {
+				job.status = StatusFailed
+			}
+			job.errStr = err.Error()
+			if exitErr, ok := err.(*exec.ExitError); ok {
+				job.exitCode = exitErr.ExitCode()
+			}
+		} else if job.status != StatusKilled {
+			job.status = StatusDone
+			job.exitCode = 0
+		}
+		job.mu.Unlock()
+		job.closeDone()
+	}()
+	return nil
 }
 
 func (m *Manager) startCmdWithPipe(id string) error {
-	job := m.get(id)
-	if job == nil {
-		return errors.New("job not found")
-	}
-	job.mu.Lock()
-	defer job.mu.Unlock()
-
-	if job.status != StatusPending {
-		return errors.New("job not in pending status")
-	}
-	if !m.tryAddWorker() {
-		job.status = StatusFailed
-		job.errStr = "manager closed"
-		return errors.New("manager closed")
-	}
-	cmd := buildCmd(job.SubmitOptions)
-	// 使用非 *os.File 的 writer 使 cmd.Wait 等待输出拷贝完成，避免 StdoutPipe 提前关闭丢数据
-	cmd.Stdout = lockedWriter{mu: &job.mu, buf: &job.stdoutBuf}
-	cmd.Stderr = lockedWriter{mu: &job.mu, buf: &job.stderrBuf}
-	// WaitDelay 防止子进程派生后台进程持住管道写端导致 Wait 永久阻塞
-	cmd.WaitDelay = pipeWaitDelay
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		m.wg.Done()
-		job.status = StatusFailed
-		job.errStr = err.Error()
-		return err
-	}
-	job.stdin = stdin
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		m.wg.Done()
-		job.status = StatusFailed
-		job.errStr = err.Error()
-		return err
-	}
-	job.cmd = cmd
-	job.pid = cmd.Process.Pid
-	job.status = StatusRunning
-	job.startedAt = time.Now()
-	go func() {
-		defer m.wg.Done()
-		err := cmd.Wait()
-		// ErrWaitDelay 仅表示管道未及时关闭（非进程退出失败），按成功收尾
-		if errors.Is(err, exec.ErrWaitDelay) {
-			err = nil
-		}
-		job.mu.Lock()
-		defer job.mu.Unlock()
-		job.endedAt = time.Now()
-		job.pid = 0
+	return m.startJob(id, func(job *Job, cmd *exec.Cmd) (func(error) error, error) {
+		setProcessGroup(cmd)
+		// 使用非 *os.File 的 writer 使 cmd.Wait 等待输出拷贝完成，避免 StdoutPipe 提前关闭丢数据
+		cmd.Stdout = lockedWriter{mu: &job.mu, buf: &job.stdoutBuf}
+		cmd.Stderr = lockedWriter{mu: &job.mu, buf: &job.stderrBuf}
+		// WaitDelay 防止子进程派生后台进程持住管道写端导致 Wait 永久阻塞
+		cmd.WaitDelay = pipeWaitDelay
+		stdin, err := cmd.StdinPipe()
 		if err != nil {
-			if job.status != StatusKilled {
-				job.status = StatusFailed
-			}
-			job.errStr = err.Error()
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				job.exitCode = exitErr.ExitCode()
-			}
-		} else if job.status != StatusKilled {
-			job.status = StatusDone
-			job.exitCode = 0
+			return nil, err
 		}
-	}()
-	return nil
+		if err := cmd.Start(); err != nil {
+			_ = stdin.Close()
+			return nil, err
+		}
+		job.stdin = stdin
+		return func(err error) error {
+			// ErrWaitDelay 仅表示管道未及时关闭（非进程退出失败），按成功收尾
+			if errors.Is(err, exec.ErrWaitDelay) {
+				return nil
+			}
+			return err
+		}, nil
+	})
 }
 
 func (m *Manager) startCmdWithPty(id string) error {
-	job := m.get(id)
-	if job == nil {
-		return errors.New("job not found")
-	}
-	job.mu.Lock()
-	defer job.mu.Unlock()
-
-	if job.status != StatusPending {
-		return errors.New("job not in pending status")
-	}
-	if !m.tryAddWorker() {
-		job.status = StatusFailed
-		job.errStr = "manager closed"
-		return errors.New("manager closed")
-	}
-	cmd := buildCmd(job.SubmitOptions)
-	// 用 PTY 替代 pipe，防止交互式程序直写 /dev/tty 破坏 TUI
-	ptmx, err := pty.Start(cmd)
-	if err != nil {
-		m.wg.Done()
-		job.status = StatusFailed
-		job.errStr = err.Error()
-		return err
-	}
-	job.ptmx = ptmx
-	job.stdin = nil // PTY 模式通过 ptmx 写 stdin
-
-	job.cmd = cmd
-	job.pid = cmd.Process.Pid
-	job.status = StatusRunning
-	job.startedAt = time.Now()
-
-	copyDone := make(chan struct{})
-	go func() {
-		copyStream(ptmx, &job.stdoutBuf, &job.mu)
-		close(copyDone)
-	}()
-
-	go func() {
-		defer m.wg.Done()
-		err := cmd.Wait()
-		// 先等输出拷贝完成再置终态，超时则关闭 ptmx 防止后台残留进程卡住收尾
-		select {
-		case <-copyDone:
-		case <-time.After(time.Second):
-			ptmx.Close()
-			<-copyDone
-		}
-		ptmx.Close()
-		job.mu.Lock()
-		defer job.mu.Unlock()
-		job.endedAt = time.Now()
-		job.pid = 0
+	return m.startJob(id, func(job *Job, cmd *exec.Cmd) (func(error) error, error) {
+		// 用 PTY 替代 pipe，防止交互式程序直写 /dev/tty 破坏 TUI
+		ptmx, err := pty.Start(cmd)
 		if err != nil {
-			if job.status != StatusKilled {
-				job.status = StatusFailed
-			}
-			job.errStr = err.Error()
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				job.exitCode = exitErr.ExitCode()
-			}
-		} else if job.status != StatusKilled {
-			job.status = StatusDone
-			job.exitCode = 0
+			return nil, err
 		}
-	}()
+		job.ptmx = ptmx
+		job.stdin = nil // PTY 模式通过 ptmx 写 stdin
 
-	return nil
+		copyDone := make(chan struct{})
+		go func() {
+			copyStream(ptmx, &job.stdoutBuf, &job.mu)
+			close(copyDone)
+		}()
+		return func(err error) error {
+			// 先等输出拷贝完成再置终态，超时则关闭 ptmx 防止后台残留进程卡住收尾
+			select {
+			case <-copyDone:
+			case <-time.After(time.Second):
+				ptmx.Close()
+				<-copyDone
+			}
+			ptmx.Close()
+			return err
+		}, nil
+	})
 }
 
 func statusSnapshot(job *Job) StatusInfo {
@@ -299,7 +293,7 @@ func (m *Manager) Signal(id, signal string) error {
 	return job.cmd.Process.Signal(sig)
 }
 
-// Kill 强制终止指定任务。
+// Kill 强制终止指定任务及其进程组。
 func (m *Manager) Kill(id string) error {
 	job := m.get(id)
 	if job == nil {
@@ -349,7 +343,7 @@ func killJobLocked(job *Job) error {
 	if job.cmd == nil || job.cmd.Process == nil {
 		return errors.New("process not available")
 	}
-	if err := job.cmd.Process.Kill(); err != nil {
+	if err := killProcess(job.cmd.Process); err != nil {
 		return err
 	}
 	if job.ptmx != nil {

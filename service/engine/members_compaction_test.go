@@ -49,18 +49,18 @@ func TestCompactionTokenThresholds(t *testing.T) {
 
 func TestBuildAgentDisablesOnDemandSessionTools(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	e.runtime.config.replace(&config.Config{Model: config.Model{
+	e.runtime.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",
 		Model:         "deepseek-v4.1-flash",
 		MaxTokens:     50000,
 		ContextWindow: 1000000,
 	}})
 
-	main, err := e.runtime.initMainAgent()
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorker()
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}

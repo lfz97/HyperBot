@@ -202,6 +202,6 @@ func hostContext(agentID, name string, p agentPaths) string {
 	if p.dataDir != "" {
 		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, `" + PersonaWorkerFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/config` or manual editing for human-only settings (models, API keys, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/model` or manual editing for human-only settings (models, API keys, `observability`, or deleting agents).\n")
 	return sb.String()
 }

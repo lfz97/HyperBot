@@ -44,7 +44,7 @@ var (
 )
 
 func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) SessionKey {
-	return a.hub.g.normalizeKey(SessionKey{
+	return normalizeSessionKey(SessionKey{
 		AgentID:   a.agentID,
 		UserID:    scope.UserID,
 		SessionID: scope.SessionID,

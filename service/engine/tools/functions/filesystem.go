@@ -36,11 +36,6 @@ type listDirRequest struct {
 	Path string `json:"Path" jsonschema:"description=Path of the directory to list. Defaults to the current directory."`
 }
 
-// ListDir 列出指定目录下的文件和子目录。
-func ListDir(ctx context.Context, req listDirRequest) (map[string]string, error) {
-	return listDirInDir(ctx, "", req)
-}
-
 func listDirInDir(_ context.Context, workDir string, req listDirRequest) (map[string]string, error) {
 	p := req.Path
 	if p == "" {
@@ -79,11 +74,6 @@ type makeDirRequest struct {
 	Parents bool   `json:"Parents" jsonschema:"description=Create parent directories automatically. Defaults to false."`
 }
 
-// MakeDir 创建目录。
-func MakeDir(ctx context.Context, req makeDirRequest) (map[string]string, error) {
-	return makeDirInDir(ctx, "", req)
-}
-
 func makeDirInDir(_ context.Context, workDir string, req makeDirRequest) (map[string]string, error) {
 	if req.Path == "" {
 		return nil, errors.New("`Path` can't be empty!")
@@ -106,11 +96,6 @@ func makeDirInDir(_ context.Context, workDir string, req makeDirRequest) (map[st
 type copyPathRequest struct {
 	Src string `json:"Src" jsonschema:"description=Path of the source file or directory."`
 	Dst string `json:"Dst" jsonschema:"description=Path of the destination file or directory."`
-}
-
-// CopyPath 复制文件或目录。
-func CopyPath(ctx context.Context, req copyPathRequest) (map[string]string, error) {
-	return copyPathInDir(ctx, "", req)
 }
 
 func copyPathInDir(_ context.Context, workDir string, req copyPathRequest) (map[string]string, error) {
@@ -139,11 +124,6 @@ func copyPathInDir(_ context.Context, workDir string, req copyPathRequest) (map[
 type movePathRequest struct {
 	OldPath string `json:"OldPath" jsonschema:"description=Original path of the file or directory to move or rename."`
 	NewPath string `json:"NewPath" jsonschema:"description=New path of the file or directory."`
-}
-
-// MovePath 移动或重命名文件或目录。
-func MovePath(ctx context.Context, req movePathRequest) (map[string]string, error) {
-	return movePathInDir(ctx, "", req)
 }
 
 func movePathInDir(_ context.Context, workDir string, req movePathRequest) (map[string]string, error) {
@@ -183,10 +163,6 @@ type globRequest struct {
 	Regex string `json:"Regex" jsonschema:"description=Regular expression matched against file names."`
 	Root  string `json:"Root" jsonschema:"description=Path to start searching from. Defaults to the current directory."`
 	Depth int    `json:"Depth" jsonschema:"description=Search depth. Defaults to 0 which only covers the same directory; pass -1 for unlimited depth."`
-}
-
-func Glob(ctx context.Context, req globRequest) (map[string]string, error) {
-	return globInDir(ctx, "", req)
 }
 
 func globInDir(_ context.Context, workDir string, req globRequest) (map[string]string, error) {

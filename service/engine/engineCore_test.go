@@ -122,7 +122,7 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 
 	e := New()
 	rt := e.runtime
-	rt.agentRunner = &Agentrunner{Runner: r}
+	rt.agentRunner = r
 	rt.sessionService = sess
 	rt.memoryService = mem
 	rt.mcpToolsets = []tool.ToolSet{mcpTS}
@@ -171,7 +171,7 @@ func TestCancelCancelsRunContext(t *testing.T) {
 
 func TestShutdownWaitsForInflightRun(t *testing.T) {
 	e := New()
-	e.runtime.agentRunner = &Agentrunner{Runner: newFakeManagedRunner()}
+	e.runtime.agentRunner = newFakeManagedRunner()
 	ar, ok := e.runs.begin(context.Background(), "req-wait")
 	if !ok {
 		t.Fatal("begin failed on idle engine")
@@ -241,7 +241,7 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
-	e.runtime.config.replace(&config.Config{Model: config.Model{Stream: false}})
+	e.runtime.config.Store(&config.Config{Model: config.Model{Stream: false}})
 	choice := model.Choice{Delta: model.Message{Role: model.RoleAssistant, Content: "chunk"}}
 	scope := EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-1"}
 
@@ -250,7 +250,7 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 		t.Fatalf("Stream=false must not emit delta records, got %d", got)
 	}
 
-	e.runtime.config.replace(&config.Config{Model: config.Model{Stream: true}})
+	e.runtime.config.Store(&config.Config{Model: config.Model{Stream: true}})
 	e.emitChoice(scope, choice, true)
 	recs := sink.snapshotRecords()
 	if len(recs) != 1 || recs[0].scope != scope || recs[0].rec.Type != RecDelta {
@@ -325,10 +325,10 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.CWD != cwd {
 		t.Fatalf("unexpected RuntimeInfo: %+v", info)
 	}
-	if snap := e.runtime.config.snapshot(); snap == nil || snap.Model.Model != "claude-opus-4-6" || snap.HttpMcp[0].Headers["Authorization"] != "Bearer secret" {
+	if snap := e.runtime.config.Load(); snap == nil || snap.Model.Model != "claude-opus-4-6" || snap.HttpMcp[0].Headers["Authorization"] != "Bearer secret" {
 		t.Fatalf("Start did not deep-clone config: %+v", snap)
 	}
-	if snap := e.runtime.config.snapshot(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
+	if snap := e.runtime.config.Load(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
 		t.Fatalf("Start did not deep-clone SkillDirs: %+v", snap.SkillDirs)
 	}
 	if e.runtime.mainAgent.Load() == nil || e.runtime.worker.Load() == nil {
@@ -556,7 +556,7 @@ func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) 
 		e.runtime.mcpToolsets[0] != origMCP || e.runtime.builtinToolsets[0] != origLocalExec {
 		t.Fatal("UpdateModel must preserve Runner, SQLite, tasks, MCP, and localexec instances")
 	}
-	if got := e.runtime.config.snapshot().Model.MaxViewImagesLimit(); got != 42 {
+	if got := e.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {
 		t.Fatalf("MaxViewImagesLimit after UpdateModel = %d, want 42 (deep-cloned)", got)
 	}
 

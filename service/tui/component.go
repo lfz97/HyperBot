@@ -27,7 +27,7 @@ func NewPrettyTextArea(width int, height int, charLimit int) (textarea.Model, te
 	style := textarea.DefaultStyles(false)
 	style.Focused.Base = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("62")).
+		BorderForeground(cAccent).
 		Padding(0, 1).
 		Foreground(cFgBase)
 	style.Focused.Text = lipgloss.NewStyle().Foreground(cFgBase)
@@ -52,7 +52,7 @@ const titleHeight = 2 // 浮层标题与下方空行合计行数
 // overlayBoxStyle 定义浮层通用边框与内边距，供渲染与尺寸扣减共用。
 var overlayBoxStyle = lipgloss.NewStyle().
 	Border(lipgloss.RoundedBorder()).
-	BorderForeground(lipgloss.Color("62")).
+	BorderForeground(cAccent).
 	Padding(1, 2)
 
 // recalcComponentSize 根据当前终端尺寸重算各主界面组件宽高。

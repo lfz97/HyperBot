@@ -16,7 +16,6 @@ import (
 type Manager struct {
 	service    *inprocess.Service
 	controller taskrun.Controller
-	sessions   session.Service
 	tools      []tool.Tool
 }
 
@@ -43,7 +42,6 @@ func New(r runner.Runner, defaultAgentName string, sess session.Service) (*Manag
 	return &Manager{
 		service:    service,
 		controller: service,
-		sessions:   sess,
 		tools:      wrapped,
 	}, nil
 }
@@ -64,7 +62,6 @@ func NewWithController(ctrl taskrun.Controller, defaultAgentName string, sess se
 	}
 	return &Manager{
 		controller: ctrl,
-		sessions:   sess,
 		tools:      wrapped,
 	}, nil
 }
@@ -85,28 +82,4 @@ func (m *Manager) Tools() []tool.Tool {
 	out := make([]tool.Tool, len(m.tools))
 	copy(out, m.tools)
 	return out
-}
-
-// List 查询符合过滤条件的后台任务运行快照。
-func (m *Manager) List(ctx context.Context, filter taskrun.ListFilter) ([]taskrun.Run, error) {
-	if m == nil || m.controller == nil {
-		return nil, nil
-	}
-	return m.controller.List(ctx, filter)
-}
-
-// Get 查询单个后台任务的最新运行快照。
-func (m *Manager) Get(ctx context.Context, runID string) (*taskrun.Run, error) {
-	if m == nil || m.controller == nil {
-		return nil, taskrun.ErrRunNotFound
-	}
-	return m.controller.Get(ctx, runID)
-}
-
-// Wait 阻塞等待指定后台任务进入终态。
-func (m *Manager) Wait(ctx context.Context, runID string) (*taskrun.Run, error) {
-	if m == nil || m.controller == nil {
-		return nil, taskrun.ErrRunNotFound
-	}
-	return m.controller.Wait(ctx, runID)
 }

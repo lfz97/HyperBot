@@ -183,26 +183,32 @@ func formatModelFields(m config.Model) map[string]string {
 	}
 }
 
+func (s *ConfigStore) snapshotOrLoadRaw() *GatewayConfig {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	var cfg *GatewayConfig
+	if s.current != nil {
+		cfg = s.current.Clone()
+	}
+	path := s.opts.ConfigPath
+	s.mu.Unlock()
+	if cfg == nil && strings.TrimSpace(path) != "" {
+		if loaded, err := LoadGatewayConfigRaw(path); err == nil {
+			cfg = loaded
+		}
+	}
+	return cfg
+}
+
 // ModelPresetFields 返回指定模型预设名的 7 项可编辑表单字段；预设不存在时返回 (nil, false)。
 func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool) {
 	preset = strings.TrimSpace(preset)
 	if preset == "" {
 		return nil, false
 	}
-	var cfg *GatewayConfig
-	if s != nil {
-		s.mu.Lock()
-		if s.current != nil {
-			cfg = s.current.Clone()
-		}
-		path := s.opts.ConfigPath
-		s.mu.Unlock()
-		if cfg == nil && strings.TrimSpace(path) != "" {
-			if loaded, err := LoadGatewayConfigRaw(path); err == nil {
-				cfg = loaded
-			}
-		}
-	}
+	cfg := s.snapshotOrLoadRaw()
 	if cfg == nil {
 		return nil, false
 	}
@@ -215,20 +221,7 @@ func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool)
 
 // ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
 func (s *ConfigStore) ModelFields(agentID string) map[string]string {
-	var cfg *GatewayConfig
-	if s != nil {
-		s.mu.Lock()
-		if s.current != nil {
-			cfg = s.current.Clone()
-		}
-		path := s.opts.ConfigPath
-		s.mu.Unlock()
-		if cfg == nil && strings.TrimSpace(path) != "" {
-			if loaded, err := LoadGatewayConfigRaw(path); err == nil {
-				cfg = loaded
-			}
-		}
-	}
+	cfg := s.snapshotOrLoadRaw()
 	if cfg == nil {
 		cfg = DefaultGatewayConfig()
 	}

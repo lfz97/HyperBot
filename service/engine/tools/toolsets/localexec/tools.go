@@ -97,30 +97,30 @@ func getTools(m *Manager) []tool.Tool {
 				return res, nil
 			}
 
-			// 立即检查一次，避免短命令白等首个轮询 tick
+			done := m.WaitChan(id)
+			// 立即检查一次，避免短命令并发完成时先命中超时分支
 			if st := m.Status(id); isFinished(st) {
 				return buildResult(st, id)
 			}
 
-			deadline := time.After(20 * time.Second)
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-deadline:
-					st := m.Status(id)
-					return map[string]string{
-						"Id":      id,
-						"Status":  st.Status,
-						"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `command_status` to check its running status and `command_output` to retrieve its output",
-					}, nil
-				case <-ticker.C:
-					if st := m.Status(id); isFinished(st) {
-						return buildResult(st, id)
-					}
+			timer := time.NewTimer(20 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				_ = m.Kill(id)
+				return nil, ctx.Err()
+			case <-done:
+				return buildResult(m.Status(id), id)
+			case <-timer.C:
+				if st := m.Status(id); isFinished(st) {
+					return buildResult(st, id)
 				}
+				st := m.Status(id)
+				return map[string]string{
+					"Id":      id,
+					"Status":  st.Status,
+					"Message": "Command has been running for 20 seconds and has been switched to background execution. Please use `command_status` to check its running status and `command_output` to retrieve its output",
+				}, nil
 			}
 		},
 		function.WithName(commandRunToolName),
@@ -136,35 +136,34 @@ func getTools(m *Manager) []tool.Tool {
 				return nil, errors.New("`WaitSeconds` must be >= 0")
 			}
 			if req.Id != "" && req.WaitSeconds > 0 {
-				deadline := time.After(time.Duration(req.WaitSeconds) * time.Second)
-				ticker := time.NewTicker(time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					case <-deadline:
-						st := m.Status(req.Id)
-						return map[string]string{
-							"Id":       st.ID,
-							"Status":   st.Status,
-							"Pid":      strconv.Itoa(st.PID),
-							"Error":    st.Error,
-							"ExitCode": strconv.Itoa(st.ExitCode),
-							"Msg":      "wait timed out, command still running",
-						}, nil
-					case <-ticker.C:
-						st := m.Status(req.Id)
-						if st.Status == "done" || st.Status == "failed" || st.Status == "killed" {
-							return map[string]string{
-								"Id":       st.ID,
-								"Status":   st.Status,
-								"Pid":      strconv.Itoa(st.PID),
-								"Error":    st.Error,
-								"ExitCode": strconv.Itoa(st.ExitCode),
-							}, nil
-						}
+				done := m.WaitChan(req.Id)
+				timer := time.NewTimer(time.Duration(req.WaitSeconds) * time.Second)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-done:
+					st := m.Status(req.Id)
+					return map[string]string{
+						"Id":       st.ID,
+						"Status":   st.Status,
+						"Pid":      strconv.Itoa(st.PID),
+						"Error":    st.Error,
+						"ExitCode": strconv.Itoa(st.ExitCode),
+					}, nil
+				case <-timer.C:
+					st := m.Status(req.Id)
+					res := map[string]string{
+						"Id":       st.ID,
+						"Status":   st.Status,
+						"Pid":      strconv.Itoa(st.PID),
+						"Error":    st.Error,
+						"ExitCode": strconv.Itoa(st.ExitCode),
 					}
+					if st.Status != StatusDone && st.Status != StatusFailed && st.Status != StatusKilled {
+						res["Msg"] = "wait timed out, command still running"
+					}
+					return res, nil
 				}
 			}
 			if req.Id != "" {

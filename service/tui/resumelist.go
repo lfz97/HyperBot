@@ -150,29 +150,16 @@ func (r *resumeList) renderItems(textW int) string {
 		}
 		maxTitle := textW - lipgloss.Width(prefix) - lipgloss.Width(meta) - timeColMinGap
 		maxTitle = max(maxTitle, 10)
-		title, usedW := truncateByWidth(it.Title, maxTitle)
+		title, usedW := truncateW(it.Title, maxTitle)
 		gap := max(1, maxTitle-usedW)
 		line := title + strings.Repeat(" ", gap) + meta
 		if i == r.index {
 			// Render 后再拼换行，避免样式污染行尾。
-			line = prefix + lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(line)
+			line = prefix + selectedItemStyle.Render(line)
 		} else {
 			line = prefix + line
 		}
 		b.WriteString(line + "\n")
 	}
 	return b.String()
-}
-
-// truncateByWidth 按终端显示列宽截断文本并补充省略号，返回截断后文本与列宽。
-func truncateByWidth(s string, maxW int) (string, int) {
-	w := 0
-	for i, r := range s {
-		rw := lipgloss.Width(string(r))
-		if w+rw > maxW-1 {
-			return s[:i] + "…", w + 1
-		}
-		w += rw
-	}
-	return s, w
 }

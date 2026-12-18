@@ -67,7 +67,7 @@ func (s *slashPopup) renderItems() string {
 		line := v[0] + strings.Repeat(" ", gap) + v[1]
 		if i == s.index {
 			// Render 后再拼换行，避免样式污染行尾。
-			line = prefix + lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(line)
+			line = prefix + selectedItemStyle.Render(line)
 		} else {
 			line = prefix + line
 		}

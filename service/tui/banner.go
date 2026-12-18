@@ -41,15 +41,25 @@ func newBanner(info wireStartupInfo) *banner {
 	}
 }
 
+// infoPairs 返回横幅右侧展示的顺序化 (label, value) 键值偶。
+func (b *banner) infoPairs() [][2]string {
+	return [][2]string{
+		{"model", fmt.Sprintf("%s %d", b.info.Model, b.info.ContextWindow)},
+		{"endpoint", b.info.Endpoint},
+		{"cwd", b.info.CWD},
+		{"tools", fmt.Sprintf("%d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP)},
+		{"session", fmt.Sprintf("%s · %s", b.info.Agent, b.info.Session)},
+	}
+}
+
 // infoLines 把结构化数据排版为"label  value"信息行（排版归 TUI）。
 func (b *banner) infoLines() []string {
-	return []string{
-		fmt.Sprintf("model        %s %d", b.info.Model, b.info.ContextWindow),
-		fmt.Sprintf("endpoint     %s", b.info.Endpoint),
-		fmt.Sprintf("cwd          %s", b.info.CWD),
-		fmt.Sprintf("tools        %d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP),
-		fmt.Sprintf("session      %s · %s", b.info.Agent, b.info.Session),
+	pairs := b.infoPairs()
+	out := make([]string, len(pairs))
+	for i, p := range pairs {
+		out[i] = fmt.Sprintf("%-13s%s", p[0], p[1])
 	}
+	return out
 }
 
 // compose 按可用宽度生成双栏或紧凑降级横幅文本。
@@ -71,11 +81,14 @@ func (b *banner) composeTwoCol(width int) string {
 	left = append(left, centerStyled(bannerTitle+" "+bannerVersion, bannerLogoW, brandText))
 	left = append(left, b.coloredLogo()...)
 
-	lines := b.infoLines()
-	stats := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			stats = append(stats, styleInfoLine(line))
+	pairs := b.infoPairs()
+	stats := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		label := fmt.Sprintf("%-13s", p[0])
+		if p[1] == "" {
+			stats = append(stats, colorText(cFgMuted, label))
+		} else {
+			stats = append(stats, colorText(cFgMuted, label)+colorText(cFgSubtle, p[1]))
 		}
 	}
 
@@ -91,7 +104,8 @@ func (b *banner) composeTwoCol(width int) string {
 			lcell = left[i]
 		}
 		if i < len(stats) {
-			s.WriteString(fitWidth(lcell, bannerLogoW) + gap + clampWidth(stats[i], rightW))
+			right, _ := truncateW(stats[i], rightW)
+			s.WriteString(padRightW(lcell, bannerLogoW) + gap + right)
 		} else {
 			s.WriteString(strings.TrimRight(lcell, " "))
 		}
@@ -105,7 +119,8 @@ func (b *banner) composeCompact(width int) string {
 		if width <= 0 {
 			return s
 		}
-		return clampWidth(s, width)
+		out, _ := truncateW(s, width)
+		return out
 	}
 
 	headlines := b.headlines()
@@ -162,29 +177,11 @@ func brandText(text string) string {
 func centerStyled(plain string, w int, styleFn func(string) string) string {
 	pw := ansi.StringWidth(plain)
 	if pw >= w {
-		return fitWidth(styleFn(plain), w)
+		return padRightW(styleFn(plain), w)
 	}
 	padL := (w - pw) / 2
 	padR := w - pw - padL
 	return strings.Repeat(" ", padL) + styleFn(plain) + strings.Repeat(" ", padR)
-}
-
-// styleInfoLine 对齐并区分着色系统信息行的键与值。
-func styleInfoLine(line string) string {
-	i := strings.Index(line, "  ")
-	if i < 0 {
-		return subText(line)
-	}
-	valStart := i
-	for valStart < len(line) && line[valStart] == ' ' {
-		valStart++
-	}
-	labelPad := line[:valStart]
-	value := line[valStart:]
-	if value == "" {
-		return colorText(cFgMuted, line)
-	}
-	return colorText(cFgMuted, labelPad) + colorText(cFgSubtle, value)
 }
 
 // hexLerp 对两个十六进制颜色执行线性插值。
@@ -209,33 +206,6 @@ func hexLerp(from, to string, t float64) string {
 
 func subText(text string) string {
 	return lipgloss.NewStyle().Foreground(cFgMuted).Render(text)
-}
-
-// fitWidth 将文本截断并右补空格至恰好 w 列。
-func fitWidth(s string, w int) string {
-	s = clampWidth(s, w)
-	if pad := w - ansi.StringWidth(s); pad > 0 {
-		s += strings.Repeat(" ", pad)
-	}
-	return s
-}
-
-// clampWidth 将文本截断至不超过 w 显示列。
-func clampWidth(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if ansi.StringWidth(s) > w {
-		s = ansi.Truncate(s, w-1, "…")
-	}
-	for ansi.StringWidth(s) > w {
-		runes := []rune(s)
-		if len(runes) == 0 {
-			break
-		}
-		s = string(runes[:len(runes)-1])
-	}
-	return s
 }
 
 // composeBanner 生成带前后空行的启动横幅文本。

@@ -204,13 +204,6 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-func padRight(s string, w int) string {
-	if gap := w - len([]rune(s)); gap > 0 {
-		return s + strings.Repeat(" ", gap)
-	}
-	return s
-}
-
 // resultParts 将工具结果拆分为标量键值行与多行内容块。
 func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textBlock) {
 	s := strings.TrimSpace(result)
@@ -291,11 +284,7 @@ func expandJSONList(s string) (string, bool) {
 
 // cleanBlock 剥除 ANSI、统一换行并展开 tab，保留多行结构。
 func cleanBlock(s string) string {
-	s = ansi.Strip(s)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\t", tabSpaces) // 展开 tab 以防终端制表位导致实宽越界
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(normalizePlainText(s))
 }
 
 func lineWrap(line string, c color.Color) string {
@@ -457,7 +446,7 @@ func stripLineNumberPrefix(content string, startLine int) string {
 
 // kvRowLines 按可用宽度折行并着色对齐单条键值对。
 func kvRowLines(r kvRow, kw, avail int, c color.Color) []string {
-	prefix := "  " + padRight(r.key, kw) + "  "
+	prefix := "  " + padRightW(r.key, kw) + "  "
 	limit := avail - len(prefix)
 	if limit < 4 {
 		limit = 4

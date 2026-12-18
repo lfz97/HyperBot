@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/gif" // 注册 gif 解码（仅取首帧）
 	"image/jpeg"
+	_ "image/png"
 	"os"
 
 	"golang.org/x/image/draw"

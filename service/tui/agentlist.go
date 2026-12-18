@@ -266,7 +266,7 @@ func formatAgentMeta(it wireAgent, currentID string, maxMeta int, selected bool)
 	const runTag = "· running"
 	if !it.Running {
 		if maxMeta > 1 && lipgloss.Width(base) > maxMeta {
-			base, _ = truncateByWidth(base, maxMeta)
+			base, _ = truncateW(base, maxMeta)
 		}
 		return base
 	}
@@ -281,9 +281,9 @@ func formatAgentMeta(it wireAgent, currentID string, maxMeta int, selected bool)
 		sepW := lipgloss.Width(sep)
 		runW := lipgloss.Width(runTag)
 		if base != "" && maxMeta > sepW+runW+3 {
-			base, _ = truncateByWidth(base, maxMeta-sepW-runW)
+			base, _ = truncateW(base, maxMeta-sepW-runW)
 		} else {
-			full, _ = truncateByWidth(full, maxMeta)
+			full, _ = truncateW(full, maxMeta)
 			runShown = false
 		}
 	}
@@ -312,7 +312,7 @@ func (a *agentList) renderItems(textW int) string {
 		label := agentDisplayLabel(it)
 		usedW := lipgloss.Width(label)
 		if maxName := max(nameCol-2, 4); usedW > maxName {
-			label, usedW = truncateByWidth(label, maxName)
+			label, usedW = truncateW(label, maxName)
 		}
 		gap := max(2, nameCol-usedW)
 		maxMeta := textW - lipgloss.Width(prefix) - usedW - gap
@@ -320,7 +320,7 @@ func (a *agentList) renderItems(textW int) string {
 		meta := formatAgentMeta(it, a.currentID, maxMeta, selected)
 		line := label + strings.Repeat(" ", gap) + meta
 		if selected {
-			line = prefix + lipgloss.NewStyle().Foreground(lipgloss.Color("62")).Bold(true).Render(line)
+			line = prefix + selectedItemStyle.Render(line)
 		} else {
 			line = prefix + line
 		}

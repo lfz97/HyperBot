@@ -531,7 +531,7 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	// 若当前激活 Agent 在重载后被移除，自动切回首个可用 Agent
 	tt.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
 	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
-	m, _ = tt.Update(reloadDoneMsg{agentID: ""})
+	m, _ = tt.Update(reloadDoneMsg{})
 	tt = m.(*TUI)
 	if got := tt.currentTarget().agentID; got != "main" {
 		t.Fatalf("current agent after disappearing on reload = %q, want main", got)
@@ -560,12 +560,6 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 	if got := noticeText("busy_reload", map[string]string{"agents": "main, ops"}); got != "agent is running (main, ops), try /reload later" {
 		t.Fatalf("noticeText(busy_reload with agents) = %q", got)
-	}
-	if got := noticeText("busy_config", nil); got != "agent is running, try /model later" {
-		t.Fatalf("noticeText(busy_config) = %q", got)
-	}
-	if got := noticeText("busy_config", map[string]string{"agents": "main"}); got != "agent is running (main), try /model later" {
-		t.Fatalf("noticeText(busy_config with agents) = %q", got)
 	}
 	if got := noticeText("busy_model", nil); got != "agent is running, try /model later" {
 		t.Fatalf("noticeText(busy_model) = %q", got)

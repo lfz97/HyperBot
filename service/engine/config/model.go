@@ -43,3 +43,13 @@ func (m *Model) MaxViewImagesLimit() int {
 	}
 	return *m.MaxViewImages
 }
+
+// Clone 返回 Model 的深拷贝，隔离可选指针字段。
+func (m Model) Clone() Model {
+	cp := m
+	if m.MaxViewImages != nil {
+		limit := *m.MaxViewImages
+		cp.MaxViewImages = &limit
+	}
+	return cp
+}

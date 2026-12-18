@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	todoWriteToolName = "todo_write"
 	todoBarMaxVisible = 8 // 限制最多显示 8 条，避免长清单压缩消息视口
 	todoProgressBarW  = 8 // 头部紧凑进度条宽度
 )

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -19,6 +20,8 @@ import (
 var promptFiles embed.FS
 
 var reThink = regexp.MustCompile(`<think>[\s\S]*?<\/think>`)
+
+var tokenCounterOnce sync.Once
 
 const (
 	// CheckTokenThresholdPercent 自动摘要触发水位，配合跳过当轮对话与 0.75 同步护栏预留单轮爆发余量。
@@ -46,9 +49,11 @@ func NewSummarizer(m config.Model, sink summarySink) summary.SessionSummarizer {
 
 // NewSummarizerWithThreshold 使用指定上下文阈值百分比创建会话摘要器。
 func NewSummarizerWithThreshold(m config.Model, sink summarySink, thresholdPercent float64) summary.SessionSummarizer {
-	// 使用 tiktoken 替代精度较差的默认计数器
-	counter, _ := tiktoken.New(m.Model)
-	summary.SetTokenCounter(counter)
+	// summary.SetTokenCounter 写包级全局变量，用 sync.Once 避免多 Agent 并发动态解析产生数据竞争
+	tokenCounterOnce.Do(func() {
+		counter, _ := tiktoken.New(m.Model)
+		summary.SetTokenCounter(counter)
+	})
 
 	return summary.NewSummarizer(
 		newSummarizerModel(m),

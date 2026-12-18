@@ -27,15 +27,9 @@ const (
 	NoticeClear           = "cleared"
 )
 
-// Fatal 描述触发退出的进程终态错误。
-type Fatal struct {
-	Text string `json:"text"`
-}
-
 // RunState 描述暴露给 UI 的运行状态快照。
 type RunState struct {
-	Running bool   `json:"running"`
-	Fatal   *Fatal `json:"fatal"`
+	Running bool `json:"running"`
 }
 
 // StartupInfo 描述启动横幅展示的环境与会话摘要（排版由 TUI 决定）。
@@ -194,18 +188,15 @@ func (g *Gateway) Records(agentID, userID, sessionID string) []string {
 	return out
 }
 
-// RunStateJSON 返回目标会话运行状态与终态错误的 JSON 快照。
+// RunStateJSON 返回目标会话运行状态的 JSON 快照。
 func (g *Gateway) RunStateJSON(agentID, userID, sessionID string) string {
 	room := g.room(keyOf(agentID, userID, sessionID))
 	running := false
 	if room != nil {
 		running = room.isRunning()
 	}
-	g.mu.Lock()
-	fatal := g.fatal
-	g.mu.Unlock()
 
-	b, err := json.Marshal(RunState{Running: running, Fatal: fatal})
+	b, err := json.Marshal(RunState{Running: running})
 	if err != nil {
 		return "{}"
 	}
@@ -329,7 +320,7 @@ func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
 		return "", false
 	}
 	g.mu.Lock()
-	if !g.startupOK || g.closing || g.catalog == nil {
+	if g.bootState != BootReady || g.closing || g.catalog == nil {
 		g.mu.Unlock()
 		return "", false
 	}
@@ -372,7 +363,7 @@ func (g *Gateway) QueuedJSON(agentID, userID, sessionID string) string {
 
 // SkillItemsJSON 返回指定 Agent 技能帮助项列表的 JSON 字符串。
 func (g *Gateway) SkillItemsJSON(agentID string) string {
-	eng := g.engineFor(g.normalizeKey(SessionKey{AgentID: agentID}).AgentID)
+	eng := g.engineFor(strings.TrimSpace(agentID))
 	if eng == nil {
 		return "[]"
 	}
@@ -390,7 +381,7 @@ func (g *Gateway) SkillItemsJSON(agentID string) string {
 // ListResumeItems 返回指定 Agent 与用户下可恢复会话列表的 JSON 字符串。
 // allWorkspaces 为 false 时按当前工作目录过滤；为 true 时返回该 Agent+User 的全部交互历史。
 func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string {
-	key := g.normalizeKey(keyOf(agentID, userID, currentSessionID))
+	key := normalizeSessionKey(keyOf(agentID, userID, currentSessionID))
 	workspaceFilter := ""
 	if !allWorkspaces {
 		workspaceFilter = g.currentWorkDir(key.AgentID)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"HyperBot/service/engine/taskrun"
 	ag "trpc.group/trpc-go/trpc-agent-go/agent"
@@ -41,9 +42,10 @@ func (s *configStore) snapshot() *config.Config {
 
 // Engine 编排纯 Agent 运行时、多会话并发执行登记与回调出口；启动后配置只读、零配置 I/O、零 UI 投影状态。
 type Engine struct {
-	runtime *runtimeState
-	runs    *runRegistry
-	ready   atomic.Bool
+	runtime  *runtimeState
+	runs     *runRegistry
+	ready    atomic.Bool
+	retryGap time.Duration // 仅用于测试加速失败重试退避
 
 	shutdownOnce sync.Once
 }
@@ -72,12 +74,12 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 // runtimeState 拥有配置快照、常驻基础设施与可热替换的模型层（mainAgent/worker 与 config.Model）。
 // SQLite/localexec/MCP/Runner/skills/prompt 在 Start 一次性装配后只读；模型变更经 applyModel 纯内存热换。
 type runtimeState struct {
-	config      configStore
-	modelMu     sync.Mutex // 串行化运行期 UpdateModel，避免并发替换错序
-	agentID     string
-	agentName   string
-	workspace   string
-	dataDir     string
+	config            atomic.Pointer[config.Config]
+	modelMu           sync.Mutex // 串行化运行期 UpdateModel，避免并发替换错序
+	agentID           string
+	agentName         string
+	workspace         string
+	dataDir           string
 	skillDirs         []string
 	outputDir         string
 	agentPrompt       string
@@ -86,7 +88,7 @@ type runtimeState struct {
 
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository
-	agentRunner     *Agentrunner
+	agentRunner     runner.ManagedRunner
 	mainAgent       atomic.Pointer[llmagent.LLMAgent]
 	worker          atomic.Pointer[llmagent.LLMAgent]
 	sessionService  session.Service
@@ -111,11 +113,6 @@ func (r *runtimeState) displayName() string {
 // mainSkillRepo 叠加用户技能与构造期注入的内置技能（同名由用户技能覆盖）。
 func (r *runtimeState) mainSkillRepo() skill.Repository {
 	return newCompositeSkillRepo(r.skillRepo, r.builtinSkills)
-}
-
-// Agentrunner 持有底层 ManagedRunner 实例。
-type Agentrunner struct {
-	Runner runner.ManagedRunner // 需支持按 requestID 取消与状态查询
 }
 
 // newRunner 创建常驻 Runner 骨架与后台 taskrun.Manager（必须在首次 applyModel 前调用，主 Agent 依赖 tasks.Tools）。
@@ -147,7 +144,7 @@ func (r *runtimeState) newRunner() error {
 	if !ok {
 		return errors.New("runner does not implement ManagedRunner (framework contract regression)")
 	}
-	r.agentRunner = &Agentrunner{Runner: mr}
+	r.agentRunner = mr
 
 	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner
 	tasks, err := taskrun.New(Runner, workerAgentName, r.sessionService)
@@ -159,7 +156,7 @@ func (r *runtimeState) newRunner() error {
 }
 
 func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
-	cfg := r.config.snapshot()
+	cfg := r.config.Load()
 	if cfg == nil {
 		return nil
 	}
@@ -192,21 +189,23 @@ func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
 
 // loadSkills 按优先级顺序叠加多个技能目录（先出现者覆盖同名），并更新技能列表。
 func (r *runtimeState) loadSkills() {
-	var repos []skill.Repository
+	var validDirs []string
 	for _, dir := range r.skillDirs {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
 			continue
 		}
 		// 不存在的目录直接跳过，避免把无效路径带进 Roots() 的技能路径提示
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			continue
-		}
-		if repo, err := skill.NewFSRepository(dir); err == nil && repo != nil {
-			repos = append(repos, repo)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			validDirs = append(validDirs, dir)
 		}
 	}
-	repo := newCompositeSkillRepo(repos...)
+	var repo skill.Repository
+	if len(validDirs) > 0 {
+		if fsRepo, err := skill.NewFSRepository(validDirs...); err == nil && fsRepo != nil {
+			repo = fsRepo
+		}
+	}
 	r.skillRepo = repo
 	r.publishSkillItems(repo)
 }

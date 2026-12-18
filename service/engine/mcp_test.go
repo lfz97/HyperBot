@@ -33,7 +33,7 @@ func equalStrings(a, b []string) bool {
 
 func TestLoadMCPFromConfig(t *testing.T) {
 	e := New()
-	e.runtime.config.replace(&config.Config{
+	e.runtime.config.Store(&config.Config{
 		HttpMcp: []config.HttpMCP{
 			{Name: "http1", Enabled: true, Type: config.Streamable_HTTP, Endpoint: "http://x"},
 			{Name: "off", Enabled: false, Type: config.Streamable_HTTP, Endpoint: "http://z"},

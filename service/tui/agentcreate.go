@@ -83,11 +83,11 @@ func (p *agentCreatePage) View(termWidth, termHeight int) string {
 	label := lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ Name ")
 	var val string
 	if strings.TrimSpace(p.input.Value()) == "" {
-		ph, _ := truncateByWidth("e.g. Research Bot", valueW)
+		ph, _ := truncateW("e.g. Research Bot", valueW)
 		val = lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(ph)
 	} else {
 		raw := strings.TrimRight(p.input.View(), " ")
-		text, _ := truncateByWidth(raw, valueW)
+		text, _ := truncateW(raw, valueW)
 		val = lipgloss.NewStyle().Foreground(cFgBase).Render(text)
 	}
 	lines = append(lines, label+val)
@@ -96,13 +96,7 @@ func (p *agentCreatePage) View(termWidth, termHeight int) string {
 		lines = append(lines, "", colorText(cFgMuted, "Creating agent..."))
 	} else if p.errText != "" {
 		lines = append(lines, "")
-		for i, ln := range strings.Split(wrapStatusText(p.errText, textW-2), "\n") {
-			prefix := "  "
-			if i == 0 {
-				prefix = "✗ "
-			}
-			lines = append(lines, colorText(cError, prefix+ln))
-		}
+		lines = append(lines, renderModalError(p.errText, textW)...)
 	}
 
 	hint := agentCreateHint

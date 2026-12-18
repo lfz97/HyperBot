@@ -10,6 +10,7 @@ import (
 
 var (
 	cPrimary       = lipgloss.Color("#6B50FF")
+	cAccent        = lipgloss.Color("62")
 	cInfo          = lipgloss.Color("#00A4FF")
 	cSuccess       = lipgloss.Color("#00FFB2")
 	cSuccessSubtle = lipgloss.Color("#12C78F")
@@ -31,23 +32,25 @@ var (
 	cDiffDelGutBg = lipgloss.Color("#332929")
 )
 
+func leftBorderStyle(c color.Color) lipgloss.Style {
+	return lipgloss.NewStyle().
+		PaddingLeft(1).
+		BorderLeft(true).
+		BorderStyle(lipgloss.NormalBorder()).
+		BorderForeground(c)
+}
+
+var selectedItemStyle = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
+
 var msgIndent = lipgloss.NewStyle().PaddingLeft(2)
 
-var userBar = lipgloss.NewStyle().
-	PaddingLeft(1).
-	BorderLeft(true).
-	BorderStyle(lipgloss.NormalBorder()).
-	BorderForeground(cPrimary)
+var userBar = leftBorderStyle(cPrimary)
 
 // thinkingQuote 生成指定宽度的思考块引用样式。
 func thinkingQuote(w int) lipgloss.Style {
-	return lipgloss.NewStyle().
+	return leftBorderStyle(cFgMostSubtle).
 		Foreground(cFgMuted).
-		PaddingLeft(1).
-		Width(w - 1). // 扣除左边框 1 列
-		BorderLeft(true).
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderForeground(cFgMostSubtle)
+		Width(w - 1) // 扣除左边框 1 列
 }
 
 var errorTag = lipgloss.NewStyle().Padding(0, 1).Background(cError).Foreground(cOnPrimary)
@@ -61,13 +64,17 @@ func agentBadge(name string) string {
 	return agentBadgeStyle.Render(name)
 }
 
-// wrapStatusText 清洗控制序列并展开 tab 后按宽度折行状态消息。
-func wrapStatusText(s string, limit int) string {
+// normalizePlainText 剥除 ANSI 控制序列、统一换行符并展开 tab。
+func normalizePlainText(s string) string {
 	s = ansi.Strip(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\t", tabSpaces) // 展开 tab 以防终端制表位导致实宽越界
-	s = strings.TrimSpace(s)
+	return strings.ReplaceAll(s, "\t", tabSpaces) // 展开 tab 以防终端制表位导致实宽越界
+}
+
+// wrapStatusText 清洗控制序列并展开 tab 后按宽度折行状态消息。
+func wrapStatusText(s string, limit int) string {
+	s = strings.TrimSpace(normalizePlainText(s))
 	if limit < 10 {
 		limit = 10
 	}
@@ -76,15 +83,49 @@ func wrapStatusText(s string, limit int) string {
 
 // wrapUserText 清洗控制序列、展开 tab 并保留缩进与换行后按宽度折行用户输入。
 func wrapUserText(s string, limit int) string {
-	s = ansi.Strip(s)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\t", tabSpaces)
-	s = strings.TrimRight(s, "\n")
+	s = strings.TrimRight(normalizePlainText(s), "\n")
 	if limit < 10 {
 		limit = 10
 	}
 	return ansi.Wrap(s, limit, "")
+}
+
+// truncateW 按终端显示列宽截断文本并补省略号，返回截断后文本与显示宽度。
+func truncateW(s string, maxW int) (string, int) {
+	if maxW <= 0 {
+		return "", 0
+	}
+	if ansi.StringWidth(s) <= maxW {
+		return s, ansi.StringWidth(s)
+	}
+	out := ansi.Truncate(s, maxW, "…")
+	return out, ansi.StringWidth(out)
+}
+
+// padRightW 将文本截断并右补空格至 w 显示列。
+func padRightW(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	out, sw := truncateW(s, w)
+	if gap := w - sw; gap > 0 {
+		return out + strings.Repeat(" ", gap)
+	}
+	return out
+}
+
+// renderModalError 将模态错误信息按宽度折行并生成带 `✗ ` 前缀的高亮行。
+func renderModalError(errText string, textW int) []string {
+	wrapped := strings.Split(wrapStatusText(errText, textW-2), "\n")
+	out := make([]string, len(wrapped))
+	for i, ln := range wrapped {
+		prefix := "  "
+		if i == 0 {
+			prefix = "✗ "
+		}
+		out[i] = colorText(cError, prefix+ln)
+	}
+	return out
 }
 
 // colorLines 逐行包裹前景色，避免跨行 SGR 状态残留。
@@ -153,22 +194,6 @@ func compactLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func noticeNewConversation() string {
-	return colorText(cInfo, "new conversation started")
-}
-
-func noticeCancelled() string {
-	return colorText(cWarning, "session cancelled")
-}
-
-func noticeCleared() string {
-	return colorText(cInfo, "history cleared")
-}
-
-func noticeSuccess(text string) string {
-	return colorText(cSuccessSubtle, text)
-}
-
 func noticeWarning(text string) string {
 	return colorText(cWarning, text)
 }
@@ -185,22 +210,14 @@ func todoBarBox(allDone bool) lipgloss.Style {
 	if allDone {
 		borderColor = cSuccessSubtle
 	}
-	return lipgloss.NewStyle().
-		PaddingLeft(1).
-		BorderLeft(true).
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderForeground(borderColor)
+	return leftBorderStyle(borderColor)
 }
 
 const queuedBarFrameW = 2 // 左竖线 1 列 + 左内边距 1 列
 
 // queuedBarBox 生成待发队列区容器样式（左主色竖线，与用户消息块及 TodoBar 对齐）。
 func queuedBarBox() lipgloss.Style {
-	return lipgloss.NewStyle().
-		PaddingLeft(1).
-		BorderLeft(true).
-		BorderStyle(lipgloss.NormalBorder()).
-		BorderForeground(cPrimary)
+	return leftBorderStyle(cPrimary)
 }
 
 // todoStyledLine 渲染带独立图标色与正文样式的单行文本。

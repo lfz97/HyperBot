@@ -9,7 +9,7 @@ import (
 
 func TestSummarizerResolverUsesLatestModelConfig(t *testing.T) {
 	e := New()
-	e.runtime.config.replace(&config.Config{Model: config.Model{APIType: "openai", Model: "first"}})
+	e.runtime.config.Store(&config.Config{Model: config.Model{APIType: "openai", Model: "first"}})
 	resolve := e.runtime.summarizerResolver()
 
 	first, err := resolve(context.Background(), nil)
@@ -20,7 +20,7 @@ func TestSummarizerResolverUsesLatestModelConfig(t *testing.T) {
 		t.Fatalf("model_name = %v, want %q", got, "first")
 	}
 
-	e.runtime.config.replace(&config.Config{Model: config.Model{APIType: "openai", Model: "second"}})
+	e.runtime.config.Store(&config.Config{Model: config.Model{APIType: "openai", Model: "second"}})
 	second, err := resolve(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("resolve() after config change error = %v", err)

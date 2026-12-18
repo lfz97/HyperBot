@@ -81,7 +81,7 @@ func preview(data []byte) []byte {
 	return modeltext.TrimPartialRune(data[:previewBytes])
 }
 
-// gcSpillDirIn 删除指定输出目录下早于 maxAge 的落盘文件，仅按文件名时间戳判断且跳过无法解析的文件以防误删。
+// gcSpillDirIn 删除指定输出目录下修改时间早于 maxAge 的落盘文件，仅清理 `.output` / `.output.tmp` 文件以防误删。
 func gcSpillDirIn(outputDir string, maxAge time.Duration) (int, error) {
 	dir, err := spillDirIn(outputDir)
 	if err != nil {
@@ -102,8 +102,8 @@ func gcSpillDirIn(outputDir string, maxAge time.Duration) (int, error) {
 		if filepath.Ext(stem) != spillExt {
 			continue
 		}
-		created, ok := spillCreatedAt(stem)
-		if !ok || created.After(cutoff) {
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err == nil {
@@ -111,17 +111,4 @@ func gcSpillDirIn(outputDir string, maxAge time.Duration) (int, error) {
 		}
 	}
 	return n, nil
-}
-
-// spillCreatedAt 从落盘文件名倒数第二段解析创建时间（不依赖 id 格式）。
-func spillCreatedAt(stem string) (time.Time, bool) {
-	parts := strings.Split(strings.TrimSuffix(stem, spillExt), ".")
-	if len(parts) < 3 {
-		return time.Time{}, false
-	}
-	ts, err := time.ParseInLocation(spillTimeLayout, parts[len(parts)-2], time.Local)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return ts, true
 }

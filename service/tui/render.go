@@ -1,11 +1,11 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 
+	"HyperBot/service/api"
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	xansi "github.com/charmbracelet/x/ansi"
@@ -13,7 +13,7 @@ import (
 
 // composeView 全量重放消息日志，生成整屏视图文本与可折叠块行号索引。
 func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
-	recs := t.fetchRecords(st.target)
+	recs := t.engine.Records(st.target)
 	var blocks []viewBlock
 	if st.bannerDone {
 		blocks = append(blocks, viewBlock{text: strings.Trim(st.banner, "\n")})
@@ -23,41 +23,37 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	tailReasoning := &strings.Builder{}
 	tailContent := &strings.Builder{}
 	toolBuf := map[string]*wireToolCall{}
-	for i, line := range recs {
-		var rec wireRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			continue
-		}
-
-		if rec.Type == "delta" {
-			var m wireMessage
-			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
+	for i, rec := range recs {
+		switch rec.Type {
+		case api.RecDelta:
+			m := rec.Msg
+			if m == nil {
 				continue
 			}
 			if m.Role == "tool" {
 				// delta 先到结果时立即消费缓冲，后续定稿不再命中。
-				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
+				if entry, result := takeToolResult(m, toolBuf); entry != nil {
 					id := fmt.Sprintf("tool:%d", i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
 			} else {
 				tailReasoning.WriteString(m.ReasoningContent)
 				tailContent.WriteString(m.Content)
-				bufferToolCalls(&m, toolBuf, false)
+				bufferToolCalls(m, toolBuf, false)
 			}
 
-		} else if rec.Type == "message" {
-			var m wireMessage
-			if rec.Msg == nil || json.Unmarshal(rec.Msg, &m) != nil {
+		case api.RecMessage:
+			m := rec.Msg
+			if m == nil {
 				continue
 			}
 			if m.Role == "tool" {
-				if entry, result := takeToolResult(&m, toolBuf); entry != nil {
+				if entry, result := takeToolResult(m, toolBuf); entry != nil {
 					id := fmt.Sprintf("tool:%d", i)
 					blocks = append(blocks, viewBlock{id: id, text: t.toolBlock(entry, result, id, w)})
 				}
 			} else {
-				bufferToolCalls(&m, toolBuf, true)
+				bufferToolCalls(m, toolBuf, true)
 				// 优先使用定稿思考内容，否则消费流式累积；尾段展开态仅在 applyFrame 清理。
 				thinkID := fmt.Sprintf("think:%d", i)
 				if m.ReasoningContent != "" {
@@ -74,19 +70,22 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 				tailContent.Reset()
 			}
 
-		} else if rec.Type == "slash" {
+		case api.RecSlash:
 			// slash 记录只携带命令名，"/" 前缀由 TUI 补。
 			blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, fmt.Sprintf("think:%d", i))
 			blocks = append(blocks, viewBlock{text: slashView(rec.Cmd, w)})
-		} else if view := boundaryViews[rec.Type]; view != nil {
-			// 边界记录前先冲刷流式尾段，并以当前记录序号固定其块 ID。
-			blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, fmt.Sprintf("think:%d", i))
-			blocks = append(blocks, viewBlock{text: view(rec.Text, w)})
+
+		default:
+			if view := boundaryViews[rec.Type]; view != nil {
+				// 边界记录前先冲刷流式尾段，并以当前记录序号固定其块 ID。
+				blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, fmt.Sprintf("think:%d", i))
+				blocks = append(blocks, viewBlock{text: view(rec.Text, w)})
+			}
 		}
 	}
 	// 末尾活跃流式尾段暂用伪 ID，待定稿或边界记录冲刷。
 	blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, tailThinkID)
-	st.todo = renderTodoBar(t.fetchTodo(st.target), w)
+	st.todo = renderTodoBar(t.engine.Todo(st.target), w)
 	return composeBlocks(blocks)
 }
 
@@ -105,14 +104,14 @@ func summaryView(text string, w int) string { return msgIndent.Render(summaryTex
 
 // boundaryViews 映射边界记录类型到对应的单块渲染函数。
 var boundaryViews = map[string]func(text string, w int) string{
-	"user":    userBlock,
-	"warn":    warnView,
-	"error":   errView,
-	"summary": summaryView,
+	api.RecUser:    userBlock,
+	api.RecWarn:    warnView,
+	api.RecError:   errView,
+	api.RecSummary: summaryView,
 }
 
 // bufferToolCalls 合并增量或定稿工具调用参数至 toolBuf；定稿消息会覆盖流式片段，避免参数重复拼接。
-func bufferToolCalls(m *wireMessage, toolBuf map[string]*wireToolCall, overwrite bool) {
+func bufferToolCalls(m *api.Message, toolBuf map[string]*wireToolCall, overwrite bool) {
 	for i, tc := range m.ToolCalls {
 		key := tc.ID
 		if key == "" {
@@ -138,7 +137,7 @@ func bufferToolCalls(m *wireMessage, toolBuf map[string]*wireToolCall, overwrite
 }
 
 // takeToolResult 按 ToolID 取出并消费已缓冲的工具调用，无匹配返回 nil。
-func takeToolResult(m *wireMessage, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
+func takeToolResult(m *api.Message, toolBuf map[string]*wireToolCall) (*wireToolCall, string) {
 	entry := toolBuf[m.ToolID]
 	if entry == nil {
 		return nil, ""
@@ -193,21 +192,21 @@ func stripGlamourPad(out string) string {
 // renderNotice 按通知类型渲染底部单行提示文本；coded 通知的文案由 TUI 拼装。
 func renderNotice(kind, code string, params map[string]string) string {
 	switch kind {
-	case "new_conversation":
+	case api.NoticeNewConversation:
 		return colorText(cInfo, "new conversation started")
-	case "cancelled":
+	case api.NoticeCancelled:
 		return colorText(cWarning, "session cancelled")
-	case "cleared":
+	case api.NoticeClear:
 		return colorText(cInfo, "history cleared")
 	}
 	text := noticeText(code, params)
 	if text == "" {
 		return ""
 	}
-	if kind == "success" {
+	if kind == api.NoticeSuccess {
 		return colorText(cSuccessSubtle, text)
 	}
-	if kind == "warning" {
+	if kind == api.NoticeWarning {
 		return noticeWarning(text)
 	}
 	return noticeSub(text)

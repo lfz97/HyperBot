@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -109,13 +110,13 @@ func TestQueuedRecallKeysConservativeUpAltUpAndEsc(t *testing.T) {
 
 func TestQueuedBarLayoutOrderBottomFollowAndNotice(t *testing.T) {
 	eng := &fakeView{
-		todoJSON: `[{"content":"task A","activeForm":"doing A","status":"in_progress"}]`,
-		queued:   []string{"queued one", "queued two"},
+		todos:  []api.TodoItem{{Content: "task A", ActiveForm: "doing A", Status: api.TodoInProgress}},
+		queued: []string{"queued one", "queued two"},
 	}
 	tu := NewTui(eng)
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 24
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 	tu.recalcComponentSize()
 	tu.vp.SetContent(strings.Repeat("line\n", 200))
 	tu.vp.GotoBottom()

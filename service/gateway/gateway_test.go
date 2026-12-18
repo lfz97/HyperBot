@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -251,65 +252,67 @@ func newTestView(gw *Gateway, sessionID string) testView {
 	return testView{gw: gw, key: SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: sessionID}}
 }
 
-func (v testView) NoticeJSON() string {
-	return v.gw.NoticeJSON(v.key.AgentID, v.key.UserID, v.key.SessionID)
+func (v testView) Notice() api.Notice {
+	return v.gw.Notice(v.key)
 }
-func (v testView) RunStateJSON() string {
-	return v.gw.RunStateJSON(v.key.AgentID, v.key.UserID, v.key.SessionID)
+func (v testView) RunState() api.RunState {
+	return v.gw.RunState(v.key)
 }
-func (v testView) Records() []string {
-	return v.gw.Records(v.key.AgentID, v.key.UserID, v.key.SessionID)
+func (v testView) Records() []api.Record {
+	return v.gw.Records(v.key)
 }
 func (v testView) Version() uint64 {
-	return v.gw.Version(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return v.gw.Version(v.key)
 }
-func (v testView) TodoJSON() string {
-	return v.gw.TodoJSON(v.key.AgentID, v.key.UserID, v.key.SessionID)
+func (v testView) Todo() []api.TodoItem {
+	return v.gw.Todo(v.key)
 }
-func (v testView) QueuedJSON() string {
-	return v.gw.QueuedJSON(v.key.AgentID, v.key.UserID, v.key.SessionID)
+func (v testView) Queued() []string {
+	return v.gw.Queued(v.key)
 }
-func (v testView) ConfigJSON() string     { return v.gw.ConfigJSON(v.key.AgentID) }
-func (v testView) SkillItemsJSON() string { return v.gw.SkillItemsJSON(v.key.AgentID) }
-func (v testView) StartupInfoJSON() (string, bool) {
-	return v.gw.StartupInfoJSON(v.key.AgentID, v.key.SessionID)
+func (v testView) ConfigState() api.ConfigState { return v.gw.ConfigState(v.key.AgentID) }
+func (v testView) SkillItems() []api.SkillItem { return v.gw.SkillItems(v.key.AgentID) }
+func (v testView) StartupInfo() (api.StartupInfo, bool) {
+	return v.gw.StartupInfo(v.key.AgentID, v.key.SessionID)
 }
-func (v testView) ListResumeItems() string {
-	return v.gw.ListResumeItems(v.key.AgentID, v.key.UserID, v.key.SessionID, false)
+func (v testView) ListResumeItems() []api.ResumeItem {
+	return v.gw.ListResumeItems(v.key, false)
 }
 func (v testView) SubmitInput(line string) bool {
-	return v.gw.SubmitInput(v.key.AgentID, v.key.UserID, v.key.SessionID, line)
+	return v.gw.SubmitInput(v.key, line)
 }
 func (v testView) Interrupt() bool {
-	_, ok := v.gw.InterruptAndDrainQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	_, ok := v.gw.InterruptAndDrainQueued(v.key)
 	return ok
 }
 func (v testView) PopLastQueued() (string, bool) {
-	return v.gw.PopLastQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return v.gw.PopLastQueued(v.key)
 }
 func (v testView) DrainQueued() []string {
-	return v.gw.DrainQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return v.gw.DrainQueued(v.key)
 }
 func (v testView) InterruptAndDrainQueued() ([]string, bool) {
-	return v.gw.InterruptAndDrainQueued(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return v.gw.InterruptAndDrainQueued(v.key)
 }
 func (v testView) ClearRecords() bool {
-	return v.gw.ClearRecords(v.key.AgentID, v.key.UserID, v.key.SessionID)
+	return v.gw.ClearRecords(v.key)
 }
 func (v testView) StartGoal(objective string) error {
-	return v.gw.StartGoal(v.key.AgentID, v.key.UserID, v.key.SessionID, objective)
+	return v.gw.StartGoal(v.key, objective)
 }
 func (v testView) UpdateConfig(vals map[string]string) error {
 	return v.gw.UpdateConfig(v.key.AgentID, vals)
 }
 func (v testView) CheckoutSession(id string) error {
-	return v.gw.CheckoutSession(v.key.AgentID, v.key.UserID, id)
+	k := v.key
+	k.SessionID = id
+	return v.gw.CheckoutSession(k)
 }
 
 // newSession 由客户端生成会话 ID 并让网关建房间，返回切换后的视图。
 func (v testView) newSession(id string) testView {
-	v.gw.NewSession(v.key.AgentID, v.key.UserID, id)
 	v.key.SessionID = id
+	v.gw.NewSession(v.key)
 	return v
 }
 
@@ -319,39 +322,25 @@ func openTestView(gw *Gateway, sessionID string) testView {
 	return newTestView(gw, sessionID)
 }
 
-func readNotice(t *testing.T, v testView) engine.Notice {
+func readNotice(t *testing.T, v testView) api.Notice {
 	t.Helper()
-	var n engine.Notice
-	if err := json.Unmarshal([]byte(v.NoticeJSON()), &n); err != nil {
-		t.Fatalf("NoticeJSON unmarshal: %v", err)
-	}
-	return n
+	return v.Notice()
 }
 
-func readRunState(t *testing.T, v testView) RunState {
+func readRunState(t *testing.T, v testView) api.RunState {
 	t.Helper()
-	var rs RunState
-	if err := json.Unmarshal([]byte(v.RunStateJSON()), &rs); err != nil {
-		t.Fatalf("RunStateJSON unmarshal: %v", err)
-	}
-	return rs
+	return v.RunState()
 }
 
 func readConfigState(t *testing.T, v testView) (string, map[string]string) {
 	t.Helper()
-	var cs struct {
-		State  string            `json:"state"`
-		Fields map[string]string `json:"fields"`
-	}
-	if err := json.Unmarshal([]byte(v.ConfigJSON()), &cs); err != nil {
-		t.Fatalf("ConfigJSON unmarshal: %v", err)
-	}
+	cs := v.ConfigState()
 	return cs.State, cs.Fields
 }
 
 func waitKeyIdle(t *testing.T, gw *Gateway, key SessionKey) {
 	t.Helper()
-	key = normalizeSessionKey(key)
+	key = key.Normalize()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		gw.mu.Lock()
@@ -388,16 +377,16 @@ func testAgentIDs(gw *Gateway) []string {
 	return sortedAgentIDs(gw.catalog.Agents)
 }
 
-func waitStartupInfo(t *testing.T, v testView) (string, bool) {
+func waitStartupInfo(t *testing.T, v testView) (api.StartupInfo, bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if raw, ok := v.StartupInfoJSON(); ok {
-			return raw, true
+		if info, ok := v.StartupInfo(); ok {
+			return info, true
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	return v.StartupInfoJSON()
+	return v.StartupInfo()
 }
 
 func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
@@ -435,16 +424,12 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 	if n := readNotice(t, v); n.Code != "obs_enabled" {
 		t.Fatalf("Init notice = %+v, want obs_enabled", n)
 	}
-	raw, ok := waitStartupInfo(t, v)
+	info, ok := waitStartupInfo(t, v)
 	if !ok {
-		t.Fatal("StartupInfoJSON must become ready via lazy start")
+		t.Fatal("StartupInfo must become ready via lazy start")
 	}
 	if fe.startCalls != 1 {
-		t.Fatalf("startCalls after StartupInfoJSON = %d, want 1", fe.startCalls)
-	}
-	var info StartupInfo
-	if err := json.Unmarshal([]byte(raw), &info); err != nil {
-		t.Fatalf("StartupInfoJSON unmarshal: %v", err)
+		t.Fatalf("startCalls after StartupInfo = %d, want 1", fe.startCalls)
 	}
 	if info.Model != "test-model" || info.MCP != 2 || info.Session != shortID(v.key.SessionID) || info.Agent != testAgentID {
 		t.Fatalf("StartupInfo = %+v", info)
@@ -472,8 +457,8 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if state != BootConfigNeeded || fields["model"] == "" || fields["vision"] != "false" {
 		t.Fatalf("first startup = (%q, %+v)", state, fields)
 	}
-	if _, ok := v.StartupInfoJSON(); ok {
-		t.Fatal("StartupInfoJSON must be false before config applied")
+	if _, ok := v.StartupInfo(); ok {
+		t.Fatal("StartupInfo must be false before config applied")
 	}
 
 	// 1. UpdateConfig 校验失败：返回错误供界面重试，不写盘。
@@ -526,10 +511,7 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if state, fields := readConfigState(t, v); state != BootReady || fields["model"] != "fixed-model" {
 		t.Fatalf("state after retry = (%q, %+v)", state, fields)
 	}
-	var bs BootstrapState
-	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
-		t.Fatalf("BootstrapJSON unmarshal: %v", err)
-	}
+	bs := gw.Bootstrap()
 	if len(bs.Agents) != 0 {
 		t.Fatalf("after first config save must wait for explicit agent creation, got %+v", bs)
 	}
@@ -539,13 +521,13 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if fe.startCalls != 0 {
 		t.Fatalf("CreateAgent must register lazily without starting engine, got %d calls", fe.startCalls)
 	}
-	// 创建首个 Agent 后由客户端建立会话，首次轮询 StartupInfoJSON 触发懒启动
+	// 创建首个 Agent 后由客户端建立会话，首次轮询 StartupInfo 触发懒启动
 	v = v.newSession("sess-first")
-	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "fixed-model") {
-		t.Fatalf("StartupInfoJSON = (%q, %v)", raw, ok)
+	if info, ok := waitStartupInfo(t, v); !ok || info.Model != "fixed-model" {
+		t.Fatalf("StartupInfo = (%+v, %v)", info, ok)
 	}
 	if fe.startCalls != 1 {
-		t.Fatalf("startCalls after StartupInfoJSON = %d, want 1", fe.startCalls)
+		t.Fatalf("startCalls after StartupInfo = %d, want 1", fe.startCalls)
 	}
 }
 
@@ -656,8 +638,8 @@ func TestGatewaySubmitInputAndInterruptLifecycle(t *testing.T) {
 	if drained := v.DrainQueued(); len(drained) != maxQueuedInputs {
 		t.Fatalf("DrainQueued = %v, want %d items", drained, maxQueuedInputs)
 	}
-	if got := v.QueuedJSON(); got != "[]" {
-		t.Fatalf("QueuedJSON after drain = %s, want []", got)
+	if got := v.Queued(); len(got) != 0 {
+		t.Fatalf("Queued after drain = %v, want empty", got)
 	}
 
 	close(release)
@@ -770,8 +752,8 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	if v.Version() <= vBeforeNew {
 		t.Fatalf("new session version = %d, want > %d", v.Version(), vBeforeNew)
 	}
-	if recs := v.Records(); len(recs) != 1 || !strings.Contains(recs[0], `"cmd":"new"`) {
-		t.Fatalf("records after /new = %v", recs)
+	if recs := v.Records(); len(recs) != 1 || recs[0].Type != RecSlash || recs[0].Cmd != "new" {
+		t.Fatalf("records after /new = %+v", recs)
 	}
 	if n := readNotice(t, v); n.Kind != NoticeNewConversation {
 		t.Fatalf("notice = %+v, want new_conversation", n)
@@ -810,10 +792,7 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	}
 
 	// 验证 ListResumeItems 格式化（40 runes 截断、空文本占位、本地时间）
-	var items []ResumeItem
-	if err := json.Unmarshal([]byte(v.ListResumeItems()), &items); err != nil {
-		t.Fatalf("ListResumeItems unmarshal: %v", err)
-	}
+	items := v.ListResumeItems()
 	if len(items) != 2 {
 		t.Fatalf("resume items = %d, want 2", len(items))
 	}
@@ -837,22 +816,22 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	if len(v.Records()) != 2 {
 		t.Fatalf("replayed records = %d, want 2", len(v.Records()))
 	}
-	if !strings.Contains(v.TodoJSON(), "resumed task") {
-		t.Fatalf("TodoJSON after resume = %s", v.TodoJSON())
+	if todos := v.Todo(); len(todos) == 0 || todos[0].Content != "resumed task" {
+		t.Fatalf("Todo after resume = %+v", todos)
 	}
 	if n := readNotice(t, v); n.Code != "resumed" || n.Params["id"] != "sess-123" {
 		t.Fatalf("resumed notice = %+v", n)
 	}
-	if raw, ok := v.StartupInfoJSON(); !ok || !strings.Contains(raw, `"session":"sess-123"`) {
-		t.Fatalf("StartupInfoJSON after resume = (%q, %v)", raw, ok)
+	if info, ok := v.StartupInfo(); !ok || info.Session != "sess-123" {
+		t.Fatalf("StartupInfo after resume = (%+v, %v)", info, ok)
 	}
 
 	// 验证 ListResumeItems 空列表与错误分支
 	fe.mu.Lock()
 	fe.sessions = nil
 	fe.mu.Unlock()
-	if got := v.ListResumeItems(); got != "[]" {
-		t.Fatalf("empty ListResumeItems = %s, want []", got)
+	if got := v.ListResumeItems(); len(got) != 0 {
+		t.Fatalf("empty ListResumeItems = %+v, want empty", got)
 	}
 	if n := readNotice(t, v); n.Code != "resume_empty" {
 		t.Fatalf("empty resume notice = %+v, want resume_empty", n)
@@ -861,14 +840,14 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	fe.mu.Lock()
 	fe.listErr = errors.New("db down")
 	fe.mu.Unlock()
-	if got := v.ListResumeItems(); got != "[]" {
-		t.Fatalf("error ListResumeItems = %s, want []", got)
+	if got := v.ListResumeItems(); len(got) != 0 {
+		t.Fatalf("error ListResumeItems = %+v, want empty", got)
 	}
 	if n := readNotice(t, v); n.Code != "resume_failed" || n.Params["err"] != "db down" {
 		t.Fatalf("ListResumeItems error notice = %+v, want resume_failed", n)
 	}
 
-	// 验证 goal_failed 与 SkillItemsJSON
+	// 验证 goal_failed 与 SkillItems
 	fe.mu.Lock()
 	fe.goalErr = errors.New("goal storage broken")
 	fe.skills = []engine.SkillItem{{Cmd: "lint", Desc: "run linter"}}
@@ -879,8 +858,8 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	if n := readNotice(t, v); n.Code != "goal_failed" || n.Params["err"] != "goal storage broken" {
 		t.Fatalf("goal_failed notice = %+v", n)
 	}
-	if sk := v.SkillItemsJSON(); !strings.Contains(sk, `"cmd":"lint"`) {
-		t.Fatalf("SkillItemsJSON = %s, want lint skill", sk)
+	if sk := v.SkillItems(); len(sk) != 1 || sk[0].Cmd != "lint" {
+		t.Fatalf("SkillItems = %+v, want lint skill", sk)
 	}
 }
 
@@ -919,12 +898,12 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	}); outcome != engine.TurnOutcomeFailed {
 		t.Fatalf("RunTurn without init = %q, want failed", outcome)
 	}
-	if recs := v.Records(); len(recs) == 0 || !strings.Contains(recs[0], "runner is not ready") {
-		t.Fatalf("EngineSink did not route error record into Gateway room: %v", recs)
+	if recs := v.Records(); len(recs) == 0 || recs[0].Type != engine.RecError || !strings.Contains(recs[0].Text, "runner is not ready") {
+		t.Fatalf("EngineSink did not route error record into Gateway room: %+v", recs)
 	}
 
-	if got := v.SkillItemsJSON(); got != "[]" {
-		t.Fatalf("SkillItemsJSON before Init = %s, want []", got)
+	if got := v.SkillItems(); len(got) != 0 {
+		t.Fatalf("SkillItems before Init = %+v, want empty", got)
 	}
 	if err := v.UpdateConfig(map[string]string{}); err == nil {
 		t.Fatal("UpdateConfig in BootBooting state must fail")
@@ -966,7 +945,7 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 		t.Fatal("concurrent CheckoutSession on the same room must be rejected")
 	}
 	// 换到别的房间不受阻：切换不再被其它会话的在途操作绑架
-	if !gw.NewSession(v.key.AgentID, v.key.UserID, "sess-elsewhere") {
+	if !gw.NewSession(SessionKey{AgentID: v.key.AgentID, UserID: v.key.UserID, SessionID: "sess-elsewhere"}) {
 		t.Fatal("opening a different room must not be blocked by this room's slot")
 	}
 
@@ -1003,7 +982,7 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 	if err := v.CheckoutSession("target"); err == nil {
 		t.Fatal("CheckoutSession must be rejected while running")
 	}
-	if !gw.NewSession(v.key.AgentID, v.key.UserID, "sess-while-running") {
+	if !gw.NewSession(SessionKey{AgentID: v.key.AgentID, UserID: v.key.UserID, SessionID: "sess-while-running"}) {
 		t.Fatal("switching to a new room must stay possible while another turn runs")
 	}
 
@@ -1036,10 +1015,7 @@ func TestGatewayTodoDismissOnSubmitAndReappear(t *testing.T) {
 	completed := []todo.Item{{Content: "task a", Status: todo.StatusCompleted}}
 	fe.currentSink().OnTodoSnapshot(engine.EventScope{UserID: "uid-test", SessionID: sid}, completed)
 
-	var got []todo.Item
-	if err := json.Unmarshal([]byte(v.TodoJSON()), &got); err != nil {
-		t.Fatalf("TodoJSON: %v", err)
-	}
+	got := v.Todo()
 	if len(got) != 1 {
 		t.Fatalf("completed todo must stay visible before next submit, got %+v", got)
 	}
@@ -1048,13 +1024,13 @@ func TestGatewayTodoDismissOnSubmitAndReappear(t *testing.T) {
 		t.Fatal("SubmitInput failed")
 	}
 	waitRoomIdle(t, gw, sid)
-	if js := v.TodoJSON(); js != "[]" {
-		t.Fatalf("completed todo must hide after next submit, got %s", js)
+	if items := v.Todo(); len(items) != 0 {
+		t.Fatalf("completed todo must hide after next submit, got %+v", items)
 	}
 
 	// 新一轮 todo_write（哪怕内容一致）重新可见
 	fe.currentSink().OnTodoSnapshot(engine.EventScope{UserID: "uid-test", SessionID: sid}, completed)
-	if js := v.TodoJSON(); js == "[]" {
+	if items := v.Todo(); len(items) == 0 {
 		t.Fatal("new OnTodoSnapshot must clear dismissed state")
 	}
 }
@@ -1077,8 +1053,8 @@ func TestGatewayDiscardDeltasAndScopedNoticeCleanup(t *testing.T) {
 	sink.OnDiscardDeltas(scope)
 
 	recs := v.Records()
-	if len(recs) != 1 || !strings.Contains(recs[0], "prior") {
-		t.Fatalf("trailing deltas must be discarded cleanly, got %v", recs)
+	if len(recs) != 1 || recs[0].Msg == nil || recs[0].Msg.Content != "prior" {
+		t.Fatalf("trailing deltas must be discarded cleanly, got %+v", recs)
 	}
 
 	// taskrun_guard 设置并按 Source 清除
@@ -1146,11 +1122,11 @@ func TestGatewayMultiSessionConcurrencyAndIsolation(t *testing.T) {
 	if _, ok := gw.Submit(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}, "queued s1"); !ok {
 		t.Fatal("concurrent submit on s1 must queue")
 	}
-	if q1 := gw.QueuedJSON(testAgentID, "uid-test", "s1"); q1 != `["queued s1"]` {
-		t.Fatalf("s1 QueuedJSON = %s, want [\"queued s1\"]", q1)
+	if q1 := gw.Queued(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}); len(q1) != 1 || q1[0] != "queued s1" {
+		t.Fatalf("s1 Queued = %v, want [queued s1]", q1)
 	}
-	if q2 := gw.QueuedJSON(testAgentID, "uid-test", "s2"); q2 != "[]" {
-		t.Fatalf("s2 QueuedJSON = %s, want []", q2)
+	if q2 := gw.Queued(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s2"}); len(q2) != 0 {
+		t.Fatalf("s2 Queued = %v, want empty", q2)
 	}
 	mu.Lock()
 	if len(s1Prompts) != 1 {
@@ -1176,11 +1152,11 @@ func TestGatewayMultiSessionConcurrencyAndIsolation(t *testing.T) {
 	if recs := r2.recordsSnapshot(); len(recs) != 2 || recs[1].Msg.Content != "reply:s2" {
 		t.Fatalf("s2 records = %+v", recs)
 	}
-	if !strings.Contains(r1.todoJSON(), "todo:s1") || strings.Contains(r1.todoJSON(), "todo:s2") {
-		t.Fatalf("s1 todo leaked: %s", r1.todoJSON())
+	if t1 := r1.todosSnapshot(); len(t1) != 1 || t1[0].Content != "todo:s1" {
+		t.Fatalf("s1 todo leaked: %+v", t1)
 	}
-	if !strings.Contains(r2.todoJSON(), "todo:s2") || strings.Contains(r2.todoJSON(), "todo:s1") {
-		t.Fatalf("s2 todo leaked: %s", r2.todoJSON())
+	if t2 := r2.todosSnapshot(); len(t2) != 1 || t2[0].Content != "todo:s2" {
+		t.Fatalf("s2 todo leaked: %+v", t2)
 	}
 }
 
@@ -1356,11 +1332,11 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 
 	// 客户端换键即完成 Agent 切换：网关无焦点态，两个 Agent 的会话互不影响（不调 CheckoutSession 也能看清运行中或新房间）
 	opsView := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "bob", SessionID: "chat-ops"}}
-	if raw, ok := opsView.StartupInfoJSON(); !ok || !strings.Contains(raw, "claude-sonnet-4-6") || !strings.Contains(raw, `"agent":"ops"`) {
-		t.Fatalf("StartupInfoJSON after agent switch = (%q, %v)", raw, ok)
+	if info, ok := opsView.StartupInfo(); !ok || info.Model != "claude-sonnet-4-6" || info.Agent != "ops" {
+		t.Fatalf("StartupInfo after agent switch = (%+v, %v)", info, ok)
 	}
-	if raw, ok := (testView{gw: gw, key: keyMain}).StartupInfoJSON(); !ok || !strings.Contains(raw, "deepseek-reasoner") {
-		t.Fatalf("main banner must be unaffected by the client switching to ops: (%q, %v)", raw, ok)
+	if info, ok := (testView{gw: gw, key: keyMain}).StartupInfo(); !ok || info.Model != "deepseek-reasoner" {
+		t.Fatalf("main banner must be unaffected by the client switching to ops: (%+v, %v)", info, ok)
 	}
 	if len(gw.room(keyMain).recordsSnapshot()) != 2 {
 		t.Fatal("switching the client target must not disturb the main room")
@@ -1539,7 +1515,7 @@ func TestGatewayStartGoalDoesNotDisturbOtherSessions(t *testing.T) {
 	fgVersion := fg.Version()
 
 	bgKey := SessionKey{AgentID: "main", UserID: "im-u2", SessionID: "bg-sess"}
-	if err := gw.StartGoal(bgKey.AgentID, bgKey.UserID, bgKey.SessionID, "  monitor service health "); err != nil {
+	if err := gw.StartGoal(bgKey, "  monitor service health "); err != nil {
 		t.Fatalf("StartGoal: %v", err)
 	}
 	if got := len(fg.Records()); got != fgRecs {
@@ -1567,11 +1543,7 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var filtered []ResumeItem
-	raw := gw.ListResumeItems(testAgentID, "uid-test", "here-1", false)
-	if err := json.Unmarshal([]byte(raw), &filtered); err != nil {
-		t.Fatalf("unmarshal filtered: %v", err)
-	}
+	filtered := gw.ListResumeItems(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "here-1"}, false)
 	if len(filtered) != 2 {
 		t.Fatalf("filtered items = %+v, want the current workspace plus untagged legacy", filtered)
 	}
@@ -1584,10 +1556,7 @@ func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 		}
 	}
 
-	var all []ResumeItem
-	if err := json.Unmarshal([]byte(gw.ListResumeItems(testAgentID, "uid-test", "here-1", true)), &all); err != nil {
-		t.Fatalf("unmarshal all: %v", err)
-	}
+	all := gw.ListResumeItems(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "here-1"}, true)
 	if len(all) != 3 {
 		t.Fatalf("all-workspace items = %d, want 3", len(all))
 	}
@@ -1611,27 +1580,27 @@ func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 	}
 
 	// 存储里有历史：水合记录与 todo，并发 resumed 通知
-	if err := gw.CheckoutSession(testAgentID, "uid-test", "stored"); err != nil {
+	if err := gw.CheckoutSession(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "stored"}); err != nil {
 		t.Fatalf("CheckoutSession(stored): %v", err)
 	}
 	v := newTestView(gw, "stored")
-	if recs := v.Records(); len(recs) != 1 || !strings.Contains(recs[0], "old prompt") {
-		t.Fatalf("hydrated records = %v", recs)
+	if recs := v.Records(); len(recs) != 1 || recs[0].Text != "old prompt" {
+		t.Fatalf("hydrated records = %+v", recs)
 	}
-	if !strings.Contains(v.TodoJSON(), "restored task") {
-		t.Fatalf("hydrated todo = %s", v.TodoJSON())
+	if todos := v.Todo(); len(todos) == 0 || todos[0].Content != "restored task" {
+		t.Fatalf("hydrated todo = %+v", todos)
 	}
 	if n := readNotice(t, v); n.Code != "resumed" {
 		t.Fatalf("notice = %+v, want resumed", n)
 	}
 
 	// 不存在的会话：CheckoutSession 报错且记入房间错误日志
-	if err := gw.CheckoutSession(testAgentID, "uid-test", "missing-id"); err == nil {
+	if err := gw.CheckoutSession(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "missing-id"}); err == nil {
 		t.Fatal("CheckoutSession(missing) must fail")
 	}
 
 	// 未知 Agent：拒绝并给 agent_unknown 通知
-	if err := gw.CheckoutSession("ghost", "uid-test", "whatever"); err == nil {
+	if err := gw.CheckoutSession(SessionKey{AgentID: "ghost", UserID: "uid-test", SessionID: "whatever"}); err == nil {
 		t.Fatal("CheckoutSession on an unknown agent must fail")
 	}
 	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params["id"] != "ghost" {
@@ -1639,7 +1608,7 @@ func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 	}
 }
 
-func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
+func TestBootstrapExposesDefaultsAndAgents(t *testing.T) {
 	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-boot"
@@ -1659,14 +1628,7 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	raw := gw.BootstrapJSON()
-	if strings.Contains(raw, `"defaultUser"`) || strings.Contains(raw, `"workspace"`) {
-		t.Fatalf("BootstrapJSON must not expose defaultUser or workspace: %s", raw)
-	}
-	var bs BootstrapState
-	if err := json.Unmarshal([]byte(raw), &bs); err != nil {
-		t.Fatalf("BootstrapJSON unmarshal: %v", err)
-	}
+	bs := gw.Bootstrap()
 	if bs.State != BootReady {
 		t.Fatalf("bootstrap = %+v, want ready", bs)
 	}
@@ -1676,7 +1638,7 @@ func TestBootstrapJSONExposesDefaultsAndAgents(t *testing.T) {
 	}
 }
 
-func TestBootstrapJSONReportsAgentRunningState(t *testing.T) {
+func TestBootstrapReportsAgentRunningState(t *testing.T) {
 	cfg := newTestGatewayConfig()
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-boot-run"
@@ -1718,10 +1680,7 @@ func TestBootstrapJSONReportsAgentRunningState(t *testing.T) {
 		t.Fatal("timed out waiting for ops turn to start")
 	}
 
-	var bs BootstrapState
-	if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &bs); err != nil {
-		t.Fatalf("BootstrapJSON unmarshal: %v", err)
-	}
+	bs := gw.Bootstrap()
 	if len(bs.Agents) != 2 || bs.Agents[0].Running || !bs.Agents[1].Running {
 		t.Fatalf("expected main idle and ops running during turn, got %+v", bs.Agents)
 	}
@@ -1729,13 +1688,13 @@ func TestBootstrapJSONReportsAgentRunningState(t *testing.T) {
 	close(release)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		var after BootstrapState
-		if err := json.Unmarshal([]byte(gw.BootstrapJSON()), &after); err == nil && len(after.Agents) == 2 && !after.Agents[1].Running {
+		after := gw.Bootstrap()
+		if len(after.Agents) == 2 && !after.Agents[1].Running {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("ops still reported running after turn completion: %s", gw.BootstrapJSON())
+	t.Fatalf("ops still reported running after turn completion: %+v", gw.Bootstrap())
 }
 
 func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
@@ -1756,15 +1715,9 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	if err := gw1.Init(); err != nil {
 		t.Fatalf("Init partial: %v", err)
 	}
-	var cs struct {
-		State  string            `json:"state"`
-		Fields map[string]string `json:"fields"`
-	}
-	if err := json.Unmarshal([]byte(gw1.ConfigJSON("")), &cs); err != nil {
-		t.Fatal(err)
-	}
+	cs := gw1.ConfigState("")
 	if cs.State != BootConfigNeeded || cs.Fields["model"] != "gpt-4o" || cs.Fields["apikey"] != "" {
-		t.Fatalf("unexpected partial ConfigJSON: %+v", cs)
+		t.Fatalf("unexpected partial ConfigState: %+v", cs)
 	}
 
 	// 通过 UpdateConfig 补全 apikey 后以空 Agent 清单进入 BootReady，待客户端显式 CreateAgent
@@ -1779,8 +1732,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
 	}
-	var bs1 BootstrapState
-	_ = json.Unmarshal([]byte(gw1.BootstrapJSON()), &bs1)
+	bs1 := gw1.Bootstrap()
 	if bs1.State != BootReady || len(bs1.Agents) != 0 {
 		t.Fatalf("after filling empty-agent config = %+v, want ready with 0 agents", bs1)
 	}
@@ -1788,7 +1740,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	if err != nil || createdID != "research-bot" {
 		t.Fatalf("CreateAgent(\"Research Bot\") = (%q, %v), want research-bot", createdID, err)
 	}
-	_ = json.Unmarshal([]byte(gw1.BootstrapJSON()), &bs1)
+	bs1 = gw1.Bootstrap()
 	if len(bs1.Agents) != 1 || bs1.Agents[0].ID != "research-bot" || bs1.Agents[0].Name != "Research Bot" {
 		t.Fatalf("after CreateAgent bootstrap = %+v", bs1)
 	}
@@ -1811,8 +1763,7 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	if err := gw2.Init(); err != nil {
 		t.Fatalf("Init valid model with empty agents: %v", err)
 	}
-	var bs2 BootstrapState
-	_ = json.Unmarshal([]byte(gw2.BootstrapJSON()), &bs2)
+	bs2 := gw2.Bootstrap()
 	if bs2.State != BootReady || len(bs2.Agents) != 0 {
 		t.Fatalf("empty agents boot = %+v, want ready with empty agents", bs2)
 	}
@@ -1842,11 +1793,11 @@ func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.
 		t.Fatal(err)
 	}
 	mustEnsureAgent(t, gw, testAgentID)
-	if got := gw.Version(testAgentID, "uid-test", "not-opened"); got != 0 {
+	if got := gw.Version(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "not-opened"}); got != 0 {
 		t.Fatalf("Version of unopened room = %d, want 0", got)
 	}
 	fe.currentSink().OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "other"}, engine.Record{Type: engine.RecDelta, Text: "x"})
-	if got := gw.Version(testAgentID, "uid-test", "not-opened"); got != 0 {
+	if got := gw.Version(SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "not-opened"}); got != 0 {
 		t.Fatalf("Version of unopened room changed after activity elsewhere: %d, want 0", got)
 	}
 }
@@ -1934,7 +1885,7 @@ func TestReloadRejectedWhileTargetAgentBusy(t *testing.T) {
 		t.Fatalf("rejected mid-turn Reload must leave active=newEng, got active=%v", active == newEng)
 	}
 
-	if _, ok := gw.InterruptAndDrainQueued(key.AgentID, key.UserID, key.SessionID); !ok {
+	if _, ok := gw.InterruptAndDrainQueued(key); !ok {
 		t.Fatal("InterruptAndDrainQueued must succeed on running engine")
 	}
 	waitKeyIdle(t, gw, key)
@@ -1965,26 +1916,26 @@ func TestGatewayRejectsEmptyUserID(t *testing.T) {
 	if reqID, ok := gw.Submit(SessionKey{AgentID: testAgentID, UserID: "  ", SessionID: "s-1"}, "hi"); ok || reqID != "" {
 		t.Fatalf("Submit with empty userID = (%q, %v), want rejected", reqID, ok)
 	}
-	if _, ok := gw.InterruptAndDrainQueued(testAgentID, "", "s-1"); ok {
+	if _, ok := gw.InterruptAndDrainQueued(SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}); ok {
 		t.Fatal("InterruptAndDrainQueued with empty userID must return false")
 	}
-	if gw.NewSession(testAgentID, " ", "s-1") {
+	if gw.NewSession(SessionKey{AgentID: testAgentID, UserID: " ", SessionID: "s-1"}) {
 		t.Fatal("NewSession with empty userID must return false")
 	}
-	if gw.ClearRecords(testAgentID, "", "s-1") {
+	if gw.ClearRecords(SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}) {
 		t.Fatal("ClearRecords with empty userID must return false")
 	}
-	if err := gw.CheckoutSession(testAgentID, "", "s-1"); err == nil {
+	if err := gw.CheckoutSession(SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}); err == nil {
 		t.Fatal("CheckoutSession with empty userID must return error")
 	}
-	if err := gw.StartGoal(testAgentID, " ", "s-1", "do work"); err == nil {
+	if err := gw.StartGoal(SessionKey{AgentID: testAgentID, UserID: " ", SessionID: "s-1"}, "do work"); err == nil {
 		t.Fatal("StartGoal with empty userID must return error")
 	}
 	if _, err := gw.ListSessionsFor(context.Background(), testAgentID, "", ""); err == nil {
 		t.Fatal("ListSessionsFor with empty userID must return error")
 	}
-	if raw := gw.ListResumeItems(testAgentID, "", "s-1", false); raw != "[]" {
-		t.Fatalf("ListResumeItems with empty userID = %q, want []", raw)
+	if items := gw.ListResumeItems(SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}, false); len(items) != 0 {
+		t.Fatalf("ListResumeItems with empty userID = %+v, want empty", items)
 	}
 }
 
@@ -2062,10 +2013,10 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 		}
 	}
 
-	// 1. broken 首次 StartupInfoJSON 触发异步启动失败：发出 agent_start_failed 通知，且后续轮询不重复启动
+	// 1. broken 首次 StartupInfo 触发异步启动失败：发出 agent_start_failed 通知，且后续轮询不重复启动
 	brokenView := testView{gw: gw, key: SessionKey{AgentID: "broken", UserID: "u1", SessionID: "s-b1"}}
-	if raw, ok := brokenView.StartupInfoJSON(); ok || raw != "" {
-		t.Fatalf("initial StartupInfoJSON(broken) = (%q, %v), want empty/false", raw, ok)
+	if info, ok := brokenView.StartupInfo(); ok || info != (api.StartupInfo{}) {
+		t.Fatalf("initial StartupInfo(broken) = (%+v, %v), want zero/false", info, ok)
 	}
 	select {
 	case <-brokenDone:
@@ -2074,7 +2025,7 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
-	var failNotice engine.Notice
+	var failNotice api.Notice
 	for time.Now().Before(deadline) {
 		n := readNotice(t, brokenView)
 		if n.Code == "agent_start_failed" {
@@ -2089,8 +2040,8 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 
 	// 再次轮询多次也不能重触发 broken 启动
 	for i := 0; i < 5; i++ {
-		if _, ok := brokenView.StartupInfoJSON(); ok {
-			t.Fatal("broken StartupInfoJSON must stay false after failure")
+		if _, ok := brokenView.StartupInfo(); ok {
+			t.Fatal("broken StartupInfo must stay false after failure")
 		}
 	}
 	time.Sleep(20 * time.Millisecond)
@@ -2098,13 +2049,13 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 	gotBrokenCount := brokenStartCount
 	hookMu.Unlock()
 	if gotBrokenCount != 1 {
-		t.Fatalf("broken StartupInfoJSON polling must not spin-retry start, got %d", gotBrokenCount)
+		t.Fatalf("broken StartupInfo polling must not spin-retry start, got %d", gotBrokenCount)
 	}
 
 	// 2. broken 失败完全不影响 main 正常启动使用
 	mainView := testView{gw: gw, key: SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-m1"}}
-	if raw, ok := waitStartupInfo(t, mainView); !ok || !strings.Contains(raw, "main-model") {
-		t.Fatalf("main StartupInfoJSON = (%q, %v), want main-model", raw, ok)
+	if info, ok := waitStartupInfo(t, mainView); !ok || info.Model != "main-model" {
+		t.Fatalf("main StartupInfo = (%+v, %v), want main-model", info, ok)
 	}
 
 	// 3. 修复 broken 后显式 Submit 清除失败标记并恢复成功
@@ -2116,8 +2067,8 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 		t.Fatal("Submit(broken) failed")
 	}
 	waitKeyIdle(t, gw, brokenKey)
-	if raw, ok := brokenView.StartupInfoJSON(); !ok || !strings.Contains(raw, "broken-recovered") {
-		t.Fatalf("broken StartupInfoJSON after recovery = (%q, %v)", raw, ok)
+	if info, ok := brokenView.StartupInfo(); !ok || info.Model != "broken-recovered" {
+		t.Fatalf("broken StartupInfo after recovery = (%+v, %v)", info, ok)
 	}
 
 	// 4. 并发调用 Submit / ListSessionsFor / ensureAgent 只触发一次 ops Engine.Start（singleflight）
@@ -2219,7 +2170,7 @@ func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
 			t.Fatal("timed out waiting for cold start entry")
 		}
 
-		if _, ok := gw.InterruptAndDrainQueued(key1.AgentID, key1.UserID, key1.SessionID); !ok {
+		if _, ok := gw.InterruptAndDrainQueued(key1); !ok {
 			t.Fatal("InterruptAndDrainQueued(key1) during cold start must return true")
 		}
 		// 仅中断 key1 等待轮次，必须立刻结束，而不必等待 Start 完成
@@ -2273,7 +2224,7 @@ func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
 		}
 
 		v := testView{gw: gw, key: SessionKey{AgentID: testAgentID, UserID: "u1", SessionID: "s-close"}}
-		v.StartupInfoJSON()
+		v.StartupInfo()
 		select {
 		case <-startEntered:
 		case <-time.After(2 * time.Second):
@@ -2567,8 +2518,8 @@ func TestGatewayQueuedInputSteerAndTailContinuation(t *testing.T) {
 	}
 	steerSink.OnSteerConsumed(scope)
 	steerSink.RestoreSteer(scope)
-	if got := v.QueuedJSON(); got != "[]" {
-		t.Fatalf("consumed steer resurrected after OnSteerConsumed: %s", got)
+	if got := v.Queued(); len(got) != 0 {
+		t.Fatalf("consumed steer resurrected after OnSteerConsumed: %v", got)
 	}
 }
 
@@ -2619,8 +2570,8 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	if last, ok := v.PopLastQueued(); !ok || last != "q3" {
 		t.Fatalf("PopLastQueued = %q,%v, want q3,true", last, ok)
 	}
-	if got := v.QueuedJSON(); got != `["q1","q2"]` {
-		t.Fatalf("QueuedJSON = %s, want [q1,q2]", got)
+	if got := v.Queued(); len(got) != 2 || got[0] != "q1" || got[1] != "q2" {
+		t.Fatalf("Queued = %v, want [q1 q2]", got)
 	}
 
 	// 2. 等待第 1 阶段（含 q1\n\nq2 续跑）结束后，测运行态 InterruptAndDrainQueued 原子取消且不自动续跑
@@ -2719,8 +2670,8 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 		t.Fatalf("failed turn must not auto-continue: prompts=%v", prompts)
 	}
 	mu.Unlock()
-	if got := v.QueuedJSON(); got != `["keep-after-fail"]` {
-		t.Fatalf("QueuedJSON after failed turn = %s, want [keep-after-fail]", got)
+	if got := v.Queued(); len(got) != 1 || got[0] != "keep-after-fail" {
+		t.Fatalf("Queued after failed turn = %v, want [keep-after-fail]", got)
 	}
 	if drained := v.DrainQueued(); len(drained) != 1 || drained[0] != "keep-after-fail" {
 		t.Fatalf("DrainQueued after failed turn = %v", drained)
@@ -2737,8 +2688,8 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	if err := v.CheckoutSession(v.key.SessionID); err != nil {
 		t.Fatalf("CheckoutSession failed: %v", err)
 	}
-	if got := v.QueuedJSON(); got != "[]" {
-		t.Fatalf("CheckoutSession must clear queued inputs, got %s", got)
+	if got := v.Queued(); len(got) != 0 {
+		t.Fatalf("CheckoutSession must clear queued inputs, got %v", got)
 	}
 
 	vNew := v.newSession("sess-new-clear")
@@ -2746,11 +2697,11 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	newRoom.mu.Lock()
 	newRoom.enqueueQueuedLocked("stale-2")
 	newRoom.mu.Unlock()
-	if !gw.NewSession(vNew.key.AgentID, vNew.key.UserID, vNew.key.SessionID) {
+	if !gw.NewSession(vNew.key) {
 		t.Fatal("NewSession failed")
 	}
-	if got := vNew.QueuedJSON(); got != "[]" {
-		t.Fatalf("NewSession must clear queued inputs, got %s", got)
+	if got := vNew.Queued(); len(got) != 0 {
+		t.Fatalf("NewSession must clear queued inputs, got %v", got)
 	}
 }
 
@@ -2951,30 +2902,17 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// 1. ModelsJSON 按预设名排序、正确标注 current、且不泄漏 apikey/baseurl/auth_header。
-	rawModels := gw.ModelsJSON("main")
-	if strings.Contains(rawModels, "sk-ds") || strings.Contains(rawModels, "sk-ant") || strings.Contains(rawModels, "X-Custom-Auth") {
-		t.Fatalf("ModelsJSON leaked credentials: %s", rawModels)
-	}
-	var items []ModelPresetItem
-	if err := json.Unmarshal([]byte(rawModels), &items); err != nil {
-		t.Fatalf("unmarshal ModelsJSON: %v", err)
-	}
-	if len(items) != 2 || items[0].Preset != "claude" || items[0].Current || !items[0].Vision ||
+	// 1. Models 按预设名排序、正确标注 current、且不泄漏 apikey/baseurl/auth_header。
+	items := gw.Models("main")
+	if len(items) != 2 || items[0].Preset != "claude" || items[0].Model != "claude-sonnet-4-6" || items[0].APIType != config.APITypeAnthropic || items[0].ContextWindow != 200000 || !items[0].Vision || items[0].Current ||
 		items[1].Preset != "default" || !items[1].Current {
-		t.Fatalf("unexpected ModelsJSON items: %+v", items)
+		t.Fatalf("unexpected Models items: %+v", items)
 	}
 
-	// 2. ModelPresetJSON 精准返回指定预设的 7 字段。
-	var presetResp struct {
-		Preset string            `json:"preset"`
-		Fields map[string]string `json:"fields"`
-	}
-	if err := json.Unmarshal([]byte(gw.ModelPresetJSON("claude")), &presetResp); err != nil {
-		t.Fatalf("unmarshal ModelPresetJSON: %v", err)
-	}
-	if presetResp.Preset != "claude" || presetResp.Fields["model"] != "claude-sonnet-4-6" || presetResp.Fields["vision"] != "true" {
-		t.Fatalf("unexpected ModelPresetJSON: %+v", presetResp)
+	// 2. ModelPresetFields 精准返回指定预设的 7 字段。
+	fields, ok := gw.ModelPresetFields("claude")
+	if !ok || fields["model"] != "claude-sonnet-4-6" || fields["vision"] != "true" {
+		t.Fatalf("unexpected ModelPresetFields: %+v (ok=%v)", fields, ok)
 	}
 
 	// 启动 main 与 ops 两个 Engine，以便验证热换不断旧 Engine。
@@ -3008,8 +2946,8 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if len(gotUpdates) != 1 || gotUpdates[0].Model != "claude-sonnet-4-6" {
 		t.Fatalf("mainEng updatedModels = %+v, want claude-sonnet-4-6", gotUpdates)
 	}
-	if rawInfo, ok := gw.StartupInfoJSON("main", "s-main"); !ok || !strings.Contains(rawInfo, "claude-sonnet-4-6") {
-		t.Fatalf("StartupInfoJSON after SwitchModel = (%q, %v)", rawInfo, ok)
+	if info, ok := gw.StartupInfo("main", "s-main"); !ok || info.Model != "claude-sonnet-4-6" {
+		t.Fatalf("StartupInfo after SwitchModel = (%+v, %v)", info, ok)
 	}
 
 	// 未知预设必须报错并推 model_unknown 警告。
@@ -3071,8 +3009,8 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err != nil || agMain.Model != "gpt4o" {
 		t.Fatalf("agent.json after add+auto-switch = %+v (err=%v), want model=gpt4o", agMain, err)
 	}
-	if rawInfo, ok := gw.StartupInfoJSON("main", "s-main"); !ok || !strings.Contains(rawInfo, "gpt-4o") {
-		t.Fatalf("StartupInfoJSON after add+auto-switch = (%q, %v)", rawInfo, ok)
+	if info, ok := gw.StartupInfo("main", "s-main"); !ok || info.Model != "gpt-4o" {
+		t.Fatalf("StartupInfo after add+auto-switch = (%+v, %v)", info, ok)
 	}
 
 	// 6. main 运行中拒绝 SwitchModel 与 SaveModelPreset(isNew=true / edit gpt4o)，不污染磁盘。

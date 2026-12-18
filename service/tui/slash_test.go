@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -17,14 +18,14 @@ type recordingView struct {
 	goalErr       error
 }
 
-func (r *recordingView) SubmitInput(agentID, userID, sessionID, line string) bool {
-	r.key(agentID, userID, sessionID)
+func (r *recordingView) SubmitInput(key api.SessionKey, line string) bool {
+	r.key(key)
 	r.submitted = line
 	return true
 }
 
-func (r *recordingView) StartGoal(agentID, userID, sessionID, objective string) error {
-	r.key(agentID, userID, sessionID)
+func (r *recordingView) StartGoal(key api.SessionKey, objective string) error {
+	r.key(key)
 	r.goalObjective = objective
 	if r.goalErr != nil {
 		return r.goalErr
@@ -51,7 +52,7 @@ func newSlashTestTUI() (*TUI, *recordingView) {
 		cfgPage:     newConfigPage(),
 		expand:      newExpandState(),
 	}
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-test"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	return tu, e
 }
 
@@ -107,7 +108,7 @@ func TestDispatchSlashResumeWorkspaceScope(t *testing.T) {
 func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 	tt, e := newSlashTestTUI()
 	tt.syncBootstrapMeta()
-	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+	e.resumeItems = []api.ResumeItem{{ID: "s-1", Title: "work item", UpdatedAt: "01-02 15:04", Current: false, Workspace: "/ws/main"}}
 
 	res := tt.dispatchSlash("/resume")
 	if res.cmd == nil {
@@ -123,7 +124,7 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 	}
 
 	// 按 Tab 切换到 all workspaces，即使结果为空也保持弹框可见并提示再按 Tab 切回
-	e.resumeJSON = "[]"
+	e.resumeItems = nil
 	m, cmd := tt.keyMsgHandler(specialKey(tea.KeyTab))
 	tt = m.(*TUI)
 	if !tt.resume.busy || cmd == nil {
@@ -139,7 +140,7 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 	}
 
 	// 再按 Tab 切回 this workspace
-	e.resumeJSON = `[{"id":"s-1","title":"work item","updatedAt":"01-02 15:04","current":false,"workspace":"/ws/main"}]`
+	e.resumeItems = []api.ResumeItem{{ID: "s-1", Title: "work item", UpdatedAt: "01-02 15:04", Current: false, Workspace: "/ws/main"}}
 	m, cmd = tt.keyMsgHandler(specialKey(tea.KeyTab))
 	tt = m.(*TUI)
 	m, _ = tt.Update(cmd())
@@ -153,8 +154,14 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	e := &recordingView{}
 	tt := NewTui(e, WithUserID("uid-test"))
 	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
-	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max"},{"id":"ops","name":"OpsBot","model":"fast","running":true}]}`
-	tt.setTarget(sessionTarget{agentID: "hyperbot", userID: "uid-test", sessionID: "sess-test"})
+	e.bootstrap = &api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
+			{ID: "hyperbot", Name: "HyperBot", Model: "qwen4-max"},
+			{ID: "ops", Name: "OpsBot", Model: "fast", Running: true},
+		},
+	}
+	tt.setTarget(api.SessionKey{AgentID: "hyperbot", UserID: "uid-test", SessionID: "sess-test"})
 
 	// 裸 /agent 打开可关闭浮层：行首只显示一个名称、列对齐、预选中当前 hyperbot、运行中 Agent 行尾追加 · running
 	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
@@ -212,7 +219,13 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	if tt.agentList.index != 1 {
 		t.Fatalf("expected cursor on ops (index 1), got %d", tt.agentList.index)
 	}
-	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"hyperbot","name":"HyperBot","model":"qwen4-max","running":true},{"id":"ops","name":"OpsBot","model":"fast","running":false}]}`
+	e.bootstrap = &api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
+			{ID: "hyperbot", Name: "HyperBot", Model: "qwen4-max", Running: true},
+			{ID: "ops", Name: "OpsBot", Model: "fast", Running: false},
+		},
+	}
 	liveFrame, ok := tt.pullOnce(100)
 	if !ok {
 		t.Fatal("pullOnce while picker open failed")
@@ -232,7 +245,7 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	if tt.agentList.isVisible() {
 		t.Fatal("enter on agent picker must close popup")
 	}
-	if got := tt.currentTarget().agentID; got != "ops" {
+	if got := tt.currentTarget().AgentID; got != "ops" {
 		t.Fatalf("target agent = %q, want ops", got)
 	}
 	if len(e.openedKeys) != 0 {
@@ -248,7 +261,7 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	if !back.handled || back.cmd != nil {
 		t.Fatalf("/agent hyperbot must switch synchronously: %+v", back)
 	}
-	if tgt := tt.currentTarget(); tgt.agentID != "hyperbot" || tgt.sessionID != "sess-test" {
+	if tgt := tt.currentTarget(); tgt.AgentID != "hyperbot" || tgt.SessionID != "sess-test" {
 		t.Fatalf("switching back must reuse cursor, got %+v", tgt)
 	}
 	if len(e.openedKeys) != 0 {
@@ -259,13 +272,13 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	}
 
 	byName := tt.dispatchSlash("/agent OpsBot")
-	if !byName.handled || tt.currentTarget().agentID != "ops" {
+	if !byName.handled || tt.currentTarget().AgentID != "ops" {
 		t.Fatalf("/agent OpsBot by display name failed: target=%+v", tt.currentTarget())
 	}
 
 	// 未知 Agent 停留在原目标并给出提示
 	tt.dispatchSlash("/agent missing")
-	if got := tt.currentTarget().agentID; got != "ops" {
+	if got := tt.currentTarget().AgentID; got != "ops" {
 		t.Fatalf("unknown agent must keep current target, got %q", got)
 	}
 	if got := tt.fetchNotice(tt.currentTarget(), false, 80); !strings.Contains(got, "unknown agent missing") {
@@ -276,14 +289,14 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 func TestNewConversationRejectedWhileRunning(t *testing.T) {
 	tt, e := newSlashTestTUI()
 	tt.running = true
-	before := tt.currentTarget().sessionID
+	before := tt.currentTarget().SessionID
 
 	res := tt.dispatchSlash("/new")
 	if !res.handled {
 		t.Fatal("/new must be handled")
 	}
-	if e.newCalls != 0 || tt.currentTarget().sessionID != before {
-		t.Fatalf("/new while running must not create new session: calls=%d sid=%q", e.newCalls, tt.currentTarget().sessionID)
+	if e.newCalls != 0 || tt.currentTarget().SessionID != before {
+		t.Fatalf("/new while running must not create new session: calls=%d sid=%q", e.newCalls, tt.currentTarget().SessionID)
 	}
 	if got := tt.fetchNotice(tt.currentTarget(), true, 80); !strings.Contains(got, "try /new later") {
 		t.Fatalf("running /new must show busy_new notice, got %q", got)
@@ -292,34 +305,34 @@ func TestNewConversationRejectedWhileRunning(t *testing.T) {
 
 func TestNewConversationGeneratesClientOwnedSessionID(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	before := tt.currentTarget().sessionID
+	before := tt.currentTarget().SessionID
 
 	if res := tt.dispatchSlash("/new"); !res.handled {
 		t.Fatal("/new must be handled")
 	}
 	after := tt.currentTarget()
-	if after.sessionID == "" || after.sessionID == before {
-		t.Fatalf("/new must move to a fresh client-generated session: %q -> %q", before, after.sessionID)
+	if after.SessionID == "" || after.SessionID == before {
+		t.Fatalf("/new must move to a fresh client-generated session: %q -> %q", before, after.SessionID)
 	}
-	if after.agentID != "main" || after.userID != "uid-test" {
+	if after.AgentID != "main" || after.UserID != "uid-test" {
 		t.Fatalf("/new must keep agent and user: %+v", after)
 	}
 	if e.newCalls != 1 || e.clearCalls != 0 {
 		t.Fatalf("NewSession owns the fresh room; TUI must not call ClearRecords: new=%d clear=%d", e.newCalls, e.clearCalls)
 	}
-	if e.lastKey.sessionID != after.sessionID {
-		t.Fatalf("NewSession addressed %q, want %q", e.lastKey.sessionID, after.sessionID)
+	if e.lastKey.SessionID != after.SessionID {
+		t.Fatalf("NewSession addressed %q, want %q", e.lastKey.SessionID, after.SessionID)
 	}
 }
 
 func TestSubmitAddressesClientOwnedTriple(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	tt.setTarget(sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"})
+	tt.setTarget(api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"})
 
 	if !tt.submitInput("hello") {
 		t.Fatal("submitInput failed")
 	}
-	if e.lastKey != (sessionTarget{agentID: "ops", userID: "user-B", sessionID: "chan-7"}) {
+	if e.lastKey != (api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"}) {
 		t.Fatalf("submit addressed %+v, want the TUI-owned triple", e.lastKey)
 	}
 }
@@ -438,7 +451,13 @@ func TestDispatchSlashModelAndPopup(t *testing.T) {
 
 func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	tt, e := newSlashTestTUI()
-	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	e.bootstrap = &api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
+			{ID: "main", Name: "HyperBot", Model: "default"},
+			{ID: "ops", Name: "OpsBot", Model: "fast"},
+		},
+	}
 	tt.syncBootstrapMeta()
 
 	// /re 仍优先命中 /resume，/rel 唯一命中 /reload
@@ -529,11 +548,14 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 
 	// 若当前激活 Agent 在重载后被移除，自动切回首个可用 Agent
-	tt.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
-	e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	tt.setTarget(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "sess-ops"})
+	e.bootstrap = &api.BootstrapState{
+		State:  api.BootReady,
+		Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+	}
 	m, _ = tt.Update(reloadDoneMsg{})
 	tt = m.(*TUI)
-	if got := tt.currentTarget().agentID; got != "main" {
+	if got := tt.currentTarget().AgentID; got != "main" {
 		t.Fatalf("current agent after disappearing on reload = %q, want main", got)
 	}
 
@@ -584,13 +606,16 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	e := &recordingView{
 		fakeView: fakeView{
-			bootstrapJSON: `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`,
+			bootstrap: &api.BootstrapState{
+				State:  api.BootReady,
+				Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+			},
 		},
 	}
 	tt := NewTui(e, WithUserID("uid-test"))
 	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
 	tt.width, tt.height = 100, 30
-	tt.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-test"})
+	tt.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	tt.syncBootstrapMeta()
 
 	// /a 仍优先命中 /agent，/ad 唯一命中 /add-agent
@@ -629,10 +654,23 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 		case "dup":
 			return "", errors.New(`agent "dup" already exists`)
 		case "Ops Bot":
-			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+			e.bootstrap = &api.BootstrapState{
+				State: api.BootReady,
+				Agents: []api.AgentSummary{
+					{ID: "main", Name: "HyperBot", Model: "default"},
+					{ID: "ops-bot", Name: "Ops Bot", Model: "default"},
+				},
+			}
 			return "ops-bot", nil
 		case "Research Bot":
-			e.bootstrapJSON = `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops-bot","name":"Ops Bot","model":"default"},{"id":"research-bot","name":"Research Bot","model":"default"}]}`
+			e.bootstrap = &api.BootstrapState{
+				State: api.BootReady,
+				Agents: []api.AgentSummary{
+					{ID: "main", Name: "HyperBot", Model: "default"},
+					{ID: "ops-bot", Name: "Ops Bot", Model: "default"},
+					{ID: "research-bot", Name: "Research Bot", Model: "default"},
+				},
+			}
 			return "research-bot", nil
 		default:
 			return "", errors.New("unexpected agent name: " + name)
@@ -657,7 +695,7 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	_, cmd = tt.keyMsgHandler(specialKey(tea.KeyEnter))
 	m, _ = tt.Update(cmd())
 	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "ops-bot" {
+	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "ops-bot" {
 		t.Fatalf("after modal create expected ops-bot and closed modal, got visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
 	}
 	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params["id"] != "ops-bot" {
@@ -672,7 +710,7 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	}
 	m, _ = tt.Update(resDirect.cmd())
 	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "research-bot" {
+	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "research-bot" {
 		t.Fatalf("direct /add-agent expected switch to research-bot without opening modal, visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
 	}
 	if len(e.createAgentCalls) != 3 || e.createAgentCalls[2] != "Research Bot" {
@@ -682,7 +720,7 @@ func TestDispatchSlashAddAgentModalAndDirect(t *testing.T) {
 	resFail := tt.dispatchSlash("/add-agent dup")
 	m, _ = tt.Update(resFail.cmd())
 	tt = m.(*TUI)
-	if tt.agentCreate.isVisible() || tt.currentTarget().agentID != "research-bot" {
+	if tt.agentCreate.isVisible() || tt.currentTarget().AgentID != "research-bot" {
 		t.Fatalf("failed direct /add-agent must not open modal or switch target: visible=%v target=%+v", tt.agentCreate.isVisible(), tt.currentTarget())
 	}
 	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "agent_create_failed" {

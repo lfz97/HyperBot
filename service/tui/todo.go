@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"strings"
 
+	"HyperBot/service/api"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -13,25 +14,13 @@ const (
 	todoProgressBarW  = 8 // 头部紧凑进度条宽度
 )
 
-const (
-	todoStatusPending    = "pending"
-	todoStatusInProgress = "in_progress"
-	todoStatusCompleted  = "completed"
-)
-
-type todoItem struct {
-	Content    string `json:"content"`
-	ActiveForm string `json:"activeForm"`
-	Status     string `json:"status"`
-}
-
 // allTodosCompleted 判断清单是否全部完成（渲染用）。
-func allTodosCompleted(items []todoItem) bool {
+func allTodosCompleted(items []api.TodoItem) bool {
 	if len(items) == 0 {
 		return false
 	}
 	for _, it := range items {
-		if it.Status != todoStatusCompleted {
+		if it.Status != api.TodoCompleted {
 			return false
 		}
 	}
@@ -47,13 +36,13 @@ type todoLineStyle struct {
 }
 
 var todoLineStyles = map[string]todoLineStyle{
-	todoStatusInProgress: {icon: "◉", iconColor: cInfo, bodyColor: cFgBase, bold: true},
-	todoStatusPending:    {icon: "○", iconColor: cFgMuted, bodyColor: cFgSubtle},
-	todoStatusCompleted:  {icon: "✓", iconColor: cSuccessSubtle, bodyColor: cFgMuted, strike: true},
+	api.TodoInProgress: {icon: "◉", iconColor: cInfo, bodyColor: cFgBase, bold: true},
+	api.TodoPending:    {icon: "○", iconColor: cFgMuted, bodyColor: cFgSubtle},
+	api.TodoCompleted:  {icon: "✓", iconColor: cSuccessSubtle, bodyColor: cFgMuted, strike: true},
 }
 
 // renderTodoBar 将待办清单渲染为左竖线对齐、带紧凑进度头的限高限宽文本。
-func renderTodoBar(items []todoItem, w int) string {
+func renderTodoBar(items []api.TodoItem, w int) string {
 	if len(items) == 0 {
 		return ""
 	}
@@ -137,17 +126,17 @@ func renderTodoProgressBar(completed, total, barW int) string {
 }
 
 // selectTodoIndices 在超出可见上限时优先保留进行中、近期完成及靠前待办项的索引掩码。
-func selectTodoIndices(items []todoItem) (selected []bool, hiddenPending, totalCompleted int) {
+func selectTodoIndices(items []api.TodoItem) (selected []bool, hiddenPending, totalCompleted int) {
 	n := len(items)
 	selected = make([]bool, n)
 	var inProgressIdx, pendingIdx, completedIdx []int
 	for i, it := range items {
 		switch it.Status {
-		case todoStatusInProgress:
+		case api.TodoInProgress:
 			inProgressIdx = append(inProgressIdx, i)
-		case todoStatusPending:
+		case api.TodoPending:
 			pendingIdx = append(pendingIdx, i)
-		case todoStatusCompleted:
+		case api.TodoCompleted:
 			completedIdx = append(completedIdx, i)
 		}
 	}
@@ -190,13 +179,13 @@ func selectTodoIndices(items []todoItem) (selected []bool, hiddenPending, totalC
 	return selected, hiddenPending, totalCompleted
 }
 
-func formatTodoItemLine(it todoItem, innerW int) (string, bool) {
+func formatTodoItemLine(it api.TodoItem, innerW int) (string, bool) {
 	st, ok := todoLineStyles[it.Status]
 	if !ok {
 		return "", false
 	}
 	label := compactLine(it.Content)
-	if it.Status == todoStatusInProgress {
+	if it.Status == api.TodoInProgress {
 		if active := compactLine(it.ActiveForm); active != "" {
 			label = active
 		}

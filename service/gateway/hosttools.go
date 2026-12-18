@@ -283,24 +283,31 @@ func maskHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
-func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpsertRequest) (map[string]string, error) {
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	name := strings.TrimSpace(req.Name)
+func parseMCPTarget(caller, requested, rawKind, rawName string) (targetID, kind, name string, err error) {
+	kind = strings.ToLower(strings.TrimSpace(rawKind))
+	name = strings.TrimSpace(rawName)
 	if kind != "http" && kind != "stdin" {
-		return nil, fmt.Errorf("kind must be http or stdin, got %q", req.Kind)
+		return "", "", "", fmt.Errorf("kind must be http or stdin, got %q", rawKind)
 	}
 	if name == "" {
-		return nil, fmt.Errorf("server name is required")
+		return "", "", "", fmt.Errorf("server name is required")
+	}
+	targetID = strings.TrimSpace(requested)
+	if targetID == "" {
+		targetID = caller
+	}
+	return targetID, kind, name, nil
+}
+
+func (g *Gateway) toolUpsertMCP(ctx context.Context, caller string, req mcpUpsertRequest) (map[string]string, error) {
+	targetID, kind, name, err := parseMCPTarget(caller, req.AgentID, req.Kind, req.Name)
+	if err != nil {
+		return nil, err
 	}
 	for k, v := range req.Headers {
 		if strings.TrimSpace(v) == maskedSecret {
 			return nil, fmt.Errorf("header %q carries the masked placeholder %s; omit the headers field entirely to keep the stored values", k, maskedSecret)
 		}
-	}
-
-	targetID := strings.TrimSpace(req.AgentID)
-	if targetID == "" {
-		targetID = caller
 	}
 
 	g.reloadMu.Lock()
@@ -428,18 +435,9 @@ func upsertStdinMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
 }
 
 func (g *Gateway) toolRemoveMCP(ctx context.Context, caller string, req mcpRemoveRequest) (map[string]string, error) {
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	name := strings.TrimSpace(req.Name)
-	if kind != "http" && kind != "stdin" {
-		return nil, fmt.Errorf("kind must be http or stdin, got %q", req.Kind)
-	}
-	if name == "" {
-		return nil, fmt.Errorf("server name is required")
-	}
-
-	targetID := strings.TrimSpace(req.AgentID)
-	if targetID == "" {
-		targetID = caller
+	targetID, kind, name, err := parseMCPTarget(caller, req.AgentID, req.Kind, req.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	g.reloadMu.Lock()

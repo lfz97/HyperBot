@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -78,9 +79,19 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 
 func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	fv := &fakeView{
-		modelsJSON: `[{"preset":"default","model":"gpt-4o","apitype":"openai","contextWindow":128000,"vision":true,"current":true}]`,
-		modelPresetJSON: map[string]string{
-			"default": `{"preset":"default","fields":{"model":"gpt-4o","baseurl":"https://api.openai.com/v1","apikey":"sk-oai","apitype":"openai","contextwindow":"128000","reasoning_effort":"","vision":"true"}}`,
+		models: []api.ModelPreset{
+			{Preset: "default", Model: "gpt-4o", APIType: "openai", ContextWindow: 128000, Vision: true, Current: true},
+		},
+		modelPresets: map[string]map[string]string{
+			"default": {
+				"model":            "gpt-4o",
+				"baseurl":          "https://api.openai.com/v1",
+				"apikey":           "sk-oai",
+				"apitype":          "openai",
+				"contextwindow":    "128000",
+				"reasoning_effort": "",
+				"vision":           "true",
+			},
 		},
 	}
 	tu := NewTui(fv)
@@ -88,7 +99,7 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	tu.ta = ta
 	tu.width = 100
 	tu.height = 32
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 	tu.applyViewText("existing chat line")
 	tu.recalcComponentSize()
 
@@ -142,8 +153,19 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 // 不是幂等状态——每帧重发会让 open() 把焦点与用户输入重置回预填值。
 func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 	fv := &fakeView{
-		bootstrapJSON: `{"state":"config","agents":[]}`,
-		configJSON:    `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`,
+		bootstrap: &api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}},
+		config: &api.ConfigState{
+			State: api.BootConfigNeeded,
+			Fields: map[string]string{
+				"model":            "deepseek-reasoner",
+				"baseurl":          "https://api.deepseek.com",
+				"apikey":           "sk-template",
+				"apitype":          "openai",
+				"contextwindow":    "1000000",
+				"reasoning_effort": "max",
+				"vision":           "false",
+			},
+		},
 	}
 	tu := NewTui(fv)
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
@@ -192,18 +214,32 @@ type firstRunView struct {
 	saved map[string]string
 }
 
-func (v *firstRunView) BootstrapJSON() string {
+func (v *firstRunView) Bootstrap() api.BootstrapState {
 	if v.saved == nil {
-		return `{"state":"config","agents":[]}`
+		return api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}}
 	}
-	return `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+	return api.BootstrapState{
+		State:  api.BootReady,
+		Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+	}
 }
 
-func (v *firstRunView) ConfigJSON(agentID string) string {
+func (v *firstRunView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
-		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-template","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+		return api.ConfigState{
+			State: api.BootConfigNeeded,
+			Fields: map[string]string{
+				"model":            "deepseek-reasoner",
+				"baseurl":          "https://api.deepseek.com",
+				"apikey":           "sk-template",
+				"apitype":          "openai",
+				"contextwindow":    "1000000",
+				"reasoning_effort": "max",
+				"vision":           "false",
+			},
+		}
 	}
-	return `{"state":"ready"}`
+	return api.ConfigState{State: api.BootReady}
 }
 
 func (v *firstRunView) UpdateConfig(agentID string, vals map[string]string) error {
@@ -268,7 +304,7 @@ func TestFirstRunConfigToChatFlow(t *testing.T) {
 	// 网关转 ready 后，TUI 建立自己的三元组并能提交对话
 	pull()
 	tgt := tu.currentTarget()
-	if !tgt.valid() || tgt.agentID != "main" || tgt.userID != "uid-new" {
+	if !tgt.Valid() || tgt.AgentID != "main" || tgt.UserID != "uid-new" {
 		t.Fatalf("target after first run = %+v", tgt)
 	}
 	if !tu.submitInput("hello") {
@@ -284,18 +320,33 @@ type configToPickerView struct {
 	saved map[string]string
 }
 
-func (v *configToPickerView) BootstrapJSON() string {
-	if v.saved == nil {
-		return `{"state":"config","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+func (v *configToPickerView) Bootstrap() api.BootstrapState {
+	agents := []api.AgentSummary{
+		{ID: "main", Name: "HyperBot", Model: "default"},
+		{ID: "ops", Name: "OpsBot", Model: "fast"},
 	}
-	return `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`
+	if v.saved == nil {
+		return api.BootstrapState{State: api.BootConfigNeeded, Agents: agents}
+	}
+	return api.BootstrapState{State: api.BootReady, Agents: agents}
 }
 
-func (v *configToPickerView) ConfigJSON(agentID string) string {
+func (v *configToPickerView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
-		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+		return api.ConfigState{
+			State: api.BootConfigNeeded,
+			Fields: map[string]string{
+				"model":            "deepseek-reasoner",
+				"baseurl":          "https://api.deepseek.com",
+				"apikey":           "",
+				"apitype":          "openai",
+				"contextwindow":    "1000000",
+				"reasoning_effort": "max",
+				"vision":           "false",
+			},
+		}
 	}
-	return `{"state":"ready"}`
+	return api.ConfigState{State: api.BootReady}
 }
 
 func (v *configToPickerView) UpdateConfig(agentID string, vals map[string]string) error {
@@ -340,7 +391,7 @@ func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
 
 	// 保存后进入启动 Agent 选择浮层，尚未建立会话目标
 	pull()
-	if tu.currentTarget().valid() {
+	if tu.currentTarget().Valid() {
 		t.Fatalf("must wait for user agent selection, got %+v", tu.currentTarget())
 	}
 	if !tu.agentList.isVisible() || tu.agentList.dismissible {
@@ -351,7 +402,7 @@ func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	tgt := tu.currentTarget()
-	if !tgt.valid() || tgt.agentID != "ops" || tgt.userID != "uid-new" {
+	if !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-new" {
 		t.Fatalf("target after picking agent = %+v", tgt)
 	}
 	if !tu.submitInput("hello ops") {
@@ -368,21 +419,35 @@ type configToCreateView struct {
 	created string
 }
 
-func (v *configToCreateView) BootstrapJSON() string {
+func (v *configToCreateView) Bootstrap() api.BootstrapState {
 	if v.saved == nil {
-		return `{"state":"config","agents":[]}`
+		return api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}}
 	}
 	if v.created == "" {
-		return `{"state":"ready","agents":[]}`
+		return api.BootstrapState{State: api.BootReady, Agents: []api.AgentSummary{}}
 	}
-	return `{"state":"ready","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+	return api.BootstrapState{
+		State:  api.BootReady,
+		Agents: []api.AgentSummary{{ID: "ops-bot", Name: "Ops Bot", Model: "default"}},
+	}
 }
 
-func (v *configToCreateView) ConfigJSON(agentID string) string {
+func (v *configToCreateView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
-		return `{"state":"config","fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"","apitype":"openai","contextwindow":"1000000","reasoning_effort":"max","vision":"false"}}`
+		return api.ConfigState{
+			State: api.BootConfigNeeded,
+			Fields: map[string]string{
+				"model":            "deepseek-reasoner",
+				"baseurl":          "https://api.deepseek.com",
+				"apikey":           "",
+				"apitype":          "openai",
+				"contextwindow":    "1000000",
+				"reasoning_effort": "max",
+				"vision":           "false",
+			},
+		}
 	}
-	return `{"state":"ready"}`
+	return api.ConfigState{State: api.BootReady}
 }
 
 func (v *configToCreateView) UpdateConfig(agentID string, vals map[string]string) error {
@@ -430,7 +495,7 @@ func TestFirstRunConfigToCreateAgentFlow(t *testing.T) {
 	}
 
 	pull()
-	if tu.currentTarget().valid() {
+	if tu.currentTarget().Valid() {
 		t.Fatalf("must wait for agent creation, got %+v", tu.currentTarget())
 	}
 	if !tu.agentCreate.isVisible() {
@@ -450,7 +515,7 @@ func TestFirstRunConfigToCreateAgentFlow(t *testing.T) {
 		t.Fatal("create modal must close after creation")
 	}
 	tgt := tu.currentTarget()
-	if !tgt.valid() || tgt.agentID != "ops-bot" || tgt.userID != "uid-zero" {
+	if !tgt.Valid() || tgt.AgentID != "ops-bot" || tgt.UserID != "uid-zero" {
 		t.Fatalf("target after creating agent = %+v", tgt)
 	}
 	if !tu.submitInput("hello created") {

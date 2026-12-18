@@ -20,7 +20,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		return "", false
 	}
 
-	key = normalizeSessionKey(key)
+	key = key.Normalize()
 	g.mu.Lock()
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.closing {
 		g.mu.Unlock()
@@ -202,8 +202,9 @@ func (g *Gateway) tryStartQueuedTurnLocked(
 	return nextReqID, nextCtx, nextCancel, nextPrompt, true
 }
 
-func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
-	key = normalizeSessionKey(key)
+// InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
+func (g *Gateway) InterruptAndDrainQueued(key SessionKey) ([]string, bool) {
+	key = key.Normalize()
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
 		return nil, false
 	}
@@ -233,14 +234,9 @@ func (g *Gateway) interruptRoom(key SessionKey) ([]string, bool) {
 	return recalled, true
 }
 
-// InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
-func (g *Gateway) InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool) {
-	return g.interruptRoom(keyOf(agentID, userID, sessionID))
-}
-
 // PopLastQueued 弹出指定会话待发队列中的最后一条消息。
-func (g *Gateway) PopLastQueued(agentID, userID, sessionID string) (string, bool) {
-	room := g.room(keyOf(agentID, userID, sessionID))
+func (g *Gateway) PopLastQueued(key SessionKey) (string, bool) {
+	room := g.room(key)
 	if room == nil {
 		return "", false
 	}
@@ -251,8 +247,8 @@ func (g *Gateway) PopLastQueued(agentID, userID, sessionID string) (string, bool
 }
 
 // DrainQueued 取出并清空指定会话待发队列中的全部消息。
-func (g *Gateway) DrainQueued(agentID, userID, sessionID string) []string {
-	room := g.room(keyOf(agentID, userID, sessionID))
+func (g *Gateway) DrainQueued(key SessionKey) []string {
+	room := g.room(key)
 	if room == nil {
 		return nil
 	}
@@ -264,7 +260,7 @@ func (g *Gateway) DrainQueued(agentID, userID, sessionID string) []string {
 
 // ListSessionsFor 查询指定 Agent 与用户的历史会话列表；workspaceFilter 非空时按工作目录过滤。
 func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspaceFilter string) ([]engine.SessionMeta, error) {
-	key := normalizeSessionKey(SessionKey{AgentID: agentID, UserID: userID})
+	key := (SessionKey{AgentID: agentID, UserID: userID}).Normalize()
 	if key.AgentID == "" {
 		return nil, fmt.Errorf("agent id is required")
 	}
@@ -294,7 +290,7 @@ func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspac
 // beginSessionOp 原子占用目标房间的会话变更槽位（/new、/clear、/goal、/resume），
 // 防止与在途 turn 或另一次会话变更并发改写房间状态。互斥粒度是单个房间，跨会话互不阻塞。
 func (g *Gateway) beginSessionOp(key SessionKey) (*sessionRoom, SessionKey, bool) {
-	key = normalizeSessionKey(key)
+	key = key.Normalize()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closing {
@@ -330,13 +326,13 @@ func (g *Gateway) endSessionOp(room *sessionRoom) {
 }
 
 // SubmitInput 在目标会话空闲时提交用户输入并异步启动一轮对话。
-func (g *Gateway) SubmitInput(agentID, userID, sessionID, line string) bool {
-	_, ok := g.Submit(keyOf(agentID, userID, sessionID), line)
+func (g *Gateway) SubmitInput(key SessionKey, line string) bool {
+	_, ok := g.Submit(key, line)
 	return ok
 }
 
-func requireSessionKey(agentID, userID, sessionID string) (SessionKey, error) {
-	key := normalizeSessionKey(keyOf(agentID, userID, sessionID))
+func requireSessionKey(key SessionKey) (SessionKey, error) {
+	key = key.Normalize()
 	switch {
 	case key.AgentID == "":
 		return key, fmt.Errorf("agent id is required")
@@ -350,13 +346,13 @@ func requireSessionKey(agentID, userID, sessionID string) (SessionKey, error) {
 }
 
 // NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
-func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
-	if strings.TrimSpace(userID) == "" {
+func (g *Gateway) NewSession(key SessionKey) bool {
+	if strings.TrimSpace(key.UserID) == "" {
 		return false
 	}
-	room, key, ok := g.beginSessionOp(keyOf(agentID, userID, sessionID))
+	room, normKey, ok := g.beginSessionOp(key)
 	if !ok {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new"})
+		g.noticeForKey(normKey, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new"})
 		return false
 	}
 	defer g.endSessionOp(room)
@@ -372,8 +368,8 @@ func (g *Gateway) NewSession(agentID, userID, sessionID string) bool {
 
 // CheckoutSession 在 /resume 时从持久化存储加载历史并水合到目标房间；
 // 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
-func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
-	key, err := requireSessionKey(agentID, userID, sessionID)
+func (g *Gateway) CheckoutSession(key SessionKey) error {
+	key, err := requireSessionKey(key)
 	if err != nil {
 		return err
 	}
@@ -419,13 +415,13 @@ func (g *Gateway) CheckoutSession(agentID, userID, sessionID string) error {
 }
 
 // ClearRecords 在目标会话空闲时清空其屏幕消息记录并发送清屏通知。
-func (g *Gateway) ClearRecords(agentID, userID, sessionID string) bool {
-	if strings.TrimSpace(userID) == "" {
+func (g *Gateway) ClearRecords(key SessionKey) bool {
+	if strings.TrimSpace(key.UserID) == "" {
 		return false
 	}
-	room, key, ok := g.beginSessionOp(keyOf(agentID, userID, sessionID))
+	room, normKey, ok := g.beginSessionOp(key)
 	if !ok {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_clear"})
+		g.noticeForKey(normKey, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_clear"})
 		return false
 	}
 	defer g.endSessionOp(room)
@@ -438,13 +434,13 @@ func (g *Gateway) ClearRecords(agentID, userID, sessionID string) bool {
 }
 
 // StartGoal 在目标会话空闲时为其设置活动目标。
-func (g *Gateway) StartGoal(agentID, userID, sessionID, objective string) error {
+func (g *Gateway) StartGoal(key SessionKey, objective string) error {
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
-		g.noticeForKey(keyOf(agentID, userID, sessionID), engine.Notice{Kind: engine.NoticeWarning, Code: "goal_usage"})
+		g.noticeForKey(key.Normalize(), engine.Notice{Kind: engine.NoticeWarning, Code: "goal_usage"})
 		return fmt.Errorf("goal objective is required")
 	}
-	key, err := requireSessionKey(agentID, userID, sessionID)
+	key, err := requireSessionKey(key)
 	if err != nil {
 		return err
 	}

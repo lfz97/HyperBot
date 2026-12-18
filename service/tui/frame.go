@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -43,22 +44,22 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootField != nil {
 		t.cfgPage.open(m.bootField)
 	}
-	t.recordBootstrapMeta(wireBootstrap{Agents: m.agents})
+	t.recordBootstrapMeta(api.BootstrapState{Agents: m.agents})
 	if t.agentList != nil && t.agentList.isVisible() && len(m.agents) > 0 {
 		t.agentList.updateItems(m.agents)
 	}
-	if m.bootCreateAgent && !t.currentTarget().valid() && t.agentCreate != nil {
+	if m.bootCreateAgent && !t.currentTarget().Valid() && t.agentCreate != nil {
 		t.agentCreate.open(false)
 	}
-	if m.bootNeedsPick && !t.currentTarget().valid() && len(t.agents) > 0 {
+	if m.bootNeedsPick && !t.currentTarget().Valid() && len(t.agents) > 0 {
 		t.openStartupAgentPicker()
 	}
 	// 网关就绪且无需选 Agent 时由 TUI 生成首个会话 ID 并建立视图目标（Gateway 不预建房间）
-	if m.bootAgent != "" && !t.currentTarget().valid() {
-		t.setTarget(sessionTarget{
-			agentID:   m.bootAgent,
-			userID:    t.userID,
-			sessionID: newSessionID(),
+	if m.bootAgent != "" && !t.currentTarget().Valid() {
+		t.setTarget(api.SessionKey{
+			AgentID:   m.bootAgent,
+			UserID:    t.userID,
+			SessionID: newSessionID(),
 		})
 		t.resetExpand()
 	}

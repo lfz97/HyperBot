@@ -60,7 +60,7 @@ type agentSlot struct {
 	info        engine.RuntimeInfo
 	starting    chan struct{} // 惰性 Start 进行中非 nil，结束后关闭唤醒等待方
 	startErr    error
-	startFailed bool // 抑制 StartupInfoJSON 每 30ms 轮询失败重入
+	startFailed bool // 抑制 StartupInfo 每 30ms 轮询失败重入
 }
 
 // newEngine 为每个主 Agent 注入宿主工具与内置运维技能，再经工厂构造实例。
@@ -414,18 +414,6 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	}
 }
 
-func normalizeSessionKey(key SessionKey) SessionKey {
-	key.AgentID = strings.TrimSpace(key.AgentID)
-	key.UserID = strings.TrimSpace(key.UserID)
-	key.SessionID = strings.TrimSpace(key.SessionID)
-	return key
-}
-
-// keyOf 把裸字符串寻址参数收敛成会话键。
-func keyOf(agentID, userID, sessionID string) SessionKey {
-	return SessionKey{AgentID: agentID, UserID: userID, SessionID: sessionID}
-}
-
 func (g *Gateway) isClosing() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -440,7 +428,7 @@ func (g *Gateway) engineFor(agentID string) Engine {
 }
 
 func (g *Gateway) room(key SessionKey) *sessionRoom {
-	key = normalizeSessionKey(key)
+	key = key.Normalize()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.rooms[key]
@@ -457,7 +445,7 @@ func (g *Gateway) newRoomLocked(key SessionKey) *sessionRoom {
 }
 
 func (g *Gateway) getOrCreateRoom(key SessionKey) *sessionRoom {
-	key = normalizeSessionKey(key)
+	key = key.Normalize()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if room := g.rooms[key]; room != nil {

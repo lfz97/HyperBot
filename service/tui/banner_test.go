@@ -1,28 +1,27 @@
 package tui
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	"github.com/charmbracelet/x/ansi"
 )
 
 type bannerPullView struct {
 	*fakeView
-	info wireStartupInfo
+	info api.StartupInfo
 }
 
-func (v *bannerPullView) StartupInfoJSON(agentID, sessionID string) (string, bool) {
+func (v *bannerPullView) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	if v.info.Model == "" {
-		return "", false
+		return api.StartupInfo{}, false
 	}
-	b, _ := json.Marshal(v.info)
-	return string(b), true
+	return v.info, true
 }
 
-func sampleBannerInfo() wireStartupInfo {
-	return wireStartupInfo{
+func sampleBannerInfo() api.StartupInfo {
+	return api.StartupInfo{
 		Model:         "claude-sonnet-4-5",
 		ContextWindow: 200000,
 		Endpoint:      "api.anthropic.com",
@@ -92,7 +91,7 @@ func TestPullOnceRecomposesBannerOnResize(t *testing.T) {
 		info:     sampleBannerInfo(),
 	}
 	tu := NewTui(eng)
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "9f31c0a2-0000"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "9f31c0a2-0000"})
 
 	narrow, ok := tu.pullOnce(40)
 	if !ok {

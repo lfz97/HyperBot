@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
 func TestModelListAlignedColumnsAndNoCurrentTag(t *testing.T) {
-	items := []wireModelPreset{
+	items := []api.ModelPreset{
 		{Preset: "claude", Model: "claude-sonnet-4-6", APIType: "anthropic", ContextWindow: 200000, Vision: true},
 		{Preset: "default", Model: "deepseek-reasoner", APIType: "openai", ContextWindow: 1000000, Vision: false, Current: true},
 		{Preset: "gpt4o", Model: "gpt-4o", APIType: "openai", ContextWindow: 128000, Vision: true},
@@ -81,18 +82,26 @@ func TestModelListAlignedColumnsAndNoCurrentTag(t *testing.T) {
 
 func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 	fv := &fakeView{
-		modelsJSON: `[
-			{"preset":"claude","model":"claude-sonnet-4-6","apitype":"anthropic","contextWindow":200000,"vision":true},
-			{"preset":"default","model":"deepseek-reasoner","apitype":"openai","contextWindow":1000000,"vision":false,"current":true}
-		]`,
-		modelPresetJSON: map[string]string{
-			"claude": `{"preset":"claude","fields":{"model":"claude-sonnet-4-6","baseurl":"https://api.anthropic.com","apikey":"sk-ant","apitype":"anthropic","contextwindow":"200000","reasoning_effort":"high","vision":"true"}}`,
+		models: []api.ModelPreset{
+			{Preset: "claude", Model: "claude-sonnet-4-6", APIType: "anthropic", ContextWindow: 200000, Vision: true},
+			{Preset: "default", Model: "deepseek-reasoner", APIType: "openai", ContextWindow: 1000000, Vision: false, Current: true},
+		},
+		modelPresets: map[string]map[string]string{
+			"claude": {
+				"model":            "claude-sonnet-4-6",
+				"baseurl":          "https://api.anthropic.com",
+				"apikey":           "sk-ant",
+				"apitype":          "anthropic",
+				"contextwindow":    "200000",
+				"reasoning_effort": "high",
+				"vision":           "true",
+			},
 		},
 	}
 	tu := NewTui(fv, WithUserID("uid-test"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
 	// 1. 打开 /model -> 光标在 default(1) -> Up 到 claude(0) -> Enter 切换
 	tu.openModelPicker()

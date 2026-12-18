@@ -2,10 +2,10 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"sync"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
@@ -13,18 +13,14 @@ import (
 const maxQueuedInputs = 3
 
 // SessionKey 唯一标识网关内一个隔离的对话房间：(AgentID, UserID, SessionID)。
-type SessionKey struct {
-	AgentID   string
-	UserID    string
-	SessionID string
-}
+type SessionKey = api.SessionKey
 
 // sessionRoom 持有单个会话的纯内存运行态与展示投影（不读写持久化存储）。
 // 锁序约束：任何同时持有 Gateway.mu 与 sessionRoom.mu 的路径必须先锁 Gateway.mu，再锁 sessionRoom.mu。
 type sessionRoom struct {
 	mu sync.Mutex
 
-	records       []engine.Record
+	records       []api.Record
 	version       uint64
 	notice        engine.Notice
 	todos         []todo.Item
@@ -41,7 +37,7 @@ type sessionRoom struct {
 func newSessionRoom(ver uint64) *sessionRoom {
 	return &sessionRoom{
 		version: ver,
-		records: []engine.Record{},
+		records: []api.Record{},
 		notice:  engine.Notice{Kind: engine.NoticeNone},
 	}
 }
@@ -53,7 +49,7 @@ func (r *sessionRoom) appendRecord(rec engine.Record, nextVer uint64) {
 }
 
 func (r *sessionRoom) appendRecordLocked(rec engine.Record, nextVer uint64) {
-	r.records = append(r.records, rec)
+	r.records = append(r.records, toAPIRecord(rec))
 	r.version = nextVer
 }
 
@@ -61,7 +57,7 @@ func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	trimmed := len(r.records)
-	for trimmed > 0 && r.records[trimmed-1].Type == engine.RecDelta {
+	for trimmed > 0 && r.records[trimmed-1].Type == api.RecDelta {
 		trimmed--
 	}
 	if trimmed == len(r.records) {
@@ -72,7 +68,7 @@ func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) {
 }
 
 func (r *sessionRoom) clearRecordsLocked(nextVer uint64) {
-	r.records = []engine.Record{}
+	r.records = []api.Record{}
 	r.version = nextVer
 }
 
@@ -83,8 +79,10 @@ func (r *sessionRoom) hydrate(records []engine.Record, todos []todo.Item, nextVe
 }
 
 func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item, nextVer uint64) {
-	cp := make([]engine.Record, len(records))
-	copy(cp, records)
+	cp := make([]api.Record, len(records))
+	for i, rec := range records {
+		cp[i] = toAPIRecord(rec)
+	}
 	r.records = cp
 	r.storeTodoLocked(todos)
 	r.clearQueuedLocked()
@@ -114,17 +112,13 @@ func (r *sessionRoom) requestTodoDismissLocked() {
 	}
 }
 
-func (r *sessionRoom) todoJSON() string {
+func (r *sessionRoom) todosSnapshot() []api.TodoItem {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.todos) == 0 || r.todoDismissed {
-		return "[]"
+		return nil
 	}
-	b, err := json.Marshal(r.todos)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
+	return toAPITodos(r.todos)
 }
 
 func allTodosCompleted(items []todo.Item) bool {
@@ -158,10 +152,10 @@ func (r *sessionRoom) applyNoticeLocked(n engine.Notice) {
 	r.notice = n
 }
 
-func (r *sessionRoom) recordsSnapshot() []engine.Record {
+func (r *sessionRoom) recordsSnapshot() []api.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]engine.Record(nil), r.records...)
+	return append([]api.Record(nil), r.records...)
 }
 
 func (r *sessionRoom) versionSnapshot() uint64 {
@@ -246,15 +240,11 @@ func (r *sessionRoom) clearQueuedLocked() {
 	r.inflightSteer = nil
 }
 
-func (r *sessionRoom) queuedJSON() string {
+func (r *sessionRoom) queuedSnapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.queued) == 0 {
-		return "[]"
+		return nil
 	}
-	b, err := json.Marshal(r.queued)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
+	return append([]string(nil), r.queued...)
 }

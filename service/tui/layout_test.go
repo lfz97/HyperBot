@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -142,8 +143,8 @@ func TestFullWidthRendering(t *testing.T) {
 		t.Errorf("203-col code line should not truncate at w=%d:\n%s", fullW, ansi.Strip(out))
 	}
 
-	fake := &fakeView{records: []string{
-		`{"type":"message","msg":{"role":"assistant","content":"` + longSentence + `"}}`,
+	fake := &fakeView{records: []api.Record{
+		{Type: api.RecMessage, Msg: &api.Message{Role: "assistant", Content: longSentence}},
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = fullW
@@ -271,7 +272,10 @@ func TestBottomBarAgentBadgeAndResponsiveWidths(t *testing.T) {
 func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	// 1. 单 Agent 启动经 pullOnce -> applyFrame 自动选中并同步高亮徽章
 	singleFake := &fakeView{
-		bootstrapJSON: `{"state":"ready","agents":[{"id":"solo","name":"Solo Bot","model":"default"}]}`,
+		bootstrap: &api.BootstrapState{
+			State:  api.BootReady,
+			Agents: []api.AgentSummary{{ID: "solo", Name: "Solo Bot", Model: "default"}},
+		},
 	}
 	tu := NewTui(singleFake)
 	ta, _ := NewPrettyTextArea(96, 1, 0)
@@ -305,15 +309,15 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	}
 
 	// 2. 切换 Agent、重载改名、无展示名回退 agentID 及清空目标
-	tu.recordBootstrapMeta(wireBootstrap{
-		State: "ready",
-		Agents: []wireAgent{
+	tu.recordBootstrapMeta(api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default"},
 			{ID: "ops", Name: "Ops Bot", Model: "default"},
 			{ID: "raw", Name: "", Model: "default"},
 		},
 	})
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 	if got := ansi.Strip(tu.bottom.View()); !strings.Contains(got, "HyperBot") {
 		t.Fatalf("expected HyperBot badge, got %q", got)
 	}
@@ -323,9 +327,9 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 		t.Fatalf("expected Ops Bot badge after enterAgent, got %q", got)
 	}
 
-	tu.recordBootstrapMeta(wireBootstrap{
-		State: "ready",
-		Agents: []wireAgent{
+	tu.recordBootstrapMeta(api.BootstrapState{
+		State: api.BootReady,
+		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default"},
 			{ID: "ops", Name: "Ops Renamed", Model: "default"},
 			{ID: "raw", Name: "", Model: "default"},
@@ -340,12 +344,12 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 		t.Fatalf("expected fallback to agentID 'raw' when Name empty, got %q", got)
 	}
 
-	tu.setTarget(sessionTarget{agentID: "unknown-id", userID: "uid-test", sessionID: "sess-2"})
+	tu.setTarget(api.SessionKey{AgentID: "unknown-id", UserID: "uid-test", SessionID: "sess-2"})
 	if got := ansi.Strip(tu.bottom.View()); !strings.Contains(got, "unknown-id") {
 		t.Fatalf("expected fallback to unknown agentID, got %q", got)
 	}
 
-	tu.setTarget(sessionTarget{})
+	tu.setTarget(api.SessionKey{})
 	if tu.bottom.agent != "" || tu.currentAgentLabelSnapshot() != "" {
 		t.Fatalf("expected empty bottom agent when target cleared, got bottom=%q snap=%q", tu.bottom.agent, tu.currentAgentLabelSnapshot())
 	}

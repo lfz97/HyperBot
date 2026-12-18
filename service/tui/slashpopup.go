@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"HyperBot/service/api"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -113,7 +114,7 @@ func (t *TUI) slashPopupKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (s *slashPopup) switchVisibility(visible bool) { s.visible = visible }
 
 // setItems 替换候选列表并重置选中索引。
-func (s *slashPopup) setItems(items []slashItem) {
+func (s *slashPopup) setItems(items []api.SkillItem) {
 	s.items = s.items[:0]
 	for _, it := range items {
 		s.items = append(s.items, [2]string{it.Cmd, it.Desc})

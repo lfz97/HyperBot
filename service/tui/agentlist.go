@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"HyperBot/service/api"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -20,7 +21,7 @@ const (
 
 // agentList 管理启动时与运行期 /agent 选择浮层的状态与渲染。
 type agentList struct {
-	items         []wireAgent
+	items         []api.AgentSummary
 	currentID     string
 	index         int
 	visible       bool
@@ -54,7 +55,7 @@ func (t *TUI) openAgentPicker() {
 	if len(t.agents) == 0 {
 		return
 	}
-	t.agentList.open(t.agents, t.currentTarget().agentID, true)
+	t.agentList.open(t.agents, t.currentTarget().AgentID, true)
 }
 
 func (t *TUI) hasAgent(agentID string) bool {
@@ -93,22 +94,22 @@ func (t *TUI) resolveAgentID(query string) string {
 // enterAgent 只在客户端切换目标三元组与游标，不调用 CheckoutSession（保留后台运行状态与内存房间）。
 func (t *TUI) enterAgent(agentID string) {
 	cur := t.currentTarget()
-	if agentID == "" || agentID == cur.agentID {
+	if agentID == "" || agentID == cur.AgentID {
 		return
 	}
-	userID := cur.userID
+	userID := cur.UserID
 	if userID == "" {
 		userID = t.userID
 	}
-	wasValid := cur.valid()
-	t.setTarget(sessionTarget{
-		agentID:   agentID,
-		userID:    userID,
-		sessionID: t.sessionForAgent(agentID),
+	wasValid := cur.Valid()
+	t.setTarget(api.SessionKey{
+		AgentID:   agentID,
+		UserID:    userID,
+		SessionID: t.sessionForAgent(agentID),
 	})
 	t.resetExpand()
 	if wasValid {
-		t.setLocalNotice("success", "agent_switched", map[string]string{"id": agentID})
+		t.setLocalNotice(api.NoticeSuccess, "agent_switched", map[string]string{"id": agentID})
 	}
 }
 
@@ -124,11 +125,11 @@ func (t *TUI) switchAgentByID(agentID string) bool {
 		id = t.resolveAgentID(query)
 	}
 	if id == "" {
-		t.setLocalNotice("warning", "agent_unknown", map[string]string{"id": query})
+		t.setLocalNotice(api.NoticeWarning, "agent_unknown", map[string]string{"id": query})
 		return false
 	}
 	cur := t.currentTarget()
-	if id == cur.agentID {
+	if id == cur.AgentID {
 		return true
 	}
 	t.enterAgent(id)
@@ -155,7 +156,7 @@ func (t *TUI) agentKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if id, ok := t.agentList.selectedID(); ok {
 			t.agentList.setVisible(false)
-			if id != t.currentTarget().agentID {
+			if id != t.currentTarget().AgentID {
 				t.enterAgent(id)
 			}
 			t.vp.GotoBottom()
@@ -166,8 +167,8 @@ func (t *TUI) agentKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return t, nil
 }
 
-func (a *agentList) open(items []wireAgent, currentID string, dismissible bool) {
-	a.items = append([]wireAgent(nil), items...)
+func (a *agentList) open(items []api.AgentSummary, currentID string, dismissible bool) {
+	a.items = append([]api.AgentSummary(nil), items...)
 	a.currentID = currentID
 	a.dismissible = dismissible
 	a.index = 0
@@ -182,12 +183,12 @@ func (a *agentList) open(items []wireAgent, currentID string, dismissible bool) 
 }
 
 // updateItems 在浮层打开期间原地刷新 Agent 列表与运行态，尽量保持用户当前选中的 Agent 不跳动。
-func (a *agentList) updateItems(items []wireAgent) {
+func (a *agentList) updateItems(items []api.AgentSummary) {
 	if len(items) == 0 {
 		return
 	}
 	selID, hadSel := a.selectedID()
-	a.items = append([]wireAgent(nil), items...)
+	a.items = append([]api.AgentSummary(nil), items...)
 	if hadSel {
 		for i, it := range a.items {
 			if it.ID == selID {
@@ -243,14 +244,14 @@ func (a *agentList) View(termWidth, termHeight int) string {
 	return a.vp.View()
 }
 
-func agentDisplayLabel(it wireAgent) string {
+func agentDisplayLabel(it api.AgentSummary) string {
 	if name := strings.TrimSpace(it.Name); name != "" {
 		return name
 	}
 	return it.ID
 }
 
-func agentBaseMeta(it wireAgent, currentID string) string {
+func agentBaseMeta(it api.AgentSummary, currentID string) string {
 	var parts []string
 	if it.Model != "" {
 		parts = append(parts, it.Model)
@@ -261,7 +262,7 @@ func agentBaseMeta(it wireAgent, currentID string) string {
 	return strings.Join(parts, "  ")
 }
 
-func formatAgentMeta(it wireAgent, currentID string, maxMeta int, selected bool) string {
+func formatAgentMeta(it api.AgentSummary, currentID string, maxMeta int, selected bool) string {
 	base := agentBaseMeta(it, currentID)
 	const runTag = "· running"
 	if !it.Running {

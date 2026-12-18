@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"HyperBot/service/api"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -22,7 +23,7 @@ const (
 
 // modelList 管理 /model 模型选择、编辑入口与新增入口浮层的状态与列对齐渲染。
 type modelList struct {
-	items   []wireModelPreset
+	items   []api.ModelPreset
 	index   int // 0..len(items)-1 为已有预设，len(items) 为 "+ Add model"
 	visible bool
 	busy    bool
@@ -38,15 +39,15 @@ func (m *modelList) rowCount() int { return len(m.items) + 1 }
 
 func (m *modelList) isAddSelected() bool { return m.index == len(m.items) }
 
-func (m *modelList) selectedPreset() (wireModelPreset, bool) {
+func (m *modelList) selectedPreset() (api.ModelPreset, bool) {
 	if m.index < 0 || m.index >= len(m.items) {
-		return wireModelPreset{}, false
+		return api.ModelPreset{}, false
 	}
 	return m.items[m.index], true
 }
 
-func (m *modelList) open(items []wireModelPreset) {
-	m.items = append([]wireModelPreset(nil), items...)
+func (m *modelList) open(items []api.ModelPreset) {
+	m.items = append([]api.ModelPreset(nil), items...)
 	m.index = 0
 	for i, it := range m.items {
 		if it.Current {
@@ -80,7 +81,7 @@ func (t *TUI) openModelPicker() {
 	if t.modelList == nil {
 		return
 	}
-	t.modelList.open(t.fetchModels(t.currentTarget().agentID))
+	t.modelList.open(t.engine.Models(t.currentTarget().AgentID))
 }
 
 // modelKeyHandler 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑与 Esc 关闭。
@@ -120,12 +121,12 @@ func (t *TUI) modelKeyHandler(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if sel, ok := ml.selectedPreset(); ok {
 			ml.busy = true
 			ml.errText = ""
-			return t, t.switchModelCmd(t.currentTarget().agentID, sel.Preset)
+			return t, t.switchModelCmd(t.currentTarget().AgentID, sel.Preset)
 		}
 		return t, nil
 	case "e", "E":
 		if sel, ok := ml.selectedPreset(); ok {
-			fields, found := t.fetchModelPresetFields(sel.Preset)
+			fields, found := t.engine.ModelPresetFields(sel.Preset)
 			if !found {
 				ml.errText = fmt.Sprintf("failed to load model preset %q", sel.Preset)
 				return t, nil
@@ -198,7 +199,7 @@ func formatModelContext(n int) string {
 	return strconv.Itoa(n)
 }
 
-func computeModelColumns(items []wireModelPreset, availW int) modelColumns {
+func computeModelColumns(items []api.ModelPreset, availW int) modelColumns {
 	var cols modelColumns
 	if len(items) == 0 || availW <= 0 {
 		return cols

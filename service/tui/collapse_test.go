@@ -4,12 +4,13 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
-func mm(role, reasoning, content string) wireMessage {
-	return wireMessage{Role: role, ReasoningContent: reasoning, Content: content}
+func mm(role, reasoning, content string) api.Message {
+	return api.Message{Role: role, ReasoningContent: reasoning, Content: content}
 }
 
 func TestComposeBlocksJoinEquivalence(t *testing.T) {
@@ -139,8 +140,8 @@ func TestMouseClickBelowViewportIsNoop(t *testing.T) {
 }
 
 func TestThinkingCollapsedAndExpand(t *testing.T) {
-	fake := &fakeView{records: []string{
-		engineWireToolRecord(t, "message", mm("assistant", "deep thought\n"+strings.Repeat("more ", 50), "")),
+	fake := &fakeView{records: []api.Record{
+		engineWireToolRecord(t, api.RecMessage, mm("assistant", "deep thought\n"+strings.Repeat("more ", 50), "")),
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = 120
@@ -168,9 +169,9 @@ func TestThinkingCollapsedAndExpand(t *testing.T) {
 
 func TestThinkingDeltaAndFinalizeNoDuplicate(t *testing.T) {
 	thinking := "same reasoning text"
-	fake := &fakeView{records: []string{
-		engineWireToolRecord(t, "delta", mm("assistant", thinking, "")),
-		engineWireToolRecord(t, "message", mm("assistant", thinking, "answer")),
+	fake := &fakeView{records: []api.Record{
+		engineWireToolRecord(t, api.RecDelta, mm("assistant", thinking, "")),
+		engineWireToolRecord(t, api.RecMessage, mm("assistant", thinking, "answer")),
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = 120
@@ -186,8 +187,8 @@ func TestThinkingDeltaAndFinalizeNoDuplicate(t *testing.T) {
 }
 
 func TestTailExpansionSurvivesStreamingCollapsesAtFinalize(t *testing.T) {
-	fake := &fakeView{records: []string{
-		engineWireToolRecord(t, "delta", mm("assistant", "streaming thought", "")),
+	fake := &fakeView{records: []api.Record{
+		engineWireToolRecord(t, api.RecDelta, mm("assistant", "streaming thought", "")),
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = 120
@@ -199,7 +200,7 @@ func TestTailExpansionSurvivesStreamingCollapsesAtFinalize(t *testing.T) {
 	tu.spans = spans
 
 	fake.records = append(fake.records,
-		engineWireToolRecord(t, "delta", mm("assistant", "streaming thought", "")))
+		engineWireToolRecord(t, api.RecDelta, mm("assistant", "streaming thought", "")))
 	view, spans = tu.composeView(tu.pull)
 	if !strings.Contains(ansi.Strip(view), "streaming thought") {
 		t.Fatalf("live tail must stay expanded across recomposes:\n%s", ansi.Strip(view))
@@ -213,7 +214,7 @@ func TestTailExpansionSurvivesStreamingCollapsesAtFinalize(t *testing.T) {
 	}
 
 	fake.records = append(fake.records,
-		engineWireToolRecord(t, "message", mm("assistant", "streaming thought", "done")))
+		engineWireToolRecord(t, api.RecMessage, mm("assistant", "streaming thought", "done")))
 	view, spans = tu.composeView(tu.pull)
 	if strings.Contains(ansi.Strip(view), "streaming thought") {
 		t.Fatalf("finalized thinking must be collapsed after finalize:\n%s", ansi.Strip(view))
@@ -290,9 +291,9 @@ func TestCollapsedLinesWithinWidth(t *testing.T) {
 }
 
 func TestBoundaryFlushAssignsStableID(t *testing.T) {
-	fake := &fakeView{records: []string{
-		engineWireToolRecord(t, "delta", mm("assistant", "partial think", "")),
-		`{"type":"user","text":"next question"}`,
+	fake := &fakeView{records: []api.Record{
+		engineWireToolRecord(t, api.RecDelta, mm("assistant", "partial think", "")),
+		{Type: api.RecUser, Text: "next question"},
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = 120
@@ -355,8 +356,8 @@ func TestStaleFrameDoesNotConsumeAnchor(t *testing.T) {
 }
 
 func TestExpandedThinkingIndentAligned(t *testing.T) {
-	fake := &fakeView{records: []string{
-		engineWireToolRecord(t, "message", mm("assistant", "first line\nsecond line", "")),
+	fake := &fakeView{records: []api.Record{
+		engineWireToolRecord(t, api.RecMessage, mm("assistant", "first line\nsecond line", "")),
 	}}
 	tu := NewTui(fake)
 	tu.pull.width = 80
@@ -436,12 +437,12 @@ func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 func TestOpenSessionResetsExpand(t *testing.T) {
 	fake := &fakeView{}
 	tu := NewTui(fake)
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-0"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "session-0"})
 	tu.expand.toggle("think:0")
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
 
-	msg := tu.checkoutSessionCmd(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "session-1"})()
+	msg := tu.checkoutSessionCmd(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "session-1"})()
 	updated, _ := tu.Update(msg)
 	tu = updated.(*TUI)
 	if tu.expand.expanded("think:0") {
@@ -450,10 +451,10 @@ func TestOpenSessionResetsExpand(t *testing.T) {
 	if tu.anchor != nil || !tu.forceCompose.Load() {
 		t.Fatalf("checkout must clear anchor and force recompose")
 	}
-	if got := tu.currentTarget().sessionID; got != "session-1" {
+	if got := tu.currentTarget().SessionID; got != "session-1" {
 		t.Fatalf("checkout must move the TUI-owned target, got %q", got)
 	}
-	if len(fake.openedKeys) != 1 || fake.openedKeys[0].sessionID != "session-1" {
+	if len(fake.openedKeys) != 1 || fake.openedKeys[0].SessionID != "session-1" {
 		t.Fatalf("CheckoutSession must be addressed with the selected session: %+v", fake.openedKeys)
 	}
 }

@@ -1,14 +1,13 @@
 package tui
 
 import (
-	"encoding/json"
+	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
-	"bytes"
-
+	"HyperBot/service/api"
 	"charm.land/glamour/v2"
 	"github.com/alecthomas/chroma/v2/formatters"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -23,18 +22,17 @@ type fakeSaveModelCall struct {
 
 // fakeView 提供单测与基准使用的假网关实现。
 type fakeView struct {
-	records             []string
-	todoJSON            string
-	queuedJSON          string
+	records             []api.Record
+	todos               []api.TodoItem
 	queued              []string
 	popCalls            int
 	drainCalls          int
 	interruptCalls      int
-	configJSON          string
-	modelsJSON          string
-	modelPresetJSON     map[string]string
-	bootstrapJSON       string
-	resumeJSON          string
+	config              *api.ConfigState
+	models              []api.ModelPreset
+	modelPresets        map[string]map[string]string
+	bootstrap           *api.BootstrapState
+	resumeItems         []api.ResumeItem
 	updateConfig        func(vals map[string]string) error
 	switchModelCalls    [][2]string
 	switchModelErr      error
@@ -45,8 +43,8 @@ type fakeView struct {
 	newCalls            int
 	clearCalls          int
 	openErr             error
-	lastKey             sessionTarget
-	openedKeys          []sessionTarget
+	lastKey             api.SessionKey
+	openedKeys          []api.SessionKey
 	resumeAllWorkspaces bool
 	reloadCalls         []string
 	reloadErr           error
@@ -54,62 +52,58 @@ type fakeView struct {
 	createAgent         func(name string) (string, error)
 }
 
-func (f *fakeView) key(agentID, userID, sessionID string) sessionTarget {
-	k := sessionTarget{agentID: agentID, userID: userID, sessionID: sessionID}
+var _ api.Client = (*fakeView)(nil)
+
+func (f *fakeView) key(k api.SessionKey) api.SessionKey {
 	f.lastKey = k
 	return k
 }
-func (f *fakeView) BootstrapJSON() string {
-	if f.bootstrapJSON == "" {
-		return `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"}]}`
+func (f *fakeView) Bootstrap() api.BootstrapState {
+	if f.bootstrap == nil {
+		return api.BootstrapState{
+			State:  api.BootReady,
+			Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+		}
 	}
-	return f.bootstrapJSON
+	return *f.bootstrap
 }
-func (f *fakeView) Version(agentID, userID, sessionID string) uint64 {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) Version(key api.SessionKey) uint64 {
+	f.key(key)
 	return 1
 }
-func (f *fakeView) Records(agentID, userID, sessionID string) []string {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) Records(key api.SessionKey) []api.Record {
+	f.key(key)
 	return f.records
 }
-func (f *fakeView) RunStateJSON(agentID, userID, sessionID string) string {
-	f.key(agentID, userID, sessionID)
-	return `{"running":false}`
+func (f *fakeView) RunState(key api.SessionKey) api.RunState {
+	f.key(key)
+	return api.RunState{Running: false}
 }
-func (f *fakeView) NoticeJSON(agentID, userID, sessionID string) string {
-	f.key(agentID, userID, sessionID)
-	return `{"kind":"none"}`
+func (f *fakeView) Notice(key api.SessionKey) api.Notice {
+	f.key(key)
+	return api.Notice{Kind: api.NoticeNone}
 }
-func (f *fakeView) StartupInfoJSON(agentID, sessionID string) (string, bool) { return "", false }
-func (f *fakeView) TodoJSON(agentID, userID, sessionID string) string {
-	f.key(agentID, userID, sessionID)
-	if f.todoJSON == "" {
-		return "[]"
-	}
-	return f.todoJSON
+func (f *fakeView) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
+	return api.StartupInfo{}, false
 }
-func (f *fakeView) QueuedJSON(agentID, userID, sessionID string) string {
-	f.key(agentID, userID, sessionID)
-	if f.queuedJSON != "" {
-		return f.queuedJSON
-	}
+func (f *fakeView) Todo(key api.SessionKey) []api.TodoItem {
+	f.key(key)
+	return f.todos
+}
+func (f *fakeView) Queued(key api.SessionKey) []string {
+	f.key(key)
 	if len(f.queued) == 0 {
-		return "[]"
+		return nil
 	}
-	b, err := json.Marshal(f.queued)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
+	return append([]string(nil), f.queued...)
 }
-func (f *fakeView) SkillItemsJSON(agentID string) string { return "[]" }
-func (f *fakeView) SubmitInput(agentID, userID, sessionID, line string) bool {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) SkillItems(agentID string) []api.SkillItem { return nil }
+func (f *fakeView) SubmitInput(key api.SessionKey, line string) bool {
+	f.key(key)
 	return true
 }
-func (f *fakeView) PopLastQueued(agentID, userID, sessionID string) (string, bool) {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) PopLastQueued(key api.SessionKey) (string, bool) {
+	f.key(key)
 	f.popCalls++
 	if len(f.queued) == 0 {
 		return "", false
@@ -118,8 +112,8 @@ func (f *fakeView) PopLastQueued(agentID, userID, sessionID string) (string, boo
 	f.queued = f.queued[:len(f.queued)-1]
 	return last, true
 }
-func (f *fakeView) DrainQueued(agentID, userID, sessionID string) []string {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) DrainQueued(key api.SessionKey) []string {
+	f.key(key)
 	f.drainCalls++
 	if len(f.queued) == 0 {
 		return nil
@@ -128,8 +122,8 @@ func (f *fakeView) DrainQueued(agentID, userID, sessionID string) []string {
 	f.queued = nil
 	return out
 }
-func (f *fakeView) InterruptAndDrainQueued(agentID, userID, sessionID string) ([]string, bool) {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
+	f.key(key)
 	f.interruptCalls++
 	if len(f.queued) == 0 {
 		return nil, true
@@ -138,38 +132,35 @@ func (f *fakeView) InterruptAndDrainQueued(agentID, userID, sessionID string) ([
 	f.queued = nil
 	return out, true
 }
-func (f *fakeView) NewSession(agentID, userID, sessionID string) bool {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) NewSession(key api.SessionKey) bool {
+	f.key(key)
 	f.newCalls++
 	return !f.denyNew
 }
-func (f *fakeView) ClearRecords(agentID, userID, sessionID string) bool {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) ClearRecords(key api.SessionKey) bool {
+	f.key(key)
 	f.clearCalls++
 	return !f.denyClear
 }
-func (f *fakeView) ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string {
-	f.key(agentID, userID, currentSessionID)
+func (f *fakeView) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.ResumeItem {
+	f.key(key)
 	f.resumeAllWorkspaces = allWorkspaces
-	if f.resumeJSON == "" {
-		return "[]"
-	}
-	return f.resumeJSON
+	return f.resumeItems
 }
-func (f *fakeView) CheckoutSession(agentID, userID, sessionID string) error {
-	k := f.key(agentID, userID, sessionID)
+func (f *fakeView) CheckoutSession(key api.SessionKey) error {
+	k := f.key(key)
 	f.openedKeys = append(f.openedKeys, k)
 	return f.openErr
 }
-func (f *fakeView) StartGoal(agentID, userID, sessionID, objective string) error {
-	f.key(agentID, userID, sessionID)
+func (f *fakeView) StartGoal(key api.SessionKey, objective string) error {
+	f.key(key)
 	return nil
 }
-func (f *fakeView) ConfigJSON(agentID string) string {
-	if f.configJSON == "" {
-		return `{"state":"ready"}`
+func (f *fakeView) ConfigState(agentID string) api.ConfigState {
+	if f.config == nil {
+		return api.ConfigState{State: api.BootReady}
 	}
-	return f.configJSON
+	return *f.config
 }
 func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
 	if f.updateConfig != nil {
@@ -177,19 +168,34 @@ func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
 	}
 	return nil
 }
-func (f *fakeView) ModelsJSON(agentID string) string {
-	if f.modelsJSON == "" {
-		return `[{"preset":"default","model":"deepseek-reasoner","apitype":"openai","contextWindow":1000000,"vision":false,"current":true}]`
+func (f *fakeView) Models(agentID string) []api.ModelPreset {
+	if f.models == nil {
+		return []api.ModelPreset{{
+			Preset:        "default",
+			Model:         "deepseek-reasoner",
+			APIType:       "openai",
+			ContextWindow: 1000000,
+			Vision:        false,
+			Current:       true,
+		}}
 	}
-	return f.modelsJSON
+	return f.models
 }
-func (f *fakeView) ModelPresetJSON(preset string) string {
-	if f.modelPresetJSON != nil {
-		if raw, ok := f.modelPresetJSON[preset]; ok {
-			return raw
+func (f *fakeView) ModelPresetFields(preset string) (map[string]string, bool) {
+	if f.modelPresets != nil {
+		if fields, ok := f.modelPresets[preset]; ok {
+			return fields, true
 		}
 	}
-	return fmt.Sprintf(`{"preset":%q,"fields":{"model":"deepseek-reasoner","baseurl":"https://api.deepseek.com","apikey":"sk-test","apitype":"openai","contextwindow":"1000000","reasoning_effort":"","vision":"false"}}`, preset)
+	return map[string]string{
+		"model":            "deepseek-reasoner",
+		"baseurl":          "https://api.deepseek.com",
+		"apikey":           "sk-test",
+		"apitype":          "openai",
+		"contextwindow":    "1000000",
+		"reasoning_effort": "",
+		"vision":           "false",
+	}, true
 }
 func (f *fakeView) SwitchModel(agentID, preset string) error {
 	f.switchModelCalls = append(f.switchModelCalls, [2]string{agentID, preset})
@@ -221,21 +227,13 @@ func (f *fakeView) CreateAgent(name string) (string, error) {
 }
 
 // buildSession 构造用于基准测试的模拟多轮对话记录。
-func buildSession() []string {
-	var recs []string
-	wire := func(typ string, m wireMessage) string {
-		b, _ := json.Marshal(struct {
-			Type string       `json:"type"`
-			Msg  *wireMessage `json:"msg,omitempty"`
-		}{typ, &m})
-		return string(b)
+func buildSession() []api.Record {
+	var recs []api.Record
+	msg := func(typ string, m api.Message) api.Record {
+		return api.Record{Type: typ, Msg: &m}
 	}
-	typed := func(typ, text string) string {
-		b, _ := json.Marshal(struct {
-			Type string `json:"type"`
-			Text string `json:"text,omitempty"`
-		}{typ, text})
-		return string(b)
+	typed := func(typ, text string) api.Record {
+		return api.Record{Type: typ, Text: text}
 	}
 
 	tableRow := func(i int) string {
@@ -256,20 +254,20 @@ func buildSession() []string {
 	thinking := strings.Repeat("用户要求自检。我需要逐项验证：环境、文件系统、记忆、定时任务。先并行调用 list_dir 与 glob 获取基线，再依次测试文件读写与编辑，最后清理测试产物。\n", 30)
 
 	for turn := 0; turn < 20; turn++ {
-		recs = append(recs, typed("user", fmt.Sprintf("第 %d 轮：请做一次完整自检，包括环境、文件、记忆与定时任务", turn)))
-		recs = append(recs, wire("message", wireMessage{
+		recs = append(recs, typed(api.RecUser, fmt.Sprintf("第 %d 轮：请做一次完整自检，包括环境、文件、记忆与定时任务", turn)))
+		recs = append(recs, msg(api.RecMessage, api.Message{
 			Role:             "assistant",
 			ReasoningContent: thinking,
-			ToolCalls: []wireToolCallSpec{
-				{ID: fmt.Sprintf("t%d-a", turn), Function: wireToolFunction{Name: "edit_file", Arguments: fmt.Sprintf(`{"Path":"/home/lfz/hyperbot/service/main.go","Old":"x%d","New":"y%d"}`, turn, turn)}},
-				{ID: fmt.Sprintf("t%d-b", turn), Function: wireToolFunction{Name: "write_file", Arguments: fmt.Sprintf(`{"Path":"/tmp/x%d.go","Content":%s}`, turn, strconv.Quote(code))}},
-				{ID: fmt.Sprintf("t%d-c", turn), Function: wireToolFunction{Name: "command_run", Arguments: fmt.Sprintf(`{"Process":"bash","Args":["-c","tail -n 50 log%d.log"]}`, turn)}},
+			ToolCalls: []api.ToolCallSpec{
+				{ID: fmt.Sprintf("t%d-a", turn), Function: api.ToolFunction{Name: "edit_file", Arguments: fmt.Sprintf(`{"Path":"/home/lfz/hyperbot/service/main.go","Old":"x%d","New":"y%d"}`, turn, turn)}},
+				{ID: fmt.Sprintf("t%d-b", turn), Function: api.ToolFunction{Name: "write_file", Arguments: fmt.Sprintf(`{"Path":"/tmp/x%d.go","Content":%s}`, turn, strconv.Quote(code))}},
+				{ID: fmt.Sprintf("t%d-c", turn), Function: api.ToolFunction{Name: "command_run", Arguments: fmt.Sprintf(`{"Process":"bash","Args":["-c","tail -n 50 log%d.log"]}`, turn)}},
 			},
 		}))
-		recs = append(recs, wire("message", wireMessage{Role: "tool", ToolID: fmt.Sprintf("t%d-a", turn), Content: `{"Diff":` + strconv.Quote(diff) + `}`}))
-		recs = append(recs, wire("message", wireMessage{Role: "tool", ToolID: fmt.Sprintf("t%d-b", turn), Content: fmt.Sprintf(`{"BytesWritten":%d}`, len(code))}))
-		recs = append(recs, wire("message", wireMessage{Role: "tool", ToolID: fmt.Sprintf("t%d-c", turn), Content: fmt.Sprintf(`{"Status":"done","ExitCode":0,"Id":"p%d","Output":%s}`, turn, strconv.Quote(output))}))
-		recs = append(recs, wire("message", wireMessage{Role: "assistant", Content: "# 自检报告\n\n" + table.String() + "\n结论：全部正常。" + strings.Repeat(" 详细说明段落，包含中英文混合内容与 markdown 强调。", 20)}))
+		recs = append(recs, msg(api.RecMessage, api.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-a", turn), Content: `{"Diff":` + strconv.Quote(diff) + `}`}))
+		recs = append(recs, msg(api.RecMessage, api.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-b", turn), Content: fmt.Sprintf(`{"BytesWritten":%d}`, len(code))}))
+		recs = append(recs, msg(api.RecMessage, api.Message{Role: "tool", ToolID: fmt.Sprintf("t%d-c", turn), Content: fmt.Sprintf(`{"Status":"done","ExitCode":0,"Id":"p%d","Output":%s}`, turn, strconv.Quote(output))}))
+		recs = append(recs, msg(api.RecMessage, api.Message{Role: "assistant", Content: "# 自检报告\n\n" + table.String() + "\n结论：全部正常。" + strings.Repeat(" 详细说明段落，包含中英文混合内容与 markdown 强调。", 20)}))
 	}
 	return recs
 }

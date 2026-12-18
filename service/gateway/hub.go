@@ -44,11 +44,11 @@ var (
 )
 
 func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) SessionKey {
-	return normalizeSessionKey(SessionKey{
+	return (SessionKey{
 		AgentID:   a.agentID,
 		UserID:    scope.UserID,
 		SessionID: scope.SessionID,
-	})
+	}).Normalize()
 }
 
 func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) {

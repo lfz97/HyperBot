@@ -3,6 +3,7 @@ package tui
 import (
 	"time"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -17,9 +18,9 @@ type pullState struct {
 	pending        bool
 	lastCompose    time.Time
 	composedWidth  int             // 0 表示尚未排版，宽度变化时强制重组
-	target         sessionTarget   // 本帧起始的目标快照，整帧共用避免混会话
-	lastTarget     sessionTarget   // 上一帧目标，变化时作废横幅
-	bannerInfo     wireStartupInfo // 保留结构化数据以便 resize 时重排
+	target         api.SessionKey  // 本帧起始的目标快照，整帧共用避免混会话
+	lastTarget     api.SessionKey  // 上一帧目标，变化时作废横幅
+	bannerInfo     api.StartupInfo // 保留结构化数据以便 resize 时重排
 	banner         string
 	bannerDone     bool
 	bootDone       bool   // 离开 booting 态后停拉首次启动状态
@@ -62,10 +63,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		st.lastCompose = time.Time{}
 	}
 
-	rs, ok := t.fetchRunState(st.target)
-	if !ok {
-		return frameMsg{}, false
-	}
+	rs := t.engine.RunState(st.target)
 
 	// 切换 Agent / 会话后作废旧帧缓存与版本号，保证新目标即使版本相同也会立刻重排
 	if st.target != st.lastTarget {
@@ -89,8 +87,8 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		st.lastCompose = time.Time{}
 	}
 	st.lastRunning = rs.Running
-	if !st.bannerDone && w > 0 && st.target.valid() {
-		if info, ok := t.fetchStartupInfo(st.target); ok {
+	if !st.bannerDone && w > 0 && st.target.Valid() {
+		if info, ok := t.engine.StartupInfo(st.target.AgentID, st.target.SessionID); ok {
 			st.bannerDone = true
 			st.bannerInfo = info
 			st.banner = composeBanner(info, w)
@@ -98,7 +96,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		}
 	}
 
-	if ver := t.fetchVersion(st.target); ver != st.seenVersion {
+	if ver := t.engine.Version(st.target); ver != st.seenVersion {
 		st.seenVersion = ver
 		st.pending = true
 	}
@@ -115,7 +113,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 
 	notice := t.fetchNotice(st.target, rs.Running, w)
-	queued := renderQueuedBar(t.fetchQueued(st.target), w)
+	queued := renderQueuedBar(t.engine.Queued(st.target), w)
 
 	// 启动后轮询网关启动态，离开 booting 态且本地目标已建立即停止；config 态触发首次配置页，
 	// ready 态把默认 Agent 交给事件循环建立首个视图目标，UserID 由 TUI 自身持有（首次配置保存后同样走这条路）。
@@ -123,22 +121,22 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	var bootAgent string
 	var bootNeedsPick bool
 	var bootCreateAgent bool
-	var agents []wireAgent
-	if !st.bootDone || !st.target.valid() {
-		if bs, ok := t.fetchBootstrap(); ok && bs.State != "booting" {
+	var agents []api.AgentSummary
+	if !st.bootDone || !st.target.Valid() {
+		if bs := t.engine.Bootstrap(); bs.State != "" && bs.State != api.BootBooting {
 			st.bootDone = true
 			agents = bs.Agents
 			switch bs.State {
-			case "config":
+			case api.BootConfigNeeded:
 				// 只发一次：applyFrame 收到 bootField 会调 cfgPage.open()，
 				// 每帧重发会把焦点与已输入内容重置回预填值（用户无法打字/选择）。
 				if !st.bootConfigSent {
-					if cs, ok := t.fetchConfigState(""); ok {
+					if cs := t.engine.ConfigState(""); cs.Fields != nil {
 						bootField = cs.Fields
 						st.bootConfigSent = true
 					}
 				}
-			case "ready":
+			case api.BootReady:
 				switch len(bs.Agents) {
 				case 0:
 					if !st.bootCreateSent {
@@ -156,7 +154,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 			}
 		}
 	} else if t.agentList != nil && t.agentList.isVisibleAtomic() {
-		if bs, ok := t.fetchBootstrap(); ok && len(bs.Agents) > 0 {
+		if bs := t.engine.Bootstrap(); len(bs.Agents) > 0 {
 			agents = bs.Agents
 		}
 	}

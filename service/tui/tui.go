@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"HyperBot/service/api"
 	"charm.land/bubbles/v2/cursor"
 	sp "charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
@@ -25,7 +26,7 @@ func WithUserID(userID string) Option {
 
 // TUI 实现 bubbletea Model，事件循环只消费渲染帧与终端事件，重组渲染在 pullCmd goroutine 执行。
 type TUI struct {
-	engine EngineView
+	engine api.Client
 
 	vp viewport.Model
 	ta textarea.Model
@@ -45,17 +46,17 @@ type TUI struct {
 	cfgPage     *configPage
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
-	target atomic.Pointer[sessionTarget]
+	target atomic.Pointer[api.SessionKey]
 	// bannerGen 由配置应用等事件循环动作递增，pull goroutine 据此刷新横幅缓存。
 	bannerGen atomic.Uint64
 	// localNotice 保存纯客户端交互触发的短时通知，按时间戳与网关通知比较新旧。
-	localNotice atomic.Pointer[wireNotice]
+	localNotice atomic.Pointer[api.Notice]
 	// agentLabel 缓存当前 Agent 展示名：事件循环写，pull goroutine 无锁读以扣减提示宽度。
 	agentLabel atomic.Pointer[string]
 	// userID 在启动时初始化并作为默认用户标识；cursor/agents 仅在事件循环内读写。
 	userID string
 	cursor map[string]string
-	agents []wireAgent
+	agents []api.AgentSummary
 
 	// expand 跨事件循环与 pull goroutine 并发访问（互斥锁保护），spans/anchor 仅在事件循环读写。
 	expand       *expandState
@@ -75,7 +76,7 @@ type TUI struct {
 }
 
 // NewTui 组装主界面与子组件，并注入引擎状态源。
-func NewTui(view EngineView, opts ...Option) *TUI {
+func NewTui(view api.Client, opts ...Option) *TUI {
 	t := &TUI{
 		leftPadding:  2,
 		rightPadding: 2,
@@ -169,7 +170,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case resumeLoadedMsg:
 		t.resume.busy = false
-		if m.err == nil && (len(m.items) > 0 || m.fromToggle) {
+		if len(m.items) > 0 || m.fromToggle {
 			t.resume.setItems(m.items, m.allWorkspaces)
 			t.resume.visible = true
 		}
@@ -178,7 +179,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionCheckedOutMsg:
 		t.resume.busy = false
 		t.resume.visible = false
-		if m.err == nil && m.target.valid() {
+		if m.err == nil && m.target.Valid() {
 			t.setTarget(m.target)
 			t.resetExpand() // 换会话后历史已替换，须同步作废展开态并强制重组
 		}
@@ -217,8 +218,8 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case reloadDoneMsg:
 		if m.err == nil {
-			cur := t.currentTarget().agentID
-			if bs, ok := t.syncBootstrapMeta(); ok && cur != "" && !t.hasAgent(cur) && len(bs.Agents) > 0 {
+			cur := t.currentTarget().AgentID
+			if bs := t.syncBootstrapMeta(); cur != "" && !t.hasAgent(cur) && len(bs.Agents) > 0 {
 				t.enterAgent(bs.Agents[0].ID)
 			}
 			t.refreshAfterMutation(false)
@@ -234,7 +235,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if wasModal {
 					p.errText = m.err.Error()
 				} else {
-					t.setLocalNotice("warning", "agent_create_failed", map[string]string{"err": m.err.Error()})
+					t.setLocalNotice(api.NoticeWarning, "agent_create_failed", map[string]string{"err": m.err.Error()})
 				}
 				return t, nil
 			}
@@ -242,12 +243,12 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			p.errText = ""
 			p.input.Blur()
 		} else if m.err != nil {
-			t.setLocalNotice("warning", "agent_create_failed", map[string]string{"err": m.err.Error()})
+			t.setLocalNotice(api.NoticeWarning, "agent_create_failed", map[string]string{"err": m.err.Error()})
 			return t, nil
 		}
 		t.syncBootstrapMeta()
 		t.enterAgent(m.agentID)
-		t.setLocalNotice("success", "agent_created", map[string]string{"id": m.agentID})
+		t.setLocalNotice(api.NoticeSuccess, "agent_created", map[string]string{"id": m.agentID})
 		t.refreshAfterMutation(false)
 		return t, nil
 

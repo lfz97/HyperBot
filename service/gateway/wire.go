@@ -2,105 +2,96 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 const (
-	BootBooting      = "booting"
-	BootConfigNeeded = "config"
-	BootReady        = "ready"
+	BootBooting      = api.BootBooting
+	BootConfigNeeded = api.BootConfigNeeded
+	BootReady        = api.BootReady
 )
 
 // 网关层交互事件与本地会话通知常量（不属于执行内核领域）。
 const (
-	RecSlash              = "slash"
-	NoticeNewConversation = "new_conversation"
-	NoticeCancelled       = "cancelled"
-	NoticeClear           = "cleared"
+	RecSlash              = api.RecSlash
+	NoticeNewConversation = api.NoticeNewConversation
+	NoticeCancelled       = api.NoticeCancelled
+	NoticeClear           = api.NoticeClear
 )
 
-// RunState 描述暴露给 UI 的运行状态快照。
-type RunState struct {
-	Running bool `json:"running"`
+var _ api.Client = (*Gateway)(nil)
+
+func toAPIMessage(m *model.Message) *api.Message {
+	if m == nil {
+		return nil
+	}
+	var calls []api.ToolCallSpec
+	if len(m.ToolCalls) > 0 {
+		calls = make([]api.ToolCallSpec, len(m.ToolCalls))
+		for i, tc := range m.ToolCalls {
+			calls[i] = api.ToolCallSpec{
+				ID: tc.ID,
+				Function: api.ToolFunction{
+					Name:      tc.Function.Name,
+					Arguments: string(tc.Function.Arguments),
+				},
+			}
+		}
+	}
+	return &api.Message{
+		Role:             string(m.Role),
+		Content:          m.Content,
+		ToolID:           m.ToolID,
+		ToolCalls:        calls,
+		ReasoningContent: m.ReasoningContent,
+	}
 }
 
-// StartupInfo 描述启动横幅展示的环境与会话摘要（排版由 TUI 决定）。
-type StartupInfo struct {
-	Model         string `json:"model"`
-	ContextWindow int    `json:"contextWindow"`
-	Endpoint      string `json:"endpoint"`
-	CWD           string `json:"cwd"`
-	Tools         int    `json:"tools"`
-	Skills        int    `json:"skills"`
-	MCP           int    `json:"mcp"`
-	Agent         string `json:"agent"`
-	Session       string `json:"session"`
-}
-
-// ResumeItem 描述会话恢复列表中的单个会话条目。
-type ResumeItem struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	UpdatedAt string `json:"updatedAt"`
-	Current   bool   `json:"current"`
-	Workspace string `json:"workspace"`
-}
-
-// AgentSummary 描述客户端切换 Agent 所需的最小摘要。
-type AgentSummary struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Model   string `json:"model"`
-	Running bool   `json:"running,omitempty"`
-}
-
-// BootstrapState 描述网关启动态与可选 Agent 列表。
-type BootstrapState struct {
-	State  string         `json:"state"`
-	Agents []AgentSummary `json:"agents"`
-}
-
-// ModelPresetItem 描述 /model 选择浮层中的单个模型预设摘要（脱敏，不含密钥与鉴权 URL）。
-type ModelPresetItem struct {
-	Preset        string `json:"preset"`
-	Model         string `json:"model"`
-	APIType       string `json:"apitype"`
-	ContextWindow int    `json:"contextWindow"`
-	Vision        bool   `json:"vision"`
-	Current       bool   `json:"current,omitempty"`
-}
-
-// wireRecord 是 EngineView 的消息日志 JSON 协议。
-type wireRecord struct {
-	Type string         `json:"type"`
-	Msg  *model.Message `json:"msg,omitempty"`
-	Text string         `json:"text,omitempty"`
-	Cmd  string         `json:"cmd,omitempty"`
-}
-
-func marshalRecord(rec engine.Record) string {
-	b, err := json.Marshal(wireRecord{
+func toAPIRecord(rec engine.Record) api.Record {
+	return api.Record{
 		Type: rec.Type,
-		Msg:  rec.Msg,
+		Msg:  toAPIMessage(rec.Msg),
 		Text: rec.Text,
 		Cmd:  rec.Cmd,
-	})
-	if err != nil {
-		return ""
 	}
-	return string(b)
 }
 
-// BootstrapJSON 返回启动态与 Agent 列表，供客户端初始化视图路由。
-func (g *Gateway) BootstrapJSON() string {
+func toAPINotice(n engine.Notice) api.Notice {
+	return api.Notice{
+		Kind:   n.Kind,
+		Code:   n.Code,
+		Params: maps.Clone(n.Params),
+		SetAt:  n.SetAt,
+	}
+}
+
+func toAPITodos(items []todo.Item) []api.TodoItem {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]api.TodoItem, len(items))
+	for i, it := range items {
+		out[i] = api.TodoItem{
+			Content:    it.Content,
+			ActiveForm: it.ActiveForm,
+			Status:     string(it.Status),
+		}
+	}
+	return out
+}
+
+// Bootstrap 返回启动态与 Agent 列表，供客户端初始化视图路由。
+func (g *Gateway) Bootstrap() api.BootstrapState {
 	g.mu.Lock()
 	state := g.bootState
 	cfg := g.catalog.Clone()
@@ -131,12 +122,12 @@ func (g *Gateway) BootstrapJSON() string {
 	if cfg != nil {
 		ids = sortedAgentIDs(cfg.Agents)
 	}
-	bs := BootstrapState{
+	bs := api.BootstrapState{
 		State:  state,
-		Agents: make([]AgentSummary, 0, len(ids)),
+		Agents: make([]api.AgentSummary, 0, len(ids)),
 	}
 	for _, id := range ids {
-		summary := AgentSummary{
+		summary := api.AgentSummary{
 			ID:      id,
 			Name:    id,
 			Running: runningAgents[id],
@@ -158,55 +149,37 @@ func (g *Gateway) BootstrapJSON() string {
 		}
 		bs.Agents = append(bs.Agents, summary)
 	}
-	b, err := json.Marshal(bs)
-	if err != nil {
-		return `{"state":"` + state + `"}`
-	}
-	return string(b)
+	return bs
 }
 
 // Version 返回目标会话日志的单调递增版本号（未建房间返回 0，不受其它后台会话自增干扰）。
-func (g *Gateway) Version(agentID, userID, sessionID string) uint64 {
-	room := g.room(keyOf(agentID, userID, sessionID))
+func (g *Gateway) Version(key api.SessionKey) uint64 {
+	room := g.room(key)
 	if room == nil {
 		return 0
 	}
 	return room.versionSnapshot()
 }
 
-// Records 返回目标会话全部 JSON 格式消息日志的拷贝。
-func (g *Gateway) Records(agentID, userID, sessionID string) []string {
-	room := g.room(keyOf(agentID, userID, sessionID))
+// Records 返回目标会话全部消息日志的拷贝。
+func (g *Gateway) Records(key api.SessionKey) []api.Record {
+	room := g.room(key)
 	if room == nil {
 		return nil
 	}
-	recs := room.recordsSnapshot()
-	out := make([]string, 0, len(recs))
-	for _, rec := range recs {
-		out = append(out, marshalRecord(rec))
-	}
-	return out
+	return room.recordsSnapshot()
 }
 
-// RunStateJSON 返回目标会话运行状态的 JSON 快照。
-func (g *Gateway) RunStateJSON(agentID, userID, sessionID string) string {
-	room := g.room(keyOf(agentID, userID, sessionID))
-	running := false
-	if room != nil {
-		running = room.isRunning()
-	}
-
-	b, err := json.Marshal(RunState{Running: running})
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
+// RunState 返回目标会话运行状态的快照。
+func (g *Gateway) RunState(key api.SessionKey) api.RunState {
+	room := g.room(key)
+	return api.RunState{Running: room != nil && room.isRunning()}
 }
 
-// NoticeJSON 返回目标会话通知槽位的 JSON 快照。
+// Notice 返回目标会话通知槽位的快照。
 // 进程级通知（启动/配置/未知 Agent）与房间通知取更新的一条，保证无会话归属的反馈也能上屏。
-func (g *Gateway) NoticeJSON(agentID, userID, sessionID string) string {
-	room := g.room(keyOf(agentID, userID, sessionID))
+func (g *Gateway) Notice(key api.SessionKey) api.Notice {
+	room := g.room(key)
 	var n engine.Notice
 	if room != nil {
 		n = room.noticeSnapshot()
@@ -217,15 +190,11 @@ func (g *Gateway) NoticeJSON(agentID, userID, sessionID string) string {
 	if global.SetAt.After(n.SetAt) {
 		n = global
 	}
-	b, err := json.Marshal(n)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
+	return toAPINotice(n)
 }
 
-// ConfigJSON 返回当前启动态及指定 Agent（模板或已生效）的模型配置字段。
-func (g *Gateway) ConfigJSON(agentID string) string {
+// ConfigState 返回当前启动态及指定 Agent（模板或已生效）的模型配置字段。
+func (g *Gateway) ConfigState(agentID string) api.ConfigState {
 	g.mu.Lock()
 	state := g.bootState
 	g.mu.Unlock()
@@ -234,19 +203,11 @@ func (g *Gateway) ConfigJSON(agentID string) string {
 	if g.store != nil && (state == BootConfigNeeded || state == BootReady) {
 		fields = g.store.ModelFields(strings.TrimSpace(agentID))
 	}
-
-	b, err := json.Marshal(struct {
-		State  string            `json:"state"`
-		Fields map[string]string `json:"fields,omitempty"`
-	}{state, fields})
-	if err != nil {
-		return `{"state":"` + state + `"}`
-	}
-	return string(b)
+	return api.ConfigState{State: state, Fields: fields}
 }
 
-// ModelsJSON 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
-func (g *Gateway) ModelsJSON(agentID string) string {
+// Models 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
+func (g *Gateway) Models(agentID string) []api.ModelPreset {
 	g.mu.Lock()
 	cfg := g.catalog.Clone()
 	g.mu.Unlock()
@@ -254,12 +215,11 @@ func (g *Gateway) ModelsJSON(agentID string) string {
 		cfg = g.store.Snapshot()
 	}
 	if cfg == nil || len(cfg.Models) == 0 {
-		return "[]"
+		return nil
 	}
 
 	var currentPreset string
-	targetID := strings.TrimSpace(agentID)
-	if targetID != "" {
+	if targetID := strings.TrimSpace(agentID); targetID != "" {
 		if ag, ok := cfg.Agents[targetID]; ok {
 			currentPreset = strings.TrimSpace(ag.Model)
 			if currentPreset == "" {
@@ -274,10 +234,10 @@ func (g *Gateway) ModelsJSON(agentID string) string {
 	}
 	sort.Strings(names)
 
-	items := make([]ModelPresetItem, 0, len(names))
+	items := make([]api.ModelPreset, 0, len(names))
 	for _, name := range names {
 		m := cfg.Models[name]
-		items = append(items, ModelPresetItem{
+		items = append(items, api.ModelPreset{
 			Preset:        name,
 			Model:         m.Model,
 			APIType:       m.APIType,
@@ -286,43 +246,29 @@ func (g *Gateway) ModelsJSON(agentID string) string {
 			Current:       name == currentPreset,
 		})
 	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
+	return items
 }
 
-// ModelPresetJSON 返回指定命名模型预设的 7 项表单字段（供 /model 内按 e 编辑使用）。
-func (g *Gateway) ModelPresetJSON(preset string) string {
+// ModelPresetFields 返回指定模型预设的 7 项可编辑表单字段（供 /model 内按 e 编辑使用）。
+func (g *Gateway) ModelPresetFields(preset string) (map[string]string, bool) {
 	preset = strings.TrimSpace(preset)
-	var fields map[string]string
-	if g.store != nil && preset != "" {
-		if f, ok := g.store.ModelPresetFields(preset); ok {
-			fields = f
-		}
+	if g.store == nil || preset == "" {
+		return nil, false
 	}
-	b, err := json.Marshal(struct {
-		Preset string            `json:"preset"`
-		Fields map[string]string `json:"fields,omitempty"`
-	}{preset, fields})
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
+	return g.store.ModelPresetFields(preset)
 }
 
-// StartupInfoJSON 返回指定 Agent 与会话的启动横幅数据 JSON 与就绪标记；
-// 若目标 Agent 已配置但尚未启动，在后台异步拉起单飞惰性启动并暂返回 ("", false)。
-func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
+// StartupInfo 返回指定 Agent 与会话的启动横幅数据与就绪标记；
+// 若目标 Agent 已配置但尚未启动，在后台异步拉起单飞惰性启动并暂返回 (zero, false)。
+func (g *Gateway) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return "", false
+		return api.StartupInfo{}, false
 	}
 	g.mu.Lock()
 	if g.bootState != BootReady || g.closing || g.catalog == nil {
 		g.mu.Unlock()
-		return "", false
+		return api.StartupInfo{}, false
 	}
 	slot := g.agents[agentID]
 	if slot == nil || slot.eng == nil {
@@ -330,58 +276,53 @@ func (g *Gateway) StartupInfoJSON(agentID, sessionID string) (string, bool) {
 			_, _, _, _ = g.triggerStartLocked(agentID, true)
 		}
 		g.mu.Unlock()
-		return "", false
+		return api.StartupInfo{}, false
 	}
 	info := slot.info
 	g.mu.Unlock()
 
-	wireInfo := formatStartupInfo(info, agentID, sessionID)
-	b, err := json.Marshal(wireInfo)
-	if err != nil {
-		return "", false
-	}
-	return string(b), true
+	return formatStartupInfo(info, agentID, sessionID), true
 }
 
-// TodoJSON 返回目标会话的待办清单 JSON 快照。
-func (g *Gateway) TodoJSON(agentID, userID, sessionID string) string {
-	room := g.room(keyOf(agentID, userID, sessionID))
+// Todo 返回目标会话的待办清单快照。
+func (g *Gateway) Todo(key api.SessionKey) []api.TodoItem {
+	room := g.room(key)
 	if room == nil {
-		return "[]"
+		return nil
 	}
-	return room.todoJSON()
+	return room.todosSnapshot()
 }
 
-// QueuedJSON 返回目标会话待发送排队输入列表的 JSON 快照。
-func (g *Gateway) QueuedJSON(agentID, userID, sessionID string) string {
-	room := g.room(keyOf(agentID, userID, sessionID))
+// Queued 返回目标会话待发送排队输入列表的快照。
+func (g *Gateway) Queued(key api.SessionKey) []string {
+	room := g.room(key)
 	if room == nil {
-		return "[]"
+		return nil
 	}
-	return room.queuedJSON()
+	return room.queuedSnapshot()
 }
 
-// SkillItemsJSON 返回指定 Agent 技能帮助项列表的 JSON 字符串。
-func (g *Gateway) SkillItemsJSON(agentID string) string {
+// SkillItems 返回指定 Agent 的技能帮助项列表。
+func (g *Gateway) SkillItems(agentID string) []api.SkillItem {
 	eng := g.engineFor(strings.TrimSpace(agentID))
 	if eng == nil {
-		return "[]"
+		return nil
 	}
 	skills := eng.SkillItems()
-	if skills == nil {
-		return "[]"
+	if len(skills) == 0 {
+		return nil
 	}
-	b, err := json.Marshal(skills)
-	if err != nil {
-		return "[]"
+	out := make([]api.SkillItem, len(skills))
+	for i, s := range skills {
+		out[i] = api.SkillItem{Cmd: s.Cmd, Desc: s.Desc}
 	}
-	return string(b)
+	return out
 }
 
-// ListResumeItems 返回指定 Agent 与用户下可恢复会话列表的 JSON 字符串。
+// ListResumeItems 返回指定 Agent 与用户下可恢复会话列表；
 // allWorkspaces 为 false 时按当前工作目录过滤；为 true 时返回该 Agent+User 的全部交互历史。
-func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, allWorkspaces bool) string {
-	key := normalizeSessionKey(keyOf(agentID, userID, currentSessionID))
+func (g *Gateway) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.ResumeItem {
+	key = key.Normalize()
 	workspaceFilter := ""
 	if !allWorkspaces {
 		workspaceFilter = g.currentWorkDir(key.AgentID)
@@ -395,12 +336,12 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, allW
 				Params: map[string]string{"err": err.Error()},
 			})
 		}
-		return "[]"
+		return nil
 	}
 
-	items := make([]ResumeItem, 0, len(metas))
+	items := make([]api.ResumeItem, 0, len(metas))
 	for _, m := range metas {
-		items = append(items, ResumeItem{
+		items = append(items, api.ResumeItem{
 			ID:        m.ID,
 			Title:     formatResumeTitle(m.FirstText),
 			UpdatedAt: m.UpdatedAt.Local().Format("01-02 15:04"),
@@ -414,13 +355,9 @@ func (g *Gateway) ListResumeItems(agentID, userID, currentSessionID string, allW
 			code = "resume_empty_all"
 		}
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: code})
-		return "[]"
+		return nil
 	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return "[]"
-	}
-	return string(b)
+	return items
 }
 
 // workspaceMatches 精确匹配归一化后的工作目录；空标签视为兼容旧会话（Worker 子会话已在 Engine.ListSessions 过滤）。
@@ -436,12 +373,12 @@ func workspaceMatches(sessionWorkspace, currentWorkspace string) bool {
 	return filepath.Clean(sessionWorkspace) == filepath.Clean(currentWorkspace)
 }
 
-func formatStartupInfo(info engine.RuntimeInfo, agentID, sessionID string) StartupInfo {
+func formatStartupInfo(info engine.RuntimeInfo, agentID, sessionID string) api.StartupInfo {
 	cwd := info.CWD
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
 		cwd = "~" + cwd[len(home):]
 	}
-	return StartupInfo{
+	return api.StartupInfo{
 		Model:         info.Model,
 		ContextWindow: info.ContextWindow,
 		Endpoint:      info.Endpoint,

@@ -1,11 +1,11 @@
 package tui
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -17,7 +17,7 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	tu.width, tu.height = 100, 30
 
 	// 网关就绪前不建立目标
-	if got := tu.currentTarget(); got.valid() {
+	if got := tu.currentTarget(); got.Valid() {
 		t.Fatalf("target must start empty, got %+v", got)
 	}
 
@@ -32,10 +32,10 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	tu = updated.(*TUI)
 
 	tgt := tu.currentTarget()
-	if !tgt.valid() || tgt.agentID != "main" || tgt.userID != "uid-test" || tgt.sessionID == "" {
+	if !tgt.Valid() || tgt.AgentID != "main" || tgt.UserID != "uid-test" || tgt.SessionID == "" {
 		t.Fatalf("applyFrame must establish a client-owned target, got %+v", tgt)
 	}
-	if tu.cursor["main"] != tgt.sessionID {
+	if tu.cursor["main"] != tgt.SessionID {
 		t.Fatal("the first session must be remembered as the agent cursor")
 	}
 
@@ -58,7 +58,7 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 	eng := &bannerPullView{fakeView: &fakeView{}, info: sampleBannerInfo()}
 	tu := NewTui(eng)
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-a"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-a"})
 
 	if _, ok := tu.pullOnce(140); !ok {
 		t.Fatal("first pull failed")
@@ -68,11 +68,11 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 	}
 
 	// 换 Agent/会话后横幅必须按新目标重排，而不是沿用旧缓存
-	tu.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-b"})
+	tu.setTarget(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "sess-b"})
 	if _, ok := tu.pullOnce(140); !ok {
 		t.Fatal("second pull failed")
 	}
-	if tu.pull.lastTarget.agentID != "ops" {
+	if tu.pull.lastTarget.AgentID != "ops" {
 		t.Fatalf("pull state must track the new target, got %+v", tu.pull.lastTarget)
 	}
 	if !tu.pull.bannerDone {
@@ -82,7 +82,13 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 
 func TestPullStartupAgentPickerFlow(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","agents":[{"id":"main","name":"HyperBot","model":"default"},{"id":"ops","name":"OpsBot","model":"fast"}]}`,
+		bootstrap: &api.BootstrapState{
+			State: api.BootReady,
+			Agents: []api.AgentSummary{
+				{ID: "main", Name: "HyperBot", Model: "default"},
+				{ID: "ops", Name: "OpsBot", Model: "fast"},
+			},
+		},
 	}
 	tu := NewTui(fake, WithUserID("uid-boot"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
@@ -98,7 +104,7 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 	updated, _ := tu.applyFrame(frame)
 	tu = updated.(*TUI)
 
-	if tu.currentTarget().valid() {
+	if tu.currentTarget().Valid() {
 		t.Fatalf("target must remain unset until user selects an agent, got %+v", tu.currentTarget())
 	}
 	if !tu.agentList.isVisible() || tu.agentList.dismissible {
@@ -138,7 +144,7 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 		t.Fatal("enter on startup picker must close picker")
 	}
 	tgt := tu.currentTarget()
-	if !tgt.valid() || tgt.agentID != "ops" || tgt.userID != "uid-boot" {
+	if !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-boot" {
 		t.Fatalf("entered target = %+v, want ops/uid-boot", tgt)
 	}
 	third, ok := tu.pullOnce(100)
@@ -149,7 +155,10 @@ func TestPullStartupAgentPickerFlow(t *testing.T) {
 
 func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","agents":[{"id":"ops","name":"OpsBot","model":"default"}]}`,
+		bootstrap: &api.BootstrapState{
+			State:  api.BootReady,
+			Agents: []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "default"}},
+		},
 	}
 	tu := NewTui(fake, WithUserID("uid-single"))
 	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
@@ -167,7 +176,7 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	if tu.agentList.isVisible() || tu.agentCreate.isVisible() {
 		t.Fatal("single agent startup must not open picker or create modal")
 	}
-	if tgt := tu.currentTarget(); !tgt.valid() || tgt.agentID != "ops" || tgt.userID != "uid-single" {
+	if tgt := tu.currentTarget(); !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-single" {
 		t.Fatalf("entered target = %+v, want ops/uid-single", tgt)
 	}
 }
@@ -175,14 +184,17 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
 	created := false
 	fake := &fakeView{
-		bootstrapJSON: `{"state":"ready","agents":[]}`,
+		bootstrap: &api.BootstrapState{State: api.BootReady, Agents: []api.AgentSummary{}},
 	}
 	fake.createAgent = func(name string) (string, error) {
 		if name == "dup" {
 			return "", errors.New(`agent "dup" already exists`)
 		}
 		created = true
-		fake.bootstrapJSON = `{"state":"ready","agents":[{"id":"ops-bot","name":"Ops Bot","model":"default"}]}`
+		fake.bootstrap = &api.BootstrapState{
+			State:  api.BootReady,
+			Agents: []api.AgentSummary{{ID: "ops-bot", Name: "Ops Bot", Model: "default"}},
+		}
 		return "ops-bot", nil
 	}
 	tu := NewTui(fake, WithUserID("uid-create"))
@@ -198,7 +210,7 @@ func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
 	}
 	updated, _ := tu.applyFrame(frame)
 	tu = updated.(*TUI)
-	if !tu.agentCreate.isVisible() || tu.agentCreate.dismissible || tu.currentTarget().valid() {
+	if !tu.agentCreate.isVisible() || tu.agentCreate.dismissible || tu.currentTarget().Valid() {
 		t.Fatalf("expected non-dismissible visible create modal without active target")
 	}
 	if plain := ansi.Strip(tu.draw()); !strings.Contains(plain, agentCreateTitle) {
@@ -256,34 +268,30 @@ func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
 	if !created || tu.agentCreate.isVisible() {
 		t.Fatalf("create must succeed and close modal: created=%v visible=%v", created, tu.agentCreate.isVisible())
 	}
-	if tgt := tu.currentTarget(); !tgt.valid() || tgt.agentID != "ops-bot" || tgt.userID != "uid-create" {
+	if tgt := tu.currentTarget(); !tgt.Valid() || tgt.AgentID != "ops-bot" || tgt.UserID != "uid-create" {
 		t.Fatalf("target after creating first agent = %+v, want ops-bot/uid-create", tgt)
 	}
 }
 
 type refreshBannerView struct {
 	*fakeView
-	info     wireStartupInfo
+	info     api.StartupInfo
 	running  bool
 	versions map[string]uint64
 }
 
-func (v *refreshBannerView) StartupInfoJSON(agentID, sessionID string) (string, bool) {
+func (v *refreshBannerView) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	info := v.info
 	info.Agent = agentID
-	b, _ := json.Marshal(info)
-	return string(b), true
+	return info, true
 }
 
-func (v *refreshBannerView) RunStateJSON(agentID, userID, sessionID string) string {
-	if v.running {
-		return `{"running":true}`
-	}
-	return `{"running":false}`
+func (v *refreshBannerView) RunState(key api.SessionKey) api.RunState {
+	return api.RunState{Running: v.running}
 }
 
-func (v *refreshBannerView) Version(agentID, userID, sessionID string) uint64 {
-	return v.versions[agentID]
+func (v *refreshBannerView) Version(key api.SessionKey) uint64 {
+	return v.versions[key.AgentID]
 }
 
 func TestPullRefreshesBannerOnConfigSaveRunningDoneAndVersionZero(t *testing.T) {
@@ -294,7 +302,7 @@ func TestPullRefreshesBannerOnConfigSaveRunningDoneAndVersionZero(t *testing.T) 
 	}
 	eng.info.Endpoint = "ep-1"
 	tu := NewTui(eng)
-	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-main"})
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-main"})
 
 	f1, ok := tu.pullOnce(140)
 	if !ok || !strings.Contains(ansi.Strip(f1.view), "ep-1") {
@@ -323,7 +331,7 @@ func TestPullRefreshesBannerOnConfigSaveRunningDoneAndVersionZero(t *testing.T) 
 	}
 
 	// 切换到 Version()==0 的未建房 Agent 时也必须立即重排，不能残存上一 Agent 画面
-	tu.setTarget(sessionTarget{agentID: "ops", userID: "uid-test", sessionID: "sess-ops"})
+	tu.setTarget(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "sess-ops"})
 	f4, ok := tu.pullOnce(140)
 	if !ok || !strings.Contains(ansi.Strip(f4.view), "ops") {
 		t.Fatalf("switching to Version()==0 target must recompose view immediately: ok=%v view=%q", ok, ansi.Strip(f4.view))

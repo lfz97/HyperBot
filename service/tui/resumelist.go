@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"HyperBot/service/api"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -21,7 +22,7 @@ const (
 
 // resumeList 管理 /resume 会话恢复弹框状态与列表渲染。
 type resumeList struct {
-	items         []wireResumeItem
+	items         []api.ResumeItem
 	allWorkspaces bool
 	index         int
 	visible       bool
@@ -66,7 +67,7 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if id, ok := t.resume.selectedID(); ok {
 			t.resume.busy = true
 			cur := t.currentTarget()
-			return t, t.checkoutSessionCmd(sessionTarget{agentID: cur.agentID, userID: cur.userID, sessionID: id})
+			return t, t.checkoutSessionCmd(api.SessionKey{AgentID: cur.AgentID, UserID: cur.UserID, SessionID: id})
 		}
 		return t, nil
 	}
@@ -74,8 +75,8 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // setItems 替换候选列表、记录工作目录范围并将选中索引归零。
-func (r *resumeList) setItems(items []wireResumeItem, allWorkspaces bool) {
-	r.items = append([]wireResumeItem(nil), items...)
+func (r *resumeList) setItems(items []api.ResumeItem, allWorkspaces bool) {
+	r.items = append([]api.ResumeItem(nil), items...)
 	r.allWorkspaces = allWorkspaces
 	r.index = 0
 }

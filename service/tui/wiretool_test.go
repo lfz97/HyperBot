@@ -1,50 +1,41 @@
 package tui
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	"github.com/charmbracelet/x/ansi"
 )
 
-// engineWireToolRecord 构造与网关下发同形的记录 JSON。
-func engineWireToolRecord(t *testing.T, typ string, m wireMessage) string {
-	t.Helper()
-	b, err := json.Marshal(struct {
-		Type string       `json:"type"`
-		Msg  *wireMessage `json:"msg,omitempty"`
-	}{typ, &m})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
+func engineWireToolRecord(_ *testing.T, typ string, m api.Message) api.Record {
+	return api.Record{Type: typ, Msg: &m}
 }
 
 func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 	args := `{"Path":"x.go"}`
-	callRec1 := engineWireToolRecord(t, "delta", wireMessage{
+	callRec1 := engineWireToolRecord(t, api.RecDelta, api.Message{
 		Role: "assistant",
-		ToolCalls: []wireToolCallSpec{{
+		ToolCalls: []api.ToolCallSpec{{
 			ID:       "t1",
-			Function: wireToolFunction{Name: "write_file", Arguments: args[:4]},
+			Function: api.ToolFunction{Name: "write_file", Arguments: args[:4]},
 		}},
 	})
-	callRec2 := engineWireToolRecord(t, "delta", wireMessage{
+	callRec2 := engineWireToolRecord(t, api.RecDelta, api.Message{
 		Role: "assistant",
-		ToolCalls: []wireToolCallSpec{{
+		ToolCalls: []api.ToolCallSpec{{
 			ID:       "t1",
-			Function: wireToolFunction{Name: "write_file", Arguments: args[4:]},
+			Function: api.ToolFunction{Name: "write_file", Arguments: args[4:]},
 		}},
 	})
-	resultRec := engineWireToolRecord(t, "message", wireMessage{
+	resultRec := engineWireToolRecord(t, api.RecMessage, api.Message{
 		Role:    "tool",
 		ToolID:  "t1",
 		Content: `{"BytesWritten":44}`,
 	})
 
 	fake := &fakeView{
-		records: []string{callRec1, callRec2, resultRec},
+		records: []api.Record{callRec1, callRec2, resultRec},
 	}
 	ft := NewTui(fake)
 	ft.pull.width = 120
@@ -75,21 +66,21 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
 	// 贴近真实 OpenAI/Anthropic 流：只有首个增量块带 ToolCall ID，后续块仅按位置索引归并。
 	args := `{"Path":"x.go"}`
-	mk := func(id, a string) wireMessage {
-		return wireMessage{
+	mk := func(id, a string) api.Message {
+		return api.Message{
 			Role: "assistant",
-			ToolCalls: []wireToolCallSpec{{
+			ToolCalls: []api.ToolCallSpec{{
 				ID:       id,
-				Function: wireToolFunction{Name: "write_file", Arguments: a},
+				Function: api.ToolFunction{Name: "write_file", Arguments: a},
 			}},
 		}
 	}
 	fake := &fakeView{
-		records: []string{
-			engineWireToolRecord(t, "delta", mk("t1", args[:5])),
-			engineWireToolRecord(t, "delta", mk("", args[5:])),
-			engineWireToolRecord(t, "message", mk("t1", args)),
-			engineWireToolRecord(t, "message", wireMessage{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
+		records: []api.Record{
+			engineWireToolRecord(t, api.RecDelta, mk("t1", args[:5])),
+			engineWireToolRecord(t, api.RecDelta, mk("", args[5:])),
+			engineWireToolRecord(t, api.RecMessage, mk("t1", args)),
+			engineWireToolRecord(t, api.RecMessage, api.Message{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
 		},
 	}
 	ft := NewTui(fake)

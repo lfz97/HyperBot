@@ -3,36 +3,27 @@ package tui
 import (
 	"strings"
 
+	"HyperBot/service/api"
 	"github.com/google/uuid"
 )
 
-// sessionTarget 是 TUI 自己持有的视图三元组。Gateway 不再托管焦点，
-// 因此切换 Agent / 会话只是本地换键，正在后台跑的其它会话不受影响。
-type sessionTarget struct {
-	agentID   string
-	userID    string
-	sessionID string
-}
-
-func (s sessionTarget) valid() bool { return s.agentID != "" && s.sessionID != "" }
-
 // currentTarget 原子读取当前目标快照。pull goroutine 每帧只读一次，
 // 事件循环通过 setTarget 整体替换指针，二者无需共享互斥锁。
-func (t *TUI) currentTarget() sessionTarget {
+func (t *TUI) currentTarget() api.SessionKey {
 	if p := t.target.Load(); p != nil {
 		return *p
 	}
-	return sessionTarget{}
+	return api.SessionKey{}
 }
 
 // setTarget 切换视图目标并记住该 Agent 的会话游标（切走再切回可无缝续上）。
 // 仅在事件循环内调用：cursor 是事件循环私有状态。
-func (t *TUI) setTarget(tgt sessionTarget) {
-	if tgt.agentID != "" && tgt.sessionID != "" {
+func (t *TUI) setTarget(tgt api.SessionKey) {
+	if tgt.Valid() {
 		if t.cursor == nil {
 			t.cursor = make(map[string]string)
 		}
-		t.cursor[tgt.agentID] = tgt.sessionID
+		t.cursor[tgt.AgentID] = tgt.SessionID
 	}
 	t.target.Store(&tgt)
 	t.syncBottomAgent()
@@ -41,7 +32,7 @@ func (t *TUI) setTarget(tgt sessionTarget) {
 // currentAgentLabel 返回当前选中 Agent 的展示名（未配置展示名时回退 agentID）。
 // 仅在事件循环内调用（读取 t.agents）。
 func (t *TUI) currentAgentLabel() string {
-	id := t.currentTarget().agentID
+	id := t.currentTarget().AgentID
 	if id == "" {
 		return ""
 	}

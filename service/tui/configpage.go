@@ -351,11 +351,11 @@ func (t *TUI) configPageKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		vals := page.values()
 		switch page.mode {
 		case configModeAdd:
-			return t, t.saveModelPresetCmd(t.currentTarget().agentID, vals["preset"], vals, true)
+			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, vals["preset"], vals, true)
 		case configModeEdit:
-			return t, t.saveModelPresetCmd(t.currentTarget().agentID, page.preset, vals, false)
+			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, page.preset, vals, false)
 		default:
-			return t, t.updateConfigCmd(t.currentTarget().agentID, vals)
+			return t, t.updateConfigCmd(t.currentTarget().AgentID, vals)
 		}
 	default:
 		f := page.fields[page.focus]

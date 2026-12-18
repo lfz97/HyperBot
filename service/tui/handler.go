@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -133,7 +134,7 @@ func (t *TUI) refilterSlashItems() {
 		return
 	}
 
-	var matched []slashItem
+	var matched []api.SkillItem
 	for _, it := range t.fetchSlashItems() {
 		if strings.HasPrefix(it.Cmd, tok) {
 			matched = append(matched, it)

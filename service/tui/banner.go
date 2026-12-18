@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"HyperBot/service/api"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -31,10 +32,10 @@ var bannerLogo = []string{
 // banner 持有启动横幅字标与结构化系统信息。
 type banner struct {
 	logo []string
-	info wireStartupInfo
+	info api.StartupInfo
 }
 
-func newBanner(info wireStartupInfo) *banner {
+func newBanner(info api.StartupInfo) *banner {
 	return &banner{
 		logo: bannerLogo,
 		info: info,
@@ -209,7 +210,7 @@ func subText(text string) string {
 }
 
 // composeBanner 生成带前后空行的启动横幅文本。
-func composeBanner(info wireStartupInfo, width int) string {
+func composeBanner(info api.StartupInfo, width int) string {
 	b := newBanner(info)
 	return "\n" + b.compose(width) + "\n\n"
 }

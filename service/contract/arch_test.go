@@ -1,0 +1,70 @@
+package contract_test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func checkPackageImports(t *testing.T, root string, validate func(file, imp string)) {
+	t.Helper()
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, spec := range f.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			validate(path, imp)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+}
+
+func TestLayerImportBoundaries(t *testing.T) {
+	checkPackageImports(t, filepath.Join("..", "api"), func(file, imp string) {
+		firstSeg, _, _ := strings.Cut(imp, "/")
+		if strings.Contains(firstSeg, ".") || imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
+			t.Errorf("%s: service/api must depend on Go stdlib only, found %q", file, imp)
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "tui"), func(file, imp string) {
+		for _, forbidden := range []string{"HyperBot/service/gateway", "HyperBot/service/engine", "trpc.group/"} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/tui must not import %q", file, imp)
+			}
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "gateway"), func(file, imp string) {
+		if strings.HasPrefix(imp, "HyperBot/service/tui") {
+			t.Errorf("%s: service/gateway must not import %q", file, imp)
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "engine"), func(file, imp string) {
+		for _, forbidden := range []string{"HyperBot/service/gateway", "HyperBot/service/tui", "HyperBot/service/api"} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/engine must not import %q", file, imp)
+			}
+		}
+	})
+}

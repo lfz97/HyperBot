@@ -81,6 +81,54 @@ func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
 	return fmt.Errorf("agent is running (%s), try %s later", ids, cmd)
 }
 
+func (g *Gateway) requireReady(op string, notify bool) error {
+	g.mu.Lock()
+	closing := g.closing
+	state := g.bootState
+	g.mu.Unlock()
+	if closing {
+		return fmt.Errorf("gateway is closing")
+	}
+	if state != BootReady {
+		if notify {
+			g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
+		}
+		return fmt.Errorf("engine is not ready for %s (state=%q)", op, state)
+	}
+	return nil
+}
+
+func (g *Gateway) evictMatchingAgentsLocked(match func(id string) bool) []Engine {
+	var toShutdown []Engine
+	seen := make(map[Engine]bool)
+	for id, slot := range g.agents {
+		if slot == nil {
+			delete(g.agents, id)
+			continue
+		}
+		if match(id) {
+			if slot.eng != nil && !seen[slot.eng] {
+				seen[slot.eng] = true
+				toShutdown = append(toShutdown, slot.eng)
+			}
+			delete(g.agents, id)
+		}
+	}
+	return toShutdown
+}
+
+func (g *Gateway) setModelPresetNotice(code, preset, modelName string) {
+	if warnings := g.store.Warnings(); len(warnings) > 0 {
+		g.setGlobalNotice(agentIgnoredNotice(warnings))
+		return
+	}
+	g.setGlobalNotice(engine.Notice{
+		Kind:   engine.NoticeSuccess,
+		Code:   code,
+		Params: map[string]string{"preset": preset, "model": modelName},
+	})
+}
+
 // setCatalogLocked 仅替换网关目录快照而不驱逐运行中的 Engine（供新增 Agent 或待 /reload 生效的改盘使用）。
 // 调用方须持 reloadMu。
 func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
@@ -138,22 +186,10 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		return &agentsBusyError{ids: busy}
 	}
 
-	var toShutdown []Engine
-	seen := make(map[Engine]bool)
-	for id, slot := range g.agents {
-		if slot == nil {
-			delete(g.agents, id)
-			continue
-		}
+	toShutdown := g.evictMatchingAgentsLocked(func(id string) bool {
 		_, stillValid := cfg.Agents[id]
-		if !stillValid || evictAll || evict[id] {
-			if slot.eng != nil && !seen[slot.eng] {
-				seen[slot.eng] = true
-				toShutdown = append(toShutdown, slot.eng)
-			}
-			delete(g.agents, id)
-		}
-	}
+		return !stillValid || evictAll || evict[id]
+	})
 	g.catalog = cfg.Clone()
 	g.mu.Unlock()
 
@@ -169,17 +205,8 @@ func (g *Gateway) Reload(agentID string) error {
 		return engine.ErrEngineNotReady
 	}
 	agentID = strings.TrimSpace(agentID)
-
-	g.mu.Lock()
-	closing := g.closing
-	state := g.bootState
-	g.mu.Unlock()
-	if closing {
-		return fmt.Errorf("gateway is closing")
-	}
-	if state != BootReady {
-		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
-		return fmt.Errorf("engine is not ready for reload (state=%q)", state)
+	if err := g.requireReady("reload", true); err != nil {
+		return err
 	}
 
 	g.reloadMu.Lock()
@@ -298,7 +325,6 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 		model config.Model
 	}
 	var targets []hotTarget
-	var toShutdown []Engine
 
 	g.mu.Lock()
 	if g.closing {
@@ -307,20 +333,10 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 	}
 
 	// 清理本次目录同步中已消失且空闲的 Agent 槽位
-	seenShutdown := make(map[Engine]bool)
-	for id, slot := range g.agents {
-		if slot == nil {
-			delete(g.agents, id)
-			continue
-		}
-		if _, stillValid := cfg.Agents[id]; !stillValid {
-			if slot.eng != nil && !seenShutdown[slot.eng] {
-				seenShutdown[slot.eng] = true
-				toShutdown = append(toShutdown, slot.eng)
-			}
-			delete(g.agents, id)
-		}
-	}
+	toShutdown := g.evictMatchingAgentsLocked(func(id string) bool {
+		_, stillValid := cfg.Agents[id]
+		return !stillValid
+	})
 
 	g.catalog = cfg.Clone()
 	seen := make(map[string]bool, len(affectedIDs))
@@ -398,16 +414,8 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 		return fmt.Errorf("model preset is required")
 	}
 
-	g.mu.Lock()
-	closing := g.closing
-	state := g.bootState
-	g.mu.Unlock()
-	if closing {
-		return fmt.Errorf("gateway is closing")
-	}
-	if state != BootReady {
-		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
-		return fmt.Errorf("engine is not ready for model switch (state=%q)", state)
+	if err := g.requireReady("model switch", true); err != nil {
+		return err
 	}
 
 	g.reloadMu.Lock()
@@ -494,15 +502,8 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)
 
-	g.mu.Lock()
-	closing := g.closing
-	state := g.bootState
-	g.mu.Unlock()
-	if closing {
-		return fmt.Errorf("gateway is closing")
-	}
-	if state != BootReady {
-		return fmt.Errorf("engine is not ready for model update (state=%q)", state)
+	if err := g.requireReady("model update", false); err != nil {
+		return err
 	}
 
 	g.reloadMu.Lock()
@@ -553,15 +554,7 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 		if err := g.applyModelUpdateLocked(finalCfg, affected); err != nil {
 			return err
 		}
-		if warnings := g.store.Warnings(); len(warnings) > 0 {
-			g.setGlobalNotice(agentIgnoredNotice(warnings))
-		} else {
-			g.setGlobalNotice(engine.Notice{
-				Kind:   engine.NoticeSuccess,
-				Code:   "model_added",
-				Params: map[string]string{"preset": preset, "model": finalCfg.Models[preset].Model},
-			})
-		}
+		g.setModelPresetNotice("model_added", preset, finalCfg.Models[preset].Model)
 		return nil
 	}
 
@@ -573,15 +566,7 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 	if err := g.applyModelUpdateLocked(cfg, affected); err != nil {
 		return err
 	}
-	if warnings := g.store.Warnings(); len(warnings) > 0 {
-		g.setGlobalNotice(agentIgnoredNotice(warnings))
-	} else {
-		g.setGlobalNotice(engine.Notice{
-			Kind:   engine.NoticeSuccess,
-			Code:   "model_updated",
-			Params: map[string]string{"preset": preset, "model": cfg.Models[preset].Model},
-		})
-	}
+	g.setModelPresetNotice("model_updated", preset, cfg.Models[preset].Model)
 	return nil
 }
 

@@ -1,62 +1,19 @@
 package tui
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	"github.com/charmbracelet/x/ansi"
 )
 
-func todoUserRecord(t *testing.T, text string) string {
-	t.Helper()
-	b, err := json.Marshal(struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}{"user", text})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func todoSlashRecord(t *testing.T, cmd string) string {
-	t.Helper()
-	b, err := json.Marshal(struct {
-		Type string `json:"type"`
-		Cmd  string `json:"cmd"`
-	}{"slash", cmd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func todoToolCallRecord(t *testing.T, typ, callID, argsJSON string) string {
-	t.Helper()
-	return engineWireToolRecord(t, typ, wireMessage{
-		Role: "assistant",
-		ToolCalls: []wireToolCallSpec{{
-			ID:       callID,
-			Function: wireToolFunction{Name: "todo_write", Arguments: argsJSON},
-		}},
-	})
-}
-
-func todoToolResultRecord(t *testing.T, callID, content string) string {
-	t.Helper()
-	return engineWireToolRecord(t, "message", wireMessage{
-		Role:    "tool",
-		ToolID:  callID,
-		Content: content,
-	})
-}
-
 func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
 	// TUI 不再解析 records，只渲染引擎给出的待办快照。
-	eng := &fakeView{todoJSON: `[
-		{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},
-		{"content":"修复渲染","activeForm":"正在修复渲染","status":"in_progress"}]`}
+	eng := &fakeView{todos: []api.TodoItem{
+		{Content: "读取配置", ActiveForm: "正在读取配置", Status: api.TodoCompleted},
+		{Content: "修复渲染", ActiveForm: "正在修复渲染", Status: api.TodoInProgress},
+	}}
 	tu := NewTui(eng)
 	tu.pull.width = 80
 	_, _ = tu.composeView(tu.pull)
@@ -71,10 +28,11 @@ func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
 		}
 	}
 
-	// 全部完成：快照仍然渲染（是否隐藏由引擎的 TodoJSON 决定）。
-	eng.todoJSON = `[
-		{"content":"读取配置","activeForm":"正在读取配置","status":"completed"},
-		{"content":"修复渲染","activeForm":"正在修复渲染","status":"completed"}]`
+	// 全部完成：快照仍然渲染（是否隐藏由引擎的 Todo 决定）。
+	eng.todos = []api.TodoItem{
+		{Content: "读取配置", ActiveForm: "正在读取配置", Status: api.TodoCompleted},
+		{Content: "修复渲染", ActiveForm: "正在修复渲染", Status: api.TodoCompleted},
+	}
 	_, _ = tu.composeView(tu.pull)
 	plainDone := ansi.Strip(tu.pull.todo)
 	for _, want := range []string{"│ ✓ Tasks", "2/2"} {
@@ -84,7 +42,7 @@ func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
 	}
 
 	// 引擎返回空快照（例如用户已提交下一条输入）时整栏收起。
-	eng.todoJSON = "[]"
+	eng.todos = nil
 	_, _ = tu.composeView(tu.pull)
 	if tu.pull.todo != "" {
 		t.Fatalf("empty snapshot should collapse todo bar, got %q", ansi.Strip(tu.pull.todo))
@@ -92,9 +50,10 @@ func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
 }
 
 func TestComposeViewRendersIncompleteTodoUntilEngineClearsIt(t *testing.T) {
-	eng := &fakeView{todoJSON: `[
-		{"content":"已完成A","activeForm":"A","status":"completed"},
-		{"content":"未完成B","activeForm":"正在B","status":"in_progress"}]`}
+	eng := &fakeView{todos: []api.TodoItem{
+		{Content: "已完成A", ActiveForm: "A", Status: api.TodoCompleted},
+		{Content: "未完成B", ActiveForm: "正在B", Status: api.TodoInProgress},
+	}}
 	tu := NewTui(eng)
 	tu.pull.width = 80
 	_, _ = tu.composeView(tu.pull)
@@ -104,7 +63,7 @@ func TestComposeViewRendersIncompleteTodoUntilEngineClearsIt(t *testing.T) {
 	}
 
 	// /new 等引擎侧状态变化通过快照体现，TUI 不做自行清理。
-	eng.todoJSON = "[]"
+	eng.todos = nil
 	_, _ = tu.composeView(tu.pull)
 	if tu.pull.todo != "" {
 		t.Fatalf("engine-cleared todo must collapse, got %q", ansi.Strip(tu.pull.todo))
@@ -112,17 +71,17 @@ func TestComposeViewRendersIncompleteTodoUntilEngineClearsIt(t *testing.T) {
 }
 
 func TestRenderTodoBarCapsItemsAndFitsWidth(t *testing.T) {
-	items := []todoItem{
-		{Content: "d1", ActiveForm: "d1", Status: todoStatusCompleted},
-		{Content: "d2", ActiveForm: "d2", Status: todoStatusCompleted},
-		{Content: "d3", ActiveForm: "d3", Status: todoStatusCompleted},
-		{Content: "active " + strings.Repeat("x", 80), ActiveForm: "active " + strings.Repeat("x", 80), Status: todoStatusInProgress},
-		{Content: "p1", ActiveForm: "p1", Status: todoStatusPending},
-		{Content: "p2", ActiveForm: "p2", Status: todoStatusPending},
-		{Content: "p3", ActiveForm: "p3", Status: todoStatusPending},
-		{Content: "p4", ActiveForm: "p4", Status: todoStatusPending},
-		{Content: "p5", ActiveForm: "p5", Status: todoStatusPending},
-		{Content: "p6", ActiveForm: "p6", Status: todoStatusPending},
+	items := []api.TodoItem{
+		{Content: "d1", ActiveForm: "d1", Status: api.TodoCompleted},
+		{Content: "d2", ActiveForm: "d2", Status: api.TodoCompleted},
+		{Content: "d3", ActiveForm: "d3", Status: api.TodoCompleted},
+		{Content: "active " + strings.Repeat("x", 80), ActiveForm: "active " + strings.Repeat("x", 80), Status: api.TodoInProgress},
+		{Content: "p1", ActiveForm: "p1", Status: api.TodoPending},
+		{Content: "p2", ActiveForm: "p2", Status: api.TodoPending},
+		{Content: "p3", ActiveForm: "p3", Status: api.TodoPending},
+		{Content: "p4", ActiveForm: "p4", Status: api.TodoPending},
+		{Content: "p5", ActiveForm: "p5", Status: api.TodoPending},
+		{Content: "p6", ActiveForm: "p6", Status: api.TodoPending},
 	}
 	out := renderTodoBar(items, 36)
 	lines := strings.Split(out, "\n")
@@ -148,10 +107,10 @@ func TestRenderTodoBarCapsItemsAndFitsWidth(t *testing.T) {
 }
 
 func TestRenderTodoBarNarrowWidthsAndProgressBar(t *testing.T) {
-	items := []todoItem{
-		{Content: "清理公网暴露面并对齐杭州节点台账", ActiveForm: "清理公网暴露面", Status: todoStatusCompleted},
-		{Content: "验证ALB与NLB托管EIP可见性", ActiveForm: "正在验证EIP可见性", Status: todoStatusInProgress},
-		{Content: "铺全量并扩展到其他区域租户", ActiveForm: "铺全量", Status: todoStatusPending},
+	items := []api.TodoItem{
+		{Content: "清理公网暴露面并对齐杭州节点台账", ActiveForm: "清理公网暴露面", Status: api.TodoCompleted},
+		{Content: "验证ALB与NLB托管EIP可见性", ActiveForm: "正在验证EIP可见性", Status: api.TodoInProgress},
+		{Content: "铺全量并扩展到其他区域租户", ActiveForm: "铺全量", Status: api.TodoPending},
 	}
 
 	for _, w := range []int{24, 12, 4, 2, 1} {

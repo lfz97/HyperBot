@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -67,28 +68,28 @@ var slashRegistry = []slashCmd{
 	}},
 	{"/model", "switch, edit, or add a model (/model [preset])", true, func(t *TUI, args string) slashResult {
 		if t.running {
-			t.setLocalNotice("warning", "busy_model", nil)
+			t.setLocalNotice(api.NoticeWarning, "busy_model", nil)
 			return slashResult{handled: true}
 		}
 		if args == "" {
 			t.openModelPicker()
 			return slashResult{handled: true}
 		}
-		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().agentID, args)}
+		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().AgentID, args)}
 	}},
 	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
 		var targetID string
 		switch {
 		case args == "":
-			targetID = t.currentTarget().agentID
+			targetID = t.currentTarget().AgentID
 		case strings.EqualFold(args, "all"):
 			targetID = ""
 		default:
-			t.setLocalNotice("warning", "reload_usage", nil)
+			t.setLocalNotice(api.NoticeWarning, "reload_usage", nil)
 			return slashResult{handled: true, keepInput: true}
 		}
 		if t.running {
-			t.setLocalNotice("warning", "busy_reload", nil)
+			t.setLocalNotice(api.NoticeWarning, "busy_reload", nil)
 			return slashResult{handled: true}
 		}
 		return slashResult{handled: true, cmd: t.reloadCmd(targetID)}
@@ -117,15 +118,15 @@ func (t *TUI) dispatchSlash(input string) slashResult {
 }
 
 // builtinSlashItems 将内置命令注册表转换为浮层条目切片。
-func builtinSlashItems() []slashItem {
-	items := make([]slashItem, 0, len(slashRegistry))
+func builtinSlashItems() []api.SkillItem {
+	items := make([]api.SkillItem, 0, len(slashRegistry))
 	for _, sc := range slashRegistry {
-		items = append(items, slashItem{Cmd: sc.cmd, Desc: sc.desc})
+		items = append(items, api.SkillItem{Cmd: sc.cmd, Desc: sc.desc})
 	}
 	return items
 }
 
 // fetchSlashItems 返回内置命令与引擎技能目录合并后的完整候选列表。
-func (t *TUI) fetchSlashItems() []slashItem {
-	return append(builtinSlashItems(), t.fetchSkillItems(t.currentTarget().agentID)...)
+func (t *TUI) fetchSlashItems() []api.SkillItem {
+	return append(builtinSlashItems(), t.fetchSkillItems(t.currentTarget().AgentID)...)
 }

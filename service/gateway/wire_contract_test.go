@@ -31,8 +31,9 @@ func TestWireFixturesMatchGatewayStructs(t *testing.T) {
 		"runstate.json":   RunState{Running: true, Fatal: &Fatal{Text: "boom"}},
 		"notice.json":     engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new", SetAt: ts},
 		"startup.json":    StartupInfo{Model: "deepseek-reasoner", ContextWindow: 128000, Endpoint: "api.example.com", CWD: "~/workspace", Tools: 12, Skills: 3, MCP: 1, Agent: "main", Session: "abcd1234"},
-		"resumeitem.json": ResumeItem{ID: "s-1", Title: "hello", UpdatedAt: "12-11 20:00", Current: true, Workspace: "/tmp/ws"},
-		"bootstrap.json":  BootstrapState{State: BootReady, Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default", Running: true}}},
+		"resumeitem.json":  ResumeItem{ID: "s-1", Title: "hello", UpdatedAt: "12-11 20:00", Current: true, Workspace: "/tmp/ws"},
+		"bootstrap.json":   BootstrapState{State: BootReady, Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default", Running: true}}},
+		"modelpreset.json": ModelPresetItem{Preset: "claude", Model: "claude-sonnet-4-6", APIType: "anthropic", ContextWindow: 200000, Vision: true, Current: true},
 		"record.json": wireRecord{
 			Type: engine.RecMessage,
 			Msg: &model.Message{

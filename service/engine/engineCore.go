@@ -58,7 +58,8 @@ func New(opts ...Option) *Engine {
 	return e
 }
 
-// Start 使用注入的配置快照一次性装配完整运行时资产并置就绪态；运行期不再热改，变更由上层重建新 Engine。
+// Start 使用注入的配置快照一次性装配常驻基础设施并完成首次模型装配；
+// 结构性变更（MCP/技能/人设等）由上层重建新 Engine，纯模型切换走 UpdateModel 原地热换。
 func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []Notice, error) {
 	if e.ready.Load() {
 		return RuntimeInfo{}, nil, fmt.Errorf("engine already started")
@@ -74,12 +75,38 @@ func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []
 	}
 
 	cloned := cfg.Clone()
-	notices, err := e.runtime.flushWithConfig(ctx, cloned)
+	notices, err := e.runtime.initWithConfig(ctx, cloned)
 	if err != nil {
+		e.runtime.close()
 		return RuntimeInfo{}, notices, err
 	}
 	e.ready.Store(true)
 	return e.runtime.runtimeInfo(), notices, nil
+}
+
+// UpdateModel 在进程内纯内存热替换当前 Engine 的模型层：
+// 用新配置重建一对 *llmagent.LLMAgent（mainAgent + worker）并原子更新 r.config.Model 与原子指针，
+// 不重建 Runner，不重启已连上的 MCP 子进程，不关闭 SQLite、localexec 作业表或 taskrun.Manager。
+// 构造任一 Agent 失败时保持旧模型与旧 Agent 完整不变。
+func (e *Engine) UpdateModel(m config.Model) (RuntimeInfo, error) {
+	if !e.ready.Load() {
+		return RuntimeInfo{}, ErrEngineNotReady
+	}
+	e.runtime.modelMu.Lock()
+	defer e.runtime.modelMu.Unlock()
+	if err := e.runtime.applyModel(m); err != nil {
+		return RuntimeInfo{}, err
+	}
+	return e.runtime.runtimeInfo(), nil
+}
+
+func cloneModelConfig(m config.Model) config.Model {
+	cp := m
+	if m.MaxViewImages != nil {
+		limit := *m.MaxViewImages
+		cp.MaxViewImages = &limit
+	}
+	return cp
 }
 
 func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
@@ -100,12 +127,14 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	r.config.replace(cfg)
 }
 
-func (r *runtimeState) flushWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
+// initWithConfig 仅在 Start 时调用一次：先建立全部常驻基础设施，再经 applyModel 装配初始模型层。
+func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
 	r.applyStartupConfig(cfg)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	// 1. 一次性常驻基础设施（SQLite / localexec / skills / MCP / Runner + taskrun）
 	r.buildSystemPrompt()
 	r.buildWorkerPrompt()
 	sessSvc, notices := r.buildSessionService()
@@ -121,17 +150,35 @@ func (r *runtimeState) flushWithConfig(ctx context.Context, cfg *config.Config) 
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
-	mainAgent, err := r.initMainAgent()
-	if err != nil {
+
+	// 2. 装配可热替换的模型层（mainAgent + worker + r.config.Model）
+	if err := r.applyModel(cfg.Model); err != nil {
 		return notices, err
 	}
-	r.mainAgent = mainAgent
-	worker, err := r.initWorker()
-	if err != nil {
-		return notices, err
-	}
-	r.worker = worker
 	return notices, nil
+}
+
+// applyModel 纯内存构造新的一对 LLMAgent（mainAgent + worker）并原子发布模型快照与指针；
+// 由 initWithConfig（首次启动）与 Engine.UpdateModel（运行期热换）共用，任一步失败均不污染旧状态。
+func (r *runtimeState) applyModel(m config.Model) error {
+	nextModel := cloneModelConfig(m)
+	mainAgent, err := r.initMainAgentWith(nextModel)
+	if err != nil {
+		return err
+	}
+	worker, err := r.initWorkerWith(nextModel)
+	if err != nil {
+		return err
+	}
+	nextCfg := r.config.snapshot().Clone()
+	if nextCfg == nil {
+		nextCfg = &config.Config{}
+	}
+	nextCfg.Model = nextModel
+	r.config.replace(nextCfg)
+	r.mainAgent.Store(mainAgent)
+	r.worker.Store(worker)
+	return nil
 }
 
 // close 按依赖逆序关闭当前运行时资产，但不置空字段。

@@ -78,47 +78,63 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 
 func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	fv := &fakeView{
-		configJSON: `{"state":"ready","fields":{"model":"gpt-4o","apitype":"openai","contextwindow":"128000","vision":"true"}}`,
+		modelsJSON: `[{"preset":"default","model":"gpt-4o","apitype":"openai","contextWindow":128000,"vision":true,"current":true}]`,
+		modelPresetJSON: map[string]string{
+			"default": `{"preset":"default","fields":{"model":"gpt-4o","baseurl":"https://api.openai.com/v1","apikey":"sk-oai","apitype":"openai","contextwindow":"128000","reasoning_effort":"","vision":"true"}}`,
+		},
 	}
 	tu := NewTui(fv)
 	ta, _ := NewPrettyTextArea(90, 1, 0)
 	tu.ta = ta
 	tu.width = 100
 	tu.height = 32
+	tu.setTarget(sessionTarget{agentID: "main", userID: "uid-test", sessionID: "sess-1"})
 	tu.applyViewText("existing chat line")
 	tu.recalcComponentSize()
 
-	// 通过 /config 打开浮层并确保保留主视图背景 + 展示 runtime 标题与提示
-	tu.ta.SetValue("/config")
+	// 通过 /model 打开选择器，再按 e 进入编辑浮层：保留主视图背景并展示 Edit Model 标题与 esc back 提示
+	tu.ta.SetValue("/model")
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !tu.cfgPage.isVisible() || !tu.cfgPage.dismissible {
-		t.Fatalf("/config must open dismissible cfgPage, visible=%v dismissible=%v", tu.cfgPage.isVisible(), tu.cfgPage.dismissible)
+	if !tu.modelList.isVisible() {
+		t.Fatal("/model must open modelList picker")
 	}
 	if tu.ta.Value() != "" {
-		t.Fatalf("/config must clear input box, got %q", tu.ta.Value())
+		t.Fatalf("/model must clear input box, got %q", tu.ta.Value())
+	}
+
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	if !tu.cfgPage.isVisible() || !tu.cfgPage.dismissible || tu.cfgPage.mode != configModeEdit {
+		t.Fatalf("e on preset must open dismissible edit cfgPage, visible=%v dismissible=%v mode=%v",
+			tu.cfgPage.isVisible(), tu.cfgPage.dismissible, tu.cfgPage.mode)
+	}
+	if tu.modelList.isVisible() {
+		t.Fatal("modelList must close when entering edit form")
 	}
 
 	pageView := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
-	if !strings.Contains(pageView, configTitleRuntime) || !strings.Contains(pageView, configHintRuntime) {
-		t.Fatalf("dismissible configPage View missing runtime title/hint:\n%s", pageView)
+	if !strings.Contains(pageView, "Edit Model · default") || !strings.Contains(pageView, configHintEdit) {
+		t.Fatalf("edit configPage View missing title/hint:\n%s", pageView)
 	}
 	if got := tu.cfgPage.values(); got["model"] != "gpt-4o" || got["vision"] != "true" {
-		t.Fatalf("dismissible prefill = %+v", got)
+		t.Fatalf("edit prefill = %+v", got)
 	}
 
 	screen := ansi.Strip(tu.draw())
-	if !strings.Contains(screen, "existing chat line") || !strings.Contains(screen, configTitleRuntime) {
-		t.Fatalf("dismissible draw() must overlay config page on main chat view:\n%s", screen)
+	if !strings.Contains(screen, "existing chat line") || !strings.Contains(screen, "Edit Model · default") {
+		t.Fatalf("dismissible draw() must overlay edit page on main chat view:\n%s", screen)
 	}
 
-	// Esc 仅关闭浮层而不退出
+	// 从 /model 进入的表单按 Esc 退回 /model 浮层且不退出程序
 	tu.cfgPage.errText = "previous error"
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if cmd != nil {
-		t.Fatal("Esc in dismissible /config mode must not quit")
+		t.Fatal("Esc in edit mode must not quit")
 	}
 	if tu.cfgPage.isVisible() || tu.cfgPage.errText != "" {
 		t.Fatalf("Esc must dismiss cfgPage and clear errText, visible=%v err=%q", tu.cfgPage.isVisible(), tu.cfgPage.errText)
+	}
+	if !tu.modelList.isVisible() {
+		t.Fatal("Esc from edit form opened via /model must return to modelList")
 	}
 }
 

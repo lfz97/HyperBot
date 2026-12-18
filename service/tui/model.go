@@ -92,6 +92,19 @@ type agentCreatedMsg struct {
 	err     error
 }
 
+// modelSwitchedMsg 携带 /model 切换预设的执行结果。
+type modelSwitchedMsg struct {
+	preset string
+	err    error
+}
+
+// modelSavedMsg 携带 /model 新增或编辑预设的执行结果。
+type modelSavedMsg struct {
+	preset string
+	isNew  bool
+	err    error
+}
+
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}
 
@@ -129,6 +142,16 @@ type wireAgent struct {
 type wireBootstrap struct {
 	State  string      `json:"state"`
 	Agents []wireAgent `json:"agents"`
+}
+
+// wireModelPreset 对应 /model 选择浮层的单个脱敏模型预设摘要。
+type wireModelPreset struct {
+	Preset        string `json:"preset"`
+	Model         string `json:"model"`
+	APIType       string `json:"apitype"`
+	ContextWindow int    `json:"contextWindow"`
+	Vision        bool   `json:"vision"`
+	Current       bool   `json:"current,omitempty"`
 }
 
 // wireMessage 对应网关下发的单条对话消息（与 trpc model.Message 线协议对齐，不引入框架依赖）。

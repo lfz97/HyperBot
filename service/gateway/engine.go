@@ -14,6 +14,7 @@ import (
 type Engine interface {
 	SetSink(s engine.EngineSink)
 	Start(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
+	UpdateModel(m config.Model) (engine.RuntimeInfo, error)
 	RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome
 	Cancel(requestID string) bool
 	StartGoal(ctx context.Context, userID, sessionID, objective string) error

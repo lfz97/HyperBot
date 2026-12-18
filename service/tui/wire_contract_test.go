@@ -78,6 +78,16 @@ func TestWireBootstrapFixture(t *testing.T) {
 	}
 }
 
+func TestWireModelPresetFixture(t *testing.T) {
+	var mp wireModelPreset
+	if err := json.Unmarshal(readWireFixture(t, "modelpreset.json"), &mp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if mp.Preset != "claude" || mp.Model != "claude-sonnet-4-6" || mp.APIType != "anthropic" || mp.ContextWindow != 200000 || !mp.Vision || !mp.Current {
+		t.Fatalf("modelpreset=%+v, want all fields parsed", mp)
+	}
+}
+
 func TestWireRecordFixture(t *testing.T) {
 	var rec wireRecord
 	if err := json.Unmarshal(readWireFixture(t, "record.json"), &rec); err != nil {

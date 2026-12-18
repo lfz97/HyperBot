@@ -171,6 +171,65 @@ func defaultModelTemplate() config.Model {
 	return DefaultGatewayConfig().Models[DefaultModelPreset]
 }
 
+func formatModelFields(m config.Model) map[string]string {
+	def := defaultModelTemplate()
+	if m.Model == "" {
+		m.Model = def.Model
+	}
+	if m.BaseURL == "" {
+		m.BaseURL = def.BaseURL
+	}
+	if strings.TrimSpace(m.APIKey) == PlaceholderAPIKey {
+		m.APIKey = ""
+	}
+	if m.APIType == "" {
+		m.APIType = def.APIType
+	}
+	if m.ContextWindow <= 0 {
+		m.ContextWindow = def.ContextWindow
+	}
+
+	return map[string]string{
+		"model":            m.Model,
+		"baseurl":          m.BaseURL,
+		"apikey":           m.APIKey,
+		"apitype":          m.APIType,
+		"contextwindow":    strconv.Itoa(m.ContextWindow),
+		"reasoning_effort": m.ReasoningEffort,
+		"vision":           strconv.FormatBool(m.Vision),
+	}
+}
+
+// ModelPresetFields 返回指定模型预设名的 7 项可编辑表单字段；预设不存在时返回 (nil, false)。
+func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool) {
+	preset = strings.TrimSpace(preset)
+	if preset == "" {
+		return nil, false
+	}
+	var cfg *GatewayConfig
+	if s != nil {
+		s.mu.Lock()
+		if s.current != nil {
+			cfg = s.current.Clone()
+		}
+		path := s.opts.ConfigPath
+		s.mu.Unlock()
+		if cfg == nil && strings.TrimSpace(path) != "" {
+			if loaded, err := LoadGatewayConfigRaw(path); err == nil {
+				cfg = loaded
+			}
+		}
+	}
+	if cfg == nil {
+		return nil, false
+	}
+	m, ok := cfg.Models[preset]
+	if !ok {
+		return nil, false
+	}
+	return formatModelFields(m), true
+}
+
 // ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
 func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 	var cfg *GatewayConfig
@@ -228,32 +287,168 @@ func (s *ConfigStore) ModelFields(agentID string) map[string]string {
 		m = defaultModelTemplate()
 	}
 
-	def := defaultModelTemplate()
-	if m.Model == "" {
-		m.Model = def.Model
+	return formatModelFields(m)
+}
+
+type presetSaveMode int
+
+const (
+	presetSaveUpsert presetSaveMode = iota
+	presetSaveCreate
+	presetSaveUpdate
+)
+
+type parsedModelFields struct {
+	model           string
+	baseURL         string
+	apiKey          string
+	apiType         string
+	ctxWindow       *int
+	hasReasoning    bool
+	reasoningEffort string
+	vision          *bool
+	hasAuthHeader   bool
+	authHeader      string
+}
+
+func parseModelFieldMap(vals map[string]string) (parsedModelFields, error) {
+	for _, k := range []string{"model", "baseurl", "apikey", "apitype"} {
+		if strings.TrimSpace(vals[k]) == "" {
+			return parsedModelFields{}, fmt.Errorf("model config field %q is required", k)
+		}
 	}
-	if m.BaseURL == "" {
-		m.BaseURL = def.BaseURL
+	if strings.TrimSpace(vals["apikey"]) == PlaceholderAPIKey {
+		return parsedModelFields{}, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
 	}
-	if strings.TrimSpace(m.APIKey) == PlaceholderAPIKey {
-		m.APIKey = ""
-	}
-	if m.APIType == "" {
-		m.APIType = def.APIType
-	}
-	if m.ContextWindow <= 0 {
-		m.ContextWindow = def.ContextWindow
+	if err := ValidateAPIType(vals["apitype"]); err != nil {
+		return parsedModelFields{}, err
 	}
 
-	return map[string]string{
-		"model":            m.Model,
-		"baseurl":          m.BaseURL,
-		"apikey":           m.APIKey,
-		"apitype":          m.APIType,
-		"contextwindow":    strconv.Itoa(m.ContextWindow),
-		"reasoning_effort": m.ReasoningEffort,
-		"vision":           strconv.FormatBool(m.Vision),
+	out := parsedModelFields{
+		model:   vals["model"],
+		baseURL: vals["baseurl"],
+		apiKey:  vals["apikey"],
+		apiType: vals["apitype"],
 	}
+	if raw, ok := vals["contextwindow"]; ok {
+		raw = strings.TrimSpace(raw)
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return parsedModelFields{}, fmt.Errorf("model.contextwindow must be a positive integer, got %q", raw)
+		}
+		out.ctxWindow = &n
+	}
+	if raw, ok := vals["reasoning_effort"]; ok {
+		out.hasReasoning = true
+		out.reasoningEffort = strings.TrimSpace(raw)
+	}
+	if raw, ok := vals["vision"]; ok {
+		raw = strings.ToLower(strings.TrimSpace(raw))
+		switch raw {
+		case "":
+		case "true":
+			v := true
+			out.vision = &v
+		case "false":
+			v := false
+			out.vision = &v
+		default:
+			return parsedModelFields{}, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals["vision"])
+		}
+	}
+	if raw, ok := vals["auth_header"]; ok {
+		out.hasAuthHeader = true
+		out.authHeader = strings.TrimSpace(raw)
+	}
+	return out, nil
+}
+
+func applyParsedModelFields(m *config.Model, parsed parsedModelFields) {
+	m.Model = parsed.model
+	m.BaseURL = parsed.baseURL
+	m.APIKey = parsed.apiKey
+	m.APIType = parsed.apiType
+	if parsed.ctxWindow != nil {
+		m.ContextWindow = *parsed.ctxWindow
+	}
+	if parsed.hasReasoning {
+		m.ReasoningEffort = parsed.reasoningEffort
+	}
+	if parsed.vision != nil {
+		m.Vision = *parsed.vision
+	}
+	if parsed.hasAuthHeader {
+		m.AuthHeader = parsed.authHeader
+	}
+}
+
+// saveModelPreset 校验表单字段并按预设名新增或更新 gateway.json 中的模型条目，完整保留其余宿主段与各 Agent 清单。
+func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	presetName = strings.TrimSpace(presetName)
+	if mode == presetSaveCreate {
+		if err := ValidateModelPresetName(presetName); err != nil {
+			return nil, err
+		}
+	} else if presetName == "" {
+		return nil, fmt.Errorf("model preset name is required")
+	}
+	parsed, err := parseModelFieldMap(vals)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var cfg *GatewayConfig
+	if mode == presetSaveUpsert {
+		cfg, err = s.loadForModelSaveLocked()
+	} else {
+		cfg, err = s.loadOrTemplateLocked()
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg.Agents = nil
+
+	if cfg.Models == nil {
+		cfg.Models = map[string]config.Model{}
+	}
+	existing, exists := cfg.Models[presetName]
+	switch mode {
+	case presetSaveCreate:
+		if exists {
+			return nil, fmt.Errorf("model preset %q already exists", presetName)
+		}
+		existing = defaultModelTemplate()
+		existing.AuthHeader = ""
+		existing.ReasoningEffort = ""
+	case presetSaveUpdate:
+		if !exists {
+			return nil, fmt.Errorf("unknown model preset %q", presetName)
+		}
+	case presetSaveUpsert:
+		if !exists {
+			existing = defaultModelTemplate()
+		}
+	}
+
+	applyParsedModelFields(&existing, parsed)
+	cfg.Models[presetName] = existing
+
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, s.currentAgentsLocked())
+	if len(agents) > 0 {
+		cfg.Agents = agents
+	}
+	return s.persistLocked(cfg, warnings)
 }
 
 // saveModelFields 校验表单字段并原子写回 gateway.json 中目标 Agent 对应的模型预设，完整保留其余宿主段与各 Agent 清单。
@@ -261,42 +456,9 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
-	for _, k := range []string{"model", "baseurl", "apikey", "apitype"} {
-		if strings.TrimSpace(vals[k]) == "" {
-			return nil, fmt.Errorf("model config field %q is required", k)
-		}
-	}
-	if strings.TrimSpace(vals["apikey"]) == PlaceholderAPIKey {
-		return nil, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
-	}
-	if err := ValidateAPIType(vals["apitype"]); err != nil {
+	parsed, err := parseModelFieldMap(vals)
+	if err != nil {
 		return nil, err
-	}
-
-	var parsedCtxWindow *int
-	if raw, ok := vals["contextwindow"]; ok {
-		raw = strings.TrimSpace(raw)
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return nil, fmt.Errorf("model.contextwindow must be a positive integer, got %q", raw)
-		}
-		parsedCtxWindow = &n
-	}
-
-	var parsedVision *bool
-	if raw, ok := vals["vision"]; ok {
-		raw = strings.ToLower(strings.TrimSpace(raw))
-		switch raw {
-		case "":
-		case "true":
-			v := true
-			parsedVision = &v
-		case "false":
-			v := false
-			parsedVision = &v
-		default:
-			return nil, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals["vision"])
-		}
 	}
 
 	s.mu.Lock()
@@ -325,22 +487,7 @@ func (s *ConfigStore) saveModelFields(agentID string, vals map[string]string) (*
 	if !ok {
 		m = defaultModelTemplate()
 	}
-	m.Model = vals["model"]
-	m.BaseURL = vals["baseurl"]
-	m.APIKey = vals["apikey"]
-	m.APIType = vals["apitype"]
-	if parsedCtxWindow != nil {
-		m.ContextWindow = *parsedCtxWindow
-	}
-	if raw, ok := vals["reasoning_effort"]; ok {
-		m.ReasoningEffort = strings.TrimSpace(raw)
-	}
-	if parsedVision != nil {
-		m.Vision = *parsedVision
-	}
-	if raw, ok := vals["auth_header"]; ok {
-		m.AuthHeader = strings.TrimSpace(raw)
-	}
+	applyParsedModelFields(&m, parsed)
 	cfg.Models[presetName] = m
 
 	cfg.Normalize()

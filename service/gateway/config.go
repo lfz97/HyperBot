@@ -5,11 +5,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"HyperBot/service/engine/config"
 )
+
+// modelPresetPattern 约束通过 UI 新增的模型预设别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
+// 无空白字符，保证 `/model <preset>` 命令参数解析无歧义。
+var modelPresetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidateModelPresetName 校验新增模型预设别名的格式合法性。
+func ValidateModelPresetName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("preset name is required")
+	}
+	if !modelPresetPattern.MatchString(name) {
+		return fmt.Errorf("invalid preset name %q (must match %s)", name, modelPresetPattern.String())
+	}
+	return nil
+}
 
 const (
 	DefaultConfigFolder = ".hyperbot"

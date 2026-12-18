@@ -25,9 +25,11 @@ type fakeEngine struct {
 	startNotices []engine.Notice
 	startHook    func(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
 	startErr     error
-	startCalls   int
-	startedCfgs  []*config.Config
-	skills       []engine.SkillItem
+	startCalls     int
+	startedCfgs    []*config.Config
+	updatedModels  []config.Model
+	updateModelErr error
+	skills         []engine.SkillItem
 	sessions     []engine.SessionMeta
 	listErr      error
 	snapshots    map[string]*engine.SessionSnapshot
@@ -87,6 +89,20 @@ func (f *fakeEngine) Start(ctx context.Context, cfg *config.Config) (engine.Runt
 		info.Model = cfg.Model.Model
 	}
 	return info, notices, nil
+}
+
+func (f *fakeEngine) UpdateModel(m config.Model) (engine.RuntimeInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updateModelErr != nil {
+		return engine.RuntimeInfo{}, f.updateModelErr
+	}
+	f.updatedModels = append(f.updatedModels, m)
+	info := f.startInfo
+	info.Model = m.Model
+	info.ContextWindow = m.ContextWindow
+	f.startInfo = info
+	return info, nil
 }
 
 func (f *fakeEngine) RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome {
@@ -614,11 +630,22 @@ func TestGatewayRuntimeConfigUpdateRejectsBusyAndAppliesIdle(t *testing.T) {
 	if err := v.UpdateConfig(updated); err != nil {
 		t.Fatalf("idle runtime UpdateConfig: %v", err)
 	}
-	if _, sh1 := fakeStats(fe1); sh1 != 1 {
-		t.Fatalf("idle fe1 shutdowns after UpdateConfig = %d, want 1", sh1)
+	// 运行期模型变更走进程内热换：不关闭旧 Engine、不触发 fe2 重建，直接向 fe1 推送新模型。
+	if _, sh1 := fakeStats(fe1); sh1 != 0 {
+		t.Fatalf("idle fe1 must hot-swap without shutdown after UpdateConfig, got shutdowns=%d", sh1)
 	}
 	if st2, _ := fakeStats(fe2); st2 != 0 {
-		t.Fatalf("fe2 must stay lazily unstarted before next demand, got %d", st2)
+		t.Fatalf("fe2 must not be started when fe1 hot-swaps in place, got %d", st2)
+	}
+	fe1.mu.Lock()
+	hotCount := len(fe1.updatedModels)
+	var hotModel string
+	if hotCount > 0 {
+		hotModel = fe1.updatedModels[hotCount-1].Model
+	}
+	fe1.mu.Unlock()
+	if hotCount != 1 || hotModel != "refreshed-model" {
+		t.Fatalf("fe1 updatedModels = (%d, %q), want (1, refreshed-model)", hotCount, hotModel)
 	}
 	if v.key.SessionID != sidBefore || len(v.Records()) != 1 {
 		t.Fatalf("runtime UpdateConfig must preserve session & records: sid=%s recs=%d", v.key.SessionID, len(v.Records()))
@@ -631,10 +658,7 @@ func TestGatewayRuntimeConfigUpdateRejectsBusyAndAppliesIdle(t *testing.T) {
 	}
 
 	if raw, ok := waitStartupInfo(t, v); !ok || !strings.Contains(raw, "refreshed-model") || !strings.Contains(raw, shortID(sidBefore)) {
-		t.Fatalf("StartupInfoJSON after rebuild = (%q, %v)", raw, ok)
-	}
-	if st2, _ := fakeStats(fe2); st2 != 1 || len(fe2.startedCfgs) != 1 || fe2.startedCfgs[0].Model.Model != "refreshed-model" {
-		t.Fatalf("fe2 startCalls=%d cfgs=%+v", st2, fe2.startedCfgs)
+		t.Fatalf("StartupInfoJSON after hot-swap = (%q, %v)", raw, ok)
 	}
 }
 
@@ -2908,4 +2932,219 @@ func TestReloadAndUpdateConfigBusyScopeIsolation(t *testing.T) {
 	if err := gw.Reload(""); err != nil {
 		t.Fatalf("Reload(\"\") after main idle: %v", err)
 	}
+}
+
+func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, DefaultConfigFile)
+	cfg := &GatewayConfig{
+		Models: map[string]config.Model{
+			DefaultModelPreset: {
+				Model:         "deepseek-reasoner",
+				BaseURL:       "https://api.deepseek.com",
+				APIKey:        "sk-ds",
+				APIType:       config.APITypeOpenAI,
+				ContextWindow: 1000000,
+			},
+			"claude": {
+				Model:         "claude-sonnet-4-6",
+				BaseURL:       "https://api.anthropic.com",
+				APIKey:        "sk-ant",
+				APIType:       config.APITypeAnthropic,
+				AuthHeader:    "X-Custom-Auth",
+				ContextWindow: 200000,
+				Vision:        true,
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{Name: "Main", Model: DefaultModelPreset}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{Name: "Ops", Model: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+
+	engines := map[string]*fakeEngine{}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, WorkDir: dir, OutputDir: filepath.Join(dir, "out")})
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			fe := newFakeEngine()
+			fe.startInfo.Model = ""
+			if agentID == "main" {
+				fe.runHandler = func(ctx context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+					close(entered)
+					<-release
+					return engine.TurnOutcomeCompleted
+				}
+			}
+			mu.Lock()
+			engines[agentID] = fe
+			mu.Unlock()
+			return fe
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// 1. ModelsJSON 按预设名排序、正确标注 current、且不泄漏 apikey/baseurl/auth_header。
+	rawModels := gw.ModelsJSON("main")
+	if strings.Contains(rawModels, "sk-ds") || strings.Contains(rawModels, "sk-ant") || strings.Contains(rawModels, "X-Custom-Auth") {
+		t.Fatalf("ModelsJSON leaked credentials: %s", rawModels)
+	}
+	var items []ModelPresetItem
+	if err := json.Unmarshal([]byte(rawModels), &items); err != nil {
+		t.Fatalf("unmarshal ModelsJSON: %v", err)
+	}
+	if len(items) != 2 || items[0].Preset != "claude" || items[0].Current || !items[0].Vision ||
+		items[1].Preset != "default" || !items[1].Current {
+		t.Fatalf("unexpected ModelsJSON items: %+v", items)
+	}
+
+	// 2. ModelPresetJSON 精准返回指定预设的 7 字段。
+	var presetResp struct {
+		Preset string            `json:"preset"`
+		Fields map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(gw.ModelPresetJSON("claude")), &presetResp); err != nil {
+		t.Fatalf("unmarshal ModelPresetJSON: %v", err)
+	}
+	if presetResp.Preset != "claude" || presetResp.Fields["model"] != "claude-sonnet-4-6" || presetResp.Fields["vision"] != "true" {
+		t.Fatalf("unexpected ModelPresetJSON: %+v", presetResp)
+	}
+
+	// 启动 main 与 ops 两个 Engine，以便验证热换不断旧 Engine。
+	vMain := openTestView(gw, "s-main")
+	if _, ok := waitStartupInfo(t, vMain); !ok {
+		t.Fatal("main failed to warm up")
+	}
+	vOps := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "s-ops"}}
+	if _, ok := waitStartupInfo(t, vOps); !ok {
+		t.Fatal("ops failed to warm up")
+	}
+
+	// 3. SwitchModel(main -> claude)：写回 agents/main/agent.json，并原地热换 main Engine（不 Shutdown）。
+	if err := gw.SwitchModel("main", "claude"); err != nil {
+		t.Fatalf("SwitchModel(main, claude): %v", err)
+	}
+	agMain, err := loadAgentManifest(agentManifestPath(dir, "main"))
+	if err != nil || agMain.Model != "claude" {
+		t.Fatalf("agent.json after SwitchModel = %+v (err=%v), want model=claude", agMain, err)
+	}
+	mu.Lock()
+	mainEng := engines["main"]
+	opsEng := engines["ops"]
+	mu.Unlock()
+	if _, sh := fakeStats(mainEng); sh != 0 {
+		t.Fatalf("SwitchModel must hot-swap without shutdown, got shutdowns=%d", sh)
+	}
+	mainEng.mu.Lock()
+	gotUpdates := append([]config.Model(nil), mainEng.updatedModels...)
+	mainEng.mu.Unlock()
+	if len(gotUpdates) != 1 || gotUpdates[0].Model != "claude-sonnet-4-6" {
+		t.Fatalf("mainEng updatedModels = %+v, want claude-sonnet-4-6", gotUpdates)
+	}
+	if rawInfo, ok := gw.StartupInfoJSON("main", "s-main"); !ok || !strings.Contains(rawInfo, "claude-sonnet-4-6") {
+		t.Fatalf("StartupInfoJSON after SwitchModel = (%q, %v)", rawInfo, ok)
+	}
+
+	// 未知预设必须报错并推 model_unknown 警告。
+	if err := gw.SwitchModel("main", "missing"); err == nil {
+		t.Fatal("SwitchModel with unknown preset must fail")
+	}
+	if n := readNotice(t, vMain); n.Kind != engine.NoticeWarning || n.Code != "model_unknown" {
+		t.Fatalf("notice after unknown preset = %+v", n)
+	}
+
+	// 4. 编辑共享预设 claude（同时被 main 和 ops 使用）：两个已启动 Engine 均原地热换且保留 auth_header。
+	if err := gw.SaveModelPreset("main", "claude", map[string]string{
+		"model":            "claude-opus-4-6",
+		"baseurl":          "https://api.anthropic.com",
+		"apikey":           "sk-ant-2",
+		"apitype":          config.APITypeAnthropic,
+		"contextwindow":    "200000",
+		"reasoning_effort": "max",
+		"vision":           "true",
+	}, false); err != nil {
+		t.Fatalf("SaveModelPreset(edit claude): %v", err)
+	}
+	if got := store.Snapshot().Models["claude"].AuthHeader; got != "X-Custom-Auth" {
+		t.Fatalf("edit preset must preserve auth_header, got %q", got)
+	}
+	if _, shM := fakeStats(mainEng); shM != 0 {
+		t.Fatalf("edit preset must not shutdown mainEng, got %d", shM)
+	}
+	if _, shO := fakeStats(opsEng); shO != 0 {
+		t.Fatalf("edit preset must not shutdown opsEng, got %d", shO)
+	}
+	opsEng.mu.Lock()
+	opsUpdates := append([]config.Model(nil), opsEng.updatedModels...)
+	opsEng.mu.Unlock()
+	if len(opsUpdates) != 1 || opsUpdates[0].Model != "claude-opus-4-6" {
+		t.Fatalf("opsEng updatedModels after shared edit = %+v, want claude-opus-4-6", opsUpdates)
+	}
+
+	// 5. 新增预设（禁止重名，合法名落盘 gateway.json + 自动切换当前 Agent main + 热换）。
+	if err := gw.SaveModelPreset("main", "claude", map[string]string{
+		"model":   "dup",
+		"baseurl": "https://x.example.com",
+		"apikey":  "sk-x",
+		"apitype": config.APITypeOpenAI,
+	}, true); err == nil {
+		t.Fatal("SaveModelPreset(isNew=true) with duplicate preset must fail")
+	}
+	if err := gw.SaveModelPreset("main", "gpt4o", map[string]string{
+		"model":         "gpt-4o",
+		"baseurl":       "https://api.openai.com/v1",
+		"apikey":        "sk-oai",
+		"apitype":       config.APITypeOpenAI,
+		"contextwindow": "128000",
+		"vision":        "true",
+	}, true); err != nil {
+		t.Fatalf("SaveModelPreset(add gpt4o): %v", err)
+	}
+	agMain, err = loadAgentManifest(agentManifestPath(dir, "main"))
+	if err != nil || agMain.Model != "gpt4o" {
+		t.Fatalf("agent.json after add+auto-switch = %+v (err=%v), want model=gpt4o", agMain, err)
+	}
+	if rawInfo, ok := gw.StartupInfoJSON("main", "s-main"); !ok || !strings.Contains(rawInfo, "gpt-4o") {
+		t.Fatalf("StartupInfoJSON after add+auto-switch = (%q, %v)", rawInfo, ok)
+	}
+
+	// 6. main 运行中拒绝 SwitchModel 与 SaveModelPreset(isNew=true / edit gpt4o)，不污染磁盘。
+	if !vMain.SubmitInput("busy turn") {
+		t.Fatal("SubmitInput failed")
+	}
+	<-entered
+	if err := gw.SwitchModel("main", "default"); err == nil {
+		t.Fatal("SwitchModel while running must be rejected")
+	}
+	if n := readNotice(t, vMain); n.Kind != engine.NoticeWarning || n.Code != "busy_model" {
+		t.Fatalf("notice after busy SwitchModel = %+v", n)
+	}
+	if err := gw.SaveModelPreset("main", "new-while-busy", map[string]string{
+		"model":   "x",
+		"baseurl": "https://x.example.com",
+		"apikey":  "sk-x",
+		"apitype": config.APITypeOpenAI,
+	}, true); err == nil {
+		t.Fatal("SaveModelPreset(add) while target agent running must be rejected")
+	}
+	if _, exists := store.Snapshot().Models["new-while-busy"]; exists {
+		t.Fatal("rejected add must not persist new preset to disk")
+	}
+	close(release)
+	waitRoomIdle(t, gw, "s-main")
 }

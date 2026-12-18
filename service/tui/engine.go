@@ -33,6 +33,10 @@ type EngineView interface {
 	StartGoal(agentID, userID, sessionID, objective string) error
 	ConfigJSON(agentID string) string
 	UpdateConfig(agentID string, vals map[string]string) error
+	ModelsJSON(agentID string) string
+	ModelPresetJSON(preset string) string
+	SwitchModel(agentID, preset string) error
+	SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error
 	Reload(agentID string) error
 	CreateAgent(name string) (string, error)
 }
@@ -272,4 +276,37 @@ func (t *TUI) fetchConfigState(agentID string) (wireConfigState, bool) {
 		return wireConfigState{}, false
 	}
 	return cs, true
+}
+
+// fetchModels 拉取并解析全部脱敏模型预设列表。
+func (t *TUI) fetchModels(agentID string) []wireModelPreset {
+	var items []wireModelPreset
+	_ = json.Unmarshal([]byte(t.engine.ModelsJSON(agentID)), &items)
+	return items
+}
+
+// fetchModelPresetFields 拉取指定模型预设的 7 项可编辑表单字段。
+func (t *TUI) fetchModelPresetFields(preset string) (map[string]string, bool) {
+	var resp struct {
+		Preset string            `json:"preset"`
+		Fields map[string]string `json:"fields,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(t.engine.ModelPresetJSON(preset)), &resp); err != nil || len(resp.Fields) == 0 {
+		return nil, false
+	}
+	return resp.Fields, true
+}
+
+// switchModelCmd 异步切换当前 Agent 的模型预设（写回 agent.json 并进程内热换）。
+func (t *TUI) switchModelCmd(agentID, preset string) tea.Cmd {
+	return func() tea.Msg {
+		return modelSwitchedMsg{preset: preset, err: t.engine.SwitchModel(agentID, preset)}
+	}
+}
+
+// saveModelPresetCmd 异步新增或更新模型预设（新增时自动切换当前 Agent 并热换）。
+func (t *TUI) saveModelPresetCmd(agentID, preset string, vals map[string]string, isNew bool) tea.Cmd {
+	return func() tea.Msg {
+		return modelSavedMsg{preset: preset, isNew: isNew, err: t.engine.SaveModelPreset(agentID, preset, vals, isNew)}
+	}
 }

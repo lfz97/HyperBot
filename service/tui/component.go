@@ -134,6 +134,9 @@ func (t *TUI) draw() string {
 	if t.agentList.isVisible() {
 		content = t.overlayCentered(agentBoxWidth, agentBoxHeight, content, t.agentList.View(t.width, t.height))
 	}
+	if t.modelList.isVisible() {
+		content = t.overlayCentered(modelBoxWidth, modelBoxHeight, content, t.modelList.View(t.width, t.height))
+	}
 	if t.agentCreate != nil && t.agentCreate.isVisible() {
 		content = t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, content, t.agentCreate.View(t.width, t.height))
 	}

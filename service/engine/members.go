@@ -99,9 +99,12 @@ func buildGenerationConfig(modelConfig config.Model) model.GenerationConfig {
 	return genCfg
 }
 
-// initMainAgent 装配交互式主 agent。
+// initMainAgent 使用当前配置快照装配交互式主 agent。
 func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
-	modelConfig := r.config.snapshot().Model
+	return r.initMainAgentWith(r.config.snapshot().Model)
+}
+
+func (r *runtimeState) initMainAgentWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {
 	extra := make([]tool.Tool, 0, 16)
 	if r.memoryService != nil {
 		extra = append(extra, r.memoryService.Tools()...)
@@ -124,20 +127,23 @@ func (r *runtimeState) initMainAgent() (*llmagent.LLMAgent, error) {
 		extraTools:  extra,
 		skillRepo:   r.mainSkillRepo(),
 		withGoal:    true,
-		callbacks:   r.mainCallbacks(),
+		callbacks:   r.mainCallbacksWith(modelConfig),
 	}, modelConfig)
 }
 
-// initWorker 装配无状态后台执行 Worker agent。
+// initWorker 使用当前配置快照装配无状态后台执行 Worker agent。
 func (r *runtimeState) initWorker() (*llmagent.LLMAgent, error) {
-	modelConfig := r.config.snapshot().Model
+	return r.initWorkerWith(r.config.snapshot().Model)
+}
+
+func (r *runtimeState) initWorkerWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      r.workerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
 		toolsets:    r.workerToolsets,
 		skillRepo:   r.skillRepo,
-		callbacks:   r.workerCallbacks(),
+		callbacks:   r.workerCallbacksWith(modelConfig),
 	}, modelConfig)
 }
 

@@ -65,15 +65,16 @@ var slashRegistry = []slashCmd{
 		// StartGoal 须早于 submitInput 调用，以便与普通输入共用 busy 守卫。
 		return slashResult{handled: true, prompt: args}
 	}},
-	{"/config", "edit model configuration", false, func(t *TUI, _ string) slashResult {
+	{"/model", "switch, edit, or add a model (/model [preset])", true, func(t *TUI, args string) slashResult {
 		if t.running {
-			t.setLocalNotice("warning", "busy_config", nil)
+			t.setLocalNotice("warning", "busy_model", nil)
 			return slashResult{handled: true}
 		}
-		if cs, ok := t.fetchConfigState(t.currentTarget().agentID); ok && t.cfgPage != nil {
-			t.cfgPage.open(cs.Fields, true)
+		if args == "" {
+			t.openModelPicker()
+			return slashResult{handled: true}
 		}
-		return slashResult{handled: true}
+		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().agentID, args)}
 	}},
 	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
 		var targetID string

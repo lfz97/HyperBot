@@ -20,6 +20,9 @@ func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if t.agentCreate != nil && t.agentCreate.isVisible() {
 		return t.agentCreateKeyHandler(m)
 	}
+	if t.modelList.isVisible() {
+		return t.modelKeyHandler(m)
+	}
 	if t.agentList.isVisible() {
 		return t.agentKeyHandler(m)
 	}

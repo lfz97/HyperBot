@@ -65,7 +65,7 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"SKILL.md",
 		"Knowledge-Only",
 		"hyperbot.log",
-		"/config",
+		"/model",
 		"/reload",
 		"/agent",
 		"/add-agent",

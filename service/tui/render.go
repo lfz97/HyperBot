@@ -234,9 +234,33 @@ func noticeText(code string, params map[string]string) string {
 		return "agent is running, try /reload later"
 	case "busy_config":
 		if ids := p("agents"); ids != "" {
-			return "agent is running (" + ids + "), try /config later"
+			return "agent is running (" + ids + "), try /model later"
 		}
-		return "agent is running, try /config later"
+		return "agent is running, try /model later"
+	case "busy_model":
+		if ids := p("agents"); ids != "" {
+			return "agent is running (" + ids + "), try /model later"
+		}
+		return "agent is running, try /model later"
+	case "model_switched":
+		if mdl := p("model"); mdl != "" {
+			return "switched model to " + p("preset") + " (" + mdl + ")"
+		}
+		return "switched model to " + p("preset")
+	case "model_added":
+		if mdl := p("model"); mdl != "" {
+			return "added model " + p("preset") + " (" + mdl + ")"
+		}
+		return "added model " + p("preset")
+	case "model_updated":
+		if mdl := p("model"); mdl != "" {
+			return "updated model " + p("preset") + " (" + mdl + ")"
+		}
+		return "updated model " + p("preset")
+	case "model_unknown":
+		return "unknown model preset " + p("preset") + ", use /model to list them"
+	case "model_switch_failed":
+		return "failed to switch model: " + p("err")
 	case "queue_full":
 		if max := p("max"); max != "" {
 			return "message queue full (max " + max + ")"

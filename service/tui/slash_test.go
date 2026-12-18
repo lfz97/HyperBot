@@ -47,6 +47,7 @@ func newSlashTestTUI() (*TUI, *recordingView) {
 		resume:      newResumeList(),
 		agentList:   newAgentList(),
 		agentCreate: newAgentCreatePage(),
+		modelList:   newModelList(),
 		cfgPage:     newConfigPage(),
 		expand:      newExpandState(),
 	}
@@ -370,38 +371,68 @@ func TestSlashPopupFindsGoal(t *testing.T) {
 	}
 }
 
-func TestDispatchSlashConfigAndPopup(t *testing.T) {
-	tt, _ := newSlashTestTUI()
-	tt.ta.SetValue("/co")
+func TestDispatchSlashModelAndPopup(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tt.ta.SetValue("/mo")
 	tt.refilterSlashItems()
 	if !tt.slashPopup.isVisible() {
-		t.Fatal("/co should keep slash popup visible")
+		t.Fatal("/mo should keep slash popup visible")
 	}
-	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/config" {
-		t.Fatalf("selected=%q ok=%v, want /config", sel, ok)
+	if sel, ok := tt.slashPopup.selectedCmd(); !ok || sel != "/model" {
+		t.Fatalf("selected=%q ok=%v, want /model", sel, ok)
 	}
 
-	// 运行中按 /config 应拦下并提示 busy_config，不打开配置浮层。
+	// /config 已移除，不再作为内置斜杠命令出现。
+	tt.ta.SetValue("/config")
+	tt.refilterSlashItems()
+	if tt.slashPopup.isVisible() {
+		t.Fatal("/config must no longer be registered in slash popup")
+	}
+
+	// 运行中按 /model 与 /model <preset> 均应拦下并提示 busy_model，不打开浮层也不调用 SwitchModel。
 	tt.running = true
-	res := tt.dispatchSlash("/config")
-	if !res.handled || res.keepInput || res.cmd != nil {
-		t.Fatalf("busy /config dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
+	for _, cmdLine := range []string{"/model", "/model claude"} {
+		tt.localNotice.Store(nil)
+		res := tt.dispatchSlash(cmdLine)
+		if !res.handled || res.keepInput || res.cmd != nil {
+			t.Fatalf("busy %q dispatch = %+v, want handled=true keepInput=false cmd=nil", cmdLine, res)
+		}
+		if tt.modelList.isVisible() {
+			t.Fatalf("busy %q must not open modelList", cmdLine)
+		}
+		if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_model" {
+			t.Fatalf("local notice after busy %q = %+v, want warning busy_model", cmdLine, ln)
+		}
 	}
-	if tt.cfgPage.isVisible() {
-		t.Fatal("busy /config must not open configPage")
-	}
-	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_config" {
-		t.Fatalf("local notice after busy /config = %+v, want warning busy_config", ln)
+	if len(e.switchModelCalls) != 0 {
+		t.Fatalf("busy /model must not call SwitchModel, got %+v", e.switchModelCalls)
 	}
 
+	// 空闲裸 /model 打开选择浮层
 	tt.running = false
-	res = tt.dispatchSlash("/config")
-	if !res.handled || res.keepInput {
-		t.Fatalf("/config dispatch = %+v, want handled=true keepInput=false", res)
+	res := tt.dispatchSlash("/model")
+	if !res.handled || res.keepInput || res.cmd != nil {
+		t.Fatalf("/model dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
 	}
-	if !tt.cfgPage.isVisible() || !tt.cfgPage.dismissible {
-		t.Fatalf("/config must open dismissible configPage, got visible=%v dismissible=%v",
-			tt.cfgPage.isVisible(), tt.cfgPage.dismissible)
+	if !tt.modelList.isVisible() {
+		t.Fatal("/model must open modelList")
+	}
+	tt.modelList.visible = false
+
+	// 空闲 /model <preset> 直接异步触发 SwitchModel
+	res = tt.dispatchSlash("/model claude")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/model claude dispatch = %+v, want handled=true non-nil cmd", res)
+	}
+	genBefore := tt.bannerGen.Load()
+	msg := res.cmd()
+	m, _ := tt.Update(msg)
+	tt = m.(*TUI)
+	if len(e.switchModelCalls) != 1 || e.switchModelCalls[0] != [2]string{"main", "claude"} {
+		t.Fatalf("switchModelCalls = %+v, want [[main claude]]", e.switchModelCalls)
+	}
+	if tt.bannerGen.Load() != genBefore+1 || !tt.forceCompose.Load() {
+		t.Fatal("modelSwitchedMsg must bump bannerGen and forceCompose")
 	}
 }
 
@@ -530,11 +561,29 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	if got := noticeText("busy_reload", map[string]string{"agents": "main, ops"}); got != "agent is running (main, ops), try /reload later" {
 		t.Fatalf("noticeText(busy_reload with agents) = %q", got)
 	}
-	if got := noticeText("busy_config", nil); got != "agent is running, try /config later" {
+	if got := noticeText("busy_config", nil); got != "agent is running, try /model later" {
 		t.Fatalf("noticeText(busy_config) = %q", got)
 	}
-	if got := noticeText("busy_config", map[string]string{"agents": "main"}); got != "agent is running (main), try /config later" {
+	if got := noticeText("busy_config", map[string]string{"agents": "main"}); got != "agent is running (main), try /model later" {
 		t.Fatalf("noticeText(busy_config with agents) = %q", got)
+	}
+	if got := noticeText("busy_model", nil); got != "agent is running, try /model later" {
+		t.Fatalf("noticeText(busy_model) = %q", got)
+	}
+	if got := noticeText("busy_model", map[string]string{"agents": "main, ops"}); got != "agent is running (main, ops), try /model later" {
+		t.Fatalf("noticeText(busy_model with agents) = %q", got)
+	}
+	if got := noticeText("model_switched", map[string]string{"preset": "claude", "model": "claude-sonnet-4-6"}); got != "switched model to claude (claude-sonnet-4-6)" {
+		t.Fatalf("noticeText(model_switched) = %q", got)
+	}
+	if got := noticeText("model_added", map[string]string{"preset": "gpt4o", "model": "gpt-4o"}); got != "added model gpt4o (gpt-4o)" {
+		t.Fatalf("noticeText(model_added) = %q", got)
+	}
+	if got := noticeText("model_updated", map[string]string{"preset": "claude", "model": "claude-opus-4-6"}); got != "updated model claude (claude-opus-4-6)" {
+		t.Fatalf("noticeText(model_updated) = %q", got)
+	}
+	if got := noticeText("model_unknown", map[string]string{"preset": "nope"}); got != "unknown model preset nope, use /model to list them" {
+		t.Fatalf("noticeText(model_unknown) = %q", got)
 	}
 }
 

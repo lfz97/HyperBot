@@ -1,4 +1,4 @@
-package functionTools
+package functions
 
 import (
 	"bytes"
@@ -41,10 +41,6 @@ type ViewImageResult struct {
 	Format string
 }
 
-// ViewImage 校验本地图片并按预算压缩写入临时文件，供 AfterTool 回调读取投递给模型。
-func ViewImage(ctx context.Context, req viewImageRequest) (map[string]string, error) {
-	return viewImageInDir(ctx, "", req)
-}
 
 func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (map[string]string, error) {
 	path := strings.TrimSpace(req.Path)
@@ -66,7 +62,7 @@ func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (ma
 	if err != nil {
 		return nil, err
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("unsupported image type: %w (supported: png, jpeg, webp, gif)", err)
 	}
@@ -75,7 +71,7 @@ func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (ma
 	default:
 		return nil, fmt.Errorf("unsupported image type %q (supported: png, jpeg, webp, gif)", format)
 	}
-	out, outFormat, note, err := compressImage(data, format)
+	out, outFormat, note, err := compressImage(data, cfg, format)
 	if err != nil {
 		return nil, err
 	}

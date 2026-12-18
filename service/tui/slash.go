@@ -33,7 +33,7 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true}
 	}},
 	{"/clear", "clear the screen", false, func(t *TUI, _ string) slashResult {
-		if t.clearRecords() { // running 时历史未清，不可重置展开态
+		if t.engine.ClearRecords(t.currentTarget()) { // running 时历史未清，不可重置展开态
 			t.resetExpand()
 		}
 		return slashResult{handled: true}
@@ -51,24 +51,22 @@ var slashRegistry = []slashCmd{
 	}},
 	{"/add-agent", "create a new agent (usage: /add-agent [name])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
-			if t.agentCreate != nil {
-				t.agentCreate.open(true)
-			}
+			t.agentCreate.open(true)
 			return slashResult{handled: true}
 		}
 		return slashResult{handled: true, cmd: t.createAgentCmd(args)}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
-		if err := t.startGoal(args); err != nil {
+		if err := t.engine.StartGoal(t.currentTarget(), args); err != nil {
 			// 已识别命令须返回 handled=true 并保留输入，防止命令原文被当成普通对话提交。
 			return slashResult{handled: true, keepInput: true}
 		}
-		// StartGoal 须早于 submitInput 调用，以便与普通输入共用 busy 守卫。
+		// StartGoal 须早于 SubmitInput 调用，以便与普通输入共用 busy 守卫。
 		return slashResult{handled: true, prompt: args}
 	}},
 	{"/model", "switch, edit, or add a model (/model [preset])", true, func(t *TUI, args string) slashResult {
 		if t.running {
-			t.setLocalNotice(api.NoticeWarning, "busy_model", nil)
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyModel, nil)
 			return slashResult{handled: true}
 		}
 		if args == "" {
@@ -85,11 +83,11 @@ var slashRegistry = []slashCmd{
 		case strings.EqualFold(args, "all"):
 			targetID = ""
 		default:
-			t.setLocalNotice(api.NoticeWarning, "reload_usage", nil)
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeReloadUsage, nil)
 			return slashResult{handled: true, keepInput: true}
 		}
 		if t.running {
-			t.setLocalNotice(api.NoticeWarning, "busy_reload", nil)
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyReload, nil)
 			return slashResult{handled: true}
 		}
 		return slashResult{handled: true, cmd: t.reloadCmd(targetID)}

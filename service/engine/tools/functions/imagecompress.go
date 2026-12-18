@@ -1,4 +1,4 @@
-package functionTools
+package functions
 
 import (
 	"bytes"
@@ -23,11 +23,7 @@ const (
 )
 
 // compressImage 将图片缩放并重编码为 JPEG 以满足尺寸与 base64 预算（未超限则原样返回；每次重试均从原图缩放防累积失真）。
-func compressImage(data []byte, srcFormat string) ([]byte, string, string, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, "", "", fmt.Errorf("decode image header: %w", err)
-	}
+func compressImage(data []byte, cfg image.Config, srcFormat string) ([]byte, string, string, error) {
 	if cfg.Width*cfg.Height > maxInputPixels {
 		return nil, "", "", fmt.Errorf("image dimensions too large: %dx%d (max %d pixels)", cfg.Width, cfg.Height, maxInputPixels)
 	}

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 
@@ -17,7 +17,7 @@ type ConfigStore struct {
 	opts StoreOptions
 
 	mu       sync.Mutex
-	current  *GatewayConfig
+	current  *GatewayConfig // 发布后只读的不可变配置快照，仅整指针替换
 	warnings []string
 }
 
@@ -58,7 +58,19 @@ func (s *ConfigStore) Warnings() []string {
 	if len(s.warnings) == 0 {
 		return nil
 	}
-	return append([]string(nil), s.warnings...)
+	return slices.Clone(s.warnings)
+}
+
+func (s *ConfigStore) commitCatalogLocked(cfg *GatewayConfig, warnings []string) *GatewayConfig {
+	s.current = cfg
+	s.warnings = slices.Clone(warnings)
+	return cfg.Clone()
+}
+
+func (s *ConfigStore) rescanAndCommitLocked(cfg *GatewayConfig) *GatewayConfig {
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+	cfg.Agents = agents
+	return s.commitCatalogLocked(cfg, warnings)
 }
 
 // BootstrapLoadResult 描述启动探测与首次目录扫描结果。
@@ -68,7 +80,7 @@ type BootstrapLoadResult struct {
 	NeedsConfig bool
 }
 
-// Bootstrap 一次性探测 gateway.json、单次扫描 agents/ 目录，并区分未配模型（保留部分草稿供 /config 预填）与语法/结构错误。
+// Bootstrap 一次性探测 gateway.json、单次扫描 agents/ 目录，并区分未配模型（保留部分草稿供首次配置页预填）与语法/结构错误。
 func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return BootstrapLoadResult{}, fmt.Errorf("gateway config path is not configured")
@@ -93,17 +105,15 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 		cfg.Agents = agents
 	}
 	if !HasValidCoreModelConfig(cfg) {
-		// 保留磁盘上已填的部分字段（如 model / baseurl）供 /config 表单预填
-		s.current = cfg.Clone()
+		// 保留磁盘上已填的部分字段（如 model / baseurl）供首次配置表单预填
+		s.current = cfg
 		return BootstrapLoadResult{NeedsConfig: true}, nil
 	}
 	if err := cfg.Validate(); err != nil {
 		return BootstrapLoadResult{}, fmt.Errorf("invalid gateway config: %w", err)
 	}
 
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
-	return BootstrapLoadResult{Config: cfg.Clone(), Warnings: warnings}, nil
+	return BootstrapLoadResult{Config: s.commitCatalogLocked(cfg, warnings), Warnings: warnings}, nil
 }
 
 // Reload 无条件重读磁盘上的 gateway.json 与 agents/ 目录，校验通过后更新内存快照与告警列表；
@@ -134,10 +144,9 @@ func (s *ConfigStore) reloadFromDisk(accept func(*GatewayConfig) error) (*Gatewa
 	}
 
 	s.mu.Lock()
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
+	cloned := s.commitCatalogLocked(cfg, warnings)
 	s.mu.Unlock()
-	return cfg, nil
+	return cloned, nil
 }
 
 // Snapshot 返回当前内存缓存的网关配置快照副本。
@@ -150,48 +159,12 @@ func (s *ConfigStore) Snapshot() *GatewayConfig {
 	return s.current.Clone()
 }
 
-func defaultModelTemplate() config.Model {
-	return DefaultGatewayConfig().Models[DefaultModelPreset]
-}
-
-func formatModelFields(m config.Model) map[string]string {
-	def := defaultModelTemplate()
-	if m.Model == "" {
-		m.Model = def.Model
-	}
-	if m.BaseURL == "" {
-		m.BaseURL = def.BaseURL
-	}
-	if strings.TrimSpace(m.APIKey) == PlaceholderAPIKey {
-		m.APIKey = ""
-	}
-	if m.APIType == "" {
-		m.APIType = def.APIType
-	}
-	if m.ContextWindow <= 0 {
-		m.ContextWindow = def.ContextWindow
-	}
-
-	return map[string]string{
-		"model":            m.Model,
-		"baseurl":          m.BaseURL,
-		"apikey":           m.APIKey,
-		"apitype":          m.APIType,
-		"contextwindow":    strconv.Itoa(m.ContextWindow),
-		"reasoning_effort": m.ReasoningEffort,
-		"vision":           strconv.FormatBool(m.Vision),
-	}
-}
-
 func (s *ConfigStore) snapshotOrLoadRaw() *GatewayConfig {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	var cfg *GatewayConfig
-	if s.current != nil {
-		cfg = s.current.Clone()
-	}
+	cfg := s.current
 	path := s.opts.ConfigPath
 	s.mu.Unlock()
 	if cfg == nil && strings.TrimSpace(path) != "" {
@@ -202,47 +175,6 @@ func (s *ConfigStore) snapshotOrLoadRaw() *GatewayConfig {
 	return cfg
 }
 
-// ModelPresetFields 返回指定模型预设名的 7 项可编辑表单字段；预设不存在时返回 (nil, false)。
-func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool) {
-	preset = strings.TrimSpace(preset)
-	if preset == "" {
-		return nil, false
-	}
-	cfg := s.snapshotOrLoadRaw()
-	if cfg == nil {
-		return nil, false
-	}
-	m, ok := cfg.Models[preset]
-	if !ok {
-		return nil, false
-	}
-	return formatModelFields(m), true
-}
-
-// ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
-func (s *ConfigStore) ModelFields(agentID string) map[string]string {
-	cfg := s.snapshotOrLoadRaw()
-	if cfg == nil {
-		cfg = DefaultGatewayConfig()
-	}
-
-	preset := defaultModelPresetFor(cfg.Models)
-	if targetID := strings.TrimSpace(agentID); targetID != "" {
-		if ag, ok := cfg.Agents[targetID]; ok && strings.TrimSpace(ag.Model) != "" {
-			preset = strings.TrimSpace(ag.Model)
-		}
-	}
-
-	m, ok := cfg.Models[preset]
-	if !ok && len(cfg.Models) > 0 {
-		m, ok = cfg.Models[defaultModelPresetFor(cfg.Models)]
-	}
-	if !ok {
-		m = defaultModelTemplate()
-	}
-	return formatModelFields(m)
-}
-
 type presetSaveMode int
 
 const (
@@ -250,90 +182,6 @@ const (
 	presetSaveCreate
 	presetSaveUpdate
 )
-
-type parsedModelFields struct {
-	model           string
-	baseURL         string
-	apiKey          string
-	apiType         string
-	ctxWindow       *int
-	hasReasoning    bool
-	reasoningEffort string
-	vision          *bool
-	hasAuthHeader   bool
-	authHeader      string
-}
-
-func parseModelFieldMap(vals map[string]string) (parsedModelFields, error) {
-	for _, k := range []string{"model", "baseurl", "apikey", "apitype"} {
-		if strings.TrimSpace(vals[k]) == "" {
-			return parsedModelFields{}, fmt.Errorf("model config field %q is required", k)
-		}
-	}
-	if strings.TrimSpace(vals["apikey"]) == PlaceholderAPIKey {
-		return parsedModelFields{}, fmt.Errorf("model config field \"apikey\" must not use placeholder %q", PlaceholderAPIKey)
-	}
-	if err := ValidateAPIType(vals["apitype"]); err != nil {
-		return parsedModelFields{}, err
-	}
-
-	out := parsedModelFields{
-		model:   vals["model"],
-		baseURL: vals["baseurl"],
-		apiKey:  vals["apikey"],
-		apiType: vals["apitype"],
-	}
-	if raw, ok := vals["contextwindow"]; ok {
-		raw = strings.TrimSpace(raw)
-		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 {
-			return parsedModelFields{}, fmt.Errorf("model.contextwindow must be a positive integer, got %q", raw)
-		}
-		out.ctxWindow = &n
-	}
-	if raw, ok := vals["reasoning_effort"]; ok {
-		out.hasReasoning = true
-		out.reasoningEffort = strings.TrimSpace(raw)
-	}
-	if raw, ok := vals["vision"]; ok {
-		raw = strings.ToLower(strings.TrimSpace(raw))
-		switch raw {
-		case "":
-		case "true":
-			v := true
-			out.vision = &v
-		case "false":
-			v := false
-			out.vision = &v
-		default:
-			return parsedModelFields{}, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals["vision"])
-		}
-	}
-	if raw, ok := vals["auth_header"]; ok {
-		out.hasAuthHeader = true
-		out.authHeader = strings.TrimSpace(raw)
-	}
-	return out, nil
-}
-
-func applyParsedModelFields(m *config.Model, parsed parsedModelFields) {
-	m.Model = parsed.model
-	m.BaseURL = parsed.baseURL
-	m.APIKey = parsed.apiKey
-	m.APIType = parsed.apiType
-	if parsed.ctxWindow != nil {
-		m.ContextWindow = *parsed.ctxWindow
-	}
-	if parsed.hasReasoning {
-		m.ReasoningEffort = parsed.reasoningEffort
-	}
-	if parsed.vision != nil {
-		m.Vision = *parsed.vision
-	}
-	if parsed.hasAuthHeader {
-		m.AuthHeader = parsed.authHeader
-	}
-}
 
 // saveModelPreset 校验表单字段并按预设名新增或更新 gateway.json 中的模型条目，完整保留其余宿主段与各 Agent 清单。
 func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
@@ -360,7 +208,6 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 	if err != nil {
 		return nil, err
 	}
-	cfg.Agents = nil
 
 	if cfg.Models == nil {
 		cfg.Models = map[string]config.Model{}
@@ -372,8 +219,6 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 			return nil, fmt.Errorf("model preset %q already exists", presetName)
 		}
 		existing = defaultModelTemplate()
-		existing.AuthHeader = ""
-		existing.ReasoningEffort = ""
 	case presetSaveUpdate:
 		if !exists {
 			return nil, fmt.Errorf("unknown model preset %q", presetName)
@@ -456,11 +301,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		return nil, err
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models)
-	cfg.Agents = agents
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
-	return cfg.Clone(), nil
+	return s.rescanAndCommitLocked(cfg), nil
 }
 
 // PatchAgent 读取目标 agents/<agentID>/agent.json，执行变更与校验后原子写回，绝不改写 gateway.json。
@@ -502,11 +343,7 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 		return nil, err
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models)
-	cfg.Agents = agents
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
-	return cfg.Clone(), nil
+	return s.rescanAndCommitLocked(cfg), nil
 }
 
 // loadGatewayFileLocked 读取已有宿主配置，文件不存在时回退默认模板，调用方须持 s.mu。
@@ -544,9 +381,7 @@ func (s *ConfigStore) persistLocked(cfg *GatewayConfig, warnings []string) (*Gat
 	if err := writeFileAtomic(s.opts.ConfigPath, data, 0o600); err != nil {
 		return nil, err
 	}
-	s.current = cfg.Clone()
-	s.warnings = append([]string(nil), warnings...)
-	return cfg.Clone(), nil
+	return s.commitCatalogLocked(cfg, warnings), nil
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

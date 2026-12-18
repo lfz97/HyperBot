@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 
 	"HyperBot/service/api"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -23,16 +22,19 @@ const (
 type agentList struct {
 	items         []api.AgentSummary
 	currentID     string
-	index         int
 	visible       bool
 	visibleAtomic atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
 	dismissible   bool
-	vp            viewport.Model
+	scrollList
 }
 
-func newAgentList() *agentList { return &agentList{vp: NewPrettyViewport(0, 1)} }
+func newAgentList() *agentList { return &agentList{scrollList: newScrollList()} }
 
 func (a *agentList) isVisible() bool { return a.visible }
+
+func (a *agentList) isDismissible() bool { return a.dismissible }
+
+func (a *agentList) boxSize() (int, int) { return agentBoxWidth, agentBoxHeight }
 
 func (a *agentList) isVisibleAtomic() bool { return a.visibleAtomic.Load() }
 
@@ -43,9 +45,6 @@ func (a *agentList) setVisible(v bool) {
 
 // openStartupAgentPicker 在首次就绪且配置了多组或具名 Agent 时打开不可取消的选择浮层。
 func (t *TUI) openStartupAgentPicker() {
-	if len(t.agents) == 0 {
-		return
-	}
 	t.agentList.open(t.agents, "", false)
 }
 
@@ -109,7 +108,7 @@ func (t *TUI) enterAgent(agentID string) {
 	})
 	t.resetExpand()
 	if wasValid {
-		t.setLocalNotice(api.NoticeSuccess, "agent_switched", map[string]string{"id": agentID})
+		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentSwitched, map[string]string{"id": agentID})
 	}
 }
 
@@ -125,45 +124,43 @@ func (t *TUI) switchAgentByID(agentID string) bool {
 		id = t.resolveAgentID(query)
 	}
 	if id == "" {
-		t.setLocalNotice(api.NoticeWarning, "agent_unknown", map[string]string{"id": query})
+		t.setLocalNotice(api.NoticeWarning, api.NoticeCodeAgentUnknown, map[string]string{"id": query})
 		return false
-	}
-	cur := t.currentTarget()
-	if id == cur.AgentID {
-		return true
 	}
 	t.enterAgent(id)
 	return true
 }
 
-// agentKeyHandler 模态处理 /agent 浮层的选择、确认与退出/取消按键。
-func (t *TUI) agentKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+// handleKey 模态处理 /agent 浮层的选择、确认与退出/取消按键。
+func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.String() {
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		if !t.agentList.dismissible {
+		if !a.dismissible {
 			return t, tea.Quit
 		}
-		t.agentList.setVisible(false)
+		a.setVisible(false)
 		return t, nil
 	case "down":
-		t.agentList.moveDown()
+		a.moveDown(len(a.items))
 		return t, nil
 	case "up":
-		t.agentList.moveUp()
+		a.moveUp(len(a.items))
 		return t, nil
 	case "enter":
-		if id, ok := t.agentList.selectedID(); ok {
-			t.agentList.setVisible(false)
-			if id != t.currentTarget().AgentID {
-				t.enterAgent(id)
-			}
+		if id, ok := a.selectedID(); ok {
+			a.setVisible(false)
+			t.enterAgent(id)
 			t.vp.GotoBottom()
 			t.recalcComponentSize()
 		}
 		return t, nil
 	}
+	return t, nil
+}
+
+func (a *agentList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 	return t, nil
 }
 
@@ -202,20 +199,6 @@ func (a *agentList) updateItems(items []api.AgentSummary) {
 	}
 }
 
-func (a *agentList) moveUp() {
-	if len(a.items) == 0 {
-		return
-	}
-	a.index = (a.index - 1 + len(a.items)) % len(a.items)
-}
-
-func (a *agentList) moveDown() {
-	if len(a.items) == 0 {
-		return
-	}
-	a.index = (a.index + 1) % len(a.items)
-}
-
 func (a *agentList) selectedID() (string, bool) {
 	if a.index < 0 || a.index >= len(a.items) {
 		return "", false
@@ -225,23 +208,15 @@ func (a *agentList) selectedID() (string, bool) {
 
 // View 按 Slash UI 列对齐样式渲染 Agent 选择浮层。
 func (a *agentList) View(termWidth, termHeight int) string {
-	boxW := min(agentBoxWidth, termWidth)
-	boxH := min(agentBoxHeight, termHeight)
-	st := overlayBoxStyle.Width(boxW).Height(boxH)
-	textW := max(boxW-st.GetHorizontalFrameSize(), agentMinTextW)
-	textH := boxH - st.GetVerticalFrameSize()
+	textW, textH := modalTextBounds(agentBoxWidth, agentBoxHeight, agentMinTextW, termWidth, termHeight)
 
 	title := agentTitleBoot
 	if a.dismissible {
 		title = agentTitleSwitch
 	}
 	contentH := max(1, len(a.items)) + titleHeight
-	vpH := min(contentH, textH)
-	a.vp.SetWidth(textW)
-	a.vp.SetHeight(vpH)
-	a.vp.SetContent(title + strings.Repeat("\n", titleHeight) + a.renderItems(textW))
-	a.vp.EnsureVisible(a.index+titleHeight, 0, 0)
-	return a.vp.View()
+	content := title + strings.Repeat("\n", titleHeight) + a.renderItems(textW)
+	return a.renderViewport(textW, textH, contentH, a.index+titleHeight, content)
 }
 
 func agentDisplayLabel(it api.AgentSummary) string {
@@ -306,26 +281,17 @@ func (a *agentList) renderItems(textW int) string {
 
 	var b strings.Builder
 	for i, it := range a.items {
-		prefix := "  "
-		if i == a.index {
-			prefix = "▶ "
-		}
 		label := agentDisplayLabel(it)
 		usedW := lipgloss.Width(label)
 		if maxName := max(nameCol-2, 4); usedW > maxName {
 			label, usedW = truncateW(label, maxName)
 		}
 		gap := max(2, nameCol-usedW)
-		maxMeta := textW - lipgloss.Width(prefix) - usedW - gap
+		maxMeta := textW - modalRowPrefixW - usedW - gap
 		selected := i == a.index
 		meta := formatAgentMeta(it, a.currentID, maxMeta, selected)
 		line := label + strings.Repeat(" ", gap) + meta
-		if selected {
-			line = prefix + selectedItemStyle.Render(line)
-		} else {
-			line = prefix + line
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(renderSelectableRow(line, selected) + "\n")
 	}
 	return b.String()
 }

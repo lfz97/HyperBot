@@ -10,7 +10,7 @@ import (
 	"HyperBot/service/engine/config"
 	hyperbotsession "HyperBot/service/engine/session"
 	"HyperBot/service/engine/taskrun"
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -50,11 +50,11 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	r.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 	r.builtinTools = append(
 		[]tool.Tool{},
-		functionTools.GetFileOperationsTools()...,
+		functions.GetFileOperationsTools()...,
 	)
 	r.builtinTools = append(
 		r.builtinTools,
-		functionTools.GetFileSystemTools()...,
+		functions.GetFileSystemTools()...,
 	)
 	return e
 }
@@ -72,11 +72,11 @@ func toolNameSet(tools []tool.Tool) map[string]bool {
 func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -130,9 +130,7 @@ func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 // TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见，且 Worker 不得混入主 agent 的 localexec。
 func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	e := newAgentTopologyEngine(t)
-	if err := e.runtime.buildBuiltinAssets(); err != nil {
-		t.Fatalf("buildBuiltinAssets: %v", err)
-	}
+	e.runtime.buildBuiltinAssets()
 	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
 		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))
 	}
@@ -141,11 +139,11 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	}
 
 	m := e.runtime.config.Load().Model
-	main, err := e.runtime.initMainAgentWith(m)
+	main, err := e.runtime.initMainAgentWith(m, newTokenCounter(m.Model))
 	if err != nil {
 		t.Fatalf("initMainAgentWith: %v", err)
 	}
-	worker, err := e.runtime.initWorkerWith(m)
+	worker, err := e.runtime.initWorkerWith(m, newTokenCounter(m.Model))
 	if err != nil {
 		t.Fatalf("initWorkerWith: %v", err)
 	}
@@ -169,11 +167,11 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}
@@ -191,11 +189,11 @@ func TestViewToolOnlyForMainAgentWhenVisionEnabled(t *testing.T) {
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err = e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err = e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent (vision): %v", err)
 	}
-	worker, err = e.runtime.initWorkerWith(e.runtime.config.Load().Model)
+	worker, err = e.runtime.initWorkerWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initWorker (vision): %v", err)
 	}
@@ -216,7 +214,7 @@ func TestAllBuiltinToolsFollowSnakeCase(t *testing.T) {
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
@@ -237,14 +235,14 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 		ContextWindow: 8192,
 		Vision:        true,
 	}})
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
 
 	var view tool.Tool
 	for _, tl := range main.Tools() {
-		if d := tl.Declaration(); d != nil && d.Name == functionTools.ViewImageToolName {
+		if d := tl.Declaration(); d != nil && d.Name == functions.ViewImageToolName {
 			view = tl
 		}
 	}
@@ -297,7 +295,7 @@ func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 }
 
 func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
-	hostTool := functionTools.GetTodoTools()[0]
+	hostTool := functions.GetTodoTools()[0]
 	e := New(WithHostTools(hostTool))
 	e.runtime.agentID = "main"
 	e.runtime.config.Store(&config.Config{Model: config.Model{
@@ -311,11 +309,11 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 	e.runtime.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
 	e.runtime.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
 
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}

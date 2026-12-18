@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/functions"
+
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 // viewSteer 按 requestID 独立统计在途 turn 已投递的图片消息次数，支持多会话并发运行。
@@ -131,4 +136,35 @@ func (r *runtimeState) enqueueViewImage(ctx context.Context, message model.Messa
 		return err
 	}
 	return nil
+}
+
+// ViewMarkerPrefix 标识引擎通过 steer 队列插入的图片用户消息前缀。
+const ViewMarkerPrefix = "[view] attached "
+
+func IsViewMarker(content string) bool {
+	return strings.HasPrefix(strings.TrimSpace(content), ViewMarkerPrefix)
+}
+
+// viewSteerAfterTool 构造将 view_image 压缩图通过 steer 队列注入当前 run 的 AfterTool 回调。
+func viewSteerAfterTool(enqueue func(context.Context, model.Message) error) tool.AfterToolCallbackStructured {
+	return func(ctx context.Context, args *tool.AfterToolArgs) (*tool.AfterToolResult, error) {
+		if args == nil || args.ToolName != functions.ViewImageToolName {
+			return nil, nil
+		}
+		img, ok := functions.ParseViewImageResult(args.Result)
+		if !ok {
+			return nil, nil
+		}
+		data, err := os.ReadFile(img.File)
+		os.Remove(img.File) // 临时压缩文件读完即删，原图不删
+		if err != nil {
+			return &tool.AfterToolResult{CustomResult: functions.ViewImageUndelivered(err)}, nil
+		}
+		msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
+		msg.AddImageData(data, "auto", img.Format)
+		if err := enqueue(ctx, msg); err != nil {
+			return &tool.AfterToolResult{CustomResult: functions.ViewImageUndelivered(err)}, nil
+		}
+		return nil, nil
+	}
 }

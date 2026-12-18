@@ -28,9 +28,6 @@ func NewEmbedSkillRepo(fsys iofs.FS, root string) (skill.Repository, error) {
 		return nil, fmt.Errorf("skill fs is nil")
 	}
 	cleanRoot := path.Clean(strings.TrimSpace(root))
-	if cleanRoot == "" {
-		cleanRoot = "."
-	}
 
 	skillsMap := make(map[string]*skill.Skill)
 	err := iofs.WalkDir(fsys, cleanRoot, func(p string, d iofs.DirEntry, walkErr error) error {
@@ -218,9 +215,6 @@ func (c *compositeSkillRepo) Summaries() []skill.Summary {
 	seen := make(map[string]struct{})
 	var out []skill.Summary
 	for _, repo := range c.repos {
-		if repo == nil {
-			continue
-		}
 		for _, s := range repo.Summaries() {
 			if _, dup := seen[s.Name]; dup {
 				continue
@@ -237,9 +231,6 @@ func (c *compositeSkillRepo) Summaries() []skill.Summary {
 
 func (c *compositeSkillRepo) Get(name string) (*skill.Skill, error) {
 	for _, repo := range c.repos {
-		if repo == nil {
-			continue
-		}
 		if sk, err := repo.Get(name); err == nil && sk != nil {
 			return sk, nil
 		}
@@ -249,9 +240,6 @@ func (c *compositeSkillRepo) Get(name string) (*skill.Skill, error) {
 
 func (c *compositeSkillRepo) Path(name string) (string, error) {
 	for _, repo := range c.repos {
-		if repo == nil {
-			continue
-		}
 		// 仅由首个拥有该技能的仓库提供路径，避免高优先级内置技能落回低优先级磁盘路径。
 		if _, err := repo.Get(name); err == nil {
 			return repo.Path(name)
@@ -265,7 +253,7 @@ func (c *compositeSkillRepo) Roots() []string {
 	seen := make(map[string]struct{})
 	for _, repo := range c.repos {
 		rr, ok := repo.(skill.RootedRepository)
-		if !ok || rr == nil {
+		if !ok {
 			continue
 		}
 		for _, root := range rr.Roots() {

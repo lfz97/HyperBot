@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"HyperBot/service/api"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -24,16 +23,19 @@ const (
 // modelList 管理 /model 模型选择、编辑入口与新增入口浮层的状态与列对齐渲染。
 type modelList struct {
 	items   []api.ModelPreset
-	index   int // 0..len(items)-1 为已有预设，len(items) 为 "+ Add model"
 	visible bool
 	busy    bool
 	errText string
-	vp      viewport.Model
+	scrollList // index 0..len(items)-1 为已有预设，len(items) 为 "+ Add model"
 }
 
-func newModelList() *modelList { return &modelList{vp: NewPrettyViewport(0, 1)} }
+func newModelList() *modelList { return &modelList{scrollList: newScrollList()} }
 
-func (m *modelList) isVisible() bool { return m != nil && m.visible }
+func (m *modelList) isVisible() bool { return m.visible }
+
+func (m *modelList) isDismissible() bool { return true }
+
+func (m *modelList) boxSize() (int, int) { return modelBoxWidth, modelBoxHeight }
 
 func (m *modelList) rowCount() int { return len(m.items) + 1 }
 
@@ -60,95 +62,68 @@ func (m *modelList) open(items []api.ModelPreset) {
 	m.visible = true
 }
 
-func (m *modelList) moveUp() {
-	n := m.rowCount()
-	if n == 0 {
-		return
-	}
-	m.index = (m.index - 1 + n) % n
-}
-
-func (m *modelList) moveDown() {
-	n := m.rowCount()
-	if n == 0 {
-		return
-	}
-	m.index = (m.index + 1) % n
-}
-
 // openModelPicker 拉取最新模型预设列表并打开 /model 选择浮层。
 func (t *TUI) openModelPicker() {
-	if t.modelList == nil {
-		return
-	}
 	t.modelList.open(t.engine.Models(t.currentTarget().AgentID))
 }
 
-// modelKeyHandler 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑与 Esc 关闭。
-func (t *TUI) modelKeyHandler(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+// handleKey 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑与 Esc 关闭。
+func (m *modelList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := msg.String()
-	ml := t.modelList
 
-	if ml.busy {
-		if input == "ctrl+c" {
-			return t, tea.Quit
-		}
-		return t, nil
+	if m.busy {
+		return busyModalKey(t, input)
 	}
 
 	switch input {
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		ml.visible = false
-		ml.errText = ""
+		m.visible = false
+		m.errText = ""
 		return t, nil
 	case "down":
-		ml.moveDown()
+		m.moveDown(m.rowCount())
 		return t, nil
 	case "up":
-		ml.moveUp()
+		m.moveUp(m.rowCount())
 		return t, nil
 	case "enter":
-		if ml.isAddSelected() {
-			ml.visible = false
-			ml.errText = ""
-			if t.cfgPage != nil {
-				t.cfgPage.openAdd(true)
-			}
+		if m.isAddSelected() {
+			m.visible = false
+			m.errText = ""
+			t.cfgPage.openAdd(true)
 			return t, nil
 		}
-		if sel, ok := ml.selectedPreset(); ok {
-			ml.busy = true
-			ml.errText = ""
+		if sel, ok := m.selectedPreset(); ok {
+			m.busy = true
+			m.errText = ""
 			return t, t.switchModelCmd(t.currentTarget().AgentID, sel.Preset)
 		}
 		return t, nil
 	case "e", "E":
-		if sel, ok := ml.selectedPreset(); ok {
+		if sel, ok := m.selectedPreset(); ok {
 			fields, found := t.engine.ModelPresetFields(sel.Preset)
 			if !found {
-				ml.errText = fmt.Sprintf("failed to load model preset %q", sel.Preset)
+				m.errText = fmt.Sprintf("failed to load model preset %q", sel.Preset)
 				return t, nil
 			}
-			ml.visible = false
-			ml.errText = ""
-			if t.cfgPage != nil {
-				t.cfgPage.openEdit(sel.Preset, fields, true)
-			}
+			m.visible = false
+			m.errText = ""
+			t.cfgPage.openEdit(sel.Preset, fields, true)
 		}
 		return t, nil
 	}
 	return t, nil
 }
 
+func (m *modelList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
+	return t, nil
+}
+
 // View 按动态列对齐样式渲染 /model 选择浮层。
 func (m *modelList) View(termWidth, termHeight int) string {
-	boxW := min(modelBoxWidth, termWidth)
-	boxH := min(modelBoxHeight, termHeight)
-	st := overlayBoxStyle.Width(boxW).Height(boxH)
-	textW := max(boxW-st.GetHorizontalFrameSize(), modelMinTextW)
-	textH := max(1, boxH-st.GetVerticalFrameSize())
+	textW, textH := modalTextBounds(modelBoxWidth, modelBoxHeight, modelMinTextW, termWidth, termHeight)
 
 	body := m.renderItems(textW)
 	errBlock := ""
@@ -165,17 +140,12 @@ func (m *modelList) View(termWidth, termHeight int) string {
 		extraSep = 1
 	}
 	contentH := len(m.items) + extraSep + 1 + titleHeight + errLines
-	vpH := min(contentH, textH)
-	m.vp.SetWidth(textW)
-	m.vp.SetHeight(vpH)
-	m.vp.SetContent(modelTitle + strings.Repeat("\n", titleHeight) + body + errBlock)
-
 	focusLine := m.index + titleHeight
 	if m.isAddSelected() {
 		focusLine = len(m.items) + extraSep + titleHeight
 	}
-	m.vp.EnsureVisible(focusLine, 0, 0)
-	return m.vp.View()
+	content := modelTitle + strings.Repeat("\n", titleHeight) + body + errBlock
+	return m.renderViewport(textW, textH, contentH, focusLine, content)
 }
 
 type modelColumns struct {
@@ -232,9 +202,6 @@ func computeModelColumns(items []api.ModelPreset, availW int) modelColumns {
 	}
 
 	minModelW := min(modelNatural, 10)
-	if minModelW < 4 && modelNatural > 0 {
-		minModelW = min(modelNatural, 4)
-	}
 
 	metaW := func() int {
 		w := 0
@@ -272,10 +239,6 @@ doneDrop:
 	return cols
 }
 
-func fitCellLeft(s string, w int) string {
-	return padRightW(s, w)
-}
-
 func fitCellRight(s string, w int) string {
 	if w <= 0 {
 		return ""
@@ -288,27 +251,23 @@ func fitCellRight(s string, w int) string {
 }
 
 func (m *modelList) renderItems(textW int) string {
-	availW := max(1, textW-2) // 扣除左侧 "▶ " / "  "
+	availW := max(1, textW-modalRowPrefixW) // 扣除左侧 "▶ " / "  "
 	cols := computeModelColumns(m.items, availW)
 	gap := strings.Repeat(" ", modelColGap)
 
 	var b strings.Builder
 	for i, it := range m.items {
 		selected := i == m.index
-		prefix := "  "
-		if selected {
-			prefix = "▶ "
-		}
 
-		presetCell := fitCellLeft(it.Preset, cols.presetW)
+		presetCell := padRightW(it.Preset, cols.presetW)
 		var meta strings.Builder
 		if cols.modelW > 0 {
 			meta.WriteString(gap)
-			meta.WriteString(fitCellLeft(it.Model, cols.modelW))
+			meta.WriteString(padRightW(it.Model, cols.modelW))
 		}
 		if cols.apiW > 0 {
 			meta.WriteString(gap)
-			meta.WriteString(fitCellLeft(it.APIType, cols.apiW))
+			meta.WriteString(padRightW(it.APIType, cols.apiW))
 		}
 		if cols.ctxW > 0 {
 			meta.WriteString(gap)
@@ -322,13 +281,13 @@ func (m *modelList) renderItems(textW int) string {
 
 		if selected {
 			line := strings.TrimRight(presetCell+metaStr, " ")
-			b.WriteString(prefix + selectedItemStyle.Render(line) + "\n")
+			b.WriteString(renderSelectableRow(line, true) + "\n")
 		} else {
 			line := colorText(cFgBase, presetCell)
 			if metaStr != "" {
 				line += colorText(cFgMuted, metaStr)
 			}
-			b.WriteString(prefix + line + "\n")
+			b.WriteString(renderSelectableRow(line, false) + "\n")
 		}
 	}
 
@@ -336,12 +295,10 @@ func (m *modelList) renderItems(textW int) string {
 		b.WriteByte('\n')
 	}
 	addSelected := m.isAddSelected()
-	addPrefix := "  "
-	addBody := colorText(cFgSubtle, modelAddLabel)
-	if addSelected {
-		addPrefix = "▶ "
-		addBody = selectedItemStyle.Render(modelAddLabel)
+	addBody := modelAddLabel
+	if !addSelected {
+		addBody = colorText(cFgSubtle, modelAddLabel)
 	}
-	b.WriteString(addPrefix + addBody + "\n")
+	b.WriteString(renderSelectableRow(addBody, addSelected) + "\n")
 	return b.String()
 }

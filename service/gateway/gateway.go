@@ -3,12 +3,13 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"sort"
-	"strings"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 )
@@ -40,13 +41,13 @@ type Gateway struct {
 	mu       sync.Mutex
 	closing  bool
 
-	catalog *GatewayConfig
+	catalog *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
 	agents  map[string]*agentSlot
 
-	rooms map[SessionKey]*sessionRoom
+	rooms map[api.SessionKey]*sessionRoom
 
 	bootState    string
-	globalNotice engine.Notice
+	globalNotice noticeSlot
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -91,9 +92,9 @@ func New(opts Options) *Gateway {
 		closeCtx:        closeCtx,
 		cancel:          cancel,
 		agents:          make(map[string]*agentSlot),
-		rooms:           make(map[SessionKey]*sessionRoom),
-		bootState:       BootBooting,
-		globalNotice:    engine.Notice{Kind: engine.NoticeNone},
+		rooms:           make(map[api.SessionKey]*sessionRoom),
+		bootState:       api.BootBooting,
+		globalNotice:    noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
 	}
 	g.hub = newEventHub(g)
 	return g
@@ -104,7 +105,7 @@ func (g *Gateway) nextVersion() uint64 {
 }
 
 // Init 经 ConfigStore.Bootstrap 完成配置加载与目录扫描：
-// 缺失或核心模型参数未配时置 BootConfigNeeded 等待 /config；就绪时登记有效 Agent 清单，Engine 实例按需惰性启动。
+// 缺失或核心模型参数未配时置 BootConfigNeeded 等待首启配置；就绪时登记有效 Agent 清单，Engine 实例按需惰性启动。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -118,7 +119,7 @@ func (g *Gateway) Init() error {
 		for _, n := range g.initialNotices {
 			g.applyGlobalNoticeLocked(n)
 		}
-		g.bootState = BootConfigNeeded
+		g.bootState = api.BootConfigNeeded
 		g.mu.Unlock()
 		return nil
 	}
@@ -130,19 +131,11 @@ func (g *Gateway) Init() error {
 }
 
 func sortedAgentIDs(items map[string]AgentConfig) []string {
-	ids := make([]string, 0, len(items))
-	for id := range items {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return slices.Sorted(maps.Keys(items))
 }
 
 func shutdownEngines(engines []Engine) {
 	for _, eng := range engines {
-		if eng == nil {
-			continue
-		}
 		eng.SetSink(nil)
 		eng.Shutdown()
 	}
@@ -151,9 +144,6 @@ func shutdownEngines(engines []Engine) {
 // loadAgents 只登记有效 Agent 清单并初始化可观测性，不在启动期预拉起 Engine 实例；
 // 真正使用或切换到某个 Agent 时再通过 ensureAgent 单飞惰性启动；无 Agent 时允许进入 Ready 由客户端引导创建。
 func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) error {
-	if cfg == nil {
-		return fmt.Errorf("gateway config is nil")
-	}
 	notices := append([]engine.Notice(nil), baseNotices...)
 	if g.onObservability != nil {
 		notices = append(notices, g.onObservability(cfg.Observability)...)
@@ -166,16 +156,13 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	}
 	g.catalog = cfg.Clone()
 	for _, slot := range g.agents {
-		if slot == nil {
-			continue
-		}
 		slot.startFailed = false
 	}
 	// 会话 ID 由客户端生成：启动通知先落全局槽位，客户端建房间时继承
 	for _, n := range notices {
 		g.applyGlobalNoticeLocked(n)
 	}
-	g.bootState = BootReady
+	g.bootState = api.BootReady
 	g.mu.Unlock()
 	return nil
 }
@@ -195,7 +182,7 @@ func (g *Gateway) Close() {
 		g.closing = true
 		cancel := g.cancel
 		for _, slot := range g.agents {
-			if slot != nil && slot.eng != nil {
+			if slot.eng != nil {
 				allEngines = append(allEngines, slot.eng)
 			}
 		}
@@ -213,20 +200,14 @@ func (g *Gateway) Close() {
 		}
 		g.mu.Unlock()
 
-		if g.hub != nil {
-			g.hub.close()
-		}
-		if cancel != nil {
-			cancel()
-		}
+		g.hub.close()
+		cancel()
 		for _, eng := range allEngines {
 			eng.SetSink(nil)
 		}
 		for _, target := range targets {
-			if target.cancel != nil {
-				target.cancel()
-			}
-			if target.eng != nil && target.reqID != "" {
+			target.cancel()
+			if target.eng != nil {
 				target.eng.Cancel(target.reqID)
 			}
 		}
@@ -267,9 +248,6 @@ func (g *Gateway) hasConfiguredAgent(agentID string) bool {
 }
 
 func (g *Gateway) getOrCreateAgentSlotLocked(agentID string) *agentSlot {
-	if g.agents == nil {
-		g.agents = make(map[string]*agentSlot)
-	}
 	if slot := g.agents[agentID]; slot != nil {
 		return slot
 	}
@@ -301,7 +279,7 @@ func (g *Gateway) triggerStartLocked(agentID string, notifyOnErr bool) (Engine, 
 	if !g.hasConfiguredAgentLocked(agentID) {
 		return nil, nil, nil, engine.ErrEngineNotReady
 	}
-	cfg := g.catalog.Clone()
+	cfg := g.catalog
 	slot := g.getOrCreateAgentSlotLocked(agentID)
 	done := make(chan struct{})
 	slot.starting = done
@@ -313,9 +291,6 @@ func (g *Gateway) triggerStartLocked(agentID string, notifyOnErr bool) (Engine, 
 
 // ensureAgent 按 agentID 惰性启动（或复用已启动/进行中的）Engine 实例。
 func (g *Gateway) ensureAgent(ctx context.Context, agentID string) (Engine, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	g.mu.Lock()
 	if g.closing {
 		g.mu.Unlock()
@@ -384,7 +359,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 			} else if notifyOnErr && !g.closing {
 				g.applyGlobalNoticeLocked(engine.Notice{
 					Kind:   engine.NoticeWarning,
-					Code:   "agent_start_failed",
+					Code:   api.NoticeCodeAgentStartFailed,
 					Params: map[string]string{"id": agentID, "err": startErr.Error()},
 				})
 			}
@@ -427,25 +402,27 @@ func (g *Gateway) engineFor(agentID string) Engine {
 	return g.activeEngineLocked(agentID)
 }
 
-func (g *Gateway) room(key SessionKey) *sessionRoom {
-	key = key.Normalize()
+func (g *Gateway) room(key api.SessionKey) *sessionRoom {
+	return g.roomNormalized(key.Normalize())
+}
+
+func (g *Gateway) roomNormalized(key api.SessionKey) *sessionRoom {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.rooms[key]
 }
 
 // newRoomLocked 建房间并继承全局通知，保证首屏启动通知在房间建立后仍可见。调用方须持 g.mu。
-func (g *Gateway) newRoomLocked(key SessionKey) *sessionRoom {
+func (g *Gateway) newRoomLocked(key api.SessionKey) *sessionRoom {
 	room := newSessionRoom(g.nextVersion())
-	if g.globalNotice.Kind != engine.NoticeNone {
+	if g.globalNotice.current.Kind != engine.NoticeNone {
 		room.notice = g.globalNotice
 	}
 	g.rooms[key] = room
 	return room
 }
 
-func (g *Gateway) getOrCreateRoom(key SessionKey) *sessionRoom {
-	key = key.Normalize()
+func (g *Gateway) getOrCreateRoom(key api.SessionKey) *sessionRoom {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if room := g.rooms[key]; room != nil {
@@ -455,16 +432,7 @@ func (g *Gateway) getOrCreateRoom(key SessionKey) *sessionRoom {
 }
 
 func (g *Gateway) applyGlobalNoticeLocked(n engine.Notice) {
-	if n.SetAt.IsZero() {
-		n.SetAt = time.Now()
-	}
-	if n.Kind == engine.NoticeNone && n.Source != "" {
-		if g.globalNotice.Source == n.Source {
-			g.globalNotice = engine.Notice{Kind: engine.NoticeNone, SetAt: n.SetAt}
-		}
-		return
-	}
-	g.globalNotice = n
+	g.globalNotice.apply(n)
 }
 
 // setGlobalNotice 写入进程级通知槽位（无会话归属的启动/配置通知）。
@@ -474,12 +442,12 @@ func (g *Gateway) setGlobalNotice(n engine.Notice) {
 	g.mu.Unlock()
 }
 
-// noticeForKey 把通知投递到目标房间；无会话键时落全局槽位。
-func (g *Gateway) noticeForKey(key SessionKey, n engine.Notice) {
+// noticeForKey 把通知投递到目标房间（调用方须已归一化 key）；无会话键时落全局槽位。
+func (g *Gateway) noticeForKey(key api.SessionKey, n engine.Notice) {
 	if n.SetAt.IsZero() {
 		n.SetAt = time.Now()
 	}
-	if strings.TrimSpace(key.SessionID) == "" {
+	if key.SessionID == "" {
 		g.setGlobalNotice(n)
 		return
 	}

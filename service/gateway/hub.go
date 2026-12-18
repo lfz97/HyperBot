@@ -3,6 +3,7 @@ package gateway
 import (
 	"sync/atomic"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
@@ -18,14 +19,11 @@ func newEventHub(g *Gateway) *eventHub {
 }
 
 func (h *eventHub) close() {
-	if h == nil {
-		return
-	}
 	h.closed.Store(true)
 }
 
 func (h *eventHub) isInactive() bool {
-	return h == nil || h.closed.Load() || h.g == nil || h.g.isClosing()
+	return h.closed.Load() || h.g.isClosing()
 }
 
 func (h *eventHub) agentSink(agentID string) engine.EngineSink {
@@ -43,8 +41,8 @@ var (
 	_ engine.SteerSink  = (*agentSinkAdapter)(nil)
 )
 
-func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) SessionKey {
-	return (SessionKey{
+func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) api.SessionKey {
+	return (api.SessionKey{
 		AgentID:   a.agentID,
 		UserID:    scope.UserID,
 		SessionID: scope.SessionID,
@@ -62,20 +60,26 @@ func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) 
 }
 
 func (a *agentSinkAdapter) OnDiscardDeltas(scope engine.EventScope) {
-	if a.hub.isInactive() || scope.SessionID == "" {
+	if a.hub.isInactive() {
 		return
 	}
 	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
 	if room := a.hub.g.room(key); room != nil {
 		room.discardTrailingDeltas(a.hub.g.nextVersion())
 	}
 }
 
 func (a *agentSinkAdapter) OnTodoSnapshot(scope engine.EventScope, items []todo.Item) {
-	if a.hub.isInactive() || scope.SessionID == "" {
+	if a.hub.isInactive() {
 		return
 	}
 	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
 	a.hub.g.getOrCreateRoom(key).storeTodo(items)
 }
 
@@ -93,10 +97,14 @@ func (a *agentSinkAdapter) OnNotice(scope engine.EventScope, n engine.Notice) {
 }
 
 func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
-	if a.hub.isInactive() || scope.SessionID == "" {
+	if a.hub.isInactive() {
 		return nil
 	}
-	room := a.hub.g.room(a.scopeToKey(scope))
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return nil
+	}
+	room := a.hub.g.room(key)
 	if room == nil {
 		return nil
 	}
@@ -107,10 +115,14 @@ func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
 }
 
 func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
-	if a.hub.isInactive() || scope.SessionID == "" {
+	if a.hub.isInactive() {
 		return
 	}
-	room := a.hub.g.room(a.scopeToKey(scope))
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(key)
 	if room == nil {
 		return
 	}
@@ -120,10 +132,14 @@ func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
 }
 
 func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
-	if a.hub.isInactive() || scope.SessionID == "" {
+	if a.hub.isInactive() {
 		return
 	}
-	room := a.hub.g.room(a.scopeToKey(scope))
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(key)
 	if room == nil {
 		return
 	}

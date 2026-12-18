@@ -5,12 +5,18 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/taskrun"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
+	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/log"
+	"trpc.group/trpc-go/trpc-agent-go/memory"
+	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -21,6 +27,81 @@ const turnShutdownTimeout = 2 * time.Second
 
 // defaultAgentID 是未注入 AgentID 时的兜底稳定主键。
 const defaultAgentID = "main"
+
+// Engine 编排纯 Agent 运行时、多会话并发执行登记与回调出口；启动后配置只读、零配置 I/O、零 UI 投影状态。
+type Engine struct {
+	runtime  *runtimeState
+	runs     *runRegistry
+	ready    atomic.Bool
+	retryGap time.Duration // 仅用于测试加速失败重试退避
+
+	shutdownOnce sync.Once
+}
+
+// SetSink 注册接收记录、快照与运行期通知的上层回调（nil 表示摘除）。
+func (e *Engine) SetSink(s EngineSink) {
+	e.runtime.sink.set(s)
+}
+
+// SkillItems 返回当前已加载技能命令的拷贝。
+func (e *Engine) SkillItems() []SkillItem {
+	if !e.ready.Load() || len(e.runtime.skillItems) == 0 {
+		return nil
+	}
+	return append([]SkillItem(nil), e.runtime.skillItems...)
+}
+
+// StartupInfo 返回当前运行时能力摘要的原始数据。
+func (e *Engine) StartupInfo() RuntimeInfo {
+	if !e.ready.Load() {
+		return RuntimeInfo{}
+	}
+	return e.runtime.runtimeInfo()
+}
+
+// runtimeState 拥有配置快照、常驻基础设施与可热替换的模型层（mainAgent/worker 与 config.Model）。
+// SQLite/localexec/MCP/Runner/skills/prompt 在 Start 一次性装配后只读；模型变更经 applyModel 纯内存热换。
+type runtimeState struct {
+	config            atomic.Pointer[config.Config]
+	modelMu           sync.Mutex // 串行化运行期 UpdateModel，避免并发替换错序
+	agentID           string
+	agentName         string
+	workspace         string
+	dataDir           string
+	skillDirs         []string
+	outputDir         string
+	agentPrompt       string
+	workerExtraPrompt string
+	hostTools         []tool.Tool
+
+	skillRepo       skill.Repository
+	builtinSkills   skill.Repository
+	agentRunner     runner.ManagedRunner
+	mainAgent       atomic.Pointer[llmagent.LLMAgent]
+	worker          atomic.Pointer[llmagent.LLMAgent]
+	sessionService  session.Service
+	memoryService   memory.Service
+	systemPrompt    string
+	workerPrompt    string
+	mcpToolsets     []tool.ToolSet
+	builtinTools    []tool.Tool
+	builtinToolsets []tool.ToolSet
+	workerToolsets  []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
+	tasks           *taskrun.Manager
+	sink            *sinkHolder
+	viewSteer       viewSteer
+	skillItems      []SkillItem
+}
+
+// displayName 返回展示名（仅用于提示词自称与描述），与存储主键 agentID 解耦。
+func (r *runtimeState) displayName() string {
+	return r.agentName
+}
+
+// mainSkillRepo 叠加用户技能与构造期注入的内置技能（同名由用户技能覆盖）。
+func (r *runtimeState) mainSkillRepo() skill.Repository {
+	return newCompositeSkillRepo(r.skillRepo, r.builtinSkills)
+}
 
 // Option 配置 Engine 构造期行为。
 type Option func(*Engine)
@@ -112,7 +193,7 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	r.workspace = cfg.Workspace
 	r.dataDir = cfg.DataDir
 	r.outputDir = cfg.OutputDir
-	r.skillDirs = append([]string(nil), cfg.SkillDirs...)
+	r.skillDirs = cfg.SkillDirs
 	r.agentPrompt = cfg.AgentPrompt
 	r.workerExtraPrompt = cfg.WorkerPrompt
 	r.config.Store(cfg)
@@ -121,9 +202,6 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 // initWithConfig 仅在 Start 时调用一次：先建立全部常驻基础设施，再经 applyModel 装配初始模型层。
 func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
 	r.applyStartupConfig(cfg)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 
 	// 1. 一次性常驻基础设施（SQLite / localexec / skills / MCP / Runner + taskrun）
 	r.buildSystemPrompt()
@@ -133,9 +211,7 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	if err := r.buildMemoryService(); err != nil {
 		return notices, err
 	}
-	if err := r.buildBuiltinAssets(); err != nil {
-		return notices, err
-	}
+	r.buildBuiltinAssets()
 	r.loadSkills()
 	r.mcpToolsets = r.loadMCPFromConfig()
 	if err := r.newRunner(); err != nil {
@@ -153,18 +229,16 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 // 由 initWithConfig（首次启动）与 Engine.UpdateModel（运行期热换）共用，任一步失败均不污染旧状态。
 func (r *runtimeState) applyModel(m config.Model) error {
 	nextModel := m.Clone()
-	mainAgent, err := r.initMainAgentWith(nextModel)
+	counter := newTokenCounter(nextModel.Model)
+	mainAgent, err := r.initMainAgentWith(nextModel, counter)
 	if err != nil {
 		return err
 	}
-	worker, err := r.initWorkerWith(nextModel)
+	worker, err := r.initWorkerWith(nextModel, counter)
 	if err != nil {
 		return err
 	}
 	nextCfg := r.config.Load().Clone()
-	if nextCfg == nil {
-		nextCfg = &config.Config{}
-	}
 	nextCfg.Model = nextModel
 	r.config.Store(nextCfg)
 	r.mainAgent.Store(mainAgent)
@@ -218,11 +292,22 @@ func (e *Engine) Shutdown() {
 	})
 }
 
-// StartGoal 为指定用户与会话设置活动目标。
-func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective string) error {
+func (e *Engine) prepareSessionCall(ctx context.Context, userID string) (context.Context, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, "", fmt.Errorf("user id is required")
+	}
+	if e.runtime.config.Load() == nil || e.runtime.sessionService == nil {
+		return nil, "", ErrEngineNotReady
+	}
+	return ctx, userID, nil
+}
+
+// StartGoal 为指定用户与会话设置活动目标。
+func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective string) error {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return fmt.Errorf("user id is required")
@@ -235,9 +320,9 @@ func (e *Engine) StartGoal(ctx context.Context, userID, sessionID, objective str
 	if sessionID == "" {
 		return fmt.Errorf("session id is required")
 	}
-	cfg := e.runtime.config.Load()
-	if cfg == nil || e.runtime.sessionService == nil {
-		return ErrEngineNotReady
+	ctx, userID, err := e.prepareSessionCall(ctx, userID)
+	if err != nil {
+		return err
 	}
 
 	key := session.Key{
@@ -262,7 +347,7 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		skills = len(r.skillRepo.Summaries())
 	}
 	host, err := url.Parse(modelCfg.BaseURL)
-	if err != nil || host == nil {
+	if err != nil {
 		host = &url.URL{}
 	}
 	return RuntimeInfo{

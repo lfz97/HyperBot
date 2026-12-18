@@ -1,4 +1,4 @@
-package functionTools
+package functions
 
 import "path/filepath"
 

@@ -47,8 +47,8 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	if next.bootAgent != "" {
 		t.Fatal("boot polling must stop once the target is established")
 	}
-	if !tu.submitInput("hello") {
-		t.Fatal("submitInput failed")
+	if !tu.engine.SubmitInput(tu.currentTarget(), "hello") {
+		t.Fatal("SubmitInput failed")
 	}
 	if fake.lastKey != tgt {
 		t.Fatalf("submit addressed %+v, want %+v", fake.lastKey, tgt)

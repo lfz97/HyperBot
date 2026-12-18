@@ -64,9 +64,7 @@ type Job struct {
 }
 
 func (j *Job) closeDone() {
-	if j != nil && j.done != nil {
-		j.doneOnce.Do(func() { close(j.done) })
-	}
+	j.doneOnce.Do(func() { close(j.done) })
 }
 
 // Manager 管理所有命令任务的生命周期与输出缓存。

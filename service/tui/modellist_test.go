@@ -196,3 +196,43 @@ func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 		t.Fatalf("last saveModelCall = %+v", lastSave)
 	}
 }
+
+func TestPasteMsgBlockedOnNonInputModalsAndBusyConfig(t *testing.T) {
+	fv := &fakeView{}
+	tu := NewTui(fv, WithUserID("uid-test"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
+
+	paste := tea.PasteMsg{Content: "leaked"}
+
+	// modelList / agentList / resume 可见时粘贴不得漏入后台主输入框
+	tu.modelList.visible = true
+	tu.Update(paste)
+	if got := tu.ta.Value(); got != "" {
+		t.Fatalf("PasteMsg leaked into ta with modelList visible: %q", got)
+	}
+	tu.modelList.visible = false
+
+	tu.agentList.setVisible(true)
+	tu.Update(paste)
+	if got := tu.ta.Value(); got != "" {
+		t.Fatalf("PasteMsg leaked into ta with agentList visible: %q", got)
+	}
+	tu.agentList.setVisible(false)
+
+	tu.resume.visible = true
+	tu.Update(paste)
+	if got := tu.ta.Value(); got != "" {
+		t.Fatalf("PasteMsg leaked into ta with resume visible: %q", got)
+	}
+	tu.resume.visible = false
+
+	// cfgPage 处于 busy 提交态时粘贴不得覆盖字段值
+	tu.cfgPage.open(map[string]string{api.ModelFieldModel: "orig-model"})
+	tu.cfgPage.busy = true
+	tu.Update(paste)
+	if got := tu.cfgPage.values()[api.ModelFieldModel]; got != "orig-model" {
+		t.Fatalf("PasteMsg mutated busy cfgPage field: got %q, want orig-model", got)
+	}
+}

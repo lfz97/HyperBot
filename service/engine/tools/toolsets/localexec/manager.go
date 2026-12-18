@@ -164,11 +164,11 @@ func (m *Manager) startCmdWithPty(id string) error {
 			// 先等输出拷贝完成再置终态，超时则关闭 ptmx 防止后台残留进程卡住收尾
 			select {
 			case <-copyDone:
+				ptmx.Close()
 			case <-time.After(time.Second):
 				ptmx.Close()
 				<-copyDone
 			}
-			ptmx.Close()
 			return err
 		}, nil
 	})
@@ -278,9 +278,6 @@ func (m *Manager) Signal(id, signal string) error {
 	defer job.mu.Unlock()
 	if job.status != StatusRunning {
 		return errors.New("job not running")
-	}
-	if job.cmd == nil || job.cmd.Process == nil {
-		return errors.New("process not available")
 	}
 	if runtime.GOOS == "windows" {
 		return job.cmd.Process.Kill()

@@ -56,11 +56,12 @@ func TestBuildAgentDisablesOnDemandSessionTools(t *testing.T) {
 		ContextWindow: 1000000,
 	}})
 
-	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model)
+	counter := newTokenCounter(e.runtime.config.Load().Model.Model)
+	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, counter)
 	if err != nil {
 		t.Fatalf("initMainAgent: %v", err)
 	}
-	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model)
+	worker, err := e.runtime.initWorkerWith(e.runtime.config.Load().Model, counter)
 	if err != nil {
 		t.Fatalf("initWorker: %v", err)
 	}

@@ -16,7 +16,7 @@ const (
 func NewObservabilityService(service ServiceType, public string, secret string, host string, insecure bool) ObserverService {
 	switch service {
 	case Langfuse:
-		return NewLangfuseService(public, secret, host, insecure)
+		return newLangfuseService(public, secret, host, insecure)
 	default:
 		return nil
 	}

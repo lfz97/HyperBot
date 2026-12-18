@@ -60,34 +60,10 @@ func (t *TUI) fetchSkillItems(agentID string) []api.SkillItem {
 	return out
 }
 
-func (t *TUI) submitInput(line string) bool {
-	return t.engine.SubmitInput(t.currentTarget(), line)
-}
-
-func (t *TUI) popLastQueued() (string, bool) {
-	return t.engine.PopLastQueued(t.currentTarget())
-}
-
-func (t *TUI) drainQueued() []string {
-	return t.engine.DrainQueued(t.currentTarget())
-}
-
-func (t *TUI) interruptAndDrainQueued() ([]string, bool) {
-	return t.engine.InterruptAndDrainQueued(t.currentTarget())
-}
-
-func (t *TUI) clearRecords() bool {
-	return t.engine.ClearRecords(t.currentTarget())
-}
-
-func (t *TUI) startGoal(objective string) error {
-	return t.engine.StartGoal(t.currentTarget(), objective)
-}
-
 // newConversation 由 TUI 生成新会话 ID 并让网关建房间，成功后本地切换目标；运行中拒绝新建。
 func (t *TUI) newConversation() bool {
 	if t.running {
-		t.setLocalNotice(api.NoticeWarning, "busy_new", nil)
+		t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyNew, nil)
 		return false
 	}
 	tgt := t.currentTarget()

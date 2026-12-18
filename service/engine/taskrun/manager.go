@@ -3,6 +3,7 @@ package taskrun
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent/taskrun"
 	"trpc.group/trpc-go/trpc-agent-go/agent/taskrun/inprocess"
@@ -29,21 +30,13 @@ func New(r runner.Runner, defaultAgentName string, sess session.Service) (*Manag
 	// 使用 Background ctx，避免单轮 turn 结束时误杀仍在后台运行的 Worker
 	service.Start(context.Background())
 
-	raw := taskruntask.NewTools(
-		service,
-		taskruntask.WithDefaultAgentName(defaultAgentName),
-		taskruntask.WithSessionService(sess),
-	)
-	wrapped, err := WrapTools(raw.All(), service, sess)
+	mgr, err := NewWithController(service, defaultAgentName, sess)
 	if err != nil {
 		_ = service.Close()
-		return nil, fmt.Errorf("failed to wrap task run tools: %w", err)
+		return nil, err
 	}
-	return &Manager{
-		service:    service,
-		controller: service,
-		tools:      wrapped,
-	}, nil
+	mgr.service = service
+	return mgr, nil
 }
 
 // NewWithController 基于外部 Controller 构造 Manager，供单元测试与拓扑断言复用。
@@ -79,7 +72,5 @@ func (m *Manager) Tools() []tool.Tool {
 	if m == nil || len(m.tools) == 0 {
 		return nil
 	}
-	out := make([]tool.Tool, len(m.tools))
-	copy(out, m.tools)
-	return out
+	return slices.Clone(m.tools)
 }

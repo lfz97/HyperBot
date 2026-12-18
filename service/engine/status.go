@@ -51,7 +51,7 @@ func injectBaseStatus(_ context.Context, workspace string, status *string) {
 
 // injectTodoStatus 向状态栏追加当前待办清单。
 func injectTodoStatus(ctx context.Context, status *string) {
-	todoStatus := functionTools.TodoStatusBar(ctx)
+	todoStatus := functions.TodoStatusBar(ctx)
 	if todoStatus != "" {
 		if *status != "" {
 			*status += "\n"
@@ -235,8 +235,5 @@ func appendStatusBlock(status *string, block string) {
 }
 
 func entryText(e *agentmemory.Entry) string {
-	if e == nil || e.Memory == nil {
-		return ""
-	}
 	return strings.Join(strings.Fields(e.Memory.Memory), " ")
 }

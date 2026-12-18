@@ -43,6 +43,10 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	if ctx.Err() != nil {
 		return TurnOutcomeCancelled
 	}
+	if e.runtime.agentRunner == nil {
+		e.runtime.sink.emitTyped(EventScope{UserID: userID, SessionID: sessionID, RequestID: req.RequestID}, RecError, "AgentRunner.Run failed: runner is not ready")
+		return TurnOutcomeFailed
+	}
 
 	ar, ok := e.runs.begin(ctx, req.RequestID)
 	if !ok {
@@ -173,7 +177,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {
 			steerEvt := isSteerConsumedEvent(event)
-			if !steerEvt && streak != nil {
+			if !steerEvt {
 				*streak = 0 // 收到流式响应即重置连续失败计数
 			}
 			for _, choice := range event.Response.Choices {

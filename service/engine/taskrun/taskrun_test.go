@@ -105,16 +105,18 @@ func (f *fakeController) Cancel(_ context.Context, runID string) (*taskrun.Run, 
 func (f *fakeController) Wait(ctx context.Context, runID string) (*taskrun.Run, error) {
 	f.mu.Lock()
 	r := f.runs[runID]
-	ch := f.waitCh[runID]
-	waitErr := f.waitErr
-	f.mu.Unlock()
 	if r == nil {
+		f.mu.Unlock()
 		return nil, taskrun.ErrRunNotFound
 	}
 	if r.Status.IsTerminal() {
 		cp := *r
+		f.mu.Unlock()
 		return &cp, nil
 	}
+	ch := f.waitCh[runID]
+	waitErr := f.waitErr
+	f.mu.Unlock()
 	if waitErr != nil {
 		return nil, waitErr
 	}

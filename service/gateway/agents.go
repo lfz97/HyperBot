@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 )
@@ -33,10 +35,7 @@ func NormalizeAgentConfig(ag *AgentConfig) {
 		return
 	}
 	ag.Name = strings.TrimSpace(ag.Name)
-	ag.Model = strings.TrimSpace(ag.Model)
-	if ag.Model == "" {
-		ag.Model = DefaultModelPreset
-	}
+	ag.Model = ag.modelPreset()
 	for i := range ag.HttpMcp {
 		ag.HttpMcp[i].Name = strings.TrimSpace(ag.HttpMcp[i].Name)
 		ag.HttpMcp[i].Endpoint = strings.TrimSpace(ag.HttpMcp[i].Endpoint)
@@ -59,10 +58,7 @@ func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]confi
 	if !agentIDPattern.MatchString(agentID) {
 		return fmt.Errorf("agent %q: invalid agent id (must match %s)", agentID, agentIDPattern.String())
 	}
-	modelPreset := strings.TrimSpace(ag.Model)
-	if modelPreset == "" {
-		modelPreset = DefaultModelPreset
-	}
+	modelPreset := ag.modelPreset()
 	preset, ok := models[modelPreset]
 	if !ok {
 		return fmt.Errorf("agent %q: unknown model preset %q", agentID, modelPreset)
@@ -135,13 +131,33 @@ func writeAgentManifestAtomic(configDir, agentID string, ag AgentConfig) error {
 	return writeFileAtomic(agentManifestPath(configDir, agentID), data, 0o600)
 }
 
+// writePersonaSeed 把模型给出的人设/规范/Worker 补充提示词落进新 Agent 的数据目录。
+func writePersonaSeed(dataDir, soul, rules, worker string) error {
+	if strings.TrimSpace(soul) == "" && strings.TrimSpace(rules) == "" && strings.TrimSpace(worker) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return fmt.Errorf("create agent data directory: %w", err)
+	}
+	for name, body := range map[string]string{
+		PersonaSoulFile:   soul,
+		PersonaAgentsFile: rules,
+		PersonaWorkerFile: worker,
+	} {
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, name), []byte(strings.TrimSpace(body)+"\n"), 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // scanAgentsDir 按「约定大于配置」扫描 <configDir>/agents/<agent-id>/agent.json。
 // 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法或模型引用无效的文件夹记录告警并忽略。
 func scanAgentsDir(configDir string, models map[string]config.Model) (map[string]AgentConfig, []string) {
 	agents := make(map[string]AgentConfig)
-	if strings.TrimSpace(configDir) == "" {
-		return agents, nil
-	}
 	agentsRoot := filepath.Join(configDir, DefaultAgentsFolder)
 	entries, err := os.ReadDir(agentsRoot)
 	if err != nil {
@@ -204,12 +220,7 @@ func defaultModelPresetFor(models map[string]config.Model) string {
 		return DefaultModelPreset
 	}
 	if len(models) > 0 {
-		names := make([]string, 0, len(models))
-		for k := range models {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		return names[0]
+		return slices.Sorted(maps.Keys(models))[0]
 	}
 	return DefaultModelPreset
 }
@@ -224,7 +235,7 @@ func cloneAgentConfig(ag AgentConfig) AgentConfig {
 func agentIgnoredNotice(warnings []string) engine.Notice {
 	return engine.Notice{
 		Kind:   engine.NoticeWarning,
-		Code:   "agent_ignored",
+		Code:   api.NoticeCodeAgentIgnored,
 		Params: map[string]string{"err": strings.Join(warnings, "; ")},
 		SetAt:  time.Now(),
 	}

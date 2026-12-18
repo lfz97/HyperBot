@@ -8,14 +8,38 @@ import (
 	"strings"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 
 	"github.com/google/uuid"
 )
 
+type turnLaunch struct {
+	reqID  string
+	ctx    context.Context
+	cancel context.CancelFunc
+	prompt string
+}
+
+// startTurnLocked 在持有 g.mu 与 room.mu 的情况下登记新一轮运行、追加用户消息并隐藏已完成清单。
+func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
+	reqID := uuid.NewString()
+	turnCtx, turnCancel := context.WithCancel(context.Background())
+	room.activeReqID = reqID
+	room.activeCancel = turnCancel
+	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: prompt}, g.nextVersion())
+	room.requestTodoDismissLocked()
+	return turnLaunch{
+		reqID:  reqID,
+		ctx:    turnCtx,
+		cancel: turnCancel,
+		prompt: prompt,
+	}
+}
+
 // Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
 // 同一会话同时只允许一个在途运行；不同会话与不同 Agent 可完全并发。
-func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
+func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
 	if strings.TrimSpace(line) == "" {
 		return "", false
 	}
@@ -44,7 +68,7 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		if !room.enqueueQueuedLocked(line) {
 			room.applyNoticeLocked(engine.Notice{
 				Kind:   engine.NoticeWarning,
-				Code:   "queue_full",
+				Code:   api.NoticeCodeQueueFull,
 				Params: map[string]string{"max": strconv.Itoa(maxQueuedInputs)},
 			})
 			room.mu.Unlock()
@@ -63,41 +87,24 @@ func (g *Gateway) Submit(key SessionKey, line string) (string, bool) {
 		prompt = strings.Join(parts, "\n\n")
 	}
 	room.clearInflightSteerLocked()
-	reqID := uuid.NewString()
-	turnCtx, turnCancel := context.WithCancel(context.Background())
-	room.activeReqID = reqID
-	room.activeCancel = turnCancel
-	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: prompt}, g.nextVersion())
-	room.requestTodoDismissLocked()
+	launch := g.startTurnLocked(room, prompt)
 	g.wg.Add(1)
 	room.mu.Unlock()
 	g.mu.Unlock()
 
-	go g.runSessionLoop(key, room, reqID, turnCtx, turnCancel, prompt)
+	go g.runSessionLoop(key, room, launch)
 
-	return reqID, true
+	return launch.reqID, true
 }
 
-func (g *Gateway) runSessionLoop(
-	key SessionKey,
-	room *sessionRoom,
-	reqID string,
-	turnCtx context.Context,
-	turnCancel context.CancelFunc,
-	prompt string,
-) {
+func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch turnLaunch) {
 	defer g.wg.Done()
 
-	curReqID := reqID
-	curCtx := turnCtx
-	curCancel := turnCancel
-	curPrompt := prompt
-
 	for {
-		curEng, err := g.ensureAgent(curCtx, key.AgentID)
+		curEng, err := g.ensureAgent(launch.ctx, key.AgentID)
 		if err != nil {
-			curCancel()
-			cancelled := errors.Is(err, context.Canceled) || curCtx.Err() != nil
+			launch.cancel()
+			cancelled := errors.Is(err, context.Canceled) || launch.ctx.Err() != nil
 			errText := ""
 			if !cancelled {
 				errText = err.Error()
@@ -105,29 +112,29 @@ func (g *Gateway) runSessionLoop(
 					errText = fmt.Sprintf("agent %q was removed during config reload", key.AgentID)
 				}
 			}
-			nextID, nextCtx, nextCancel, nextPrompt, continuing := g.finishTurnStep(room, key.AgentID, curReqID, cancelled, cancelled, errText)
+			next, continuing := g.finishTurnStep(room, key.AgentID, launch.reqID, cancelled, cancelled, errText)
 			if !continuing {
 				return
 			}
-			curReqID, curCtx, curCancel, curPrompt = nextID, nextCtx, nextCancel, nextPrompt
+			launch = next
 			continue
 		}
 
-		outcome := curEng.RunTurn(curCtx, engine.TurnRequest{
+		outcome := curEng.RunTurn(launch.ctx, engine.TurnRequest{
 			UserID:    key.UserID,
 			SessionID: key.SessionID,
-			RequestID: curReqID,
-			Prompt:    curPrompt,
+			RequestID: launch.reqID,
+			Prompt:    launch.prompt,
 		})
-		curCancel()
+		launch.cancel()
 
 		tryContinue := outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled
 		cancelled := outcome == engine.TurnOutcomeCancelled
-		nextID, nextCtx, nextCancel, nextPrompt, continuing := g.finishTurnStep(room, key.AgentID, curReqID, cancelled, tryContinue, "")
+		next, continuing := g.finishTurnStep(room, key.AgentID, launch.reqID, cancelled, tryContinue, "")
 		if !continuing {
 			return
 		}
-		curReqID, curCtx, curCancel, curPrompt = nextID, nextCtx, nextCancel, nextPrompt
+		launch = next
 	}
 }
 
@@ -138,10 +145,8 @@ func (g *Gateway) finishTurnStep(
 	cancelled bool,
 	tryContinue bool,
 	errText string,
-) (string, context.Context, context.CancelFunc, string, bool) {
-	var nextID, nextPrompt string
-	var nextCtx context.Context
-	var nextCancel context.CancelFunc
+) (turnLaunch, bool) {
+	var next turnLaunch
 	var continuing bool
 
 	g.mu.Lock()
@@ -149,14 +154,14 @@ func (g *Gateway) finishTurnStep(
 	room.clearInflightSteerLocked()
 	if room.activeReqID == reqID {
 		if tryContinue {
-			nextID, nextCtx, nextCancel, nextPrompt, continuing = g.tryStartQueuedTurnLocked(room, agentID)
+			next, continuing = g.tryStartQueuedTurnLocked(room, agentID)
 		}
 		if !continuing {
 			room.activeReqID = ""
 			room.activeCancel = nil
 			if cancelled {
 				room.applyNoticeLocked(engine.Notice{
-					Kind:  NoticeCancelled,
+					Kind:  api.NoticeCancelled,
 					SetAt: time.Now(),
 				})
 			} else if errText != "" {
@@ -166,44 +171,26 @@ func (g *Gateway) finishTurnStep(
 				}, g.nextVersion())
 			}
 		}
-	} else if errText != "" {
-		room.appendRecordLocked(engine.Record{
-			Type: engine.RecError,
-			Text: errText,
-		}, g.nextVersion())
 	}
 	room.mu.Unlock()
 	g.mu.Unlock()
-	return nextID, nextCtx, nextCancel, nextPrompt, continuing
+	return next, continuing
 }
 
 // tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出待发队列以续跑下一轮。
-func (g *Gateway) tryStartQueuedTurnLocked(
-	room *sessionRoom,
-	agentID string,
-) (string, context.Context, context.CancelFunc, string, bool) {
+func (g *Gateway) tryStartQueuedTurnLocked(room *sessionRoom, agentID string) (turnLaunch, bool) {
 	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
-		return "", nil, nil, "", false
+		return turnLaunch{}, false
 	}
 	nextItems := room.drainQueuedLocked()
 	if len(nextItems) == 0 {
-		return "", nil, nil, "", false
+		return turnLaunch{}, false
 	}
-	nextPrompt := strings.Join(nextItems, "\n\n")
-	if strings.TrimSpace(nextPrompt) == "" {
-		return "", nil, nil, "", false
-	}
-	nextReqID := uuid.NewString()
-	nextCtx, nextCancel := context.WithCancel(context.Background())
-	room.activeReqID = nextReqID
-	room.activeCancel = nextCancel
-	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: nextPrompt}, g.nextVersion())
-	room.requestTodoDismissLocked()
-	return nextReqID, nextCtx, nextCancel, nextPrompt, true
+	return g.startTurnLocked(room, strings.Join(nextItems, "\n\n")), true
 }
 
 // InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
-func (g *Gateway) InterruptAndDrainQueued(key SessionKey) ([]string, bool) {
+func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	key = key.Normalize()
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
 		return nil, false
@@ -225,9 +212,7 @@ func (g *Gateway) InterruptAndDrainQueued(key SessionKey) ([]string, bool) {
 	if reqID == "" {
 		return recalled, false
 	}
-	if cancel != nil {
-		cancel()
-	}
+	cancel()
 	if eng != nil {
 		eng.Cancel(reqID)
 	}
@@ -235,7 +220,7 @@ func (g *Gateway) InterruptAndDrainQueued(key SessionKey) ([]string, bool) {
 }
 
 // PopLastQueued 弹出指定会话待发队列中的最后一条消息。
-func (g *Gateway) PopLastQueued(key SessionKey) (string, bool) {
+func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
 	room := g.room(key)
 	if room == nil {
 		return "", false
@@ -247,7 +232,7 @@ func (g *Gateway) PopLastQueued(key SessionKey) (string, bool) {
 }
 
 // DrainQueued 取出并清空指定会话待发队列中的全部消息。
-func (g *Gateway) DrainQueued(key SessionKey) []string {
+func (g *Gateway) DrainQueued(key api.SessionKey) []string {
 	room := g.room(key)
 	if room == nil {
 		return nil
@@ -260,18 +245,22 @@ func (g *Gateway) DrainQueued(key SessionKey) []string {
 
 // ListSessionsFor 查询指定 Agent 与用户的历史会话列表；workspaceFilter 非空时按工作目录过滤。
 func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspaceFilter string) ([]engine.SessionMeta, error) {
-	key := (SessionKey{AgentID: agentID, UserID: userID}).Normalize()
-	if key.AgentID == "" {
+	key := (api.SessionKey{AgentID: agentID, UserID: userID}).Normalize()
+	return g.listSessionsNormalized(ctx, key.AgentID, key.UserID, workspaceFilter)
+}
+
+func (g *Gateway) listSessionsNormalized(ctx context.Context, agentID, userID, workspaceFilter string) ([]engine.SessionMeta, error) {
+	if agentID == "" {
 		return nil, fmt.Errorf("agent id is required")
 	}
-	if key.UserID == "" {
+	if userID == "" {
 		return nil, fmt.Errorf("user id is required")
 	}
-	eng, err := g.ensureAgent(ctx, key.AgentID)
+	eng, err := g.ensureAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
 	}
-	metas, err := eng.ListSessions(ctx, key.UserID)
+	metas, err := eng.ListSessions(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,15 +278,15 @@ func (g *Gateway) ListSessionsFor(ctx context.Context, agentID, userID, workspac
 
 // beginSessionOp 原子占用目标房间的会话变更槽位（/new、/clear、/goal、/resume），
 // 防止与在途 turn 或另一次会话变更并发改写房间状态。互斥粒度是单个房间，跨会话互不阻塞。
-func (g *Gateway) beginSessionOp(key SessionKey) (*sessionRoom, SessionKey, bool) {
-	key = key.Normalize()
+// 调用方须传入已归一化的 key。
+func (g *Gateway) beginSessionOp(key api.SessionKey) (*sessionRoom, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closing {
-		return nil, SessionKey{}, false
+		return nil, false
 	}
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) {
-		return nil, key, false
+		return nil, false
 	}
 	room := g.rooms[key]
 	if room == nil {
@@ -310,28 +299,26 @@ func (g *Gateway) beginSessionOp(key SessionKey) (*sessionRoom, SessionKey, bool
 	}
 	room.mu.Unlock()
 	if busy {
-		return nil, key, false
+		return nil, false
 	}
 	g.wg.Add(1)
-	return room, key, true
+	return room, true
 }
 
 func (g *Gateway) endSessionOp(room *sessionRoom) {
-	if room != nil {
-		room.mu.Lock()
-		room.sessionOp = false
-		room.mu.Unlock()
-	}
+	room.mu.Lock()
+	room.sessionOp = false
+	room.mu.Unlock()
 	g.wg.Done()
 }
 
 // SubmitInput 在目标会话空闲时提交用户输入并异步启动一轮对话。
-func (g *Gateway) SubmitInput(key SessionKey, line string) bool {
+func (g *Gateway) SubmitInput(key api.SessionKey, line string) bool {
 	_, ok := g.Submit(key, line)
 	return ok
 }
 
-func requireSessionKey(key SessionKey) (SessionKey, error) {
+func requireSessionKey(key api.SessionKey) (api.SessionKey, error) {
 	key = key.Normalize()
 	switch {
 	case key.AgentID == "":
@@ -345,30 +332,37 @@ func requireSessionKey(key SessionKey) (SessionKey, error) {
 	}
 }
 
-// NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
-func (g *Gateway) NewSession(key SessionKey) bool {
-	if strings.TrimSpace(key.UserID) == "" {
+func (g *Gateway) resetSessionRoom(key api.SessionKey, busyCode string, apply func(room *sessionRoom)) bool {
+	key = key.Normalize()
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
 		return false
 	}
-	room, normKey, ok := g.beginSessionOp(key)
+	room, ok := g.beginSessionOp(key)
 	if !ok {
-		g.noticeForKey(normKey, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_new"})
+		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: busyCode})
 		return false
 	}
 	defer g.endSessionOp(room)
 
 	room.mu.Lock()
-	room.clearRecordsLocked(g.nextVersion())
-	room.clearQueuedLocked()
-	room.appendRecordLocked(engine.Record{Type: RecSlash, Cmd: "new"}, g.nextVersion())
-	room.applyNoticeLocked(engine.Notice{Kind: NoticeNewConversation, SetAt: time.Now()})
+	apply(room)
 	room.mu.Unlock()
 	return true
 }
 
+// NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
+func (g *Gateway) NewSession(key api.SessionKey) bool {
+	return g.resetSessionRoom(key, api.NoticeCodeBusyNew, func(room *sessionRoom) {
+		room.clearRecordsLocked(g.nextVersion())
+		room.clearQueuedLocked()
+		room.appendRecordLocked(engine.Record{Type: api.RecSlash, Cmd: "new"}, g.nextVersion())
+		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeNewConversation, SetAt: time.Now()})
+	})
+}
+
 // CheckoutSession 在 /resume 时从持久化存储加载历史并水合到目标房间；
 // 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
-func (g *Gateway) CheckoutSession(key SessionKey) error {
+func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 	key, err := requireSessionKey(key)
 	if err != nil {
 		return err
@@ -376,14 +370,14 @@ func (g *Gateway) CheckoutSession(key SessionKey) error {
 	if !g.hasConfiguredAgent(key.AgentID) {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
-			Code:   "agent_unknown",
+			Code:   api.NoticeCodeAgentUnknown,
 			Params: map[string]string{"id": key.AgentID},
 		})
 		return fmt.Errorf("agent %q not found", key.AgentID)
 	}
-	room, key, ok := g.beginSessionOp(key)
+	room, ok := g.beginSessionOp(key)
 	if !ok {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_resume"})
+		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeBusyResume})
 		return fmt.Errorf("conversation in progress")
 	}
 	defer g.endSessionOp(room)
@@ -407,7 +401,7 @@ func (g *Gateway) CheckoutSession(key SessionKey) error {
 	room.hydrate(snap.Records, snap.Todos, g.nextVersion())
 	room.applyNotice(engine.Notice{
 		Kind:   engine.NoticeSuccess,
-		Code:   "resumed",
+		Code:   api.NoticeCodeResumed,
 		Params: map[string]string{"id": shortID(key.SessionID)},
 		SetAt:  time.Now(),
 	})
@@ -415,29 +409,18 @@ func (g *Gateway) CheckoutSession(key SessionKey) error {
 }
 
 // ClearRecords 在目标会话空闲时清空其屏幕消息记录并发送清屏通知。
-func (g *Gateway) ClearRecords(key SessionKey) bool {
-	if strings.TrimSpace(key.UserID) == "" {
-		return false
-	}
-	room, normKey, ok := g.beginSessionOp(key)
-	if !ok {
-		g.noticeForKey(normKey, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_clear"})
-		return false
-	}
-	defer g.endSessionOp(room)
-
-	room.mu.Lock()
-	room.clearRecordsLocked(g.nextVersion())
-	room.applyNoticeLocked(engine.Notice{Kind: NoticeClear, SetAt: time.Now()})
-	room.mu.Unlock()
-	return true
+func (g *Gateway) ClearRecords(key api.SessionKey) bool {
+	return g.resetSessionRoom(key, api.NoticeCodeBusyClear, func(room *sessionRoom) {
+		room.clearRecordsLocked(g.nextVersion())
+		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeClear, SetAt: time.Now()})
+	})
 }
 
 // StartGoal 在目标会话空闲时为其设置活动目标。
-func (g *Gateway) StartGoal(key SessionKey, objective string) error {
+func (g *Gateway) StartGoal(key api.SessionKey, objective string) error {
 	objective = strings.TrimSpace(objective)
 	if objective == "" {
-		g.noticeForKey(key.Normalize(), engine.Notice{Kind: engine.NoticeWarning, Code: "goal_usage"})
+		g.noticeForKey(key.Normalize(), engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeGoalUsage})
 		return fmt.Errorf("goal objective is required")
 	}
 	key, err := requireSessionKey(key)
@@ -445,23 +428,23 @@ func (g *Gateway) StartGoal(key SessionKey, objective string) error {
 		return err
 	}
 	if !g.hasConfiguredAgent(key.AgentID) {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
+		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeEngineNotReady})
 		return engine.ErrEngineNotReady
 	}
-	room, key, ok := g.beginSessionOp(key)
+	room, ok := g.beginSessionOp(key)
 	if !ok {
-		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "busy_goal"})
+		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeBusyGoal})
 		return fmt.Errorf("agent is running")
 	}
 	defer g.endSessionOp(room)
 
 	reportGoalErr := func(err error) error {
 		if errors.Is(err, engine.ErrEngineNotReady) {
-			g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: "engine_not_ready"})
+			g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeEngineNotReady})
 		} else {
 			g.noticeForKey(key, engine.Notice{
 				Kind:   engine.NoticeWarning,
-				Code:   "goal_failed",
+				Code:   api.NoticeCodeGoalFailed,
 				Params: map[string]string{"err": err.Error()},
 			})
 		}
@@ -475,14 +458,11 @@ func (g *Gateway) StartGoal(key SessionKey, objective string) error {
 	if err := eng.StartGoal(context.Background(), key.UserID, key.SessionID, objective); err != nil {
 		return reportGoalErr(err)
 	}
-	g.noticeForKey(key, engine.Notice{Kind: engine.NoticeSuccess, Code: "goal_started"})
+	g.noticeForKey(key, engine.Notice{Kind: engine.NoticeSuccess, Code: api.NoticeCodeGoalStarted})
 	return nil
 }
 
 func (g *Gateway) currentWorkDir(agentID string) string {
-	if g == nil {
-		return ""
-	}
 	if g.store != nil {
 		if wd := strings.TrimSpace(g.store.Options().WorkDir); wd != "" {
 			return wd

@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"HyperBot/service/api"
+	"HyperBot/service/engine"
 )
 
 func checkPackageImports(t *testing.T, root string, validate func(file, imp string)) {
@@ -67,4 +70,21 @@ func TestLayerImportBoundaries(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestEngineAPINoticeCodeParity(t *testing.T) {
+	cases := []struct {
+		name   string
+		engine string
+		api    string
+	}{
+		{"SessionDBDirFailed", engine.NoticeCodeSessionDBDirFailed, api.NoticeCodeSessionDBDirFailed},
+		{"SessionServiceFailed", engine.NoticeCodeSessionServiceFailed, api.NoticeCodeSessionServiceFailed},
+		{"TaskRunWaiting", engine.NoticeCodeTaskRunWaiting, api.NoticeCodeTaskRunWaiting},
+	}
+	for _, tc := range cases {
+		if tc.engine != tc.api {
+			t.Errorf("%s mismatch: engine=%q api=%q", tc.name, tc.engine, tc.api)
+		}
+	}
 }

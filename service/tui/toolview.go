@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/color"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,9 +15,6 @@ import (
 const (
 	argValueMaxRunes = 120
 	blockMaxLines    = 40
-
-	// 展开 tab 为 4 空格，避免宽度测量计为 0 列而终端按制表位展开导致超宽。
-	tabSpaces = "    "
 )
 
 // codeArgFields 指定从参数行摘除并按代码块高亮的参数字段。
@@ -39,11 +35,6 @@ func argPath(obj map[string]any) string {
 		}
 	}
 	return ""
-}
-
-func resultObjectOf(result string) map[string]any {
-	obj, _ := decodeJSONObject([]byte(strings.TrimSpace(result)))
-	return obj
 }
 
 // ToolMapper 描述单个工具在展示层中的入参与结果字段顺序。
@@ -71,9 +62,6 @@ func newToolRenderer(mappers []ToolMapper) *toolRenderer {
 }
 
 func (r *toolRenderer) mapper(name string) *ToolMapper {
-	if r == nil || r.mappers == nil {
-		return nil
-	}
 	return r.mappers[name]
 }
 
@@ -86,11 +74,20 @@ type textBlock struct {
 
 // argRows 按参数映射顺序提取工具入参键值对，无映射时回落键排序或原文兜底。
 func (r *toolRenderer) argRows(name string, args []byte) []kvRow {
+	obj, _ := decodeJSONObject(args)
+	return r.argRowsWithObject(name, args, obj)
+}
+
+func (r *toolRenderer) argRowsFromObject(name string, obj map[string]any) []kvRow {
+	return rowsFromKeys(obj, r.orderedKeys(name, obj, true))
+}
+
+func (r *toolRenderer) argRowsWithObject(name string, args []byte, obj map[string]any) []kvRow {
 	if len(args) == 0 {
 		return nil
 	}
-	if obj, ok := decodeJSONObject(args); ok {
-		return rowsFromKeys(obj, r.orderedKeys(name, obj, true))
+	if obj != nil {
+		return r.argRowsFromObject(name, obj)
 	}
 	if n, isArray := decodeJSONArray(args); isArray {
 		return []kvRow{{key: "args", val: fmt.Sprintf("%d items", n)}}
@@ -117,6 +114,20 @@ func rowsFromKeys(obj map[string]any, keys []string) []kvRow {
 		rows = append(rows, kvRow{key: k, val: s})
 	}
 	return rows
+}
+
+func filterRowsExcluding(rows []kvRow, key string) []kvRow {
+	out := rows[:0]
+	for _, r := range rows {
+		if r.key != key {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func truncationNote(total int) string {
+	return fmt.Sprintf("… %d lines total, showing first %d", total, blockMaxLines)
 }
 
 // orderedKeys 按映射定义、数字键序或字典序返回字段提取顺序。
@@ -204,11 +215,11 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// resultParts 将工具结果拆分为标量键值行与多行内容块。
-func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textBlock) {
+// resultParts 将工具结果拆分为标量键值行与多行内容块，并回传已解码 JSON 对象以供复用。
+func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textBlock, map[string]any) {
 	s := strings.TrimSpace(result)
 	if s == "" || s == "{}" || s == "()" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if obj, ok := decodeJSONObject([]byte(s)); ok {
 		skip := codeResultFields[name] // 代码字段由代码块单独渲染，不重复出行
@@ -236,16 +247,16 @@ func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textB
 				}
 			}
 		}
-		return rows, blocks
+		return rows, blocks, obj
 	}
 	var str string
 	if err := json.Unmarshal([]byte(s), &str); err != nil {
 		str = s
 	}
 	if isMultiline(str) {
-		return nil, []textBlock{{text: str, isDiff: isDiff(str)}}
+		return nil, []textBlock{{text: str, isDiff: isDiff(str)}}, nil
 	}
-	return []kvRow{{key: "result", val: truncateRunes(compactLine(str), argValueMaxRunes)}}, nil
+	return []kvRow{{key: "result", val: truncateRunes(compactLine(str), argValueMaxRunes)}}, nil, nil
 }
 
 func isMultiline(s string) bool {
@@ -308,31 +319,23 @@ func (r *toolRenderer) toolView(name string, args []byte, result string, w int) 
 	argsObj, _ := decodeJSONObject(args)
 	path := argPath(argsObj)
 
-	argRowList := r.argRows(name, args)
-	resRows, blocks := r.resultParts(name, result)
+	argRowList := r.argRowsWithObject(name, args, argsObj)
+	resRows, blocks, resObj := r.resultParts(name, result)
 
 	// 响应侧代码块（read_file）与参数侧代码块（write_file）分属不同工具，互不影响。
 	var resCodeLines, argCodeLines []string
-	if resCode := codeResultFields[name]; resCode != "" {
-		if obj := resultObjectOf(result); obj != nil {
-			if s, ok := obj[resCode].(string); ok && strings.TrimSpace(s) != "" {
-				startLine := 1
-				if sl, hasSL := intField(obj, "StartLine"); hasSL && sl > 0 {
-					startLine = sl
-					s = stripLineNumberPrefix(s, startLine)
-				}
-				resCodeLines = codeBlockLines(path, s, startLine, avail)
+	if resCode := codeResultFields[name]; resCode != "" && resObj != nil {
+		if s, ok := resObj[resCode].(string); ok && strings.TrimSpace(s) != "" {
+			startLine := 1
+			if sl, hasSL := intField(resObj, "StartLine"); hasSL && sl > 0 {
+				startLine = sl
+				s = stripLineNumberPrefix(s, startLine)
 			}
+			resCodeLines = codeBlockLines(path, s, startLine, avail)
 		}
 	}
 	if codeArg := codeArgFields[name]; codeArg != "" {
-		rows := argRowList[:0]
-		for _, r := range argRowList {
-			if r.key != codeArg {
-				rows = append(rows, r)
-			}
-		}
-		argRowList = rows
+		argRowList = filterRowsExcluding(argRowList, codeArg)
 		if argsObj != nil {
 			if s, ok := argsObj[codeArg].(string); ok && strings.TrimSpace(s) != "" {
 				argCodeLines = codeBlockLines(path, s, 1, avail)
@@ -360,13 +363,7 @@ func (r *toolRenderer) toolView(name string, args []byte, result string, w int) 
 		for _, b := range blocks {
 			if b.isDiff {
 				diffHeader = colorText(cInfo, "← "+verb) + " " + colorText(cFgSubtle, path)
-				rows := argRowList[:0]
-				for _, r := range argRowList {
-					if r.key != "Path" {
-						rows = append(rows, r)
-					}
-				}
-				argRowList = rows
+				argRowList = filterRowsExcluding(argRowList, "Path")
 				break
 			}
 		}
@@ -468,9 +465,6 @@ func renderBlock(b textBlock, avail int, path string) []string {
 	if b.isDiff {
 		return renderDiffBlock(b, path, avail)
 	}
-	if avail < 10 {
-		avail = 10
-	}
 	all := strings.Split(cleanBlock(b.text), "\n")
 	total := len(all)
 	if total > blockMaxLines {
@@ -483,183 +477,12 @@ func renderBlock(b textBlock, avail int, path string) []string {
 		}
 	}
 	if total > blockMaxLines {
-		note := fmt.Sprintf("… %d lines total, showing first %d", total, blockMaxLines)
+		note := truncationNote(total)
 		for _, chunk := range hardWrapIf(note, avail) {
 			out = append(out, colorText(cFgMostSubtle, "  "+chunk))
 		}
 	}
 	return out
-}
-
-var diffHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-
-// renderDiffBlock 渲染带单列行号、语法高亮与条纹底色的 unified diff 块。
-func renderDiffBlock(b textBlock, path string, avail int) []string {
-	if avail < 10 {
-		avail = 10
-	}
-	all := strings.Split(cleanBlock(b.text), "\n")
-
-	type diffEntry struct {
-		num     int // ctx/add 取新文件行号，del 取旧文件行号
-		kind    string
-		content string
-	}
-	var entries []diffEntry
-	oldLine, newLine := 0, 0
-	for _, l := range all {
-		if m := diffHunkHeader.FindStringSubmatch(l); m != nil {
-			oldLine, _ = strconv.Atoi(m[1])
-			newLine, _ = strconv.Atoi(m[2])
-			if len(entries) > 0 {
-				entries = append(entries, diffEntry{kind: "gap"})
-			}
-			continue
-		}
-		if strings.HasPrefix(l, "---") || strings.HasPrefix(l, "+++") ||
-			strings.HasPrefix(l, "diff --git") {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(l, "-"):
-			entries = append(entries, diffEntry{num: oldLine, kind: "del", content: l[1:]})
-			oldLine++
-		case strings.HasPrefix(l, "+"):
-			entries = append(entries, diffEntry{num: newLine, kind: "add", content: l[1:]})
-			newLine++
-		case strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\\"):
-			entries = append(entries, diffEntry{num: newLine, kind: "ctx", content: strings.TrimPrefix(l, " ")})
-			oldLine++
-			newLine++
-		}
-	}
-
-	// 截断只计内容行，保留随附 hunk 间隔行。
-	contentTotal := 0
-	for _, e := range entries {
-		if e.kind != "gap" {
-			contentTotal++
-		}
-	}
-	shown := entries
-	if contentTotal > blockMaxLines {
-		kept, n := make([]diffEntry, 0, len(entries)), 0
-		for _, e := range entries {
-			if e.kind != "gap" {
-				if n == blockMaxLines {
-					break
-				}
-				n++
-			}
-			kept = append(kept, e)
-		}
-		shown = kept
-	}
-
-	maxNum := 1
-	for _, e := range shown {
-		if e.num > maxNum {
-			maxNum = e.num
-		}
-	}
-	numW := len(fmt.Sprintf("%d", maxNum))
-	numCol := numW + 3
-
-	renderNum := func(n int) string {
-		if n == 0 {
-			return colorText(cFgMostSubtle, strings.Repeat(" ", numW))
-		}
-		return colorText(cFgMostSubtle, fmt.Sprintf("%*d", numW, n))
-	}
-	numText := func(n int) string {
-		if n == 0 {
-			return strings.Repeat(" ", numW)
-		}
-		return fmt.Sprintf("%*d", numW, n)
-	}
-	markerChar := func(kind string) string {
-		switch kind {
-		case "add":
-			return "+"
-		case "del":
-			return "-"
-		default:
-			return " "
-		}
-	}
-	blankCol := colorText(cFgMostSubtle, strings.Repeat(" ", numCol))
-
-	limit := avail - numCol
-	if limit < 4 {
-		limit = 4
-	}
-	out := make([]string, 0, len(shown)+1)
-	for _, e := range shown {
-		if e.kind == "gap" {
-			out = append(out, blankCol+colorText(cFgMostSubtle, "…"))
-			continue
-		}
-		gutBg, conBg := diffKindBg(e.kind)
-		kindColor := diffKindColor(e.kind)
-		bgSeq := ""
-		if conBg != nil {
-			bgSeq = bgSGRSeq(conBg)
-		}
-
-		var chunks []string
-		if path == "" {
-			chunks = hardWrapIf(e.content, limit)
-		} else {
-			chunks = hardWrapIf(highlightCode(e.content, path, conBg), limit)
-		}
-		for i, chunk := range chunks {
-			var line string
-			switch {
-			case conBg != nil && i == 0:
-				line = diffCell(kindColor, gutBg, numText(e.num)) +
-					diffCell(kindColor, conBg, " "+markerChar(e.kind)+" ")
-			case conBg != nil:
-				line = bgCell(gutBg, strings.Repeat(" ", numW)) + bgCell(conBg, "   ")
-			case i == 0:
-				line = renderNum(e.num) + "   "
-			default:
-				line = blankCol
-			}
-			switch {
-			case path == "":
-				line += diffCell(kindColor, conBg, chunk)
-			case i > 0:
-				// ansi.Hardwrap 不跨行重发活跃 SGR，续行须手动前置底色序列。
-				line += bgSeq + chunk
-			default:
-				line += chunk
-			}
-			if conBg != nil {
-				if pad := limit - ansi.StringWidth(chunk); pad > 0 {
-					line += bgCell(conBg, strings.Repeat(" ", pad))
-				}
-			}
-			out = append(out, line)
-		}
-	}
-	if contentTotal > blockMaxLines {
-		note := fmt.Sprintf("… %d lines total, showing first %d", contentTotal, blockMaxLines)
-		for _, chunk := range hardWrapIf(note, limit) {
-			out = append(out, blankCol+colorText(cFgMostSubtle, chunk))
-		}
-	}
-	return out
-}
-
-func diffKindColor(kind string) color.Color {
-	switch kind {
-	case "add":
-		return cSuccessSubtle
-	case "del":
-		return cError
-	default:
-		return cFgMuted
-	}
 }
 
 // hardWrapIf 仅在显示宽度超限时按列硬折行。

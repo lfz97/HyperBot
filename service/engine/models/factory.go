@@ -39,14 +39,10 @@ func New(cfg config.Model, opts ...Options) (model.Model, error) {
 
 func formatAuthHeader(headerName, apiKey string) (name, value string) {
 	name = strings.TrimSpace(headerName)
-	key := strings.TrimSpace(apiKey)
 	if strings.EqualFold(name, "Authorization") {
-		if len(key) >= 7 && strings.EqualFold(key[:7], "bearer ") {
-			return name, key
-		}
-		return name, "Bearer " + key
+		return name, "Bearer " + stripBearerPrefix(apiKey)
 	}
-	return name, key
+	return name, strings.TrimSpace(apiKey)
 }
 
 func stripBearerPrefix(apiKey string) string {

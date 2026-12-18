@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -44,7 +44,7 @@ func TestTodoSnapshotAfterToolUsesInvocationBranch(t *testing.T) {
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
 	if _, err := e.runtime.todoSnapshotAfterTool(ctx, &tool.AfterToolArgs{
-		ToolName: functionTools.TodoWriteToolName,
+		ToolName: functions.TodoWriteToolName,
 	}); err != nil {
 		t.Fatalf("todoSnapshotAfterTool: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestTodoSnapshotIgnoresFailedWrite(t *testing.T) {
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
 	if _, err := e.runtime.todoSnapshotAfterTool(ctx, &tool.AfterToolArgs{
-		ToolName: functionTools.TodoWriteToolName,
+		ToolName: functions.TodoWriteToolName,
 		Error:    context.DeadlineExceeded,
 	}); err != nil {
 		t.Fatalf("todoSnapshotAfterTool: %v", err)
@@ -105,7 +105,7 @@ func TestTodoWriteKeepsCompletedList(t *testing.T) {
 		t.Fatalf("marshal args: %v", err)
 	}
 
-	td := functionTools.GetTodoTools()[0]
+	td := functions.GetTodoTools()[0]
 	callable, ok := td.(tool.CallableTool)
 	if !ok {
 		t.Fatalf("todo tool %T is not callable", td)

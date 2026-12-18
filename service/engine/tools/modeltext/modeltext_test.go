@@ -45,3 +45,30 @@ func TestTrimPartialRune(t *testing.T) {
 		}
 	}
 }
+
+func TestTrimPartialRuneNonEmpty(t *testing.T) {
+	split := []byte{0xE4, 0xB8}
+	if got := TrimPartialRuneNonEmpty(split); string(got) != string(split) {
+		t.Errorf("split only: got % x, want % x", got, split)
+	}
+	if got := TrimPartialRuneNonEmpty([]byte("a\xe4\xb8")); string(got) != "a" {
+		t.Errorf("split after ascii: got %q, want %q", got, "a")
+	}
+	if got := TrimPartialRuneNonEmpty(nil); len(got) != 0 {
+		t.Errorf("empty: got % x, want empty", got)
+	}
+}
+
+func TestShrinkToBudget(t *testing.T) {
+	if got := ShrinkToBudget("1 | ", nil, 64); got != "1 | " {
+		t.Errorf("empty raw: got %q, want %q", got, "1 | ")
+	}
+	raw := []byte("中文测试数据abcdef0123456789中文测试数据abcdef0123456789")
+	got := ShrinkToBudget("1 | ", raw, 32)
+	if Size(got) > 32 {
+		t.Errorf("ShrinkToBudget exceeded budget: Size(%q)=%d > 32", got, Size(got))
+	}
+	if len(got) <= len("1 | ") {
+		t.Errorf("ShrinkToBudget returned empty payload: %q", got)
+	}
+}

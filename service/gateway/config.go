@@ -3,10 +3,11 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"HyperBot/service/engine/config"
@@ -202,12 +203,7 @@ func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
 	}
-	modelNames := make([]string, 0, len(c.Models))
-	for name := range c.Models {
-		modelNames = append(modelNames, name)
-	}
-	sort.Strings(modelNames)
-	for _, name := range modelNames {
+	for _, name := range slices.Sorted(maps.Keys(c.Models)) {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("model preset key cannot be empty")
 		}
@@ -245,6 +241,13 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 	return &cp
 }
 
+func (a AgentConfig) modelPreset() string {
+	if p := strings.TrimSpace(a.Model); p != "" {
+		return p
+	}
+	return DefaultModelPreset
+}
+
 // AgentDisplayName 返回 Agent 的展示名（缺省回退为 id 本身）。
 // 展示名只用于提示词自称与 UI，不参与任何存储主键。
 func (c *GatewayConfig) AgentDisplayName(agentID string) string {
@@ -273,10 +276,7 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		return nil, fmt.Errorf("agent %q not found", agentID)
 	}
 
-	presetName := strings.TrimSpace(ag.Model)
-	if presetName == "" {
-		presetName = DefaultModelPreset
-	}
+	presetName := ag.modelPreset()
 	preset, ok := c.Models[presetName]
 	if !ok {
 		return nil, fmt.Errorf("agent %q references unknown model preset %q", agentID, presetName)
@@ -347,11 +347,8 @@ func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
 	return cfg.Models[defaultModelPresetFor(cfg.Models)], true
 }
 
-// appendUniquePath 追加非空且不重复的路径，保持优先级顺序。
+// appendUniquePath 追加不重复的路径，保持优先级顺序。
 func appendUniquePath(list []string, p string) []string {
-	if strings.TrimSpace(p) == "" {
-		return list
-	}
 	for _, existing := range list {
 		if existing == p {
 			return list

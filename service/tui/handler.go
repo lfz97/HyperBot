@@ -9,27 +9,10 @@ import (
 
 // keyMsgHandler 按模态浮层、主输入框的优先级分发按键事件。
 func (t *TUI) keyMsgHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	input := m.String()
-
-	if t.cfgPage.isVisible() {
-		return t.configPageKeyHandler(m)
+	if modal := t.activeModal(); modal != nil {
+		return modal.handleKey(t, m)
 	}
-	if t.agentCreate != nil && t.agentCreate.isVisible() {
-		return t.agentCreateKeyHandler(m)
-	}
-	if t.modelList.isVisible() {
-		return t.modelKeyHandler(m)
-	}
-	if t.agentList.isVisible() {
-		return t.agentKeyHandler(m)
-	}
-	if t.slashPopup.isVisible() {
-		return t.slashPopupKeyHandler(m)
-	}
-	if t.resume.isVisible() {
-		return t.resumeKeyHandler(m)
-	}
-	return t.mainKeyHandler(m, input)
+	return t.mainKeyHandler(m, m.String())
 }
 
 // mainKeyHandler 处理主输入态的退出、提交、中断及文本输入事件。
@@ -48,7 +31,7 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 		if res.handled {
 			// 命令附带待提交 prompt（如 /goal）提交失败时保留该 prompt 以便重试。
 			if res.prompt != "" {
-				if !t.submitInput(res.prompt) {
+				if !t.engine.SubmitInput(t.currentTarget(), res.prompt) {
 					t.ta.SetValue(res.prompt)
 				} else {
 					t.ta.Reset()
@@ -60,7 +43,7 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 			t.recalcComponentSize()
 			return t, res.cmd
 		}
-		if t.submitInput(text) {
+		if t.engine.SubmitInput(t.currentTarget(), text) {
 			t.ta.Reset()
 		}
 		t.vp.GotoBottom()
@@ -69,31 +52,35 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 
 	case "esc":
 		if t.running {
-			if recalled, _ := t.interruptAndDrainQueued(); len(recalled) > 0 {
+			if recalled, _ := t.engine.InterruptAndDrainQueued(t.currentTarget()); len(recalled) > 0 {
 				t.restoreToInput(recalled...)
 			}
-		} else if recalled := t.drainQueued(); len(recalled) > 0 {
+		} else if recalled := t.engine.DrainQueued(t.currentTarget()); len(recalled) > 0 {
 			t.restoreToInput(recalled...)
 		}
 		return t, nil
 
 	case "up":
 		if strings.TrimSpace(t.ta.Value()) == "" {
-			if text, ok := t.popLastQueued(); ok {
+			if text, ok := t.engine.PopLastQueued(t.currentTarget()); ok {
 				t.restoreToInput(text)
 				return t, nil
 			}
 		}
 
 	case "alt+up":
-		if text, ok := t.popLastQueued(); ok {
+		if text, ok := t.engine.PopLastQueued(t.currentTarget()); ok {
 			t.restoreToInput(text)
 		}
 		return t, nil
 	}
 
+	return t.updateMainInput(m)
+}
+
+func (t *TUI) updateMainInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	t.ta, cmd = t.ta.Update(m)
+	t.ta, cmd = t.ta.Update(msg)
 	t.refilterSlashItems()
 	t.recalcComponentSize()
 	return t, cmd

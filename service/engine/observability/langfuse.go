@@ -58,7 +58,7 @@ func (l *langfuse) Stop() error {
 	return l.clean(ctx)
 }
 
-func NewLangfuseService(public string, secret string, host string, insecure bool) *langfuse {
+func newLangfuseService(public string, secret string, host string, insecure bool) *langfuse {
 	return &langfuse{
 		public:   public,
 		secret:   secret,

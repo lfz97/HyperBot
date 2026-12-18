@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
@@ -58,7 +59,7 @@ func PrepareProcessEnv() (*ProcessEnv, error) {
 		}
 		env.Notices = append(env.Notices, engine.Notice{
 			Kind:  engine.NoticeSuccess,
-			Code:  "boot_config_folder_created",
+			Code:  api.NoticeCodeBootConfigFolderCreated,
 			SetAt: time.Now(),
 		})
 	}
@@ -76,7 +77,7 @@ func PrepareProcessEnv() (*ProcessEnv, error) {
 		}
 		env.Notices = append(env.Notices, engine.Notice{
 			Kind:  engine.NoticeSuccess,
-			Code:  "boot_skills_folder_created",
+			Code:  api.NoticeCodeBootSkillsFolderCreated,
 			SetAt: time.Now(),
 		})
 	}
@@ -105,7 +106,7 @@ func (e *ProcessEnv) redirectFrameworkLog() {
 	} else {
 		e.Notices = append(e.Notices, engine.Notice{
 			Kind:  engine.NoticeWarning,
-			Code:  "boot_log_unwritable",
+			Code:  api.NoticeCodeBootLogUnwritable,
 			SetAt: time.Now(),
 		})
 	}
@@ -145,7 +146,7 @@ func StartObservability(obs config.Observability) (observability.ObserverService
 	if ob == nil {
 		return nil, []engine.Notice{{
 			Kind:   engine.NoticeWarning,
-			Code:   "obs_unsupported",
+			Code:   api.NoticeCodeObsUnsupported,
 			Params: map[string]string{"service": obs.Service},
 			SetAt:  time.Now(),
 		}}
@@ -153,14 +154,14 @@ func StartObservability(obs config.Observability) (observability.ObserverService
 	if err := ob.Start(); err != nil {
 		return nil, []engine.Notice{{
 			Kind:   engine.NoticeWarning,
-			Code:   "obs_start_failed",
+			Code:   api.NoticeCodeObsStartFailed,
 			Params: map[string]string{"err": err.Error()},
 			SetAt:  time.Now(),
 		}}
 	}
 	return ob, []engine.Notice{{
 		Kind:  engine.NoticeSuccess,
-		Code:  "obs_enabled",
+		Code:  api.NoticeCodeObsEnabled,
 		SetAt: time.Now(),
 	}}
 }

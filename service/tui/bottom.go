@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	hintSpinnerW       = 12 // 底部 spinner 固定占宽，hint 须扣除该宽度
 	bottomAgentMaxW    = 24
 	bottomAgentMinW    = 2
 	bottomAgentSepText = " · "

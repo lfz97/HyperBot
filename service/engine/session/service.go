@@ -6,9 +6,26 @@ import (
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
 	sqlitesession "trpc.group/trpc-go/trpc-agent-go/session/sqlite"
 	"trpc.group/trpc-go/trpc-agent-go/session/summary"
 )
+
+const (
+	summaryAsyncWorkers = 2
+	summaryQueueSize    = 100
+	summaryJobTimeout   = 600 * time.Second
+)
+
+// NewMemorySessionService 创建支持自动摘要的内存会话服务。
+func NewMemorySessionService(summarizer summary.SessionSummarizer) *inmemory.SessionService {
+	return inmemory.NewSessionService(
+		inmemory.WithSummarizer(summarizer),
+		inmemory.WithAsyncSummaryNum(summaryAsyncWorkers),
+		inmemory.WithSummaryQueueSize(summaryQueueSize),
+		inmemory.WithSummaryJobTimeout(summaryJobTimeout),
+	)
+}
 
 // NewSQLiteSessionService 创建基于 SQLite 的持久化会话服务（要求父目录已存在，DSN 参数约束见 memory/sqlite.go）。
 func NewSQLiteSessionService(dbPath string, summarizer summary.SessionSummarizer) (*sqlitesession.Service, error) {
@@ -21,9 +38,9 @@ func NewSQLiteSessionService(dbPath string, summarizer summary.SessionSummarizer
 	service, err := sqlitesession.NewService(
 		db,
 		sqlitesession.WithSummarizer(summarizer),
-		sqlitesession.WithAsyncSummaryNum(2),
-		sqlitesession.WithSummaryQueueSize(100),
-		sqlitesession.WithSummaryJobTimeout(600*time.Second),
+		sqlitesession.WithAsyncSummaryNum(summaryAsyncWorkers),
+		sqlitesession.WithSummaryQueueSize(summaryQueueSize),
+		sqlitesession.WithSummaryJobTimeout(summaryJobTimeout),
 	)
 	if err != nil {
 		_ = db.Close()

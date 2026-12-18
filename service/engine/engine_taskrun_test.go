@@ -151,7 +151,7 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 	inv := agent.NewInvocation(agent.WithInvocationSession(sess))
 	ctx := agent.NewInvocationContext(context.Background(), inv)
 
-	cbs := e.runtime.mainModelCallbacksWith(e.runtime.config.Load().Model)
+	cbs := e.runtime.mainModelCallbacksWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	afterRes, err := cbs.RunAfterModel(ctx, &model.AfterModelArgs{
 		Response: &model.Response{
 			Done: true,

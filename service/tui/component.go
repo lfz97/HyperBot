@@ -95,17 +95,12 @@ func (t *TUI) blankCanvas() string {
 }
 
 func (t *TUI) draw() string {
-	cfg := t.configPageView()
-	// 首次启动未配置时以空白画布承载配置页，隐藏主界面组件。
-	if cfg != "" && !t.cfgPage.dismissible {
-		return t.overlayCentered(configBoxWidth, configBoxHeight, t.blankCanvas(), cfg)
-	}
-	if t.agentCreate != nil && t.agentCreate.isVisible() && !t.agentCreate.dismissible {
-		return t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, t.blankCanvas(), t.agentCreate.View(t.width, t.height))
-	}
-	// 首次启动多 Agent 选择时同样以空白画布承载，未选定前隐藏主界面组件。
-	if t.agentList != nil && t.agentList.isVisible() && !t.agentList.dismissible {
-		return t.overlayCentered(agentBoxWidth, agentBoxHeight, t.blankCanvas(), t.agentList.View(t.width, t.height))
+	// 首次启动未配置、0-Agent 创建或多 Agent 选择时以空白画布承载浮层，隐藏主界面组件。
+	for _, modal := range t.modals {
+		if modal.isVisible() && !modal.isDismissible() {
+			w, h := modal.boxSize()
+			return t.overlayCentered(w, h, t.blankCanvas(), modal.View(t.width, t.height))
+		}
 	}
 
 	messageView := t.vp.View()
@@ -125,23 +120,13 @@ func (t *TUI) draw() string {
 	content := lipgloss.JoinVertical(lipgloss.Left, blocks...)
 
 	content = lipgloss.JoinHorizontal(lipgloss.Left, leftPaddingView, content, rightPaddingView)
-	if t.slashPopup.isVisible() {
-		content = t.overlayCentered(slashBoxWidth, slashBoxHeight, content, t.slashPopup.View(t.width, t.height))
-	}
-	if t.resume.isVisible() {
-		content = t.overlayCentered(resumeBoxWidth, resumeBoxHeight, content, t.resume.View(t.width, t.height))
-	}
-	if t.agentList.isVisible() {
-		content = t.overlayCentered(agentBoxWidth, agentBoxHeight, content, t.agentList.View(t.width, t.height))
-	}
-	if t.modelList.isVisible() {
-		content = t.overlayCentered(modelBoxWidth, modelBoxHeight, content, t.modelList.View(t.width, t.height))
-	}
-	if t.agentCreate != nil && t.agentCreate.isVisible() {
-		content = t.overlayCentered(agentCreateBoxWidth, agentCreateBoxHeight, content, t.agentCreate.View(t.width, t.height))
-	}
-	if cfg != "" {
-		content = t.overlayCentered(configBoxWidth, configBoxHeight, content, cfg)
+	// 从低优先级到高优先级叠加，确保 t.modals 靠前浮层始终绘制在顶层。
+	for i := len(t.modals) - 1; i >= 0; i-- {
+		modal := t.modals[i]
+		if modal.isVisible() {
+			w, h := modal.boxSize()
+			content = t.overlayCentered(w, h, content, modal.View(t.width, t.height))
+		}
 	}
 	return content
 }

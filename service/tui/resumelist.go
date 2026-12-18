@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"HyperBot/service/api"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -24,48 +23,48 @@ const (
 type resumeList struct {
 	items         []api.ResumeItem
 	allWorkspaces bool
-	index         int
 	visible       bool
 	busy          bool // 切换中：忽略按键与重复提交
-	vp            viewport.Model
+	scrollList
 }
 
-func newResumeList() *resumeList { return &resumeList{vp: NewPrettyViewport(0, 1)} }
+func newResumeList() *resumeList { return &resumeList{scrollList: newScrollList()} }
 
 func (r *resumeList) isVisible() bool { return r.visible }
 
-// resumeKeyHandler 模态处理 /resume 弹框的选择、确认与取消按键。
-func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (r *resumeList) isDismissible() bool { return true }
+
+func (r *resumeList) boxSize() (int, int) { return resumeBoxWidth, resumeBoxHeight }
+
+// handleKey 模态处理 /resume 弹框的选择、确认与取消按键。
+func (r *resumeList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
 	// busy 表示异步会话切换正在执行（sessionCheckedOutMsg 到达才结束）。
 	// 此窗口内忽略除退出外的所有按键：尤其 esc 不能关掉弹框，否则用户会
 	// 回到主输入框提交新一轮 run，与会话切换并发改写 SessionId/records。
-	if t.resume.busy {
-		if input == "ctrl+c" {
-			return t, tea.Quit
-		}
-		return t, nil
+	if r.busy {
+		return busyModalKey(t, input)
 	}
 
 	switch input {
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		t.resume.visible = false
+		r.visible = false
 		return t, nil
 	case "down":
-		t.resume.moveDown()
+		r.moveDown(len(r.items))
 		return t, nil
 	case "up":
-		t.resume.moveUp()
+		r.moveUp(len(r.items))
 		return t, nil
 	case "tab":
-		t.resume.busy = true
-		return t, t.loadResumeItemsCmd(!t.resume.allWorkspaces, true)
+		r.busy = true
+		return t, t.loadResumeItemsCmd(!r.allWorkspaces, true)
 	case "enter":
-		if id, ok := t.resume.selectedID(); ok {
-			t.resume.busy = true
+		if id, ok := r.selectedID(); ok {
+			r.busy = true
 			cur := t.currentTarget()
 			return t, t.checkoutSessionCmd(api.SessionKey{AgentID: cur.AgentID, UserID: cur.UserID, SessionID: id})
 		}
@@ -74,25 +73,15 @@ func (t *TUI) resumeKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return t, nil
 }
 
+func (r *resumeList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
+	return t, nil
+}
+
 // setItems 替换候选列表、记录工作目录范围并将选中索引归零。
 func (r *resumeList) setItems(items []api.ResumeItem, allWorkspaces bool) {
 	r.items = append([]api.ResumeItem(nil), items...)
 	r.allWorkspaces = allWorkspaces
 	r.index = 0
-}
-
-func (r *resumeList) moveUp() {
-	if len(r.items) == 0 {
-		return
-	}
-	r.index = (r.index - 1 + len(r.items)) % len(r.items)
-}
-
-func (r *resumeList) moveDown() {
-	if len(r.items) == 0 {
-		return
-	}
-	r.index = (r.index + 1) % len(r.items)
 }
 
 // selectedID 返回当前选中会话 ID。
@@ -105,12 +94,7 @@ func (r *resumeList) selectedID() (string, bool) {
 
 // View 渲染随选中项滚动的会话恢复列表。
 func (r *resumeList) View(termWidth, termHeight int) string {
-	boxW := min(resumeBoxWidth, termWidth)
-	boxH := min(resumeBoxHeight, termHeight)
-	st := overlayBoxStyle.Width(boxW).Height(boxH)
-	textW := boxW - st.GetHorizontalFrameSize()
-	textW = max(textW, resumeMinTextW)
-	textH := boxH - st.GetVerticalFrameSize()
+	textW, textH := modalTextBounds(resumeBoxWidth, resumeBoxHeight, resumeMinTextW, termWidth, termHeight)
 
 	scope := "[this workspace]"
 	if r.allWorkspaces {
@@ -119,12 +103,8 @@ func (r *resumeList) View(termWidth, termHeight int) string {
 	title := "Resume Session " + scope + "  (↑/↓ select · tab scope · enter restore · esc cancel)"
 
 	contentH := max(1, len(r.items)) + titleHeight
-	vpH := min(contentH, textH)
-	r.vp.SetWidth(textW)
-	r.vp.SetHeight(vpH)
-	r.vp.SetContent(title + strings.Repeat("\n", titleHeight) + r.renderItems(textW))
-	r.vp.EnsureVisible(r.index+titleHeight, 0, 0)
-	return r.vp.View()
+	content := title + strings.Repeat("\n", titleHeight) + r.renderItems(textW)
+	return r.renderViewport(textW, textH, contentH, r.index+titleHeight, content)
 }
 
 // renderItems 格式化并高亮会话恢复列表条目。
@@ -145,22 +125,12 @@ func (r *resumeList) renderItems(textW int) string {
 		if it.Current {
 			meta += currentSuffix
 		}
-		prefix := "  "
-		if i == r.index {
-			prefix = "▶ "
-		}
-		maxTitle := textW - lipgloss.Width(prefix) - lipgloss.Width(meta) - timeColMinGap
+		maxTitle := textW - modalRowPrefixW - lipgloss.Width(meta) - timeColMinGap
 		maxTitle = max(maxTitle, 10)
 		title, usedW := truncateW(it.Title, maxTitle)
 		gap := max(1, maxTitle-usedW)
 		line := title + strings.Repeat(" ", gap) + meta
-		if i == r.index {
-			// Render 后再拼换行，避免样式污染行尾。
-			line = prefix + selectedItemStyle.Render(line)
-		} else {
-			line = prefix + line
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(renderSelectableRow(line, i == r.index) + "\n")
 	}
 	return b.String()
 }

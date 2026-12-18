@@ -8,10 +8,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func engineWireToolRecord(_ *testing.T, typ string, m api.Message) api.Record {
-	return api.Record{Type: typ, Msg: &m}
-}
-
 func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 	args := `{"Path":"x.go"}`
 	callRec1 := engineWireToolRecord(t, api.RecDelta, api.Message{

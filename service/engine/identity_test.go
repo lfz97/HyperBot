@@ -9,7 +9,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	s "HyperBot/service/engine/session"
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -312,7 +312,7 @@ func TestWorkspaceSessionServiceDecorator(t *testing.T) {
 
 func TestStartupInfoCountsHostTools(t *testing.T) {
 	baseEng, _, _ := newIdentityTestEngine(t, "HyperBot", nil)
-	hostEng, _, _ := newIdentityTestEngine(t, "HyperBot", nil, WithHostTools(functionTools.GetTodoTools()...))
+	hostEng, _, _ := newIdentityTestEngine(t, "HyperBot", nil, WithHostTools(functions.GetTodoTools()...))
 
 	if got, want := hostEng.StartupInfo().Tools, baseEng.StartupInfo().Tools+1; got != want {
 		t.Fatalf("StartupInfo().Tools with 1 host tool = %d, want %d", got, want)

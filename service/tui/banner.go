@@ -53,16 +53,6 @@ func (b *banner) infoPairs() [][2]string {
 	}
 }
 
-// infoLines 把结构化数据排版为"label  value"信息行（排版归 TUI）。
-func (b *banner) infoLines() []string {
-	pairs := b.infoPairs()
-	out := make([]string, len(pairs))
-	for i, p := range pairs {
-		out[i] = fmt.Sprintf("%-13s%s", p[0], p[1])
-	}
-	return out
-}
-
 // compose 按可用宽度生成双栏或紧凑降级横幅文本。
 func (b *banner) compose(width int) string {
 	if twoCol := b.composeTwoCol(width); twoCol != "" {
@@ -143,10 +133,8 @@ func (b *banner) composeCompact(width int) string {
 
 // headlines 直接从结构化数据生成紧凑模式摘要行。
 func (b *banner) headlines() []string {
-	line2 := fmt.Sprintf("%s %d", b.info.Model, b.info.ContextWindow)
-	if line2 != "" {
-		line2 += fmt.Sprintf(" · tools %d · skills %d · mcp %d", b.info.Tools, b.info.Skills, b.info.MCP)
-	}
+	line2 := fmt.Sprintf("%s %d · tools %d · skills %d · mcp %d",
+		b.info.Model, b.info.ContextWindow, b.info.Tools, b.info.Skills, b.info.MCP)
 	return []string{
 		brandText(bannerTitle + " " + bannerVersion),
 		subText(line2),

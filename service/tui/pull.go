@@ -153,7 +153,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 				}
 			}
 		}
-	} else if t.agentList != nil && t.agentList.isVisibleAtomic() {
+	} else if t.agentList.isVisibleAtomic() {
 		if bs := t.engine.Bootstrap(); len(bs.Agents) > 0 {
 			agents = bs.Agents
 		}

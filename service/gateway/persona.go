@@ -65,28 +65,35 @@ func defaultPersona(name string) string {
 func assembleAgentPrompt(agentID, name string, p agentPaths) (string, error) {
 	var sections []string
 
-	soul, err := readPersonaFile(filepath.Join(p.dataDir, PersonaSoulFile))
-	if err != nil {
-		return "", fmt.Errorf("agent %q read %s: %w", agentID, PersonaSoulFile, err)
+	var soul, rules, user string
+	var hasSoul bool
+	var err error
+	if p.dataDir != "" {
+		soul, err = readPersonaFile(filepath.Join(p.dataDir, PersonaSoulFile))
+		if err != nil {
+			return "", fmt.Errorf("agent %q read %s: %w", agentID, PersonaSoulFile, err)
+		}
+		hasSoul = soul != ""
 	}
-	hasSoul := soul != ""
 	if !hasSoul {
 		soul = defaultPersona(name)
 	}
 	sections = append(sections, soul)
 
-	rules, err := readPersonaFile(filepath.Join(p.dataDir, PersonaAgentsFile))
-	if err != nil {
-		return "", fmt.Errorf("agent %q read %s: %w", agentID, PersonaAgentsFile, err)
-	}
-	if rules != "" {
-		sections = append(sections, rules)
-	}
+	if p.dataDir != "" {
+		rules, err = readPersonaFile(filepath.Join(p.dataDir, PersonaAgentsFile))
+		if err != nil {
+			return "", fmt.Errorf("agent %q read %s: %w", agentID, PersonaAgentsFile, err)
+		}
+		if rules != "" {
+			sections = append(sections, rules)
+		}
 
-	// 用户画像：Agent 私有优先，否则回落全局
-	user, err := readPersonaFile(filepath.Join(p.dataDir, PersonaUserFile))
-	if err != nil {
-		return "", fmt.Errorf("agent %q read private %s: %w", agentID, PersonaUserFile, err)
+		// 用户画像：Agent 私有优先，否则回落全局
+		user, err = readPersonaFile(filepath.Join(p.dataDir, PersonaUserFile))
+		if err != nil {
+			return "", fmt.Errorf("agent %q read private %s: %w", agentID, PersonaUserFile, err)
+		}
 	}
 	if user == "" && p.configDir != "" {
 		user, err = readPersonaFile(filepath.Join(p.configDir, PersonaUserFile))
@@ -132,9 +139,6 @@ func assembleWorkerPrompt(agentID string, p agentPaths) (string, error) {
 
 // readPersonaFile 读取人设文件；不存在或空白返回空串（属正常可选槽位）。
 func readPersonaFile(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		return "", nil
-	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {

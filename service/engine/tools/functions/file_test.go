@@ -1,4 +1,4 @@
-package functionTools
+package functions
 
 import (
 	"context"
@@ -27,16 +27,12 @@ func TestWriteFileNoContentEcho(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.txt")
 
-	res, err := WriteFile(context.Background(), struct {
-		Path    string `json:"Path" jsonschema:"description=Path of the file to write."`
-		Content string `json:"Content" jsonschema:"description=Content to write into the file."`
-		Append  bool   `json:"Append" jsonschema:"description=Enable append mode. Defaults to false which overwrites the whole file; true appends to the end of the file."`
-	}{
+	res, err := writeFileInDir(context.Background(), "", writeFileRequest{
 		Path:    path,
 		Content: "hello world",
 	})
 	if err != nil {
-		t.Fatalf("WriteFile: %v", err)
+		t.Fatalf("writeFileInDir: %v", err)
 	}
 	if res["BytesWritten"] != "11" {
 		t.Fatalf("BytesWritten = %q, want 11", res["BytesWritten"])
@@ -65,7 +61,7 @@ func TestReadFileShrinksWindowToBudget(t *testing.T) {
 	if err := os.WriteFile(textPath, text, 0644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := ReadFile(context.Background(), readFileRequest{Path: textPath, Bytes: 1 << 20})
+	res, err := readFileInDir(context.Background(), "", readFileRequest{Path: textPath, Bytes: 1 << 20})
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
@@ -90,7 +86,7 @@ func TestReadFileShrinksWindowToBudget(t *testing.T) {
 		if page > 10 {
 			t.Fatal("pagination did not reach EOF within 10 pages")
 		}
-		res2, err := ReadFile(context.Background(), readFileRequest{Path: binPath, Bytes: modeltext.MaxInlineBytes, Offset: offset})
+		res2, err := readFileInDir(context.Background(), "", readFileRequest{Path: binPath, Bytes: modeltext.MaxInlineBytes, Offset: offset})
 		if err != nil {
 			t.Fatalf("ReadFile: %v", err)
 		}
@@ -126,7 +122,7 @@ func TestReadFileLineModeWithLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := ReadFile(context.Background(), readFileRequest{Path: path})
+	res, err := readFileInDir(context.Background(), "", readFileRequest{Path: path})
 	if err != nil {
 		t.Fatalf("ReadFile default: %v", err)
 	}
@@ -137,7 +133,7 @@ func TestReadFileLineModeWithLimit(t *testing.T) {
 		t.Fatalf("unexpected numbered content:\n%s", res["Content"])
 	}
 
-	resLimit, err := ReadFile(context.Background(), readFileRequest{Path: path, StartLine: 9, Limit: 3})
+	resLimit, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, StartLine: 9, Limit: 3})
 	if err != nil {
 		t.Fatalf("ReadFile limit: %v", err)
 	}
@@ -149,7 +145,7 @@ func TestReadFileLineModeWithLimit(t *testing.T) {
 		t.Fatalf("Content = %q, want %q", resLimit["Content"], wantLimit)
 	}
 
-	resTail, err := ReadFile(context.Background(), readFileRequest{Path: path, StartLine: 10, Limit: 10})
+	resTail, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, StartLine: 10, Limit: 10})
 	if err != nil {
 		t.Fatalf("ReadFile tail: %v", err)
 	}
@@ -157,7 +153,7 @@ func TestReadFileLineModeWithLimit(t *testing.T) {
 		t.Fatalf("unexpected tail metadata: %#v", resTail)
 	}
 
-	resPast, err := ReadFile(context.Background(), readFileRequest{Path: path, StartLine: 20})
+	resPast, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, StartLine: 20})
 	if err != nil {
 		t.Fatalf("ReadFile past EOF: %v", err)
 	}
@@ -165,10 +161,10 @@ func TestReadFileLineModeWithLimit(t *testing.T) {
 		t.Fatalf("unexpected past-EOF result: %#v", resPast)
 	}
 
-	if _, err := ReadFile(context.Background(), readFileRequest{Path: path, StartLine: 1, Offset: 10}); err == nil {
+	if _, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, StartLine: 1, Offset: 10}); err == nil {
 		t.Fatal("expected error when combining StartLine and Offset")
 	}
-	if _, err := ReadFile(context.Background(), readFileRequest{Path: path, Limit: 5, Bytes: 100}); err == nil {
+	if _, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, Limit: 5, Bytes: 100}); err == nil {
 		t.Fatal("expected error when combining Limit and Bytes")
 	}
 }
@@ -183,7 +179,7 @@ func TestReadFileLineModeBudget(t *testing.T) {
 	if err := os.WriteFile(path, []byte(sb.String()), 0644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := ReadFile(context.Background(), readFileRequest{Path: path, StartLine: 1})
+	res, err := readFileInDir(context.Background(), "", readFileRequest{Path: path, StartLine: 1})
 	if err != nil {
 		t.Fatalf("ReadFile big: %v", err)
 	}
@@ -203,7 +199,7 @@ func TestReadFileLineModeBudget(t *testing.T) {
 	if err := os.WriteFile(oneLinePath, []byte(strings.Repeat("y", modeltext.MaxInlineBytes*2)), 0644); err != nil {
 		t.Fatal(err)
 	}
-	resOne, err := ReadFile(context.Background(), readFileRequest{Path: oneLinePath})
+	resOne, err := readFileInDir(context.Background(), "", readFileRequest{Path: oneLinePath})
 	if err != nil {
 		t.Fatalf("ReadFile one big line: %v", err)
 	}
@@ -225,7 +221,7 @@ func TestGrepTruncatesToBudget(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Grep(context.Background(), grepRequest{Path: path, Regex: "match"})
+	res, err := grepInDir(context.Background(), "", grepRequest{Path: path, Regex: "match"})
 	if err != nil {
 		t.Fatalf("Grep: %v", err)
 	}
@@ -239,7 +235,7 @@ func TestGrepTruncatesToBudget(t *testing.T) {
 		t.Fatalf("TotalMatches = %q, want 2000", res["TotalMatches"])
 	}
 
-	res2, err := Grep(context.Background(), grepRequest{Path: path, Regex: "unique"})
+	res2, err := grepInDir(context.Background(), "", grepRequest{Path: path, Regex: "unique"})
 	if err != nil {
 		t.Fatalf("Grep: %v", err)
 	}
@@ -268,7 +264,7 @@ func TestGrepFullLineAndLongLineTruncation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resDup, err := Grep(context.Background(), grepRequest{Path: path, Regex: "foo"})
+	resDup, err := grepInDir(context.Background(), "", grepRequest{Path: path, Regex: "foo"})
 	if err != nil {
 		t.Fatalf("Grep foo: %v", err)
 	}
@@ -283,7 +279,7 @@ func TestGrepFullLineAndLongLineTruncation(t *testing.T) {
 		t.Fatalf("unexpected line1 match: %+v", info1)
 	}
 
-	resLong, err := Grep(context.Background(), grepRequest{Path: path, Regex: "NEEDLE|FAR_HIT"})
+	resLong, err := grepInDir(context.Background(), "", grepRequest{Path: path, Regex: "NEEDLE|FAR_HIT"})
 	if err != nil {
 		t.Fatalf("Grep long: %v", err)
 	}
@@ -314,12 +310,7 @@ func TestEditFileErrorMatchesSchemaFields(t *testing.T) {
 	if err := os.WriteFile(path, []byte("alpha\nalpha\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EditFile(context.Background(), struct {
-		Path       string `json:"Path" jsonschema:"description=Path of the file to edit."`
-		Old        string `json:"Old" jsonschema:"description=The old content to be replaced."`
-		New        string `json:"New" jsonschema:"description=The new content to replace it with."`
-		ReplaceAll bool   `json:"ReplaceAll" jsonschema:"description=Replace every match in the file. Defaults to false which only allows a unique match (multiple matches return an error); set true to replace all occurrences."`
-	}{Path: path, Old: "alpha", New: "beta"}); err == nil || !strings.Contains(err.Error(), "`ReplaceAll`") {
+	if _, err := editFileInDir(context.Background(), "", editFileRequest{Path: path, Old: "alpha", New: "beta"}); err == nil || !strings.Contains(err.Error(), "`ReplaceAll`") {
 		t.Fatalf("expected error referencing `ReplaceAll`, got %v", err)
 	}
 }

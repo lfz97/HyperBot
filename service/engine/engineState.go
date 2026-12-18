@@ -19,9 +19,6 @@ func newActiveRun(parent context.Context, reqID string) *activeRun {
 	if parent == nil {
 		parent = context.Background()
 	}
-	if reqID == "" {
-		reqID = uuid.NewString()
-	}
 	ctx, cancel := context.WithCancel(parent)
 	return &activeRun{
 		reqID:  reqID,

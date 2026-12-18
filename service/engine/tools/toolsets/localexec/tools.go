@@ -2,55 +2,27 @@ package localexec
 
 import (
 	"context"
-	"errors"
-
 	"encoding/json"
-	"fmt"
+	"errors"
 	"strconv"
 	"time"
 
-	"HyperBot/service/engine/tools/modeltext"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-func deliver(res map[string]string, data []byte, id string) error {
-	return deliverInDir("", res, data, id)
+func isTerminalStatus(status string) bool {
+	return status == StatusDone || status == StatusFailed || status == StatusKilled
 }
 
-// deliverInDir 将命令输出写入结果：未超内联预算则原样返回，超限则落盘至 outputDir 并返回头部预览与路径（走正常返回而非 error）。
-func deliverInDir(outputDir string, res map[string]string, data []byte, id string) error {
-	// 按 JSON 序列化后大小判断（非法 UTF-8/控制字符会放大至 6 倍）
-	text := string(data)
-	if modeltext.Size(text) <= inlineMaxBytes {
-		res["Output"] = text
-		return nil
+func statusResultMap(st StatusInfo) map[string]string {
+	return map[string]string{
+		"Id":       st.ID,
+		"Status":   st.Status,
+		"Pid":      strconv.Itoa(st.PID),
+		"Error":    st.Error,
+		"ExitCode": strconv.Itoa(st.ExitCode),
 	}
-	return deliverSpilledInDir(outputDir, res, data, id)
-}
-
-// deliverSpilledInDir 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
-func deliverSpilledInDir(outputDir string, res map[string]string, data []byte, id string) error {
-	path, err := spillInDir(outputDir, id, data)
-	if err != nil {
-		return err
-	}
-	head := preview(data)
-	tailOffset := len(data) - 4096
-	if tailOffset < 0 {
-		tailOffset = 0
-	}
-	res["Output"] = string(head)
-	res["OutputFile"] = path
-	res["TotalBytes"] = strconv.Itoa(len(data))
-	res["Note"] = fmt.Sprintf(
-		"Output is %d bytes, over the %d-byte inline limit; the full content has been saved to OutputFile. "+
-			"The Output above is only a %d-byte head preview and does not represent the whole output. "+
-			"Failure reasons, test summaries and stack traces are usually at the end: pass Offset=%d to read_file to read the tail directly, "+
-			"or use grep to look for keywords.",
-		len(data), inlineMaxBytes, len(head), tailOffset,
-	)
-	return nil
 }
 
 func getTools(m *Manager) []tool.Tool {
@@ -67,9 +39,6 @@ func getTools(m *Manager) []tool.Tool {
 			id := m.Submit(SubmitOptions{Command: req.Process, Args: req.Args, WorkDir: m.workDir})
 			if err := m.Start(id); err != nil {
 				return nil, err
-			}
-			isFinished := func(st StatusInfo) bool {
-				return st.Status == StatusDone || st.Status == StatusFailed || st.Status == StatusKilled
 			}
 			// 失败时合并 stderr（仅 Windows pipe 模式与 stdout 分离）
 			buildResult := func(st StatusInfo, id string) (map[string]string, error) {
@@ -99,7 +68,7 @@ func getTools(m *Manager) []tool.Tool {
 
 			done := m.WaitChan(id)
 			// 立即检查一次，避免短命令并发完成时先命中超时分支
-			if st := m.Status(id); isFinished(st) {
+			if st := m.Status(id); isTerminalStatus(st.Status) {
 				return buildResult(st, id)
 			}
 
@@ -112,7 +81,7 @@ func getTools(m *Manager) []tool.Tool {
 			case <-done:
 				return buildResult(m.Status(id), id)
 			case <-timer.C:
-				if st := m.Status(id); isFinished(st) {
+				if st := m.Status(id); isTerminalStatus(st.Status) {
 					return buildResult(st, id)
 				}
 				st := m.Status(id)
@@ -143,38 +112,18 @@ func getTools(m *Manager) []tool.Tool {
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				case <-done:
-					st := m.Status(req.Id)
-					return map[string]string{
-						"Id":       st.ID,
-						"Status":   st.Status,
-						"Pid":      strconv.Itoa(st.PID),
-						"Error":    st.Error,
-						"ExitCode": strconv.Itoa(st.ExitCode),
-					}, nil
+					return statusResultMap(m.Status(req.Id)), nil
 				case <-timer.C:
 					st := m.Status(req.Id)
-					res := map[string]string{
-						"Id":       st.ID,
-						"Status":   st.Status,
-						"Pid":      strconv.Itoa(st.PID),
-						"Error":    st.Error,
-						"ExitCode": strconv.Itoa(st.ExitCode),
-					}
-					if st.Status != StatusDone && st.Status != StatusFailed && st.Status != StatusKilled {
+					res := statusResultMap(st)
+					if !isTerminalStatus(st.Status) {
 						res["Msg"] = "wait timed out, command still running"
 					}
 					return res, nil
 				}
 			}
 			if req.Id != "" {
-				st := m.Status(req.Id)
-				return map[string]string{
-					"Id":       st.ID,
-					"Status":   st.Status,
-					"Pid":      strconv.Itoa(st.PID),
-					"Error":    st.Error,
-					"ExitCode": strconv.Itoa(st.ExitCode),
-				}, nil
+				return statusResultMap(m.Status(req.Id)), nil
 			}
 			list := m.StatusAll()
 			return map[string]string{

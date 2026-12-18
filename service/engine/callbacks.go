@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
-	"strings"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
@@ -11,13 +9,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
-	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-func newTokenClampFor(modelConfig config.Model) *TokenClampConfig {
-	counter, _ := tiktoken.New(modelConfig.Model)
+func newTokenClampFor(modelConfig config.Model, counter model.TokenCounter) *TokenClampConfig {
 	return &TokenClampConfig{
 		Counter:       counter,
 		ContextWindow: modelConfig.ContextWindow,
@@ -26,9 +22,9 @@ func newTokenClampFor(modelConfig config.Model) *TokenClampConfig {
 }
 
 // mainCallbacksWith 构建主 agent 的全量框架回调（WithModelCallbacks/WithToolCallbacks 为整体覆盖语义）。
-func (r *runtimeState) mainCallbacksWith(modelConfig config.Model) []llmagent.Option {
+func (r *runtimeState) mainCallbacksWith(modelConfig config.Model, counter model.TokenCounter) []llmagent.Option {
 	opts := []llmagent.Option{
-		llmagent.WithModelCallbacks(r.mainModelCallbacksWith(modelConfig)),
+		llmagent.WithModelCallbacks(r.mainModelCallbacksWith(modelConfig, counter)),
 	}
 	// 所有 AfterTool 回调必须注册在同一次 WithToolCallbacks 里（整体覆盖语义）。
 	toolCallbacks := tool.NewCallbacks().RegisterAfterTool(r.todoSnapshotAfterTool)
@@ -45,7 +41,7 @@ func (r *runtimeState) todoSnapshotAfterTool(
 	ctx context.Context,
 	args *tool.AfterToolArgs,
 ) (*tool.AfterToolResult, error) {
-	if args == nil || args.ToolName != functionTools.TodoWriteToolName || args.Error != nil {
+	if args == nil || args.ToolName != functions.TodoWriteToolName || args.Error != nil {
 		return nil, nil
 	}
 	inv, ok := agent.InvocationFromContext(ctx)
@@ -63,8 +59,8 @@ func (r *runtimeState) todoSnapshotAfterTool(
 // mainModelCallbacksWith 构建主 agent 的模型回调。max_tokens 钳制参数是本次装配时的
 // 配置快照，直接由闭包捕获：不放进 runtimeState 字段，避免热换模型更新快照时与
 // 上一代 agent 的在途 BeforeModel 回调并发读写同一份状态。
-func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.Callbacks {
-	clamp := newTokenClampFor(modelConfig)
+func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter model.TokenCounter) *model.Callbacks {
+	clamp := newTokenClampFor(modelConfig, counter)
 	workspace := r.workspace
 	return model.NewCallbacks().RegisterBeforeModel(
 		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
@@ -77,7 +73,7 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.C
 			injectBaseStatus(ctx, workspace, &status)
 			injectTodoStatus(ctx, &status)
 			injectMemoryStatus(ctx, args.Request.Messages, &status)
-			r.AppendFlightStatus(ctx, &status)
+			r.appendFlightStatus(ctx, &status)
 			injectGoalStatus(ctx, &status)
 
 			// 追加到消息末尾以维持前缀缓存，依赖禁用 system 前置重排
@@ -97,8 +93,8 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model) *model.C
 }
 
 // workerCallbacksWith 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
-func (r *runtimeState) workerCallbacksWith(modelConfig config.Model) []llmagent.Option {
-	clamp := newTokenClampFor(modelConfig)
+func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter model.TokenCounter) []llmagent.Option {
+	clamp := newTokenClampFor(modelConfig, counter)
 	workspace := r.workspace
 	return []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
@@ -119,33 +115,74 @@ func (r *runtimeState) workerCallbacksWith(modelConfig config.Model) []llmagent.
 	}
 }
 
-// ViewMarkerPrefix 标识引擎通过 steer 队列插入的图片用户消息前缀。
-const ViewMarkerPrefix = "[view] attached "
-
-func IsViewMarker(content string) bool {
-	return strings.HasPrefix(strings.TrimSpace(content), ViewMarkerPrefix)
+func scopeFromInv(inv *agent.Invocation) EventScope {
+	if inv == nil {
+		return EventScope{}
+	}
+	var scope EventScope
+	scope.RequestID = inv.RunOptions.RequestID
+	if inv.Session != nil {
+		scope.UserID = inv.Session.UserID
+		scope.SessionID = inv.Session.ID
+	}
+	return scope
 }
 
-// viewSteerAfterTool 构造将 view_image 压缩图通过 steer 队列注入当前 run 的 AfterTool 回调。
-func viewSteerAfterTool(enqueue func(context.Context, model.Message) error) tool.AfterToolCallbackStructured {
-	return func(ctx context.Context, args *tool.AfterToolArgs) (*tool.AfterToolResult, error) {
-		if args == nil || args.ToolName != functionTools.ViewImageToolName {
-			return nil, nil
-		}
-		img, ok := functionTools.ParseViewImageResult(args.Result)
-		if !ok {
-			return nil, nil
-		}
-		data, err := os.ReadFile(img.File)
-		os.Remove(img.File) // 临时压缩文件读完即删，原图不删
-		if err != nil {
-			return &tool.AfterToolResult{CustomResult: functionTools.ViewImageUndelivered(err)}, nil
-		}
-		msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
-		msg.AddImageData(data, "auto", img.Format)
-		if err := enqueue(ctx, msg); err != nil {
-			return &tool.AfterToolResult{CustomResult: functionTools.ViewImageUndelivered(err)}, nil
-		}
+// appendFlightStatus 将当前会话的在途及近期结束的后台任务摘要追加到状态栏。
+func (r *runtimeState) appendFlightStatus(ctx context.Context, status *string) {
+	if r.tasks == nil {
+		return
+	}
+	r.tasks.AppendFlightStatus(ctx, status)
+}
+
+// beforeTaskRunWait 在 BeforeModel 状态栏生成前检查并阻塞等待在途后台 Worker（由 AfterModelGuard 置位触发）。
+func (r *runtimeState) beforeTaskRunWait(ctx context.Context) error {
+	if r.tasks == nil {
+		return nil
+	}
+	inv, _ := agent.InvocationFromContext(ctx)
+	waited, err := r.tasks.BeforeModelWait(ctx, inv)
+	if waited || err != nil {
+		r.clearTaskRunNotice(scopeFromInv(inv))
+	}
+	return err
+}
+
+// appendTaskRunNudge 将阻塞等待结束后生成的非持久化 [TASKRUN] 唤醒消息追加在状态栏之后。
+func (r *runtimeState) appendTaskRunNudge(ctx context.Context, req *model.Request) {
+	if r.tasks == nil {
+		return
+	}
+	inv, _ := agent.InvocationFromContext(ctx)
+	r.tasks.AppendPendingNudge(inv, req)
+}
+
+// afterTaskRunGuard 在仍有后台 Worker 运行时拦截早产终态回复，回滚流式尾增量并提示等待中。
+func (r *runtimeState) afterTaskRunGuard(ctx context.Context, args *model.AfterModelArgs) (*model.AfterModelResult, error) {
+	if r.tasks == nil {
 		return nil, nil
 	}
+	inv, _ := agent.InvocationFromContext(ctx)
+	res, blocked := r.tasks.AfterModelGuard(ctx, inv, args)
+	if !blocked {
+		return nil, nil
+	}
+	scope := scopeFromInv(inv)
+	r.sink.emitDiscardDeltas(scope)
+	r.sink.emitNotice(scope, Notice{
+		Kind:   NoticeWarning,
+		Source: NoticeSourceTaskRun,
+		Code:   NoticeCodeTaskRunWaiting,
+	})
+	r.pullAndEnqueueSteer(ctx, inv)
+	return res, nil
+}
+
+// clearTaskRunNotice 仅清除本守卫设置的等待中提示，避免误清其它来源通知。
+func (r *runtimeState) clearTaskRunNotice(scope EventScope) {
+	r.sink.emitNotice(scope, Notice{
+		Kind:   NoticeNone,
+		Source: NoticeSourceTaskRun,
+	})
 }

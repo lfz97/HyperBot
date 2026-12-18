@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 
@@ -325,7 +326,7 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 		t.Fatalf("Init: %v", err)
 	}
 
-	key := SessionKey{AgentID: testAgentID, UserID: "uid-rebuild", SessionID: "chat-rebuild"}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-rebuild", SessionID: "chat-rebuild"}
 	if _, ok := gw.Submit(key, "long task"); !ok {
 		t.Fatal("Submit failed")
 	}
@@ -353,7 +354,7 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 	}
 
 	// 2. turn 内宿主工具（mcp_upsert）原子写盘并登记目录、提示 /reload 生效，绝不中途驱逐或关闭 oldEng
-	res, err := gw.toolUpsertMCP(context.Background(), testAgentID, mcpUpsertRequest{
+	res, err := gw.newHostToolset().upsertMCP(testAgentID, mcpUpsertRequest{
 		Kind:     "http",
 		Name:     "docs",
 		Endpoint: "https://mcp.example.com",

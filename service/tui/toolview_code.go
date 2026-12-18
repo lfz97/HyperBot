@@ -18,20 +18,20 @@ import (
 // codeStyle 构建代码块语法高亮主题样式。
 var codeStyle = sync.OnceValue(func() *chroma.Style {
 	s, _ := chroma.NewStyle("hyperbot", chroma.StyleEntries{
-		chroma.Text:          "#BFBCC8",
-		chroma.Comment:       "#605F6B",
-		chroma.Keyword:       "#00A4FF",
-		chroma.KeywordType:   "#4FBEFE",
-		chroma.LiteralString: "#E8FE96",
-		chroma.LiteralNumber: "#00FFB2",
-		chroma.Name:          "#BFBCC8",
-		chroma.NameFunction:  "#12C78F",
-		chroma.NameClass:     "#6B50FF",
-		chroma.NameBuiltin:   "#FF60FF",
-		chroma.NameTag:       "#FF60FF",
-		chroma.NameAttribute: "#4FBEFE",
-		chroma.Operator:      "#BFBCC8",
-		chroma.Punctuation:   "#E8FE96",
+		chroma.Text:          hexFgSubtle,
+		chroma.Comment:       hexFgMostSubtle,
+		chroma.Keyword:       hexInfo,
+		chroma.KeywordType:   hexSyntaxType,
+		chroma.LiteralString: hexSyntaxString,
+		chroma.LiteralNumber: hexSuccess,
+		chroma.Name:          hexFgSubtle,
+		chroma.NameFunction:  hexSuccessSubtle,
+		chroma.NameClass:     hexPrimary,
+		chroma.NameBuiltin:   hexSyntaxAccent,
+		chroma.NameTag:       hexSyntaxAccent,
+		chroma.NameAttribute: hexSyntaxType,
+		chroma.Operator:      hexFgSubtle,
+		chroma.Punctuation:   hexSyntaxString,
 	})
 	return s
 })
@@ -97,9 +97,6 @@ func chromaFormatter(bg color.Color) chroma.Formatter {
 
 // codeBlockLines 渲染带右对齐行号的高亮代码块并按上限截断。
 func codeBlockLines(path, content string, startLine, avail int) []string {
-	if avail < 10 {
-		avail = 10
-	}
 	if startLine < 1 {
 		startLine = 1
 	}
@@ -126,7 +123,7 @@ func codeBlockLines(path, content string, startLine, avail int) []string {
 		out = append(out, num+"  "+body)
 	}
 	if total > blockMaxLines {
-		note := fmt.Sprintf("… %d lines total, showing first %d", total, blockMaxLines)
+		note := truncationNote(total)
 		out = append(out, colorText(cFgMostSubtle,
 			fmt.Sprintf("%*s  %s", numW, "", truncateRunes(note, bodyW))))
 	}

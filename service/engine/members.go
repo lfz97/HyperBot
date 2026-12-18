@@ -6,7 +6,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/models"
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -31,8 +31,17 @@ type agentRole struct {
 	callbacks []llmagent.Option
 }
 
+// newTokenCounter 构造 BPE 计数器；构造失败时返回无类型 nil，避免向 model.TokenCounter 存入 typed-nil 指针。
+func newTokenCounter(modelName string) model.TokenCounter {
+	counter, err := tiktoken.New(modelName)
+	if err != nil {
+		return nil
+	}
+	return counter
+}
+
 // buildAgent 按角色配置构造 LLMAgent 实例。
-func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*llmagent.LLMAgent, error) {
+func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, counter model.TokenCounter) (*llmagent.LLMAgent, error) {
 	tools := make([]tool.Tool, 0, len(r.builtinTools)+len(role.extraTools))
 	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
@@ -41,8 +50,6 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model) (*ll
 	toolsets := make([]tool.ToolSet, 0, len(role.toolsets)+len(mcps))
 	toolsets = append(toolsets, role.toolsets...)
 	toolsets = append(toolsets, mcps...)
-
-	counter, _ := tiktoken.New(modelConfig.Model)
 
 	opts := []llmagent.Option{
 		llmagent.WithGenerationConfig(buildGenerationConfig(modelConfig)), llmagent.WithTools(tools),
@@ -100,18 +107,18 @@ func buildGenerationConfig(modelConfig config.Model) model.GenerationConfig {
 	return genCfg
 }
 
-func (r *runtimeState) initMainAgentWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {
+func (r *runtimeState) initMainAgentWith(modelConfig config.Model, counter model.TokenCounter) (*llmagent.LLMAgent, error) {
 	extra := make([]tool.Tool, 0, 16)
 	if r.memoryService != nil {
 		extra = append(extra, r.memoryService.Tools()...)
 	}
-	extra = append(extra, functionTools.GetTodoTools()...)
+	extra = append(extra, functions.GetTodoTools()...)
 	if r.tasks != nil {
 		extra = append(extra, r.tasks.Tools()...)
 	}
 	// 仅主 agent 注册 view_image，Worker 无可延续的用户对话流接收图片
 	if modelConfig.Vision {
-		extra = append(extra, functionTools.GetViewImageToolsInDir(r.workspace)...)
+		extra = append(extra, functions.GetViewImageToolsInDir(r.workspace)...)
 	}
 
 	// 宿主级工具只挂主 agent：Worker 是无状态后台执行体，不持有控制面能力
@@ -124,19 +131,19 @@ func (r *runtimeState) initMainAgentWith(modelConfig config.Model) (*llmagent.LL
 		toolsets:    r.builtinToolsets,
 		skillRepo:   r.mainSkillRepo(),
 		withGoal:    true,
-		callbacks:   r.mainCallbacksWith(modelConfig),
-	}, modelConfig)
+		callbacks:   r.mainCallbacksWith(modelConfig, counter),
+	}, modelConfig, counter)
 }
 
-func (r *runtimeState) initWorkerWith(modelConfig config.Model) (*llmagent.LLMAgent, error) {
+func (r *runtimeState) initWorkerWith(modelConfig config.Model, counter model.TokenCounter) (*llmagent.LLMAgent, error) {
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
 		prompt:      r.workerPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
 		toolsets:    r.workerToolsets,
 		skillRepo:   r.skillRepo,
-		callbacks:   r.workerCallbacksWith(modelConfig),
-	}, modelConfig)
+		callbacks:   r.workerCallbacksWith(modelConfig, counter),
+	}, modelConfig, counter)
 }
 
 const (

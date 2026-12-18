@@ -106,7 +106,7 @@ const testDiff = `--- a/x.go
 
 func TestResultPartsDiffRouting(t *testing.T) {
 	r := testRenderer(ToolMapper{Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}})
-	rows, blocks := r.resultParts("edit_file", `{"Diff":`+strconv.Quote(testDiff)+`}`)
+	rows, blocks, _ := r.resultParts("edit_file", `{"Diff":`+strconv.Quote(testDiff)+`}`)
 	if len(rows) != 0 || len(blocks) != 1 {
 		t.Fatalf("want 0 rows 1 block, got %d rows %d blocks", len(rows), len(blocks))
 	}
@@ -117,7 +117,7 @@ func TestResultPartsDiffRouting(t *testing.T) {
 
 func TestResultPartsLongTextRouting(t *testing.T) {
 	r := testRenderer(ToolMapper{Name: "exec", In: []string{"Cmd"}, Out: []string{"Output"}})
-	rows, blocks := r.resultParts("exec", `{"Output":"total 24\ndrwxr-xr-x 5\n-rw-r--r-- 1"}`)
+	rows, blocks, _ := r.resultParts("exec", `{"Output":"total 24\ndrwxr-xr-x 5\n-rw-r--r-- 1"}`)
 	if len(rows) != 0 || len(blocks) != 1 || blocks[0].isDiff {
 		t.Fatalf("want 1 text block, got rows=%#v blocks=%#v", rows, blocks)
 	}
@@ -125,7 +125,7 @@ func TestResultPartsLongTextRouting(t *testing.T) {
 
 func TestResultPartsScalarRow(t *testing.T) {
 	r := testRenderer(ToolMapper{Name: "write_file", In: []string{"Path"}, Out: []string{"BytesWritten"}})
-	rows, blocks := r.resultParts("write_file", `{"BytesWritten":1234}`)
+	rows, blocks, _ := r.resultParts("write_file", `{"BytesWritten":1234}`)
 	if len(rows) != 1 || rows[0].key != "BytesWritten" || rows[0].val != "1234" || len(blocks) != 0 {
 		t.Fatalf("want scalar row, got rows=%#v blocks=%#v", rows, blocks)
 	}
@@ -133,11 +133,11 @@ func TestResultPartsScalarRow(t *testing.T) {
 
 func TestResultPartsNonObjectResult(t *testing.T) {
 	r := testRenderer()
-	_, blocks := r.resultParts("raw", `"line1\nline2\nline3"`)
+	_, blocks, _ := r.resultParts("raw", `"line1\nline2\nline3"`)
 	if len(blocks) != 1 || blocks[0].isDiff {
 		t.Fatalf("want text block, got %#v", blocks)
 	}
-	rows, _ := r.resultParts("raw", `plain result`)
+	rows, _, _ := r.resultParts("raw", `plain result`)
 	if len(rows) != 1 || rows[0].key != "result" || rows[0].val != "plain result" {
 		t.Fatalf("want result fallback row, got %#v", rows)
 	}
@@ -146,7 +146,7 @@ func TestResultPartsNonObjectResult(t *testing.T) {
 func TestResultPartsEmpty(t *testing.T) {
 	r := testRenderer()
 	for _, s := range []string{"", "{}", "()", "   "} {
-		if rows, blocks := r.resultParts("x", s); len(rows) != 0 || len(blocks) != 0 {
+		if rows, blocks, _ := r.resultParts("x", s); len(rows) != 0 || len(blocks) != 0 {
 			t.Fatalf("want nothing for %q, got %#v %#v", s, rows, blocks)
 		}
 	}
@@ -343,7 +343,7 @@ func TestExpandJSONList(t *testing.T) {
 
 func TestResultPartsListExpansion(t *testing.T) {
 	r := testRenderer(ToolMapper{Name: "glob", In: []string{"Regex"}, Out: []string{"Matches"}})
-	rows, blocks := r.resultParts("glob", `{"Matches":"[\"a.go\",\"b.go\",\"c.go\"]"}`)
+	rows, blocks, _ := r.resultParts("glob", `{"Matches":"[\"a.go\",\"b.go\",\"c.go\"]"}`)
 	if len(rows) != 0 || len(blocks) != 1 {
 		t.Fatalf("want 0 rows 1 block, got rows=%#v blocks=%#v", rows, blocks)
 	}

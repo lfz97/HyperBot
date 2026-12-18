@@ -193,11 +193,11 @@ func (t *transcriptTaskRunTool) Call(ctx context.Context, args []byte) (any, err
 		Limit int    `json:"limit"`
 	}
 	if uErr := json.Unmarshal(args, &in); uErr != nil || strings.TrimSpace(in.ID) == "" {
-		return res, err
+		return res, nil
 	}
 	run, getErr := t.ctrl.Get(ctx, strings.TrimSpace(in.ID))
 	if getErr != nil || run == nil || strings.TrimSpace(run.ChildSessionID) == "" {
-		return res, err
+		return res, nil
 	}
 
 	limit := normalizeTranscriptLimit(in.Limit)
@@ -220,7 +220,7 @@ func (t *transcriptTaskRunTool) Call(ctx context.Context, args []byte) (any, err
 		session.WithEventNum(limit),
 	)
 	if sErr != nil || child == nil {
-		return res, err
+		return res, nil
 	}
 
 	events := child.GetEvents()
@@ -268,9 +268,6 @@ func buildTranscriptEvents(events []event.Event) []transcriptEvent {
 }
 
 func mergeTranscriptMsg(out *transcriptEvent, msg model.Message) {
-	if out == nil {
-		return
-	}
 	if out.Role == "" && msg.Role != "" {
 		out.Role = msg.Role
 	}

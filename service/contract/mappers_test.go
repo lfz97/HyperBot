@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"HyperBot/service/tui"
 
@@ -23,10 +23,10 @@ var schemaExempt = map[string]bool{
 }
 
 func realTools() []tool.Tool {
-	tools := functionTools.GetFileOperationsTools()
-	tools = append(tools, functionTools.GetFileSystemTools()...)
-	tools = append(tools, functionTools.GetTodoTools()...)
-	tools = append(tools, functionTools.GetViewImageTools()...)
+	tools := functions.GetFileOperationsTools()
+	tools = append(tools, functions.GetFileSystemTools()...)
+	tools = append(tools, functions.GetTodoTools()...)
+	tools = append(tools, functions.GetViewImageTools()...)
 	tools = append(tools, localexec.LocalExec().Tools(context.Background())...)
 	return tools
 }

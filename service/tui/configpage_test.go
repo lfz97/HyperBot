@@ -40,9 +40,9 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 
 	// 切换 apitype (index 3) 与 vision (index 6)
 	tu.cfgPage.focus = 3
-	tu.configPageKeyHandler(tea.KeyPressMsg{Code: tea.KeyRight})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
 	tu.cfgPage.focus = 6
-	tu.configPageKeyHandler(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 
 	// 清空 reasoning_effort (index 5)
 	tu.cfgPage.fields[5].input.SetValue("")
@@ -156,15 +156,7 @@ func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 		bootstrap: &api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}},
 		config: &api.ConfigState{
 			State: api.BootConfigNeeded,
-			Fields: map[string]string{
-				"model":            "deepseek-reasoner",
-				"baseurl":          "https://api.deepseek.com",
-				"apikey":           "sk-template",
-				"apitype":          "openai",
-				"contextwindow":    "1000000",
-				"reasoning_effort": "max",
-				"vision":           "false",
-			},
+			Fields: defaultTestModelFields("sk-template", "max"),
 		},
 	}
 	tu := NewTui(fv)
@@ -228,15 +220,7 @@ func (v *firstRunView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
 		return api.ConfigState{
 			State: api.BootConfigNeeded,
-			Fields: map[string]string{
-				"model":            "deepseek-reasoner",
-				"baseurl":          "https://api.deepseek.com",
-				"apikey":           "sk-template",
-				"apitype":          "openai",
-				"contextwindow":    "1000000",
-				"reasoning_effort": "max",
-				"vision":           "false",
-			},
+			Fields: defaultTestModelFields("sk-template", "max"),
 		}
 	}
 	return api.ConfigState{State: api.BootReady}
@@ -307,8 +291,8 @@ func TestFirstRunConfigToChatFlow(t *testing.T) {
 	if !tgt.Valid() || tgt.AgentID != "main" || tgt.UserID != "uid-new" {
 		t.Fatalf("target after first run = %+v", tgt)
 	}
-	if !tu.submitInput("hello") {
-		t.Fatal("submitInput after first run failed")
+	if !tu.engine.SubmitInput(tu.currentTarget(), "hello") {
+		t.Fatal("SubmitInput after first run failed")
 	}
 	if fv.lastKey != tgt {
 		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
@@ -335,15 +319,7 @@ func (v *configToPickerView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
 		return api.ConfigState{
 			State: api.BootConfigNeeded,
-			Fields: map[string]string{
-				"model":            "deepseek-reasoner",
-				"baseurl":          "https://api.deepseek.com",
-				"apikey":           "",
-				"apitype":          "openai",
-				"contextwindow":    "1000000",
-				"reasoning_effort": "max",
-				"vision":           "false",
-			},
+			Fields: defaultTestModelFields("", "max"),
 		}
 	}
 	return api.ConfigState{State: api.BootReady}
@@ -405,8 +381,8 @@ func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
 	if !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-new" {
 		t.Fatalf("target after picking agent = %+v", tgt)
 	}
-	if !tu.submitInput("hello ops") {
-		t.Fatal("submitInput failed after picking agent")
+	if !tu.engine.SubmitInput(tu.currentTarget(), "hello ops") {
+		t.Fatal("SubmitInput failed after picking agent")
 	}
 	if fv.lastKey != tgt {
 		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
@@ -436,15 +412,7 @@ func (v *configToCreateView) ConfigState(agentID string) api.ConfigState {
 	if v.saved == nil {
 		return api.ConfigState{
 			State: api.BootConfigNeeded,
-			Fields: map[string]string{
-				"model":            "deepseek-reasoner",
-				"baseurl":          "https://api.deepseek.com",
-				"apikey":           "",
-				"apitype":          "openai",
-				"contextwindow":    "1000000",
-				"reasoning_effort": "max",
-				"vision":           "false",
-			},
+			Fields: defaultTestModelFields("", "max"),
 		}
 	}
 	return api.ConfigState{State: api.BootReady}
@@ -518,8 +486,8 @@ func TestFirstRunConfigToCreateAgentFlow(t *testing.T) {
 	if !tgt.Valid() || tgt.AgentID != "ops-bot" || tgt.UserID != "uid-zero" {
 		t.Fatalf("target after creating agent = %+v", tgt)
 	}
-	if !tu.submitInput("hello created") {
-		t.Fatal("submitInput failed after creating agent")
+	if !tu.engine.SubmitInput(tu.currentTarget(), "hello created") {
+		t.Fatal("SubmitInput failed after creating agent")
 	}
 	if fv.lastKey != tgt {
 		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)

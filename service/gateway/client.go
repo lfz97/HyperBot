@@ -6,27 +6,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
+	"HyperBot/service/engine/config"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
-)
-
-const (
-	BootBooting      = api.BootBooting
-	BootConfigNeeded = api.BootConfigNeeded
-	BootReady        = api.BootReady
-)
-
-// 网关层交互事件与本地会话通知常量（不属于执行内核领域）。
-const (
-	RecSlash              = api.RecSlash
-	NoticeNewConversation = api.NoticeNewConversation
-	NoticeCancelled       = api.NoticeCancelled
-	NoticeClear           = api.NoticeClear
 )
 
 var _ api.Client = (*Gateway)(nil)
@@ -90,20 +77,40 @@ func toAPITodos(items []todo.Item) []api.TodoItem {
 	return out
 }
 
+func sortedModelPresets(models map[string]config.Model, currentPreset string) []api.ModelPreset {
+	if len(models) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(models))
+	items := make([]api.ModelPreset, 0, len(names))
+	for _, name := range names {
+		m := models[name]
+		items = append(items, api.ModelPreset{
+			Preset:        name,
+			Model:         m.Model,
+			APIType:       m.APIType,
+			ContextWindow: m.ContextWindow,
+			Vision:        m.Vision,
+			Current:       currentPreset != "" && name == currentPreset,
+		})
+	}
+	return items
+}
+
 // Bootstrap 返回启动态与 Agent 列表，供客户端初始化视图路由。
 func (g *Gateway) Bootstrap() api.BootstrapState {
 	g.mu.Lock()
 	state := g.bootState
-	cfg := g.catalog.Clone()
+	cfg := g.catalog
 	infos := make(map[string]engine.RuntimeInfo, len(g.agents))
 	for id, slot := range g.agents {
-		if slot != nil && slot.eng != nil {
+		if slot.eng != nil {
 			infos[id] = slot.info
 		}
 	}
 	runningAgents := make(map[string]bool)
 	for key, room := range g.rooms {
-		if room == nil || key.AgentID == "" {
+		if key.AgentID == "" {
 			continue
 		}
 		room.mu.Lock()
@@ -129,22 +136,17 @@ func (g *Gateway) Bootstrap() api.BootstrapState {
 	for _, id := range ids {
 		summary := api.AgentSummary{
 			ID:      id,
-			Name:    id,
+			Name:    cfg.AgentDisplayName(id),
 			Running: runningAgents[id],
 		}
 		if info, ok := infos[id]; ok {
 			summary.Model = info.Model
 		}
-		if cfg != nil {
-			if ag, ok := cfg.Agents[id]; ok {
-				summary.Name = cfg.AgentDisplayName(id)
-				if summary.Model == "" {
-					if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
-						summary.Model = preset.Model
-					} else {
-						summary.Model = ag.Model
-					}
-				}
+		if ag, ok := cfg.Agents[id]; ok && summary.Model == "" {
+			if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
+				summary.Model = preset.Model
+			} else {
+				summary.Model = ag.Model
 			}
 		}
 		bs.Agents = append(bs.Agents, summary)
@@ -185,7 +187,7 @@ func (g *Gateway) Notice(key api.SessionKey) api.Notice {
 		n = room.noticeSnapshot()
 	}
 	g.mu.Lock()
-	global := g.globalNotice
+	global := g.globalNotice.current
 	g.mu.Unlock()
 	if global.SetAt.After(n.SetAt) {
 		n = global
@@ -200,7 +202,7 @@ func (g *Gateway) ConfigState(agentID string) api.ConfigState {
 	g.mu.Unlock()
 
 	var fields map[string]string
-	if g.store != nil && (state == BootConfigNeeded || state == BootReady) {
+	if g.store != nil && (state == api.BootConfigNeeded || state == api.BootReady) {
 		fields = g.store.ModelFields(strings.TrimSpace(agentID))
 	}
 	return api.ConfigState{State: state, Fields: fields}
@@ -209,7 +211,7 @@ func (g *Gateway) ConfigState(agentID string) api.ConfigState {
 // Models 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
 func (g *Gateway) Models(agentID string) []api.ModelPreset {
 	g.mu.Lock()
-	cfg := g.catalog.Clone()
+	cfg := g.catalog
 	g.mu.Unlock()
 	if cfg == nil && g.store != nil {
 		cfg = g.store.Snapshot()
@@ -221,32 +223,10 @@ func (g *Gateway) Models(agentID string) []api.ModelPreset {
 	var currentPreset string
 	if targetID := strings.TrimSpace(agentID); targetID != "" {
 		if ag, ok := cfg.Agents[targetID]; ok {
-			currentPreset = strings.TrimSpace(ag.Model)
-			if currentPreset == "" {
-				currentPreset = DefaultModelPreset
-			}
+			currentPreset = ag.modelPreset()
 		}
 	}
-
-	names := make([]string, 0, len(cfg.Models))
-	for name := range cfg.Models {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	items := make([]api.ModelPreset, 0, len(names))
-	for _, name := range names {
-		m := cfg.Models[name]
-		items = append(items, api.ModelPreset{
-			Preset:        name,
-			Model:         m.Model,
-			APIType:       m.APIType,
-			ContextWindow: m.ContextWindow,
-			Vision:        m.Vision,
-			Current:       name == currentPreset,
-		})
-	}
-	return items
+	return sortedModelPresets(cfg.Models, currentPreset)
 }
 
 // ModelPresetFields 返回指定模型预设的 7 项可编辑表单字段（供 /model 内按 e 编辑使用）。
@@ -266,7 +246,7 @@ func (g *Gateway) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool)
 		return api.StartupInfo{}, false
 	}
 	g.mu.Lock()
-	if g.bootState != BootReady || g.closing || g.catalog == nil {
+	if g.bootState != api.BootReady || g.closing || g.catalog == nil {
 		g.mu.Unlock()
 		return api.StartupInfo{}, false
 	}
@@ -327,12 +307,12 @@ func (g *Gateway) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.
 	if !allWorkspaces {
 		workspaceFilter = g.currentWorkDir(key.AgentID)
 	}
-	metas, err := g.ListSessionsFor(context.Background(), key.AgentID, key.UserID, workspaceFilter)
+	metas, err := g.listSessionsNormalized(context.Background(), key.AgentID, key.UserID, workspaceFilter)
 	if err != nil {
 		if !errors.Is(err, engine.ErrEngineNotReady) {
 			g.noticeForKey(key, engine.Notice{
 				Kind:   engine.NoticeWarning,
-				Code:   "resume_failed",
+				Code:   api.NoticeCodeResumeFailed,
 				Params: map[string]string{"err": err.Error()},
 			})
 		}
@@ -350,9 +330,9 @@ func (g *Gateway) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.
 		})
 	}
 	if len(items) == 0 {
-		code := "resume_empty"
+		code := api.NoticeCodeResumeEmpty
 		if allWorkspaces {
-			code = "resume_empty_all"
+			code = api.NoticeCodeResumeEmptyAll
 		}
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: code})
 		return nil

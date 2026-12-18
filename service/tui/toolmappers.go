@@ -11,7 +11,7 @@ var paramMappers = []ToolMapper{
 	{Name: "edit_file", In: []string{"Path"}, Out: []string{"Diff"}},
 	{Name: "grep", In: []string{"Path", "Regex"}}, // 结果为数字键（"0"~"N"），Out 留 nil 走数值排序兜底
 	{Name: "delete_file", In: []string{"Path"}, Out: []string{"Deleted"}},
-	{Name: "file_stat", In: []string{"Path"}, Out: []string{"Name", "Size", "IsDir", "Mode", "ModeTime"}},
+	{Name: "file_stat", In: []string{"Path"}, Out: []string{"Name", "Size", "IsDir", "Mode", "ModTime"}},
 	{Name: "diff_files", In: []string{"PathA", "PathB"}, Out: []string{"Diff", "Message"}},
 	{Name: "list_dir", In: []string{"Path"}, Out: []string{"Files"}},
 	{Name: "make_dir", In: []string{}, Out: []string{"Created"}},

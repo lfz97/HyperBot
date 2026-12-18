@@ -86,15 +86,6 @@ func (m *Manager) BeforeModelWait(ctx context.Context, inv *agent.Invocation) (b
 	rawIDs, _ := inv.GetState(guardPendingRunIDsKey)
 	inv.SetState(guardPendingRunIDsKey, []string(nil))
 	targetIDs, _ := rawIDs.([]string)
-	if len(targetIDs) == 0 {
-		active, err := m.activeSessionRuns(ctx, inv)
-		if err != nil || len(active) == 0 {
-			return false, nil
-		}
-		for _, r := range active {
-			targetIDs = append(targetIDs, r.ID)
-		}
-	}
 
 	// 若目标在两次回调间隙已提前结束，直接收集结果无需阻塞
 	finished, stillRunning := m.splitTerminalRuns(ctx, targetIDs)
@@ -144,9 +135,6 @@ func (m *Manager) AppendPendingNudge(inv *agent.Invocation, req *model.Request) 
 }
 
 func (m *Manager) activeSessionRuns(ctx context.Context, inv *agent.Invocation) ([]taskrun.Run, error) {
-	if inv == nil || inv.Session == nil {
-		return nil, nil
-	}
 	runs, err := m.controller.List(ctx, taskrun.ListFilter{
 		OwnerUserID:     inv.Session.UserID,
 		ParentSessionID: inv.Session.ID,
@@ -180,9 +168,6 @@ func (m *Manager) splitTerminalRuns(ctx context.Context, ids []string) (finished
 
 // waitAny 并发等待 runIDs 中的任意一个进入终态；一旦首个完成或外层 ctx 取消，立即取消其余等待并收回 goroutine。
 func (m *Manager) waitAny(ctx context.Context, runIDs []string) error {
-	if len(runIDs) == 0 {
-		return nil
-	}
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -225,9 +210,6 @@ func (m *Manager) waitAny(ctx context.Context, runIDs []string) error {
 
 // blockedControlResponse 构造控制用响应：将 Done 置为 false 且清空 Choices，复用框架 goal 机制让事件循环进入下一轮。
 func blockedControlResponse(src *model.Response) *model.Response {
-	if src == nil {
-		return &model.Response{Done: false}
-	}
 	rsp := src.Clone()
 	rsp.Done = false
 	rsp.IsPartial = false
@@ -237,9 +219,6 @@ func blockedControlResponse(src *model.Response) *model.Response {
 }
 
 func zeroProgressCount(inv *agent.Invocation) int {
-	if inv == nil {
-		return 0
-	}
 	raw, ok := inv.GetState(guardZeroProgressKey)
 	if !ok {
 		return 0

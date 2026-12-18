@@ -8,20 +8,46 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// 展开 tab 为 4 空格，避免宽度测量计为 0 列而终端按制表位展开导致超宽。
+const tabSpaces = "    "
+
+const (
+	hexPrimary       = "#6B50FF"
+	hexInfo          = "#00A4FF"
+	hexSuccess       = "#00FFB2"
+	hexSuccessSubtle = "#12C78F"
+	hexError         = "#EB4268"
+	hexWarning       = "#F5EF34"
+	hexFgBase        = "#ECEBF0"
+	hexFgSubtle      = "#BFBCC8"
+	hexFgMuted       = "#858392"
+	hexFgMostSubtle  = "#605F6B"
+	hexOnPrimary     = "#FFFAF1"
+	hexUserFg        = "#DDD8FF"
+
+	hexRuleBorder    = "#3A3943"
+	hexCodeInlineBg  = "#333333"
+	hexCodeBlockBg   = "#262626"
+	hexSyntaxType    = "#4FBEFE"
+	hexSyntaxString  = "#E8FE96"
+	hexSyntaxAccent  = "#FF60FF"
+	hexSyntaxReserve = "#FF84FF"
+)
+
 var (
-	cPrimary       = lipgloss.Color("#6B50FF")
+	cPrimary       = lipgloss.Color(hexPrimary)
 	cAccent        = lipgloss.Color("62")
-	cInfo          = lipgloss.Color("#00A4FF")
-	cSuccess       = lipgloss.Color("#00FFB2")
-	cSuccessSubtle = lipgloss.Color("#12C78F")
-	cError         = lipgloss.Color("#EB4268")
-	cWarning       = lipgloss.Color("#F5EF34")
-	cFgBase        = lipgloss.Color("#ECEBF0")
-	cFgSubtle      = lipgloss.Color("#BFBCC8")
-	cFgMuted       = lipgloss.Color("#858392")
-	cFgMostSubtle  = lipgloss.Color("#605F6B")
-	cOnPrimary     = lipgloss.Color("#FFFAF1")
-	cUserFg        = lipgloss.Color("#DDD8FF")
+	cInfo          = lipgloss.Color(hexInfo)
+	cSuccess       = lipgloss.Color(hexSuccess)
+	cSuccessSubtle = lipgloss.Color(hexSuccessSubtle)
+	cError         = lipgloss.Color(hexError)
+	cWarning       = lipgloss.Color(hexWarning)
+	cFgBase        = lipgloss.Color(hexFgBase)
+	cFgSubtle      = lipgloss.Color(hexFgSubtle)
+	cFgMuted       = lipgloss.Color(hexFgMuted)
+	cFgMostSubtle  = lipgloss.Color(hexFgMostSubtle)
+	cOnPrimary     = lipgloss.Color(hexOnPrimary)
+	cUserFg        = lipgloss.Color(hexUserFg)
 
 	cToolLineIn  = cFgMostSubtle
 	cToolLineOut = cSuccessSubtle

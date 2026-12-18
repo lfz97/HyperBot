@@ -26,6 +26,7 @@ func NewSQLiteMemoryService(dbPath string) (*memorysqlite.Service, error) {
 		memorysqlite.WithToolEnabled(memory.DeleteToolName, true),
 	)
 	if err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("create sqlite memory service: %w", err)
 	}
 	return service, nil

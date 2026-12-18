@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
-	functionTools "HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/functions"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -244,7 +244,7 @@ func TestPullSteerIntegrationWithAfterToolMessagesAndViewImage(t *testing.T) {
 		function.WithName("echo_tool"),
 		function.WithDescription("echo"),
 	)
-	viewTools := functionTools.GetViewImageToolsInDir(ws)
+	viewTools := functions.GetViewImageToolsInDir(ws)
 
 	mdl := &steerScriptedModel{
 		responses: []*model.Response{
@@ -264,7 +264,7 @@ func TestPullSteerIntegrationWithAfterToolMessagesAndViewImage(t *testing.T) {
 							{
 								ID:       "call-view",
 								Type:     "function",
-								Function: model.FunctionDefinitionParam{Name: functionTools.ViewImageToolName, Arguments: []byte(`{"path":"pic.png"}`)},
+								Function: model.FunctionDefinitionParam{Name: functions.ViewImageToolName, Arguments: []byte(`{"path":"pic.png"}`)},
 							},
 						},
 					},

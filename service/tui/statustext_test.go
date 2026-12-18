@@ -7,16 +7,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// assertNoWideLine 断言逐行显示宽度不超过 limit。
-func assertNoWideLine(t *testing.T, out string, limit int) {
-	t.Helper()
-	for i, ln := range strings.Split(out, "\n") {
-		if w := ansi.StringWidth(ln); w > limit {
-			t.Fatalf("line %d overflows (width %d > %d): %q", i, w, limit, ansi.Strip(ln))
-		}
-	}
-}
-
 func TestErrTextWrapsWithinWidth(t *testing.T) {
 	text := strings.Repeat("connection reset by peer while streaming response chunk ", 12)
 	out := errText(text, 60)

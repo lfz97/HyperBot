@@ -1,4 +1,4 @@
-package functionTools
+package functions
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -25,11 +26,31 @@ const (
 )
 
 type fileInfo struct {
-	Name     string      `json:"Name"`
-	Size     int64       `json:"Size"`
-	IsDir    bool        `json:"IsDir"`
-	Mode     os.FileMode `json:"Mode"`
-	ModeTime string      `json:"ModTime"`
+	Name    string      `json:"Name"`
+	Size    int64       `json:"Size"`
+	IsDir   bool        `json:"IsDir"`
+	Mode    os.FileMode `json:"Mode"`
+	ModTime string      `json:"ModTime"`
+}
+
+func newFileInfo(info os.FileInfo) fileInfo {
+	return fileInfo{
+		Name:    info.Name(),
+		Size:    info.Size(),
+		IsDir:   info.IsDir(),
+		Mode:    info.Mode(),
+		ModTime: info.ModTime().String(),
+	}
+}
+
+func (f fileInfo) toStatMap() map[string]string {
+	return map[string]string{
+		"Name":    f.Name,
+		"Size":    strconv.FormatInt(f.Size, 10),
+		"IsDir":   strconv.FormatBool(f.IsDir),
+		"Mode":    f.Mode.String(),
+		"ModTime": f.ModTime,
+	}
 }
 
 type listDirRequest struct {
@@ -51,14 +72,7 @@ func listDirInDir(_ context.Context, workDir string, req listDirRequest) (map[st
 		if err != nil {
 			return nil, err
 		}
-		f := fileInfo{
-			Name:     info.Name(),
-			Size:     info.Size(),
-			IsDir:    info.IsDir(),
-			Mode:     info.Mode(),
-			ModeTime: info.ModTime().String(),
-		}
-		fileInfos = append(fileInfos, f)
+		fileInfos = append(fileInfos, newFileInfo(info))
 	}
 	jsonBytes, err := json.Marshal(fileInfos)
 	if err != nil {
@@ -184,7 +198,7 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 	if err != nil {
 		return nil, fmt.Errorf("invalid regex pattern: %w", err)
 	}
-	mathesFiles := []string{}
+	matchedFiles := []string{}
 	err = filepath.WalkDir(resolvedRoot, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -201,7 +215,7 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 		}
 		if !d.IsDir() {
 			if regex_p.MatchString(d.Name()) {
-				mathesFiles = append(mathesFiles, path)
+				matchedFiles = append(matchedFiles, path)
 			}
 		}
 		return nil
@@ -209,7 +223,7 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 	if err != nil {
 		return nil, fmt.Errorf("failed to walk directory: %w", err)
 	}
-	jsonBytes, err := json.Marshal(mathesFiles)
+	jsonBytes, err := json.Marshal(matchedFiles)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal results: %w", err)
 	}

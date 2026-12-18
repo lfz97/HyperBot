@@ -31,9 +31,6 @@ func (p *steerPullPlugin) Name() string {
 }
 
 func (p *steerPullPlugin) Register(r *plugin.Registry) {
-	if r == nil || p.onBoundary == nil {
-		return
-	}
 	r.AfterToolMessages(func(ctx context.Context, args *plugin.AfterToolMessagesArgs) (*plugin.AfterToolMessagesResult, error) {
 		if args != nil && args.Invocation != nil {
 			p.onBoundary(ctx, args.Invocation)

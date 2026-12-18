@@ -8,22 +8,16 @@ import (
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/event"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
 // ListSessions 查询指定用户会话元数据列表并按更新时间降序排列（原始文本与时间戳）。
 func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, fmt.Errorf("user id is required")
-	}
-	cfg := e.runtime.config.Load()
-	if cfg == nil || e.runtime.sessionService == nil {
-		return nil, ErrEngineNotReady
+	ctx, userID, err := e.prepareSessionCall(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	sessions, err := e.runtime.sessionService.ListSessions(
 		ctx,
@@ -64,16 +58,9 @@ func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta
 
 // LoadSession 加载指定用户会话的历史记录与待办清单快照，不持有任何 UI 展示状态。
 func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSnapshot, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil, fmt.Errorf("user id is required")
-	}
-	cfg := e.runtime.config.Load()
-	if cfg == nil || e.runtime.sessionService == nil {
-		return nil, ErrEngineNotReady
+	ctx, userID, err := e.prepareSessionCall(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	sess, err := e.runtime.sessionService.GetSession(
 		ctx,
@@ -102,7 +89,7 @@ func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSn
 func firstUserTextRaw(s *session.Session) string {
 	for i := range s.Events {
 		ev := &s.Events[i]
-		if ev.Author != "user" || ev.Response == nil {
+		if ev.Author != string(model.RoleUser) || ev.Response == nil {
 			continue
 		}
 		for _, ch := range ev.Response.Choices {
@@ -125,7 +112,7 @@ func replayEventToRecords(ev *event.Event) []Record {
 	if ev == nil || ev.Response == nil {
 		return nil
 	}
-	if ev.Author == "user" {
+	if ev.Author == string(model.RoleUser) {
 		for _, ch := range ev.Response.Choices {
 			msg := ch.Message
 			if msg.Content == "" {
@@ -144,7 +131,7 @@ func replayEventToRecords(ev *event.Event) []Record {
 	var out []Record
 	for _, ch := range ev.Response.Choices {
 		m := ch.Message
-		if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && m.Role != "tool" {
+		if strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 && m.Role != model.RoleTool {
 			continue
 		}
 		cloned := cloneMessage(m)

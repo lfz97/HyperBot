@@ -51,9 +51,7 @@ func (t *TUI) currentAgentLabel() string {
 func (t *TUI) syncBottomAgent() {
 	label := t.currentAgentLabel()
 	t.agentLabel.Store(&label)
-	if t.bottom != nil {
-		t.bottom.SetAgent(label)
-	}
+	t.bottom.SetAgent(label)
 }
 
 // currentAgentLabelSnapshot 供 pull goroutine 无锁读取当前 Agent 展示名。

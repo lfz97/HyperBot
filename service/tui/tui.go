@@ -44,6 +44,7 @@ type TUI struct {
 	agentCreate *agentCreatePage
 	modelList   *modelList
 	cfgPage     *configPage
+	modals      []modalOverlay
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
 	target atomic.Pointer[api.SessionKey]
@@ -96,6 +97,7 @@ func NewTui(view api.Client, opts ...Option) *TUI {
 		expand:      newExpandState(),
 		toolRender:  newToolRenderer(paramMappers),
 	}
+	t.modals = []modalOverlay{t.cfgPage, t.agentCreate, t.modelList, t.agentList, t.slashPopup, t.resume}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -129,24 +131,10 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t.keyMsgHandler(m)
 
 	case tea.PasteMsg:
-		if t.cfgPage.isVisible() {
-			// 配置页粘贴时清空预填值再覆盖，二选一项无输入框直接忽略。
-			if f := t.cfgPage.fields[t.cfgPage.focus]; !f.isChoice() {
-				f.input.Reset()
-				f.input, cmd = f.input.Update(m)
-			}
-			return t, cmd
+		if modal := t.activeModal(); modal != nil {
+			return modal.handlePaste(t, m)
 		}
-		if t.agentCreate != nil && t.agentCreate.isVisible() {
-			if !t.agentCreate.busy {
-				t.agentCreate.input.Reset()
-				t.agentCreate.input, cmd = t.agentCreate.input.Update(m)
-			}
-			return t, cmd
-		}
-		t.ta, cmd = t.ta.Update(m)
-		t.recalcComponentSize()
-		return t, cmd
+		return t.updateMainInput(m)
 
 	case tea.WindowSizeMsg:
 		t.width = m.Width
@@ -200,19 +188,16 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t, nil
 
 	case modelSwitchedMsg:
-		if ml := t.modelList; ml != nil {
-			ml.busy = false
-			if m.err != nil {
-				if ml.isVisible() {
-					ml.errText = m.err.Error()
-				}
-				return t, nil
+		ml := t.modelList
+		ml.busy = false
+		if m.err != nil {
+			if ml.isVisible() {
+				ml.errText = m.err.Error()
 			}
-			ml.visible = false
-			ml.errText = ""
-		} else if m.err != nil {
 			return t, nil
 		}
+		ml.visible = false
+		ml.errText = ""
 		t.refreshAfterMutation(true)
 		return t, nil
 
@@ -227,28 +212,23 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t, nil
 
 	case agentCreatedMsg:
-		wasModal := false
-		if p := t.agentCreate; p != nil {
-			wasModal = p.isVisible()
-			p.busy = false
-			if m.err != nil {
-				if wasModal {
-					p.errText = m.err.Error()
-				} else {
-					t.setLocalNotice(api.NoticeWarning, "agent_create_failed", map[string]string{"err": m.err.Error()})
-				}
-				return t, nil
+		p := t.agentCreate
+		wasModal := p.isVisible()
+		p.busy = false
+		if m.err != nil {
+			if wasModal {
+				p.errText = m.err.Error()
+			} else {
+				t.setLocalNotice(api.NoticeWarning, api.NoticeCodeAgentCreateFailed, map[string]string{"err": m.err.Error()})
 			}
-			p.visible = false
-			p.errText = ""
-			p.input.Blur()
-		} else if m.err != nil {
-			t.setLocalNotice(api.NoticeWarning, "agent_create_failed", map[string]string{"err": m.err.Error()})
 			return t, nil
 		}
+		p.visible = false
+		p.errText = ""
+		p.input.Blur()
 		t.syncBootstrapMeta()
 		t.enterAgent(m.agentID)
-		t.setLocalNotice(api.NoticeSuccess, "agent_created", map[string]string{"id": m.agentID})
+		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentCreated, map[string]string{"id": m.agentID})
 		t.refreshAfterMutation(false)
 		return t, nil
 

@@ -75,9 +75,6 @@ func (m *Manager) AppendFlightStatus(ctx context.Context, status *string) {
 }
 
 func (m *Manager) listSessionRuns(ctx context.Context) ([]taskrun.Run, error) {
-	if m == nil || m.controller == nil {
-		return nil, nil
-	}
 	// 仅统计当前会话所属的 task run，避免 /new 后残留旧任务
 	filter := taskrun.ListFilter{}
 	if inv, ok := agent.InvocationFromContext(ctx); ok && inv != nil && inv.Session != nil {

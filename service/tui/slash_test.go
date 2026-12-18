@@ -40,23 +40,11 @@ func (r *recordingView) StartGoal(key api.SessionKey, objective string) error {
 func newSlashTestTUI() (*TUI, *recordingView) {
 	e := &recordingView{}
 	ta, _ := NewPrettyTextArea(0, 1, 0)
-	tu := &TUI{
-		engine:      e,
-		ta:          ta,
-		vp:          NewPrettyViewport(0, 1),
-		slashPopup:  newSlashPopup(),
-		resume:      newResumeList(),
-		agentList:   newAgentList(),
-		agentCreate: newAgentCreatePage(),
-		modelList:   newModelList(),
-		cfgPage:     newConfigPage(),
-		expand:      newExpandState(),
-	}
+	tu := NewTui(e)
+	tu.ta = ta
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	return tu, e
 }
-
-func specialKey(code rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code} }
 
 func TestDispatchSlashGoal(t *testing.T) {
 	tt, e := newSlashTestTUI()
@@ -329,8 +317,8 @@ func TestSubmitAddressesClientOwnedTriple(t *testing.T) {
 	tt, e := newSlashTestTUI()
 	tt.setTarget(api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"})
 
-	if !tt.submitInput("hello") {
-		t.Fatal("submitInput failed")
+	if !tt.engine.SubmitInput(tt.currentTarget(), "hello") {
+		t.Fatal("SubmitInput failed")
 	}
 	if e.lastKey != (api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"}) {
 		t.Fatalf("submit addressed %+v, want the TUI-owned triple", e.lastKey)

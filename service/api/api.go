@@ -36,6 +36,72 @@ const (
 	TodoCompleted  = "completed"
 )
 
+// 共享结构化通知原因代码，供 boot / gateway / tui 统一引用。
+const (
+	NoticeCodeBusyNew    = "busy_new"
+	NoticeCodeBusyGoal   = "busy_goal"
+	NoticeCodeBusyClear  = "busy_clear"
+	NoticeCodeBusyResume = "busy_resume"
+	NoticeCodeBusyReload = "busy_reload"
+	NoticeCodeBusyModel  = "busy_model"
+
+	NoticeCodeModelSwitched     = "model_switched"
+	NoticeCodeModelAdded        = "model_added"
+	NoticeCodeModelUpdated      = "model_updated"
+	NoticeCodeModelUnknown      = "model_unknown"
+	NoticeCodeModelSwitchFailed = "model_switch_failed"
+
+	NoticeCodeQueueFull = "queue_full"
+
+	NoticeCodeAgentUnknown      = "agent_unknown"
+	NoticeCodeAgentSwitched     = "agent_switched"
+	NoticeCodeAgentCreated      = "agent_created"
+	NoticeCodeAgentCreateFailed = "agent_create_failed"
+	NoticeCodeAgentReloaded     = "agent_reloaded"
+	NoticeCodeAgentIgnored      = "agent_ignored"
+	NoticeCodeAgentStartFailed  = "agent_start_failed"
+
+	NoticeCodeConfigReloaded     = "config_reloaded"
+	NoticeCodeConfigReloadFailed = "config_reload_failed"
+	NoticeCodeReloadUsage        = "reload_usage"
+
+	NoticeCodeGoalUsage      = "goal_usage"
+	NoticeCodeGoalStarted    = "goal_started"
+	NoticeCodeGoalFailed     = "goal_failed"
+	NoticeCodeEngineNotReady = "engine_not_ready"
+
+	NoticeCodeResumeEmpty    = "resume_empty"
+	NoticeCodeResumeEmptyAll = "resume_empty_all"
+	NoticeCodeResumeFailed   = "resume_failed"
+	NoticeCodeResumed        = "resumed"
+
+	NoticeCodeObsUnsupported = "obs_unsupported"
+	NoticeCodeObsStartFailed = "obs_start_failed"
+	NoticeCodeObsEnabled     = "obs_enabled"
+
+	NoticeCodeSessionDBDirFailed   = "session_db_dir_failed"
+	NoticeCodeSessionServiceFailed = "session_service_failed"
+
+	NoticeCodeBootConfigFolderCreated = "boot_config_folder_created"
+	NoticeCodeBootSkillsFolderCreated = "boot_skills_folder_created"
+	NoticeCodeBootLogUnwritable       = "boot_log_unwritable"
+
+	NoticeCodeTaskRunWaiting = "taskrun_waiting"
+)
+
+// 共享模型配置表单字段键，供 gateway/ConfigStore 与 tui/configPage 对齐。
+const (
+	ModelFieldPreset          = "preset"
+	ModelFieldModel           = "model"
+	ModelFieldBaseURL         = "baseurl"
+	ModelFieldAPIKey          = "apikey"
+	ModelFieldAPIType         = "apitype"
+	ModelFieldContextWindow   = "contextwindow"
+	ModelFieldReasoningEffort = "reasoning_effort"
+	ModelFieldVision          = "vision"
+	ModelFieldAuthHeader      = "auth_header"
+)
+
 // SessionKey 唯一标识客户端与网关之间共享的会话寻址三元组。
 type SessionKey struct {
 	AgentID   string `json:"agentId"`

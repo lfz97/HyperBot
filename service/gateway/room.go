@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,8 +13,23 @@ import (
 
 const maxQueuedInputs = 3
 
-// SessionKey 唯一标识网关内一个隔离的对话房间：(AgentID, UserID, SessionID)。
-type SessionKey = api.SessionKey
+// noticeSlot 封装带 Source 定向清除语义的单槽位通知状态（房间与全局共用，由外层锁保护）。
+type noticeSlot struct {
+	current engine.Notice
+}
+
+func (s *noticeSlot) apply(n engine.Notice) {
+	if n.SetAt.IsZero() {
+		n.SetAt = time.Now()
+	}
+	if n.Kind == engine.NoticeNone && n.Source != "" {
+		if s.current.Source == n.Source {
+			s.current = engine.Notice{Kind: engine.NoticeNone, SetAt: n.SetAt}
+		}
+		return
+	}
+	s.current = n
+}
 
 // sessionRoom 持有单个会话的纯内存运行态与展示投影（不读写持久化存储）。
 // 锁序约束：任何同时持有 Gateway.mu 与 sessionRoom.mu 的路径必须先锁 Gateway.mu，再锁 sessionRoom.mu。
@@ -22,7 +38,7 @@ type sessionRoom struct {
 
 	records       []api.Record
 	version       uint64
-	notice        engine.Notice
+	notice        noticeSlot
 	todos         []todo.Item
 	todoDismissed bool
 
@@ -38,7 +54,7 @@ func newSessionRoom(ver uint64) *sessionRoom {
 	return &sessionRoom{
 		version: ver,
 		records: []api.Record{},
-		notice:  engine.Notice{Kind: engine.NoticeNone},
+		notice:  noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
 	}
 }
 
@@ -96,11 +112,7 @@ func (r *sessionRoom) storeTodo(items []todo.Item) {
 }
 
 func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
-	if items == nil {
-		r.todos = nil
-	} else {
-		r.todos = append([]todo.Item(nil), items...)
-	}
+	r.todos = slices.Clone(items)
 	r.todoDismissed = false
 }
 
@@ -140,22 +152,13 @@ func (r *sessionRoom) applyNotice(n engine.Notice) {
 }
 
 func (r *sessionRoom) applyNoticeLocked(n engine.Notice) {
-	if n.SetAt.IsZero() {
-		n.SetAt = time.Now()
-	}
-	if n.Kind == engine.NoticeNone && n.Source != "" {
-		if r.notice.Source == n.Source {
-			r.notice = engine.Notice{Kind: engine.NoticeNone, SetAt: n.SetAt}
-		}
-		return
-	}
-	r.notice = n
+	r.notice.apply(n)
 }
 
 func (r *sessionRoom) recordsSnapshot() []api.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]api.Record(nil), r.records...)
+	return slices.Clone(r.records)
 }
 
 func (r *sessionRoom) versionSnapshot() uint64 {
@@ -167,7 +170,7 @@ func (r *sessionRoom) versionSnapshot() uint64 {
 func (r *sessionRoom) noticeSnapshot() engine.Notice {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.notice
+	return r.notice.current
 }
 
 func (r *sessionRoom) isRunning() bool {
@@ -201,7 +204,7 @@ func (r *sessionRoom) drainQueuedLocked() []string {
 	if len(r.queued) == 0 {
 		return nil
 	}
-	out := append([]string(nil), r.queued...)
+	out := slices.Clone(r.queued)
 	r.queued = nil
 	return out
 }
@@ -211,7 +214,7 @@ func (r *sessionRoom) drainQueuedToInflightLocked() []string {
 	if len(r.queued) == 0 {
 		return nil
 	}
-	out := append([]string(nil), r.queued...)
+	out := slices.Clone(r.queued)
 	r.inflightSteer = append(r.inflightSteer, out...)
 	r.queued = nil
 	return out
@@ -246,5 +249,5 @@ func (r *sessionRoom) queuedSnapshot() []string {
 	if len(r.queued) == 0 {
 		return nil
 	}
-	return append([]string(nil), r.queued...)
+	return slices.Clone(r.queued)
 }

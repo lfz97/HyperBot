@@ -132,7 +132,7 @@ func (r *toolRenderer) toolArgSummary(name string, args []byte, budget int) stri
 		return ansi.Truncate(compactLine(p), budget, "…")
 	}
 	skip := codeArgFields[name]
-	for _, row := range r.argRows(name, args) {
+	for _, row := range r.argRowsFromObject(name, obj) {
 		if row.key != skip {
 			return ansi.Truncate(compactLine(row.val), budget, "…")
 		}
@@ -192,12 +192,7 @@ func spanByID(spans []blockSpan, id string) (blockSpan, bool) {
 }
 
 func (t *TUI) hasVisibleModal() bool {
-	return t.cfgPage.isVisible() ||
-		(t.agentCreate != nil && t.agentCreate.isVisible()) ||
-		(t.modelList != nil && t.modelList.isVisible()) ||
-		(t.agentList != nil && t.agentList.isVisible()) ||
-		(t.slashPopup != nil && t.slashPopup.isVisible()) ||
-		(t.resume != nil && t.resume.isVisible())
+	return t.activeModal() != nil
 }
 
 // mouseClickHandler 处理消息区左键点击，切换块折叠态并设置滚动锚点。

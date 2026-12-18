@@ -2,6 +2,8 @@ package engine
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,6 +27,10 @@ const (
 	NoticeWarning = "warning"
 
 	NoticeSourceTaskRun = "taskrun_guard"
+
+	NoticeCodeSessionDBDirFailed   = "session_db_dir_failed"
+	NoticeCodeSessionServiceFailed = "session_service_failed"
+	NoticeCodeTaskRunWaiting       = "taskrun_waiting"
 )
 
 // ErrEngineNotReady 表示引擎尚未完成初始化或运行时服务未就绪。
@@ -126,9 +132,6 @@ type sinkHolder struct {
 }
 
 func (h *sinkHolder) set(s EngineSink) {
-	if h == nil {
-		return
-	}
 	if s == nil {
 		h.ptr.Store(nil)
 		return
@@ -137,9 +140,6 @@ func (h *sinkHolder) set(s EngineSink) {
 }
 
 func (h *sinkHolder) load() EngineSink {
-	if h == nil {
-		return nil
-	}
 	p := h.ptr.Load()
 	if p == nil {
 		return nil
@@ -176,11 +176,7 @@ func (h *sinkHolder) emitTodo(scope EventScope, items []todo.Item) {
 	if s == nil {
 		return
 	}
-	var cp []todo.Item
-	if items != nil {
-		cp = append([]todo.Item(nil), items...)
-	}
-	s.OnTodoSnapshot(scope, cp)
+	s.OnTodoSnapshot(scope, slices.Clone(items))
 }
 
 func (h *sinkHolder) emitNotice(scope EventScope, n Notice) {
@@ -191,7 +187,11 @@ func (h *sinkHolder) emitNotice(scope EventScope, n Notice) {
 	if n.SetAt.IsZero() {
 		n.SetAt = time.Now()
 	}
-	n.Params = cloneParams(n.Params)
+	if len(n.Params) == 0 {
+		n.Params = nil
+	} else {
+		n.Params = maps.Clone(n.Params)
+	}
 	s.OnNotice(scope, n)
 }
 
@@ -256,34 +256,18 @@ func cloneRecord(rec Record) Record {
 	return rec
 }
 
-func cloneParams(params map[string]string) map[string]string {
-	if len(params) == 0 {
-		return nil
-	}
-	cp := make(map[string]string, len(params))
-	for k, v := range params {
-		cp[k] = v
-	}
-	return cp
-}
-
 // cloneMessage 复制消息的可变容器；记录发布后按不可变对象处理。
 func cloneMessage(m model.Message) model.Message {
 	out := m
-	out.ContentParts = append([]model.ContentPart(nil), m.ContentParts...)
-	out.ToolCalls = append([]model.ToolCall(nil), m.ToolCalls...)
+	out.ContentParts = slices.Clone(m.ContentParts)
+	out.ToolCalls = slices.Clone(m.ToolCalls)
 	for i := range out.ToolCalls {
-		out.ToolCalls[i].Function.Arguments = append([]byte(nil), m.ToolCalls[i].Function.Arguments...)
+		out.ToolCalls[i].Function.Arguments = slices.Clone(m.ToolCalls[i].Function.Arguments)
 		if m.ToolCalls[i].Index != nil {
 			index := *m.ToolCalls[i].Index
 			out.ToolCalls[i].Index = &index
 		}
-		if m.ToolCalls[i].ExtraFields != nil {
-			out.ToolCalls[i].ExtraFields = make(map[string]any, len(m.ToolCalls[i].ExtraFields))
-			for k, v := range m.ToolCalls[i].ExtraFields {
-				out.ToolCalls[i].ExtraFields[k] = v
-			}
-		}
+		out.ToolCalls[i].ExtraFields = maps.Clone(m.ToolCalls[i].ExtraFields)
 	}
 	return out
 }

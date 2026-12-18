@@ -25,7 +25,7 @@ func callViewImage(t *testing.T, path string) any {
 	if err != nil {
 		t.Fatalf("marshal args: %v", err)
 	}
-	res, err := functionTools.GetViewImageTools()[0].(tool.CallableTool).Call(context.Background(), args)
+	res, err := functions.GetViewImageTools()[0].(tool.CallableTool).Call(context.Background(), args)
 	if err != nil {
 		t.Fatalf("view_image.Call: %v", err)
 	}
@@ -68,7 +68,7 @@ func imageParts(msg model.Message) []model.ContentPart {
 
 func tempFileOf(t *testing.T, result any) string {
 	t.Helper()
-	img, ok := functionTools.ParseViewImageResult(result)
+	img, ok := functions.ParseViewImageResult(result)
 	if !ok {
 		t.Fatalf("result is not a view_image result: %#v", result)
 	}
@@ -89,7 +89,7 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 		delivered = append(delivered, msg)
 		return nil
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functions.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}
@@ -130,9 +130,9 @@ func TestViewSteerAfterToolIgnoresUnrelatedResults(t *testing.T) {
 	cases := map[string]*tool.AfterToolArgs{
 		"nil args":        nil,
 		"another tool":    {ToolName: "read_file", Result: map[string]string{"Content": "x"}},
-		"tool error":      {ToolName: functionTools.ViewImageToolName, Result: nil, Error: errors.New("bad path")},
-		"undelivered":     {ToolName: functionTools.ViewImageToolName, Result: functionTools.ViewImageUndelivered(errors.New("x"))},
-		"non-view result": {ToolName: functionTools.ViewImageToolName, Result: "plain text"},
+		"tool error":      {ToolName: functions.ViewImageToolName, Result: nil, Error: errors.New("bad path")},
+		"undelivered":     {ToolName: functions.ViewImageToolName, Result: functions.ViewImageUndelivered(errors.New("x"))},
+		"non-view result": {ToolName: functions.ViewImageToolName, Result: "plain text"},
 	}
 	for name, args := range cases {
 		out, err := callback(context.Background(), args)
@@ -154,7 +154,7 @@ func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 	callback := viewSteerAfterTool(func(context.Context, model.Message) error {
 		return errors.New("too many image deliveries in this turn")
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functions.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("delivery failure must not fail the tool: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestViewSteerAfterToolReportsDeliveryFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("replacement type = %T, want map[string]string", out.CustomResult)
 	}
-	if _, ok := functionTools.ParseViewImageResult(replacement); ok {
+	if _, ok := functions.ParseViewImageResult(replacement); ok {
 		t.Fatalf("replacement must not be deliverable: %+v", replacement)
 	}
 	if !strings.Contains(replacement["Failed"], "not delivered") ||
@@ -186,7 +186,7 @@ func TestViewSteerAfterToolReportsFileReadFailure(t *testing.T) {
 		called = true
 		return nil
 	})
-	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functionTools.ViewImageToolName, Result: result})
+	out, err := callback(context.Background(), &tool.AfterToolArgs{ToolName: functions.ViewImageToolName, Result: result})
 	if err != nil {
 		t.Fatalf("callback: %v", err)
 	}

@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"HyperBot/service/api"
-	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -17,38 +16,27 @@ const (
 	slashTitle        = "Commands  (↑/↓ select · enter complete · esc dismiss)"
 )
 
-// slashTextSize 扣除浮层边框与内边距后返回内容区可用宽高。
-func slashTextSize(boxW, boxH int) (textW, textH int) {
-	st := overlayBoxStyle.Width(boxW).Height(boxH)
-	return boxW - st.GetHorizontalFrameSize(), boxH - st.GetVerticalFrameSize()
-}
-
 // slashPopup 管理斜杠命令补全浮层的候选列表与可见性。
 type slashPopup struct {
 	items   [][2]string
-	index   int
 	visible bool
-	vp      viewport.Model
+	scrollList
 }
 
-func newSlashPopup() *slashPopup { return &slashPopup{vp: NewPrettyViewport(0, 1)} }
+func newSlashPopup() *slashPopup { return &slashPopup{scrollList: newScrollList()} }
+
+func (s *slashPopup) isVisible() bool { return s.visible }
+
+func (s *slashPopup) isDismissible() bool { return true }
+
+func (s *slashPopup) boxSize() (int, int) { return slashBoxWidth, slashBoxHeight }
 
 // View 渲染带滚动跟随的斜杠命令补全列表。
 func (s *slashPopup) View(termWidth, termHeight int) string {
-	boxW := min(slashBoxWidth, termWidth)
-	boxH := min(slashBoxHeight, termHeight)
-	textW, textH := slashTextSize(boxW, boxH)
-	textW = max(textW, slashMinTextWidth)
-
+	textW, textH := modalTextBounds(slashBoxWidth, slashBoxHeight, slashMinTextWidth, termWidth, termHeight)
 	contentH := len(s.items) + titleHeight
-	vpH := min(contentH, textH)
-
-	// vp 高度不超过盒子文本区，因 lipgloss Height 为最小高度且不自动截断。
-	s.vp.SetWidth(textW)
-	s.vp.SetHeight(vpH)
-	s.vp.SetContent(slashTitle + strings.Repeat("\n", titleHeight) + s.renderItems())
-	s.vp.EnsureVisible(s.index+titleHeight, 0, 0)
-	return s.vp.View()
+	content := slashTitle + strings.Repeat("\n", titleHeight) + s.renderItems()
+	return s.renderViewport(textW, textH, contentH, s.index+titleHeight, content)
 }
 
 // renderItems 将命令名与描述按列对齐渲染为列表行。
@@ -60,55 +48,41 @@ func (s *slashPopup) renderItems() string {
 
 	var b strings.Builder
 	for i, v := range s.items {
-		prefix := "  "
-		if i == s.index {
-			prefix = "▶ "
-		}
 		gap := max(1, descCol-lipgloss.Width(v[0]))
 		line := v[0] + strings.Repeat(" ", gap) + v[1]
-		if i == s.index {
-			// Render 后再拼换行，避免样式污染行尾。
-			line = prefix + selectedItemStyle.Render(line)
-		} else {
-			line = prefix + line
-		}
-		b.WriteString(line + "\n")
+		b.WriteString(renderSelectableRow(line, i == s.index) + "\n")
 	}
 	return b.String()
 }
 
-func (s *slashPopup) isVisible() bool { return s.visible }
-
-// slashPopupKeyHandler 处理补全浮层的选择、补全与实时过滤输入。
-func (t *TUI) slashPopupKeyHandler(m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	input := m.String()
-
-	switch input {
+// handleKey 处理补全浮层的选择、补全与实时过滤输入。
+func (s *slashPopup) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch m.String() {
 	case "esc", "ctrl+c":
-		t.slashPopup.switchVisibility(false)
+		s.switchVisibility(false)
 		return t, nil
 	case "down":
-		t.slashPopup.moveDown()
+		s.moveDown(len(s.items))
 		return t, nil
 	case "up":
-		t.slashPopup.moveUp()
+		s.moveUp(len(s.items))
 		return t, nil
 	case "enter":
-		sel, ok := t.slashPopup.selectedCmd()
+		sel, ok := s.selectedCmd()
 		if !ok {
 			return t, nil
 		}
 		t.ta.SetValue(sel + " ") // 整段覆盖半截前缀并留空格等待参数
-		t.slashPopup.switchVisibility(false)
+		s.switchVisibility(false)
 		t.recalcComponentSize()
 		return t, nil
 	default:
-		var cmd tea.Cmd
-		t.ta, cmd = t.ta.Update(m)
-		t.refilterSlashItems()
-		t.recalcComponentSize()
-		return t, cmd
+		return t.updateMainInput(m)
 	}
+}
+
+func (s *slashPopup) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
+	return t.updateMainInput(m)
 }
 
 func (s *slashPopup) switchVisibility(visible bool) { s.visible = visible }
@@ -120,20 +94,6 @@ func (s *slashPopup) setItems(items []api.SkillItem) {
 		s.items = append(s.items, [2]string{it.Cmd, it.Desc})
 	}
 	s.index = 0
-}
-
-func (s *slashPopup) moveUp() {
-	if len(s.items) == 0 {
-		return
-	}
-	s.index = (s.index - 1 + len(s.items)) % len(s.items)
-}
-
-func (s *slashPopup) moveDown() {
-	if len(s.items) == 0 {
-		return
-	}
-	s.index = (s.index + 1) % len(s.items)
 }
 
 // selectedCmd 返回当前选中命令。

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 )
@@ -157,7 +158,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	gw := New(Options{Store: store, EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() }})
 	defer gw.Close()
 	if err := gw.Init(); err != nil {
-		t.Fatalf("Init with broken manifest must enter BootReady with empty catalog: %v", err)
+		t.Fatalf("Init with broken manifest must enter api.BootReady with empty catalog: %v", err)
 	}
 	afterInit, _ := os.ReadFile(mainPath)
 	if string(afterInit) != brokenBody {
@@ -178,7 +179,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 		t.Fatalf("CreateAgent sibling touched broken main/agent.json: %q", afterValidCreate)
 	}
 
-	// 2. BootConfigNeeded 场景下经首次 UpdateConfig 保存时同样不能覆盖已存在的损坏 main/agent.json
+	// 2. api.BootConfigNeeded 场景下经首次 UpdateConfig 保存时同样不能覆盖已存在的损坏 main/agent.json
 	m.APIKey = PlaceholderAPIKey
 	cfg.Models[DefaultModelPreset] = m
 	writeGatewayJSONForTest(t, cfgPath, cfg)
@@ -194,7 +195,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	if err := gw2.UpdateConfig("", map[string]string{
 		"model": "gpt-4o", "baseurl": "https://api.openai.com/v1", "apikey": "sk-fill", "apitype": "openai",
 	}); err != nil {
-		t.Fatalf("UpdateConfig with broken manifest must enter BootReady with warning: %v", err)
+		t.Fatalf("UpdateConfig with broken manifest must enter api.BootReady with warning: %v", err)
 	}
 	afterUpdate, _ := os.ReadFile(mainPath)
 	if string(afterUpdate) != brokenBody {
@@ -289,7 +290,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	if err := gw.Reload(""); err != nil {
 		t.Fatalf("Reload with broken ops should skip broken agent with warning: %v", err)
 	}
-	vOps := testView{gw: gw, key: SessionKey{AgentID: "ops", UserID: "uid-hotdir", SessionID: "s-ops"}}
+	vOps := testView{gw: gw, key: api.SessionKey{AgentID: "ops", UserID: "uid-hotdir", SessionID: "s-ops"}}
 	if n := readNotice(t, vOps); n.Kind != engine.NoticeWarning || n.Code != "agent_ignored" || !strings.Contains(n.Params["err"], "ops") {
 		t.Fatalf("expected agent_ignored warning for ops, got %+v", n)
 	}
@@ -355,7 +356,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 	freshEng.mu.Unlock()
 
-	freshKey := SessionKey{AgentID: "fresh", UserID: "uid-hotdir", SessionID: "s-fresh"}
+	freshKey := api.SessionKey{AgentID: "fresh", UserID: "uid-hotdir", SessionID: "s-fresh"}
 	if _, ok := gw.Submit(freshKey, "busy fresh"); !ok {
 		t.Fatal("Submit fresh failed")
 	}

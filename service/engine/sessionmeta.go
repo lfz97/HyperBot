@@ -19,33 +19,6 @@ const (
 	sessionStateWorker = "hyperbot:worker"
 )
 
-func (r *runtimeState) setSessionStateKey(ctx context.Context, key session.Key, stateKey, val string) {
-	if strings.TrimSpace(val) == "" || r.sessionService == nil ||
-		strings.TrimSpace(key.AppName) == "" || strings.TrimSpace(key.UserID) == "" || strings.TrimSpace(key.SessionID) == "" {
-		return
-	}
-	if err := r.sessionService.UpdateSessionState(ctx, key, session.StateMap{
-		stateKey: []byte(val),
-	}); err != nil {
-		log.Warnf("update session state %s failed (app=%s session=%s): %v", stateKey, key.AppName, key.SessionID, err)
-	}
-}
-
-func (r *runtimeState) tagInvocationState(ctx context.Context, inv *agent.Invocation, stateKey, val string) {
-	if inv == nil || inv.Session == nil || strings.TrimSpace(val) == "" {
-		return
-	}
-	if cur, ok := inv.Session.GetState(stateKey); ok && string(cur) == val {
-		return
-	}
-	key := session.Key{
-		AppName:   inv.Session.AppName,
-		UserID:    inv.Session.UserID,
-		SessionID: inv.Session.ID,
-	}
-	r.setSessionStateKey(ctx, key, stateKey, val)
-	inv.Session.SetState(stateKey, []byte(val))
-}
 
 // withWorkspaceState 复制调用方传入的 state（不修改原 map），在未显式指定 hyperbot:workspace 时注入当前工作区路径。
 func withWorkspaceState(state session.StateMap, workspace string) session.StateMap {
@@ -115,7 +88,26 @@ func wrapWorkspaceSessionService(base session.Service, workspace string) session
 
 // tagInvocationWorker 在 Worker 的 BeforeModel 标记子会话身份，供 ListSessions 过滤。
 func (r *runtimeState) tagInvocationWorker(ctx context.Context, inv *agent.Invocation) {
-	r.tagInvocationState(ctx, inv, sessionStateWorker, "1")
+	if inv == nil || inv.Session == nil {
+		return
+	}
+	if cur, ok := inv.Session.GetState(sessionStateWorker); ok && string(cur) == "1" {
+		return
+	}
+	key := session.Key{
+		AppName:   inv.Session.AppName,
+		UserID:    inv.Session.UserID,
+		SessionID: inv.Session.ID,
+	}
+	if r.sessionService != nil &&
+		strings.TrimSpace(key.AppName) != "" && strings.TrimSpace(key.UserID) != "" && strings.TrimSpace(key.SessionID) != "" {
+		if err := r.sessionService.UpdateSessionState(ctx, key, session.StateMap{
+			sessionStateWorker: []byte("1"),
+		}); err != nil {
+			log.Warnf("update session state %s failed (app=%s session=%s): %v", sessionStateWorker, key.AppName, key.SessionID, err)
+		}
+	}
+	inv.Session.SetState(sessionStateWorker, []byte("1"))
 }
 
 // isWorkerSession 判断会话是否为 taskrun 后台 Worker 创建的子会话。

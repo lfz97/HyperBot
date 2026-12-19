@@ -831,7 +831,7 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	// 1. SyncCommands 异步调用，包含全部内置命令（不含 /reload all），即使返回错误也不应中断 RunChannels
 	select {
 	case got := <-ch.syncCh:
-		want := []string{"/stop", "/reload", "/help"}
+		want := []string{"/goal", "/stop", "/reload", "/help"}
 		if len(got) != len(want) {
 			t.Fatalf("synced commands = %+v, want %v", got, want)
 		}
@@ -854,7 +854,7 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 			Text:      text,
 		})
 		out := waitOutbound(t, ch.fakeIMChannel)
-		for _, want := range []string{"/stop", "/reload", "/help"} {
+		for _, want := range []string{"/goal", "/stop", "/reload", "/help"} {
 			if !strings.Contains(out.Text, want) {
 				t.Fatalf("help reply for %q missing %q: %+v", text, want, out)
 			}
@@ -1015,6 +1015,214 @@ func TestIMPromptTimestampAndQueuedAck(t *testing.T) {
 	}
 	if out2 := waitOutbound(t, ch); out2.Text != "done:[IM 2026-12-19 17:38:05] follow up" {
 		t.Fatalf("second reply = %+v", out2)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+func TestIMGoalSlashCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("fake-png-bytes"))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ch := newFakeIMChannel("qq:102000012")
+	if err := gw.AttachChannels([]ChannelBinding{{
+		Channel:    ch,
+		AgentID:    "main",
+		AllowUsers: []string{"owner-goal"},
+	}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+	fixedNow := time.Date(2026, 12, 19, 18, 0, 0, 0, time.Local)
+	gw.imManager().now = func() time.Time { return fixedNow }
+
+	started := make(chan string, 4)
+	releaseBusy := make(chan struct{})
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		started <- req.Prompt
+		if strings.Contains(req.Prompt, "hold-turn") {
+			<-releaseBusy
+		}
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		sink.OnRecord(scope, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "ok:" + req.Prompt},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	goalFor := func(userKey string) string {
+		mainEng.mu.Lock()
+		defer mainEng.mu.Unlock()
+		return mainEng.goals[userKey]
+	}
+
+	waitTypingAtLeast := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if ch.typingCount() >= want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for typingCount >= %d (got %d)", want, ch.typingCount())
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	const sessionKey = "qq:102000012:owner-goal|qq:102000012:owner-goal"
+
+	// 1. 单独发 /goal 返回用法提示，不触发 StartGoal 与模型。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g0",
+		Text:      "/goal",
+	})
+	if out := waitOutbound(t, ch); out.Text != "用法: /goal <目标>" {
+		t.Fatalf("empty /goal reply = %+v", out)
+	}
+	if got := goalFor(sessionKey); got != "" {
+		t.Fatalf("empty /goal must not set goal, got %q", got)
+	}
+	if len(started) != 0 {
+		t.Fatal("empty /goal must not invoke engine")
+	}
+
+	// 2. 多行 /goal：写入纯净目标到 StartGoal，正文带时间戳提交，触发 NotifyTyping，不额外多发 ack。
+	const multiObj = "investigate 10.0.0.1\ncheck logs"
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g1",
+		Text:      "/goal " + multiObj,
+	})
+	select {
+	case got := <-started:
+		want := "[IM 2026-12-19 18:00:00] " + multiObj
+		if got != want {
+			t.Fatalf("multiline /goal prompt = %q, want %q", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for /goal turn start")
+	}
+	if got := goalFor(sessionKey); got != multiObj {
+		t.Fatalf("stored goal = %q, want %q", got, multiObj)
+	}
+	waitTypingAtLeast(1)
+	if out := waitOutbound(t, ch); out.Text != "ok:[IM 2026-12-19 18:00:00] "+multiObj {
+		t.Fatalf("multiline /goal reply = %+v", out)
+	}
+
+	// 3. 带附件的 /goal：目标文本写入 StartGoal，正文与附件路径一起提交。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g2",
+		Text:      "/goal analyze screenshot",
+		Attachments: []InboundAttachment{{
+			URL:         srv.URL + "/shot.png",
+			Filename:    "shot.png",
+			ContentType: "image/png",
+		}},
+	})
+	select {
+	case got := <-started:
+		if !strings.HasPrefix(got, "[IM 2026-12-19 18:00:00] analyze screenshot\n[Attachment saved locally: ") {
+			t.Fatalf("/goal with attachment prompt = %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for /goal attachment turn")
+	}
+	if got := goalFor(sessionKey); got != "analyze screenshot" {
+		t.Fatalf("stored attachment goal = %q, want analyze screenshot", got)
+	}
+	if out := waitOutbound(t, ch); !strings.HasPrefix(out.Text, "ok:[IM 2026-12-19 18:00:00] analyze screenshot") {
+		t.Fatalf("attachment /goal reply = %+v", out)
+	}
+
+	// 4. 运行中发 /goal：直接拒绝并提示 /stop，不入队也不覆盖当前目标。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g-hold",
+		Text:      "hold-turn",
+	})
+	<-started
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g-busy",
+		Text:      "/goal overwrite while busy",
+	})
+	if out := waitOutbound(t, ch); !strings.Contains(out.Text, "/stop") {
+		t.Fatalf("busy /goal reply = %+v, want hint mentioning /stop", out)
+	}
+	if got := goalFor(sessionKey); got != "analyze screenshot" {
+		t.Fatalf("busy /goal must not overwrite stored goal, got %q", got)
+	}
+	close(releaseBusy)
+	if out := waitOutbound(t, ch); out.Text != "ok:[IM 2026-12-19 18:00:00] hold-turn" {
+		t.Fatalf("hold turn reply = %+v", out)
+	}
+	select {
+	case extra := <-started:
+		t.Fatalf("busy /goal must not queue prompt, got %q", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 5. /goalkeeper 不应被误判为 /goal，原样透传给 Agent 且不改动目标。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000012",
+		PeerID:    "owner-goal",
+		SenderID:  "owner-goal",
+		MessageID: "m-g-prefix",
+		Text:      "/goalkeeper",
+	})
+	select {
+	case got := <-started:
+		if got != "[IM 2026-12-19 18:00:00] /goalkeeper" {
+			t.Fatalf("/goalkeeper prompt = %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for /goalkeeper passthrough")
+	}
+	if got := goalFor(sessionKey); got != "analyze screenshot" {
+		t.Fatalf("/goalkeeper must not touch stored goal, got %q", got)
+	}
+	if out := waitOutbound(t, ch); out.Text != "ok:[IM 2026-12-19 18:00:00] /goalkeeper" {
+		t.Fatalf("/goalkeeper reply = %+v", out)
 	}
 
 	cancelRun()

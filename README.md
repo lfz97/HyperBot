@@ -210,7 +210,7 @@ grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
 
 - **动态装配**：仅监听模式且仅对 `channels.qq` 中明确绑定的目标 Agent 注入 `im_send` 工具与 `# IM Channel Context` 提示词；TUI 模式与未绑定 Agent 保持完全干净。
 - **回复策略**：Agent 可通过 `im_send` 主动发送文本、本地图片或附件（单文件直传上限 5 MB）；本轮成功调用 `im_send` 后不再重复兜底；未调用或执行失败时，由网关自动回发最终答复或错误摘要。QQ 文本消息默认以 Markdown（`msg_type=2`）发送，遇平台权限或语法拒绝时自动降级为纯文本（`msg_type=0`）重发。入站 IM 消息自动附带本机接收时间戳 `[IM YYYY-MM-DD HH:MM:SS]`，配合 `# IM Channel Context` 提示词与尾部 `[STATUS]` 的 `TIMENOW`，长任务超过约 60 秒时由 Agent 通过 `im_send` 主动告知用户进度；运行中收到追加/插队消息时立即回复“消息已入队，请稍等。”。
-- **内置私聊指令**：支持 `/stop`（中断并清空排队）、`/reload`（仅重载当前绑定 Agent）与 `/help`（`/`、`/?` 同样返回指令清单）；`./HyperBot serve` 启动时会自动通过可选接口 `IMCommandRegistrar` 将内置指令同步到 QQ 单聊指令面板（`/v2/panels`，仅维护自有 `hyperbot:c2c` 面板，失败仅告警不影响收发），其余 `/...` 指令与文件路径透传给 Agent。
+- **内置私聊指令**：支持 `/goal <目标>`（写入当前会话 active goal 并立即启动执行，支持多行与附带附件）、`/stop`（中断并清空排队）、`/reload`（仅重载当前绑定 Agent）与 `/help`（`/`、`/?` 同样返回指令清单）；`./HyperBot serve` 启动时会自动通过可选接口 `IMCommandRegistrar` 将内置指令同步到 QQ 单聊指令面板（`/v2/panels`，仅维护自有 `hyperbot:c2c` 面板，失败仅告警不影响收发），其余 `/...` 指令与文件路径透传给 Agent。
 - **鉴权与会话隔离**：`allow_users` 默认拒绝（fail-closed）；留空时给机器人发任意消息会直接回复你的 `user_openid`，填入 `gateway.json` 对应渠道的 `allow_users` 保存后下一条消息自动热生效（无需重启；配置 `["*"]` 可显式放行全部用户，新增/停用 Bot 或修改 `app_id`/`app_secret`/`agent` 仍需重启）。每个（渠道、Bot、用户）固定使用单一连续会话，直接以 `qq:<app_id>:<user_openid>` 作为 `UserID` 与 `SessionID` 落入 `session.db` / `memory.db`（无额外会话状态文件），入站附件保存至 `output/im_inbox/`。
 
 ## 状态栏附加（Status Block）

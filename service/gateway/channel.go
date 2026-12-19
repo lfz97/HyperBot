@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
@@ -98,6 +100,7 @@ type IMCommandRegistrar interface {
 }
 
 var builtinIMCommands = []IMCommand{
+	{Command: "/goal", Description: "启动目标任务（/goal <目标>）"},
 	{Command: "/stop", Description: "中断当前运行并清空排队"},
 	{Command: "/reload", Description: "重载当前 Agent 配置"},
 	{Command: "/help", Description: "查看可用指令"},
@@ -548,9 +551,14 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 	m.replyBindings[key] = binding
 	m.mu.Unlock()
 
-	if len(msg.Attachments) == 0 && strings.HasPrefix(strings.TrimSpace(msg.Text), "/") {
-		if m.handleSlashCommand(ctx, bc, key, binding, strings.TrimSpace(msg.Text)) {
+	trimmedText := strings.TrimSpace(msg.Text)
+	if strings.HasPrefix(trimmedText, "/") {
+		handled, rewritten := m.handleSlashCommand(ctx, bc, key, binding, trimmedText, len(msg.Attachments) > 0)
+		if handled {
 			return
+		}
+		if rewritten != "" {
+			msg.Text = rewritten
 		}
 	}
 
@@ -583,28 +591,61 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 	}
 }
 
+func parseGoalCommand(trimmed string) (isGoal bool, objective string) {
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "/goal") {
+		return false, ""
+	}
+	if len(trimmed) == 5 {
+		return true, ""
+	}
+	r, _ := utf8.DecodeRuneInString(trimmed[5:])
+	if !unicode.IsSpace(r) {
+		return false, ""
+	}
+	return true, strings.TrimSpace(trimmed[5:])
+}
+
 func (m *imManager) handleSlashCommand(
 	ctx context.Context,
 	bc *boundChannel,
 	key api.SessionKey,
 	binding imReplyBinding,
 	trimmed string,
-) bool {
+	hasAttachments bool,
+) (handled bool, rewrittenText string) {
+	if isGoal, objective := parseGoalCommand(trimmed); isGoal {
+		if objective == "" {
+			m.sendText(ctx, bc.ch, binding, "用法: /goal <目标>")
+			return true, ""
+		}
+		if err := m.g.StartGoal(key, objective); err != nil {
+			if err.Error() == "agent is running" {
+				m.sendText(ctx, bc.ch, binding, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
+			} else {
+				m.sendText(ctx, bc.ch, binding, "启动目标失败: "+err.Error())
+			}
+			return true, ""
+		}
+		return false, objective
+	}
+	if hasAttachments {
+		return false, ""
+	}
 	fields := strings.Fields(trimmed)
 	if len(fields) == 0 {
-		return false
+		return false, ""
 	}
 	switch strings.ToLower(fields[0]) {
 	case "/help", "/", "/?":
 		if len(fields) != 1 {
-			return false
+			return false, ""
 		}
 		m.sendText(ctx, bc.ch, binding, formatIMHelpText())
-		return true
+		return true, ""
 
 	case "/stop":
 		if len(fields) != 1 {
-			return false
+			return false, ""
 		}
 		recalled, interrupted := m.g.InterruptAndDrainQueued(key)
 		switch {
@@ -617,21 +658,21 @@ func (m *imManager) handleSlashCommand(
 		default:
 			m.sendText(ctx, bc.ch, binding, "当前没有正在运行的任务。")
 		}
-		return true
+		return true, ""
 
 	case "/reload":
 		if len(fields) != 1 {
 			m.sendText(ctx, bc.ch, binding, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
-			return true
+			return true, ""
 		}
 		if err := m.g.Reload(key.AgentID); err != nil {
 			m.sendText(ctx, bc.ch, binding, "重载失败: "+err.Error())
-			return true
+			return true, ""
 		}
 		m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
-		return true
+		return true, ""
 	}
-	return false
+	return false, ""
 }
 
 func (m *imManager) buildPrompt(ctx context.Context, msg InboundMessage) string {

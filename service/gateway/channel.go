@@ -100,7 +100,6 @@ type IMCommandRegistrar interface {
 var builtinIMCommands = []IMCommand{
 	{Command: "/stop", Description: "中断当前运行并清空排队"},
 	{Command: "/reload", Description: "重载当前 Agent 配置"},
-	{Command: "/reload all", Description: "重载全部 Agent 配置"},
 	{Command: "/help", Description: "查看可用指令"},
 }
 
@@ -621,25 +620,15 @@ func (m *imManager) handleSlashCommand(
 		return true
 
 	case "/reload":
-		var target string
-		switch {
-		case len(fields) == 1:
-			target = key.AgentID
-		case len(fields) == 2 && strings.EqualFold(fields[1], "all"):
-			target = ""
-		default:
-			m.sendText(ctx, bc.ch, binding, "用法: /reload 或 /reload all")
+		if len(fields) != 1 {
+			m.sendText(ctx, bc.ch, binding, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
 			return true
 		}
-		if err := m.g.Reload(target); err != nil {
+		if err := m.g.Reload(key.AgentID); err != nil {
 			m.sendText(ctx, bc.ch, binding, "重载失败: "+err.Error())
 			return true
 		}
-		if target == "" {
-			m.sendText(ctx, bc.ch, binding, "已重载全部 Agent 配置。")
-		} else {
-			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已重载 Agent %s 配置。", target))
-		}
+		m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
 		return true
 	}
 	return false

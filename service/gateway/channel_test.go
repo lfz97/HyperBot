@@ -777,6 +777,7 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	cfg := multiAgentIMTestConfig()
 	store, _ := newTestConfigStore(t, cfg)
 	mainEng := newFakeEngine()
+	opsEng := newFakeEngine()
 	called := make(chan string, 4)
 	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
 		called <- req.Prompt
@@ -791,15 +792,22 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	gw := New(Options{
 		Store: store,
 		EngineFactory: func(agentID string, _ EngineOptions) Engine {
-			if agentID == "main" {
+			switch agentID {
+			case "main":
 				return mainEng
+			case "ops":
+				return opsEng
+			default:
+				return newFakeEngine()
 			}
-			return newFakeEngine()
 		},
 	})
 	t.Cleanup(gw.Close)
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
+	}
+	if _, err := gw.ensureAgent(context.Background(), "ops"); err != nil {
+		t.Fatalf("ensureAgent ops: %v", err)
 	}
 
 	ch := &fakeCommandRegistrarChannel{
@@ -820,10 +828,10 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() { runDone <- gw.RunChannels(runCtx) }()
 
-	// 1. SyncCommands 异步调用，包含全部内置命令，即使返回错误也不应中断 RunChannels
+	// 1. SyncCommands 异步调用，包含全部内置命令（不含 /reload all），即使返回错误也不应中断 RunChannels
 	select {
 	case got := <-ch.syncCh:
-		want := []string{"/stop", "/reload", "/reload all", "/help"}
+		want := []string{"/stop", "/reload", "/help"}
 		if len(got) != len(want) {
 			t.Fatalf("synced commands = %+v, want %v", got, want)
 		}
@@ -836,7 +844,7 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 		t.Fatal("timed out waiting for SyncCommands")
 	}
 
-	// 2. "/" 与 "/?" 返回统一帮助文本，不触发 Agent
+	// 2. "/" 与 "/?" 返回统一帮助文本（不含 /reload all），不触发 Agent
 	for i, text := range []string{"/", "/?"} {
 		ch.pushInbound(t, InboundMessage{
 			ChannelID: "qq:102000010",
@@ -846,17 +854,39 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 			Text:      text,
 		})
 		out := waitOutbound(t, ch.fakeIMChannel)
-		for _, want := range []string{"/stop", "/reload", "/reload all", "/help"} {
+		for _, want := range []string{"/stop", "/reload", "/help"} {
 			if !strings.Contains(out.Text, want) {
 				t.Fatalf("help reply for %q missing %q: %+v", text, want, out)
 			}
+		}
+		if strings.Contains(out.Text, "/reload all") {
+			t.Fatalf("help reply for %q must not advertise /reload all: %+v", text, out)
 		}
 		if len(called) != 0 {
 			t.Fatalf("help alias %q must not invoke agent", text)
 		}
 	}
 
-	// 3. Unix 路径文本不应被帮助指令拦截，正常透传给 Agent
+	// 3. IM 端显式拒绝 /reload all 且不影响其他 Agent（ops）
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000010",
+		PeerID:    "owner-cmd",
+		SenderID:  "owner-cmd",
+		MessageID: "m-reload-all",
+		Text:      "/reload all",
+	})
+	reloadAllReply := waitOutbound(t, ch.fakeIMChannel)
+	if !strings.Contains(reloadAllReply.Text, "仅支持重载当前 Agent") {
+		t.Fatalf("/reload all reply = %+v", reloadAllReply)
+	}
+	if len(called) != 0 {
+		t.Fatal("/reload all must not invoke agent")
+	}
+	if gw.engineFor("ops") == nil {
+		t.Fatal("/reload all must not evict sibling agent ops")
+	}
+
+	// 4. Unix 路径文本不应被帮助指令拦截，正常透传给 Agent
 	ch.pushInbound(t, InboundMessage{
 		ChannelID: "qq:102000010",
 		PeerID:    "owner-cmd",

@@ -22,7 +22,6 @@ import (
 var (
 	msgIDNamePattern   = regexp.MustCompile(`(?i)msg[_ -]?id`)
 	msgIDReasonPattern = regexp.MustCompile(`(?i)(invalid|unauthori[sz]ed|expired|not found|不存在|不合法|过期)`)
-	refNamePattern     = regexp.MustCompile(`(?i)(message_reference|ref_idx|ref_msg_idx|reference|引用)`)
 )
 
 func isMsgIDRejected(err error) bool {
@@ -53,19 +52,6 @@ func isMarkdownRejected(err error) bool {
 		strings.Contains(strings.ToLower(ae.DiagnosticMessage()), "markdown")
 }
 
-func isReferenceRejected(err error) bool {
-	var ae *qqapi.APIError
-	if !errors.As(err, &ae) {
-		return false
-	}
-	switch ae.Code {
-	case 40061001, 40061002, 40034131:
-		return true
-	}
-	return ae.StatusCode == http.StatusBadRequest &&
-		refNamePattern.MatchString(ae.DiagnosticMessage())
-}
-
 func (c *Channel) withAuthRetry(ctx context.Context, fn func() error) error {
 	tok, err := c.apiClient.AccessToken(ctx)
 	if err != nil {
@@ -87,15 +73,8 @@ func (c *Channel) sendC2COutgoing(
 	ctx context.Context,
 	peerID string,
 	replyMsgID string,
-	replyRefID string,
 	base qqmsg.Outgoing,
 ) (*qqmsg.ReplyResult, error) {
-	ref := strings.TrimSpace(replyRefID)
-	out := base
-	if ref != "" {
-		out = out.Reference(ref)
-	}
-
 	sendOnce := func(msgID string, msgSeq int, payload qqmsg.Outgoing) (*qqmsg.ReplyResult, error) {
 		var res *qqmsg.ReplyResult
 		var sendErr error
@@ -128,7 +107,7 @@ func (c *Channel) sendC2COutgoing(
 	}
 
 	useMsgID, msgSeq := c.limiter.allocate(replyMsgID)
-	res, err := sendOnce(useMsgID, msgSeq, out)
+	res, err := sendOnce(useMsgID, msgSeq, base)
 	if err == nil || res != nil {
 		return res, err
 	}
@@ -136,21 +115,7 @@ func (c *Channel) sendC2COutgoing(
 	if useMsgID != "" && isMsgIDRejected(err) {
 		c.limiter.markInvalid(useMsgID)
 		c.logf("qqbot[%s]: msg_id rejected, retrying proactively", c.id)
-		res, err = sendOnce("", 0, out)
-		if err == nil || res != nil {
-			return res, err
-		}
-	}
-
-	if ref != "" && isReferenceRejected(err) {
-		c.logf("qqbot[%s]: message_reference rejected (%v), retrying without reference", c.id, err)
-		retryMsgID, retrySeq := c.limiter.allocate(replyMsgID)
-		res, err = sendOnce(retryMsgID, retrySeq, base)
-		if res == nil && retryMsgID != "" && isMsgIDRejected(err) {
-			c.limiter.markInvalid(retryMsgID)
-			c.logf("qqbot[%s]: msg_id rejected on reference fallback, retrying proactively", c.id)
-			res, err = sendOnce("", 0, base)
-		}
+		res, err = sendOnce("", 0, base)
 	}
 
 	return res, err
@@ -271,14 +236,14 @@ func (c *Channel) uploadC2CMedia(ctx context.Context, peerID, filePath, mediaTyp
 	return uploaded.FileInfo, nil
 }
 
-func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, replyRefID, chunk string) (*qqmsg.ReplyResult, error) {
-	res, err := c.sendC2COutgoing(ctx, peerID, replyMsgID, replyRefID, qqmsg.Markdown(chunk))
+func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chunk string) (*qqmsg.ReplyResult, error) {
+	res, err := c.sendC2COutgoing(ctx, peerID, replyMsgID, qqmsg.Markdown(chunk))
 	if err == nil || res != nil {
 		return res, err
 	}
 	if isMarkdownRejected(err) {
 		c.logf("qqbot[%s]: markdown message rejected (%v), falling back to plain text", c.id, err)
-		return c.sendC2COutgoing(ctx, peerID, replyMsgID, replyRefID, qqmsg.Text(chunk))
+		return c.sendC2COutgoing(ctx, peerID, replyMsgID, qqmsg.Text(chunk))
 	}
 	return nil, err
 }
@@ -300,17 +265,14 @@ func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gatewa
 	}
 
 	var result gateway.SendResult
-	firstRef := strings.TrimSpace(msg.ReplyToRefID)
 
 	if filePath != "" {
 		fileInfo, err := c.uploadC2CMedia(ctx, peerID, filePath, msg.MediaType)
 		if err != nil {
 			return gateway.SendResult{}, err
 		}
-		useRef := firstRef
-		firstRef = ""
 		// GoQQBot Outgoing.Build forbids combining content with msg_type=7 (media), so text is always sent separately.
-		res, err := c.sendC2COutgoing(ctx, peerID, msg.ReplyToMsgID, useRef, qqmsg.Media(fileInfo))
+		res, err := c.sendC2COutgoing(ctx, peerID, msg.ReplyToMsgID, qqmsg.Media(fileInfo))
 		if res != nil {
 			result.MessageID = res.ID
 			result.MediaRefID = strings.TrimSpace(res.ExtInfo.RefIndex)
@@ -322,9 +284,7 @@ func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gatewa
 	}
 
 	for _, chunk := range splitTextChunks(text, MaxTextRunes) {
-		useRef := firstRef
-		firstRef = ""
-		res, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, useRef, chunk)
+		res, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, chunk)
 		if res != nil {
 			result.MessageID = res.ID
 			if refIdx := strings.TrimSpace(res.ExtInfo.RefIndex); refIdx != "" {
@@ -348,7 +308,7 @@ func (c *Channel) NotifyTyping(ctx context.Context, peerID, replyToMsgID string,
 	if seconds <= 0 || seconds > 60 {
 		seconds = 60
 	}
-	_, err := c.sendC2COutgoing(ctx, peerID, replyToMsgID, "", qqmsg.Typing(seconds))
+	_, err := c.sendC2COutgoing(ctx, peerID, replyToMsgID, qqmsg.Typing(seconds))
 	return err
 }
 

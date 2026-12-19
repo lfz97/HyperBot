@@ -73,7 +73,6 @@ type OutboundMessage struct {
 	ChatType     string
 	PeerID       string
 	ReplyToMsgID string
-	ReplyToRefID string
 	Text         string
 	FilePath     string
 	MediaType    string // "", "auto", "image", "video", "voice", "file"
@@ -145,17 +144,14 @@ type imReplyBinding struct {
 	ChatType     string
 	PeerID       string
 	ReplyToMsgID string
-	ReplyToRefID string
 	UpdatedAt    time.Time
 }
 
 type imTurnTracker struct {
-	Key             api.SessionKey
-	ReplyToRefID    string
-	LastFinalText   string
-	LastErrorText   string
-	SentByTool      bool
-	QuotedReplySent bool
+	Key           api.SessionKey
+	LastFinalText string
+	LastErrorText string
+	SentByTool    bool
 }
 
 // imManager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
@@ -177,7 +173,6 @@ type imManager struct {
 
 	mu            sync.Mutex
 	replyBindings map[api.SessionKey]imReplyBinding
-	queuedRefIDs  map[api.SessionKey]string
 	turns         map[string]*imTurnTracker
 	dedupeOrder   []string
 	dedupeSet     map[string]struct{}
@@ -282,7 +277,6 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		lastConfigMod:  lastConfigMod,
 		lastConfigSize: lastConfigSize,
 		replyBindings:  make(map[api.SessionKey]imReplyBinding),
-		queuedRefIDs:   make(map[api.SessionKey]string),
 		turns:          make(map[string]*imTurnTracker),
 		dedupeSet:      make(map[string]struct{}),
 	}, nil
@@ -349,14 +343,6 @@ func (g *Gateway) imChannelsForAgent(agentID string) []string {
 		return nil
 	}
 	return mgr.channelsForAgent(agentID)
-}
-
-func (g *Gateway) notifyIMTurnStart(key api.SessionKey, reqID string) {
-	mgr := g.imManager()
-	if mgr == nil {
-		return
-	}
-	mgr.onTurnStart(key, reqID, "")
 }
 
 func (g *Gateway) notifyIMRecord(key api.SessionKey, reqID string, rec engine.Record) {
@@ -560,7 +546,6 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		ChatType:     msg.ChatType,
 		PeerID:       msg.PeerID,
 		ReplyToMsgID: msg.MessageID,
-		ReplyToRefID: msg.RefID,
 		UpdatedAt:    time.Now(),
 	}
 
@@ -603,15 +588,12 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	_, queued, ok := m.g.submitWithLaunchHook(key, prompt, func(reqID string) {
-		m.onTurnStart(key, reqID, msg.RefID)
-	})
+	_, queued, ok := m.g.submit(key, prompt)
 	if !ok {
 		m.sendText(ctx, bc.ch, binding, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
 	}
 	if queued {
-		m.setQueuedRefID(key, msg.RefID)
 		m.sendText(ctx, bc.ch, binding, imQueuedNoticeText)
 		return
 	}
@@ -687,7 +669,6 @@ func (m *imManager) handleSlashCommand(
 			return false, ""
 		}
 		recalled, interrupted := m.g.InterruptAndDrainQueued(key)
-		m.clearQueuedRefID(key)
 		switch {
 		case interrupted && len(recalled) > 0:
 			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
@@ -839,56 +820,9 @@ func (m *imManager) sendText(ctx context.Context, ch IMChannel, binding imReplyB
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
-		ReplyToRefID: binding.ReplyToRefID,
 		Text:         text,
 	}); err != nil {
 		log.Default.Warnf("im send failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
-	}
-}
-
-func (m *imManager) setQueuedRefID(key api.SessionKey, refID string) {
-	m.mu.Lock()
-	refID = strings.TrimSpace(refID)
-	if refID == "" {
-		delete(m.queuedRefIDs, key)
-	} else {
-		m.queuedRefIDs[key] = refID
-	}
-	m.mu.Unlock()
-}
-
-func (m *imManager) clearQueuedRefID(key api.SessionKey) {
-	m.mu.Lock()
-	delete(m.queuedRefIDs, key)
-	m.mu.Unlock()
-}
-
-func (m *imManager) onTurnStart(key api.SessionKey, reqID, explicitRefID string) {
-	reqID = strings.TrimSpace(reqID)
-	if reqID == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, bound := m.replyBindings[key]; !bound {
-		return
-	}
-	refID := strings.TrimSpace(explicitRefID)
-	if refID == "" {
-		if qRef, ok := m.queuedRefIDs[key]; ok {
-			refID = strings.TrimSpace(qRef)
-			delete(m.queuedRefIDs, key)
-		} else {
-			refID = strings.TrimSpace(m.replyBindings[key].ReplyToRefID)
-		}
-	}
-	tracker := m.turns[reqID]
-	if tracker == nil {
-		tracker = &imTurnTracker{Key: key}
-		m.turns[reqID] = tracker
-	}
-	if tracker.ReplyToRefID == "" {
-		tracker.ReplyToRefID = refID
 	}
 }
 
@@ -928,13 +862,6 @@ func (m *imManager) onSteerConsumed(key api.SessionKey, reqID string) {
 	if tracker := m.turns[reqID]; tracker != nil && tracker.Key == key {
 		tracker.SentByTool = false
 		tracker.LastFinalText = ""
-		tracker.QuotedReplySent = false
-		if qRef, ok := m.queuedRefIDs[key]; ok {
-			tracker.ReplyToRefID = strings.TrimSpace(qRef)
-			delete(m.queuedRefIDs, key)
-		} else {
-			tracker.ReplyToRefID = strings.TrimSpace(m.replyBindings[key].ReplyToRefID)
-		}
 	}
 	m.mu.Unlock()
 }
@@ -949,14 +876,6 @@ func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled boo
 	var bc *boundChannel
 	if hasBinding {
 		bc = m.channels[binding.ChannelID]
-	}
-	var replyRefID string
-	if tracker != nil {
-		if !tracker.QuotedReplySent {
-			replyRefID = tracker.ReplyToRefID
-		}
-	} else if hasBinding {
-		replyRefID = binding.ReplyToRefID
 	}
 	m.mu.Unlock()
 
@@ -983,7 +902,6 @@ func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled boo
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
-		ReplyToRefID: replyRefID,
 		Text:         fallback,
 	}); err != nil {
 		log.Default.Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",

@@ -71,7 +71,6 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 
 	rejectMsgIDOnce := true
 	firstAuthFail := true
-	rejectRefOnce := false
 	prepareReturn404 := false
 	msgSeqResp := 0
 
@@ -102,10 +101,6 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 			if shouldRejectMsgID {
 				rejectMsgIDOnce = false
 			}
-			shouldRejectRef := rejectRefOnce && body["message_reference"] != nil
-			if shouldRejectRef {
-				rejectRefOnce = false
-			}
 			msgSeqResp++
 			respSeq := msgSeqResp
 			mu.Unlock()
@@ -113,11 +108,6 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 			if shouldRejectMsgID {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"err_code":40034128,"message":"passive reply expired"}`))
-				return
-			}
-			if shouldRejectRef {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"message":"invalid ref_idx"}`))
 				return
 			}
 			_, _ = fmt.Fprintf(w, `{"id":"msg-%d","ext_info":{"ref_idx":"ref-out-%d"}}`, respSeq, respSeq)
@@ -216,13 +206,12 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 		t.Fatalf("msg_type=2 must not include top-level content: %+v", firstBody)
 	}
 
-	// 2. 长文本自动拆分：ReplyToRefID 仅附加在首片，且捕获 ext_info.ref_idx
+	// 2. 长文本自动拆分：不携带 message_reference，且捕获 ext_info.ref_idx
 	longText := strings.Repeat("a", 1500) + "\n" + strings.Repeat("b", 1200)
 	res, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType:     gateway.ChatTypeC2C,
-		PeerID:       "u1",
-		ReplyToRefID: "quote-ref-1",
-		Text:         longText,
+		ChatType: gateway.ChatTypeC2C,
+		PeerID:   "u1",
+		Text:     longText,
 	})
 	if err != nil {
 		t.Fatalf("Send long text: %v", err)
@@ -235,12 +224,10 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if len(msgBodies) != 2 {
 		t.Fatalf("expected 2 chunk requests, got %d", len(msgBodies))
 	}
-	ref0, _ := msgBodies[0]["message_reference"].(map[string]any)
-	if ref0["message_id"] != "quote-ref-1" {
-		t.Fatalf("chunk 0 message_reference = %+v, want quote-ref-1", msgBodies[0]["message_reference"])
-	}
-	if _, hasRef := msgBodies[1]["message_reference"]; hasRef {
-		t.Fatalf("chunk 1 must not repeat message_reference: %+v", msgBodies[1])
+	for i, body := range msgBodies {
+		if _, hasRef := body["message_reference"]; hasRef {
+			t.Fatalf("chunk %d must not include message_reference: %+v", i, body)
+		}
 	}
 	msgBodies = nil
 	mu.Unlock()
@@ -248,31 +235,7 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 		t.Fatalf("expected SendResult.RefID from ext_info.ref_idx, got %+v", res)
 	}
 
-	// 3. message_reference 被拒绝时去掉引用重试一次
-	mu.Lock()
-	rejectRefOnce = true
-	mu.Unlock()
-	ch.limiter.observeInbound("in-ref", time.Now())
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType:     gateway.ChatTypeC2C,
-		PeerID:       "u1",
-		ReplyToMsgID: "in-ref",
-		ReplyToRefID: "bad-ref",
-		Text:         "after ref reject",
-	}); err != nil {
-		t.Fatalf("Send with reference fallback: %v", err)
-	}
-	mu.Lock()
-	if len(msgBodies) != 2 {
-		t.Fatalf("expected 2 attempts on reference rejection, got %+v", msgBodies)
-	}
-	if msgBodies[0]["message_reference"] == nil || msgBodies[1]["message_reference"] != nil {
-		t.Fatalf("expected retry without message_reference, got %+v", msgBodies)
-	}
-	msgBodies = nil
-	mu.Unlock()
-
-	// 4. 6MB (>5MB) 富媒体分片上传 + 同时携带 Text 时拆分两条发送且单独记录 MediaRefID
+	// 3. 6MB (>5MB) 富媒体分片上传 + 同时携带 Text 时拆分两条发送且单独记录 MediaRefID（均不携带 message_reference）
 	tmpDir := t.TempDir()
 	bigPath := filepath.Join(tmpDir, "large.bin")
 	bigData := bytes.Repeat([]byte("0123456789abcdef"), (6*1024*1024)/16)
@@ -282,11 +245,10 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	wantMD5 := md5.Sum(bigData)
 	wantSHA1 := sha1.Sum(bigData)
 	mediaRes, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType:     gateway.ChatTypeC2C,
-		PeerID:       "u1",
-		ReplyToRefID: "media-quote-ref",
-		FilePath:     bigPath,
-		Text:         "caption text",
+		ChatType: gateway.ChatTypeC2C,
+		PeerID:   "u1",
+		FilePath: bigPath,
+		Text:     "caption text",
 	})
 	if err != nil {
 		t.Fatalf("Send 6MB media+text: %v", err)
@@ -321,11 +283,14 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if _, hasContent := msgBodies[0]["content"]; hasContent {
 		t.Fatalf("msg_type=7 must not contain conflicting content: %+v", msgBodies[0])
 	}
-	if refMedia, _ := msgBodies[0]["message_reference"].(map[string]any); refMedia["message_id"] != "media-quote-ref" {
-		t.Fatalf("media message missing message_reference: %+v", msgBodies[0])
+	if _, hasRef := msgBodies[0]["message_reference"]; hasRef {
+		t.Fatalf("media message must not include message_reference: %+v", msgBodies[0])
 	}
-	if msgBodies[1]["msg_type"] != float64(2) || msgBodies[1]["message_reference"] != nil {
-		t.Fatalf("text message after media must be markdown without repeated reference: %+v", msgBodies[1])
+	if msgBodies[1]["msg_type"] != float64(2) {
+		t.Fatalf("text message after media must be markdown, got %+v", msgBodies[1])
+	}
+	if _, hasRef := msgBodies[1]["message_reference"]; hasRef {
+		t.Fatalf("text message after media must not include message_reference: %+v", msgBodies[1])
 	}
 	msgBodies = nil
 	mu.Unlock()
@@ -452,13 +417,12 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	rejectMode = "md_denied"
 	mu.Unlock()
 
-	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0，保留 message_reference 并递增 msg_seq (1 -> 2)
+	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0 并递增 msg_seq (1 -> 2)，均不携带 message_reference
 	ch.limiter.observeInbound("in-md-1", time.Now())
 	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
 		ChatType:     gateway.ChatTypeC2C,
 		PeerID:       "u-md",
 		ReplyToMsgID: "in-md-1",
-		ReplyToRefID: "md-ref-1",
 		Text:         "# heading",
 	}); err != nil {
 		t.Fatalf("markdown fallback Send: %v", err)
@@ -470,9 +434,14 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	if bodies[0]["msg_type"] != float64(2) || bodies[0]["msg_seq"] != float64(1) {
 		t.Fatalf("first attempt = %+v, want msg_type=2 msg_seq=1", bodies[0])
 	}
-	ref1, _ := bodies[1]["message_reference"].(map[string]any)
-	if bodies[1]["msg_type"] != float64(0) || bodies[1]["msg_seq"] != float64(2) || bodies[1]["content"] != "# heading" || ref1["message_id"] != "md-ref-1" {
-		t.Fatalf("fallback attempt = %+v, want msg_type=0 msg_seq=2 content=# heading message_reference=md-ref-1", bodies[1])
+	if bodies[1]["msg_type"] != float64(0) || bodies[1]["msg_seq"] != float64(2) || bodies[1]["content"] != "# heading" {
+		t.Fatalf("fallback attempt = %+v, want msg_type=0 msg_seq=2 content=# heading", bodies[1])
+	}
+	if _, hasRef := bodies[0]["message_reference"]; hasRef {
+		t.Fatalf("msg_type=2 must not include message_reference: %+v", bodies[0])
+	}
+	if _, hasRef := bodies[1]["message_reference"]; hasRef {
+		t.Fatalf("msg_type=0 fallback must not include message_reference: %+v", bodies[1])
 	}
 	if _, hasMD := bodies[1]["markdown"]; hasMD {
 		t.Fatalf("msg_type=0 fallback must not include markdown: %+v", bodies[1])

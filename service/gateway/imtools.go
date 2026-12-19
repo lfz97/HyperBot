@@ -85,18 +85,6 @@ func (m *imManager) sendFromTool(
 	if ok {
 		bc = m.channels[binding.ChannelID]
 	}
-	var replyRefID string
-	if reqID != "" {
-		if tracker := m.turns[reqID]; tracker != nil {
-			if !tracker.QuotedReplySent {
-				replyRefID = tracker.ReplyToRefID
-			}
-		} else if ok {
-			replyRefID = binding.ReplyToRefID
-		}
-	} else if ok {
-		replyRefID = binding.ReplyToRefID
-	}
 	m.mu.Unlock()
 	if !ok || bc == nil {
 		return nil, fmt.Errorf("current session is not bound to an active IM conversation; output plain text directly instead")
@@ -112,7 +100,6 @@ func (m *imManager) sendFromTool(
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
-		ReplyToRefID: replyRefID,
 		Text:         text,
 		FilePath:     filePath,
 		MediaType:    mediaType,
@@ -125,11 +112,10 @@ func (m *imManager) sendFromTool(
 		m.mu.Lock()
 		tracker := m.turns[reqID]
 		if tracker == nil {
-			tracker = &imTurnTracker{Key: key, ReplyToRefID: replyRefID}
+			tracker = &imTurnTracker{Key: key}
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
-		tracker.QuotedReplySent = true
 		m.mu.Unlock()
 	}
 

@@ -151,6 +151,16 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if id, _ := ch.limiter.allocate("in-1"); id != "" {
 		t.Fatal("rejected msg_id must be marked invalid")
 	}
+	mu.Lock()
+	firstBody := msgBodies[0]
+	mu.Unlock()
+	md, _ := firstBody["markdown"].(map[string]any)
+	if firstBody["msg_type"] != float64(2) || md["content"] != "hello" {
+		t.Fatalf("first text send = %+v, want msg_type=2 markdown.content=hello", firstBody)
+	}
+	if _, hasContent := firstBody["content"]; hasContent {
+		t.Fatalf("msg_type=2 must not include top-level content: %+v", firstBody)
+	}
 
 	// 2. 长文本自动拆分
 	longText := strings.Repeat("a", 1500) + "\n" + strings.Repeat("b", 1200)
@@ -516,5 +526,125 @@ func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
 	items := updatedPanel["items"].([]any)
 	if len(items) != len(cmdsV2) {
 		t.Fatalf("updated items len = %d, want %d", len(items), len(cmdsV2))
+	}
+}
+
+func TestSendMarkdownFallbackAndFenceChunking(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]any
+	rejectMode := "none"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/app/getAppAccessToken" {
+			_, _ = w.Write([]byte(`{"access_token":"tok-md","expires_in":7200}`))
+			return
+		}
+		if r.URL.Path != "/v2/users/u-md/messages" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		mode := rejectMode
+		mu.Unlock()
+
+		if body["msg_type"] == float64(2) {
+			switch mode {
+			case "md_denied":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"err_code":50056,"message":"markdown not allowed"}`))
+				return
+			case "moderation":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"err_code":40034006,"message":"content blocked"}`))
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"id":"msg-md-ok"}`))
+	}))
+	defer srv.Close()
+
+	ch, err := New(Config{ID: "qq:md", AppID: "123", AppSecret: "sec", BaseURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1. 正常发送走 msg_type=2 + markdown.content，且不包含顶层 content
+	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType: gateway.ChatTypeC2C,
+		PeerID:   "u-md",
+		Text:     "**bold** title",
+	}); err != nil {
+		t.Fatalf("normal markdown Send: %v", err)
+	}
+	mu.Lock()
+	if len(bodies) != 1 || bodies[0]["msg_type"] != float64(2) {
+		t.Fatalf("expected single msg_type=2 request, got %+v", bodies)
+	}
+	if _, hasContent := bodies[0]["content"]; hasContent {
+		t.Fatalf("msg_type=2 must not include top-level content: %+v", bodies[0])
+	}
+	if md, _ := bodies[0]["markdown"].(map[string]any); md["content"] != "**bold** title" {
+		t.Fatalf("unexpected markdown payload: %+v", bodies[0])
+	}
+	bodies = nil
+	rejectMode = "md_denied"
+	mu.Unlock()
+
+	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0 并递增 msg_seq (1 -> 2)
+	ch.limiter.observeInbound("in-md-1", time.Now())
+	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType:     gateway.ChatTypeC2C,
+		PeerID:       "u-md",
+		ReplyToMsgID: "in-md-1",
+		Text:         "# heading",
+	}); err != nil {
+		t.Fatalf("markdown fallback Send: %v", err)
+	}
+	mu.Lock()
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 requests (md + fallback), got %+v", bodies)
+	}
+	if bodies[0]["msg_type"] != float64(2) || bodies[0]["msg_seq"] != float64(1) {
+		t.Fatalf("first attempt = %+v, want msg_type=2 msg_seq=1", bodies[0])
+	}
+	if bodies[1]["msg_type"] != float64(0) || bodies[1]["msg_seq"] != float64(2) || bodies[1]["content"] != "# heading" {
+		t.Fatalf("fallback attempt = %+v, want msg_type=0 msg_seq=2 content=# heading", bodies[1])
+	}
+	if _, hasMD := bodies[1]["markdown"]; hasMD {
+		t.Fatalf("msg_type=0 fallback must not include markdown: %+v", bodies[1])
+	}
+	bodies = nil
+	rejectMode = "moderation"
+	mu.Unlock()
+
+	// 3. 非 markdown 错误（40034006 内容违规）不降级重试，直接返回错误
+	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType: gateway.ChatTypeC2C,
+		PeerID:   "u-md",
+		Text:     "blocked text",
+	}); err == nil {
+		t.Fatal("expected error for 40034006 moderation failure")
+	}
+	mu.Lock()
+	if len(bodies) != 1 || bodies[0]["msg_type"] != float64(2) {
+		t.Fatalf("non-markdown error must not retry as msg_type=0, got %+v", bodies)
+	}
+	mu.Unlock()
+
+	// 4. 长 ```go 代码块拆分时自动闭合与重开围栏
+	codeText := "```go\n" + strings.Repeat("fmt.Println(1)\n", 160) + "```"
+	chunks := splitTextChunks(codeText, MaxTextRunes)
+	if len(chunks) != 2 {
+		t.Fatalf("splitTextChunks code block = %d chunks, want 2", len(chunks))
+	}
+	if !strings.HasPrefix(chunks[0], "```go\n") || !strings.HasSuffix(chunks[0], "\n```") {
+		t.Fatalf("chunk[0] fence not balanced: start=%q end=%q", chunks[0][:min(20, len(chunks[0]))], chunks[0][max(0, len(chunks[0])-20):])
+	}
+	if !strings.HasPrefix(chunks[1], "```go\n") || !strings.HasSuffix(chunks[1], "\n```") {
+		t.Fatalf("chunk[1] fence not balanced: start=%q end=%q", chunks[1][:min(20, len(chunks[1]))], chunks[1][max(0, len(chunks[1])-20):])
 	}
 }

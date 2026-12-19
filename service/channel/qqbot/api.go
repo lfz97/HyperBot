@@ -60,6 +60,19 @@ func isMsgIDRejected(err error) bool {
 		msgIDReasonPattern.MatchString(ae.Message)
 }
 
+func isMarkdownRejected(err error) bool {
+	var ae *apiError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	switch ae.effectiveCode() {
+	case 22006, 40034008, 40034009, 40034010, 40034011, 40034124, 40034127, 50055, 50056, 50057:
+		return true
+	}
+	return (ae.HTTPStatus == http.StatusBadRequest || ae.HTTPStatus == http.StatusForbidden) &&
+		strings.Contains(strings.ToLower(ae.Message), "markdown")
+}
+
 type gatewayBotResponse struct {
 	URL    string `json:"url"`
 	Shards int    `json:"shards"`
@@ -249,7 +262,39 @@ func (c *Channel) uploadC2CMedia(ctx context.Context, peerID, filePath, mediaTyp
 	return resp.FileInfo, nil
 }
 
-// Send 向 QQ 单聊目标发送文本和/或本地富媒体文件（必要时自动按长度分片）。
+func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chunk string) (string, error) {
+	id, err := c.sendC2CMessage(ctx, peerID, replyMsgID, func(msgID string, msgSeq int) map[string]any {
+		body := map[string]any{
+			"msg_type": 2,
+			"markdown": map[string]string{"content": chunk},
+		}
+		if msgID != "" {
+			body["msg_id"] = msgID
+			body["msg_seq"] = msgSeq
+		}
+		return body
+	})
+	if err == nil {
+		return id, nil
+	}
+	if isMarkdownRejected(err) {
+		c.logf("qqbot[%s]: markdown message rejected (%v), falling back to plain text", c.id, err)
+		return c.sendC2CMessage(ctx, peerID, replyMsgID, func(msgID string, msgSeq int) map[string]any {
+			body := map[string]any{
+				"msg_type": 0,
+				"content":  chunk,
+			}
+			if msgID != "" {
+				body["msg_id"] = msgID
+				body["msg_seq"] = msgSeq
+			}
+			return body
+		})
+	}
+	return "", err
+}
+
+// Send 向 QQ 单聊目标发送文本（默认 Markdown，被拒时降级纯文本）和/或本地富媒体文件（必要时自动按长度分片）。
 func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gateway.SendResult, error) {
 	chatType := strings.TrimSpace(msg.ChatType)
 	if chatType != "" && chatType != gateway.ChatTypeC2C {
@@ -299,17 +344,7 @@ func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gatewa
 	}
 
 	for _, chunk := range splitTextChunks(text, MaxTextRunes) {
-		id, err := c.sendC2CMessage(ctx, peerID, msg.ReplyToMsgID, func(msgID string, msgSeq int) map[string]any {
-			body := map[string]any{
-				"msg_type": 0,
-				"content":  chunk,
-			}
-			if msgID != "" {
-				body["msg_id"] = msgID
-				body["msg_seq"] = msgSeq
-			}
-			return body
-		})
+		id, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, chunk)
 		if err != nil {
 			return gateway.SendResult{MessageID: lastID}, err
 		}
@@ -523,6 +558,21 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand
 	return nil
 }
 
+func updateOpenCodeFence(openFence, chunk string) string {
+	for _, line := range strings.Split(chunk, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "```") {
+			continue
+		}
+		if openFence == "" {
+			openFence = trimmed
+		} else {
+			openFence = ""
+		}
+	}
+	return openFence
+}
+
 func splitTextChunks(text string, maxRunes int) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -548,10 +598,22 @@ func splitTextChunks(text string, maxRunes int) []string {
 				break
 			}
 		}
-		if part := strings.TrimSpace(string(remaining[:cut])); part != "" {
+		part := strings.TrimSpace(string(remaining[:cut]))
+		rest := remaining[cut:]
+		if part != "" {
+			if openFence := updateOpenCodeFence("", part); openFence != "" && strings.TrimSpace(string(rest)) != "" {
+				fencePrefix := []rune(openFence + "\n")
+				if len(fencePrefix) < cut && len([]rune(openFence))+8 < maxRunes {
+					part += "\n```"
+					next := make([]rune, 0, len(fencePrefix)+len(rest))
+					next = append(next, fencePrefix...)
+					next = append(next, rest...)
+					rest = next
+				}
+			}
 			chunks = append(chunks, part)
 		}
-		remaining = remaining[cut:]
+		remaining = rest
 	}
 	return chunks
 }

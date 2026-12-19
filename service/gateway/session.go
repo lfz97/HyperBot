@@ -40,19 +40,24 @@ func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 // Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
 // 同一会话同时只允许一个在途运行；不同会话与不同 Agent 可完全并发。
 func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
+	reqID, _, ok := g.submit(key, line)
+	return reqID, ok
+}
+
+func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued bool, ok bool) {
 	if strings.TrimSpace(line) == "" {
-		return "", false
+		return "", false, false
 	}
 
 	key = key.Normalize()
 	g.mu.Lock()
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.closing {
 		g.mu.Unlock()
-		return "", false
+		return "", false, false
 	}
 	if !g.hasConfiguredAgentLocked(key.AgentID) {
 		g.mu.Unlock()
-		return "", false
+		return "", false, false
 	}
 	room := g.rooms[key]
 	if room == nil {
@@ -62,7 +67,7 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
 	if room.sessionOp {
 		room.mu.Unlock()
 		g.mu.Unlock()
-		return "", false
+		return "", false, false
 	}
 	if room.activeReqID != "" {
 		if !room.enqueueQueuedLocked(line) {
@@ -73,12 +78,12 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
 			})
 			room.mu.Unlock()
 			g.mu.Unlock()
-			return "", false
+			return "", false, false
 		}
-		reqID := room.activeReqID
+		reqID = room.activeReqID
 		room.mu.Unlock()
 		g.mu.Unlock()
-		return reqID, true
+		return reqID, true, true
 	}
 
 	prompt := line
@@ -94,13 +99,14 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
 
 	go g.runSessionLoop(key, room, launch)
 
-	return launch.reqID, true
+	return launch.reqID, false, true
 }
 
 func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch turnLaunch) {
 	defer g.wg.Done()
 
 	for {
+		g.notifyIMTurnStart(key, launch.reqID)
 		curEng, err := g.ensureAgent(launch.ctx, key.AgentID)
 		if err != nil {
 			launch.cancel()

@@ -80,6 +80,12 @@ func (f *fakeIMChannel) sentCount() int {
 	return len(f.sent)
 }
 
+func (f *fakeIMChannel) typingCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.typing
+}
+
 func (f *fakeIMChannel) pushInbound(t *testing.T, msg InboundMessage) {
 	t.Helper()
 	<-f.ready
@@ -374,6 +380,10 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5a", Text: "q-first"})
 	<-prompts
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5b", Text: "q-second"})
+	qAck := waitOutbound(t, ch)
+	if qAck.Text != imQueuedNoticeText || qAck.ReplyToMsgID != "m-5b" {
+		t.Fatalf("queued ack = %+v, want %q replying to m-5b", qAck, imQueuedNoticeText)
+	}
 	<-prompts
 	qOut1 := waitOutbound(t, ch)
 	qOut2 := waitOutbound(t, ch)
@@ -864,6 +874,214 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	}
 	if out := waitOutbound(t, ch.fakeIMChannel); out.Text != "agent:/home/user/report.txt" {
 		t.Fatalf("path reply = %+v", out)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+func TestIMProgressNoticeAndQueuedAck(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	var seenTools []tool.Tool
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			if agentID == "main" {
+				seenTools = opts.HostTools
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ch := newFakeIMChannel("qq:102000011")
+	if err := gw.AttachChannels([]ChannelBinding{{
+		Channel:    ch,
+		AgentID:    "main",
+		AllowUsers: []string{"owner-prog"},
+	}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+	const delay = 40 * time.Millisecond
+	gw.imManager().progressDelay = delay
+
+	var mu sync.Mutex
+	mode := "slow"
+	releaseSlow := make(chan struct{})
+	toolDone := make(chan struct{})
+	steerStarted := make(chan struct{}, 1)
+	triggerSteer := make(chan struct{})
+	finishSteer := make(chan struct{})
+
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		mu.Lock()
+		m := mode
+		mu.Unlock()
+
+		switch m {
+		case "slow":
+			<-releaseSlow
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "slow-done"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case "fast":
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "fast-done"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case "tool_early":
+			defer close(toolDone)
+			tl, ok := hasTool(seenTools, IMSendToolName)
+			if !ok {
+				t.Error("im_send tool missing")
+				return engine.TurnOutcomeFailed
+			}
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			callCtx := agent.NewInvocationContext(ctx, inv)
+			args, _ := json.Marshal(map[string]string{"text": "tool-sent"})
+			if _, err := tl.(tool.CallableTool).Call(callCtx, args); err != nil {
+				t.Errorf("im_send failed: %v", err)
+				return engine.TurnOutcomeFailed
+			}
+			time.Sleep(110 * time.Millisecond)
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "ignored-after-tool"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case "steer":
+			steerStarted <- struct{}{}
+			<-triggerSteer
+			steerSink, ok := sink.(engine.SteerSink)
+			if !ok {
+				t.Error("engine sink must implement SteerSink")
+				return engine.TurnOutcomeFailed
+			}
+			_ = steerSink.DrainSteer(scope)
+			steerSink.OnSteerConsumed(scope)
+			<-finishSteer
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "steer-done"},
+			})
+			return engine.TurnOutcomeCompleted
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	assertNoExtraOutbound := func(label string, wait time.Duration) {
+		t.Helper()
+		select {
+		case extra := <-ch.sendCh:
+			t.Fatalf("%s: unexpected extra outbound: %+v", label, extra)
+		case <-time.After(wait):
+		}
+	}
+
+	waitTypingAtLeast := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if ch.typingCount() >= want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for typingCount >= %d (got %d)", want, ch.typingCount())
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 1. 慢轮次且未调用 im_send：超时后仅推送一次“正在处理中，请稍等…”，随后发出最终回复
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-slow", Text: "slow"})
+	if prog := waitOutbound(t, ch); prog.Text != imProgressNoticeText || prog.ReplyToMsgID != "m-slow" {
+		t.Fatalf("slow progress notice = %+v", prog)
+	}
+	assertNoExtraOutbound("slow turn repeat guard", 120*time.Millisecond)
+	close(releaseSlow)
+	if out := waitOutbound(t, ch); out.Text != "slow-done" {
+		t.Fatalf("slow final reply = %+v", out)
+	}
+
+	// 2. 快轮次在超时前结束：不发进度提示
+	mu.Lock()
+	mode = "fast"
+	mu.Unlock()
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-fast", Text: "fast"})
+	if out := waitOutbound(t, ch); out.Text != "fast-done" {
+		t.Fatalf("fast final reply = %+v", out)
+	}
+	assertNoExtraOutbound("fast turn no progress notice", 100*time.Millisecond)
+
+	// 3. 慢轮次在超时前成功调用 im_send：取消进度定时器，不补发进度提示或兜底文本
+	mu.Lock()
+	mode = "tool_early"
+	mu.Unlock()
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-tool", Text: "tool"})
+	if out := waitOutbound(t, ch); out.Text != "tool-sent" {
+		t.Fatalf("tool outbound = %+v", out)
+	}
+	select {
+	case <-toolDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for tool_early turn completion")
+	}
+	assertNoExtraOutbound("tool_early no progress or fallback", 100*time.Millisecond)
+
+	// 4. 运行中收到追加/Steer 消息：立即回复入队提示且不重复触发 NotifyTyping；消费后重新计时并在静默超时后提示
+	typingBefore := ch.typingCount()
+	mu.Lock()
+	mode = "steer"
+	mu.Unlock()
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-q1", Text: "start"})
+	select {
+	case <-steerStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for steer turn start")
+	}
+	waitTypingAtLeast(typingBefore + 1)
+	typingAfterFirst := ch.typingCount()
+	if typingAfterFirst != typingBefore+1 {
+		t.Fatalf("typingCount after first turn = %d, want %d", typingAfterFirst, typingBefore+1)
+	}
+
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-q2", Text: "steer-in"})
+	if qAck := waitOutbound(t, ch); qAck.Text != imQueuedNoticeText || qAck.ReplyToMsgID != "m-q2" {
+		t.Fatalf("steer queued ack = %+v", qAck)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := ch.typingCount(); got != typingAfterFirst {
+		t.Fatalf("queued message must not call NotifyTyping: got %d, want %d", got, typingAfterFirst)
+	}
+
+	close(triggerSteer)
+	if prog := waitOutbound(t, ch); prog.Text != imProgressNoticeText {
+		t.Fatalf("progress notice after steer consumed = %+v", prog)
+	}
+	close(finishSteer)
+	if out := waitOutbound(t, ch); out.Text != "steer-done" {
+		t.Fatalf("steer final reply = %+v", out)
 	}
 
 	cancelRun()

@@ -31,6 +31,9 @@ const (
 	maxInboundAttachmentBytes = 20 * 1024 * 1024
 	imSendTimeout             = 30 * time.Second
 	imTypingTimeout           = 5 * time.Second
+	imTypingDuration          = 60 * time.Second
+	imProgressNoticeText      = "正在处理中，请稍等…"
+	imQueuedNoticeText        = "消息已入队，请稍等。"
 )
 
 // InboundAttachment 描述入站 IM 消息携带的单个附件元数据。
@@ -133,28 +136,35 @@ type imReplyBinding struct {
 }
 
 type imTurnTracker struct {
-	Key           api.SessionKey
-	LastFinalText string
-	LastErrorText string
-	SentByTool    bool
+	Key            api.SessionKey
+	LastFinalText  string
+	LastErrorText  string
+	SentByTool     bool
+	ProgressSent   bool
+	progressCancel context.CancelFunc
 }
 
 // imManager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
 // 锁序约束：allowRefreshMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Gateway、渠道网络发送、HTTP 下载或触盘 I/O。
 type imManager struct {
-	g           *Gateway
-	channels    map[string]*boundChannel
-	boundAgents map[string][]string
-	configPath  string
-	inboxDir    string
-	httpClient  *http.Client
+	g             *Gateway
+	channels      map[string]*boundChannel
+	boundAgents   map[string][]string
+	configPath    string
+	inboxDir      string
+	httpClient    *http.Client
+	progressDelay time.Duration
 
 	allowRefreshMu sync.Mutex
 	hasConfigStat  bool
 	lastConfigMod  time.Time
 	lastConfigSize int64
 
+	bgWG sync.WaitGroup
+
 	mu            sync.Mutex
+	running       bool
+	runCtx        context.Context
 	replyBindings map[api.SessionKey]imReplyBinding
 	turns         map[string]*imTurnTracker
 	dedupeOrder   []string
@@ -254,6 +264,7 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		configPath:     configPath,
 		inboxDir:       inboxDir,
 		httpClient:     &http.Client{Timeout: imSendTimeout},
+		progressDelay:  imTypingDuration,
 		hasConfigStat:  hasConfigStat,
 		lastConfigMod:  lastConfigMod,
 		lastConfigSize: lastConfigSize,
@@ -343,6 +354,14 @@ func (g *Gateway) notifyIMSteerConsumed(key api.SessionKey, reqID string) {
 	mgr.onSteerConsumed(key, reqID)
 }
 
+func (g *Gateway) notifyIMTurnStart(key api.SessionKey, reqID string) {
+	mgr := g.imManager()
+	if mgr == nil {
+		return
+	}
+	mgr.onTurnStart(key, reqID)
+}
+
 func (m *imManager) channelsForAgent(agentID string) []string {
 	return slices.Clone(m.boundAgents[strings.TrimSpace(agentID)])
 }
@@ -350,6 +369,11 @@ func (m *imManager) channelsForAgent(agentID string) []string {
 func (m *imManager) run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	m.mu.Lock()
+	m.running = true
+	m.runCtx = runCtx
+	m.mu.Unlock()
 
 	ids := slices.Sorted(maps.Keys(m.channels))
 	errCh := make(chan error, len(ids))
@@ -391,6 +415,22 @@ func (m *imManager) run(ctx context.Context) error {
 	}
 	cancel()
 	wg.Wait()
+
+	m.mu.Lock()
+	m.running = false
+	m.runCtx = nil
+	cancels := make([]context.CancelFunc, 0, len(m.turns))
+	for _, tr := range m.turns {
+		if tr.progressCancel != nil {
+			cancels = append(cancels, tr.progressCancel)
+			tr.progressCancel = nil
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+	m.bgWG.Wait()
 	return firstErr
 }
 
@@ -548,29 +588,29 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	if tc, ok := bc.ch.(IMTypingChannel); ok {
-		peerID := msg.PeerID
-		replyMsgID := msg.MessageID
-		go func() {
-			typingCtx, cancel := context.WithTimeout(context.Background(), imTypingTimeout)
-			defer cancel()
-			if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, 60); err != nil {
-				log.Default.Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
-			}
-		}()
-	}
-
-	reqID, ok := m.g.Submit(key, prompt)
+	reqID, queued, ok := m.g.submit(key, prompt)
 	if !ok {
 		m.sendText(ctx, bc.ch, binding, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
 	}
-
-	m.mu.Lock()
-	if _, exists := m.turns[reqID]; !exists {
-		m.turns[reqID] = &imTurnTracker{Key: key}
+	if queued {
+		m.resetProgressTimer(reqID)
+		m.sendText(ctx, bc.ch, binding, imQueuedNoticeText)
+		return
 	}
-	m.mu.Unlock()
+
+	if tc, ok := bc.ch.(IMTypingChannel); ok {
+		peerID := msg.PeerID
+		replyMsgID := msg.MessageID
+		typingSeconds := int(imTypingDuration / time.Second)
+		go func() {
+			typingCtx, cancel := context.WithTimeout(ctx, imTypingTimeout)
+			defer cancel()
+			if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, typingSeconds); err != nil {
+				log.Default.Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
+			}
+		}()
+	}
 }
 
 func (m *imManager) handleSlashCommand(
@@ -747,6 +787,95 @@ func (m *imManager) sendText(ctx context.Context, ch IMChannel, binding imReplyB
 	}
 }
 
+func (m *imManager) startProgressTimerLocked(reqID string, tracker *imTurnTracker) context.CancelFunc {
+	prevCancel := tracker.progressCancel
+	tracker.progressCancel = nil
+	if !m.running || m.runCtx == nil || m.runCtx.Err() != nil || m.progressDelay <= 0 {
+		return prevCancel
+	}
+	timerCtx, timerCancel := context.WithCancel(m.runCtx)
+	tracker.progressCancel = timerCancel
+	delay := m.progressDelay
+	m.bgWG.Add(1)
+	go func() {
+		defer m.bgWG.Done()
+		defer timerCancel()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timerCtx.Done():
+			return
+		case <-timer.C:
+		}
+		m.sendProgressNotice(timerCtx, reqID, tracker)
+	}()
+	return prevCancel
+}
+
+func (m *imManager) sendProgressNotice(ctx context.Context, reqID string, tracker *imTurnTracker) {
+	m.mu.Lock()
+	cur := m.turns[reqID]
+	if cur != tracker || cur.SentByTool || cur.ProgressSent || ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	binding, hasBinding := m.replyBindings[cur.Key]
+	var bc *boundChannel
+	if hasBinding {
+		bc = m.channels[binding.ChannelID]
+	}
+	if !hasBinding || bc == nil {
+		m.mu.Unlock()
+		return
+	}
+	cur.ProgressSent = true
+	cur.progressCancel = nil
+	m.mu.Unlock()
+
+	m.sendText(ctx, bc.ch, binding, imProgressNoticeText)
+}
+
+func (m *imManager) onTurnStart(key api.SessionKey, reqID string) {
+	reqID = strings.TrimSpace(reqID)
+	if reqID == "" {
+		return
+	}
+	var prevCancel context.CancelFunc
+	m.mu.Lock()
+	if _, bound := m.replyBindings[key]; !bound {
+		m.mu.Unlock()
+		return
+	}
+	tracker := m.turns[reqID]
+	if tracker == nil {
+		tracker = &imTurnTracker{Key: key}
+		m.turns[reqID] = tracker
+	}
+	if !tracker.SentByTool && !tracker.ProgressSent {
+		prevCancel = m.startProgressTimerLocked(reqID, tracker)
+	}
+	m.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+}
+
+func (m *imManager) resetProgressTimer(reqID string) {
+	reqID = strings.TrimSpace(reqID)
+	if reqID == "" {
+		return
+	}
+	var prevCancel context.CancelFunc
+	m.mu.Lock()
+	if tracker := m.turns[reqID]; tracker != nil && !tracker.SentByTool && !tracker.ProgressSent {
+		prevCancel = m.startProgressTimerLocked(reqID, tracker)
+	}
+	m.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+}
+
 func (m *imManager) onRecord(key api.SessionKey, reqID string, rec engine.Record) {
 	reqID = strings.TrimSpace(reqID)
 	if reqID == "" {
@@ -779,19 +908,30 @@ func (m *imManager) onSteerConsumed(key api.SessionKey, reqID string) {
 	if reqID == "" {
 		return
 	}
+	var prevCancel context.CancelFunc
 	m.mu.Lock()
 	if tracker := m.turns[reqID]; tracker != nil && tracker.Key == key {
 		tracker.SentByTool = false
 		tracker.LastFinalText = ""
+		tracker.ProgressSent = false
+		prevCancel = m.startProgressTimerLocked(reqID, tracker)
 	}
 	m.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
 }
 
 func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool, errText string) {
 	reqID = strings.TrimSpace(reqID)
 
+	var cancelProgress context.CancelFunc
 	m.mu.Lock()
 	tracker := m.turns[reqID]
+	if tracker != nil {
+		cancelProgress = tracker.progressCancel
+		tracker.progressCancel = nil
+	}
 	delete(m.turns, reqID)
 	binding, hasBinding := m.replyBindings[key]
 	var bc *boundChannel
@@ -799,6 +939,10 @@ func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled boo
 		bc = m.channels[binding.ChannelID]
 	}
 	m.mu.Unlock()
+
+	if cancelProgress != nil {
+		cancelProgress()
+	}
 
 	if !hasBinding || bc == nil || cancelled {
 		return

@@ -103,6 +103,7 @@ func (m *imManager) sendFromTool(
 	}
 
 	if reqID = strings.TrimSpace(reqID); reqID != "" {
+		var cancelProgress context.CancelFunc
 		m.mu.Lock()
 		tracker := m.turns[reqID]
 		if tracker == nil {
@@ -110,7 +111,12 @@ func (m *imManager) sendFromTool(
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
+		cancelProgress = tracker.progressCancel
+		tracker.progressCancel = nil
 		m.mu.Unlock()
+		if cancelProgress != nil {
+			cancelProgress()
+		}
 	}
 
 	return map[string]string{

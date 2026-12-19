@@ -48,6 +48,7 @@ type Gateway struct {
 
 	bootState    string
 	globalNotice noticeSlot
+	im           *imManager
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -64,10 +65,11 @@ type agentSlot struct {
 	startFailed bool // 抑制 StartupInfo 每 30ms 轮询失败重入
 }
 
-// newEngine 为每个主 Agent 注入宿主工具与内置运维技能，再经工厂构造实例。
+// newEngine 为每个主 Agent 注入宿主工具（监听模式下含按 Agent 绑定的 IM 工具）与内置运维技能，再经工厂构造实例。
 func (g *Gateway) newEngine(agentID string) Engine {
+	tools := append(g.hostTools(agentID), g.imTools(agentID)...)
 	return g.factory(agentID, EngineOptions{
-		HostTools:     g.hostTools(agentID),
+		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
 	})
 }
@@ -332,6 +334,9 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	if err != nil {
 		startErr = err
 	} else {
+		if chans := g.imChannelsForAgent(agentID); len(chans) > 0 {
+			engCfg.AgentPrompt = capRunes(engCfg.AgentPrompt+"\n\n"+imChannelContext(chans), agentPromptMaxRunes)
+		}
 		eng = g.newEngine(agentID)
 		if eng == nil {
 			startErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)

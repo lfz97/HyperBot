@@ -58,8 +58,18 @@ func TestLayerImportBoundaries(t *testing.T) {
 	})
 
 	checkPackageImports(t, filepath.Join("..", "gateway"), func(file, imp string) {
-		if strings.HasPrefix(imp, "HyperBot/service/tui") {
-			t.Errorf("%s: service/gateway must not import %q", file, imp)
+		for _, forbidden := range []string{"HyperBot/service/tui", "HyperBot/service/channel"} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/gateway must not import %q", file, imp)
+			}
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "channel"), func(file, imp string) {
+		for _, forbidden := range []string{"HyperBot/service/tui", "HyperBot/service/engine"} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/channel must not import %q", file, imp)
+			}
 		}
 	})
 

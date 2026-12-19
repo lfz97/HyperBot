@@ -112,7 +112,7 @@ func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch t
 					errText = fmt.Sprintf("agent %q was removed during config reload", key.AgentID)
 				}
 			}
-			next, continuing := g.finishTurnStep(room, key.AgentID, launch.reqID, cancelled, cancelled, errText)
+			next, continuing := g.finishTurnStep(room, key, launch.reqID, cancelled, cancelled, errText)
 			if !continuing {
 				return
 			}
@@ -130,7 +130,7 @@ func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch t
 
 		tryContinue := outcome == engine.TurnOutcomeCompleted || outcome == engine.TurnOutcomeCancelled
 		cancelled := outcome == engine.TurnOutcomeCancelled
-		next, continuing := g.finishTurnStep(room, key.AgentID, launch.reqID, cancelled, tryContinue, "")
+		next, continuing := g.finishTurnStep(room, key, launch.reqID, cancelled, tryContinue, "")
 		if !continuing {
 			return
 		}
@@ -140,7 +140,7 @@ func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch t
 
 func (g *Gateway) finishTurnStep(
 	room *sessionRoom,
-	agentID string,
+	key api.SessionKey,
 	reqID string,
 	cancelled bool,
 	tryContinue bool,
@@ -154,7 +154,7 @@ func (g *Gateway) finishTurnStep(
 	room.clearInflightSteerLocked()
 	if room.activeReqID == reqID {
 		if tryContinue {
-			next, continuing = g.tryStartQueuedTurnLocked(room, agentID)
+			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID)
 		}
 		if !continuing {
 			room.activeReqID = ""
@@ -174,6 +174,7 @@ func (g *Gateway) finishTurnStep(
 	}
 	room.mu.Unlock()
 	g.mu.Unlock()
+	g.notifyIMTurnFinish(key, reqID, cancelled, errText)
 	return next, continuing
 }
 

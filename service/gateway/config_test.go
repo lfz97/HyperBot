@@ -512,3 +512,124 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		}
 	})
 }
+
+func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
+	t.Setenv("TEST_QQ_SECRET", "  env-secret-value  ")
+	if got := ResolveSecret("literal-secret"); got != "literal-secret" {
+		t.Fatalf("ResolveSecret literal = %q", got)
+	}
+	if got := ResolveSecret(" ${TEST_QQ_SECRET} "); got != "env-secret-value" {
+		t.Fatalf("ResolveSecret env = %q", got)
+	}
+	if got := ResolveSecret("${MISSING_ENV_FOR_TEST}"); got != "" {
+		t.Fatalf("ResolveSecret missing env = %q, want empty", got)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, DefaultConfigFile)
+	raw := `{
+  "observability": {"service": "langfuse", "enabled": false},
+  "models": {
+    "default": {
+      "model": "deepseek-reasoner",
+      "baseurl": "https://api.deepseek.com",
+      "apikey": "sk-test",
+      "apitype": "openai"
+    }
+  },
+  "channels": {
+    "qq": {
+      "bot-1": {
+        "enabled": true,
+        "app_id": " 102000001 ",
+        "app_secret": " ${TEST_QQ_SECRET} ",
+        "agent": " main ",
+        "allow_users": [" user-a ", "", "  ", "user-b"]
+      },
+      "disabled-bot": {
+        "enabled": false
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadDiskConfig(path)
+	if err != nil {
+		t.Fatalf("loadDiskConfig: %v", err)
+	}
+	ch := cfg.Channels.QQ["bot-1"]
+	if ch.AppID != "102000001" || ch.AppSecret != "${TEST_QQ_SECRET}" || ch.Agent != "main" {
+		t.Fatalf("unexpected normalized channel = %+v", ch)
+	}
+	if !reflect.DeepEqual(ch.AllowUsers, []string{"user-a", "user-b"}) {
+		t.Fatalf("normalized AllowUsers = %v", ch.AllowUsers)
+	}
+
+	// Clone 必须深拷贝 AllowUsers
+	cloned := cfg.Clone()
+	cloned.Channels.QQ["bot-1"].AllowUsers[0] = "mutated"
+	if cfg.Channels.QQ["bot-1"].AllowUsers[0] != "user-a" {
+		t.Fatal("Clone must deep-copy channels.qq AllowUsers")
+	}
+
+	// 校验非法场景
+	badCases := []struct {
+		name string
+		edit func(*GatewayConfig)
+	}{
+		{"invalid key", func(c *GatewayConfig) {
+			c.Channels.QQ["bad key!"] = QQChannelConfig{Enabled: false}
+		}},
+		{"enabled missing app_id", func(c *GatewayConfig) {
+			x := c.Channels.QQ["bot-1"]
+			x.AppID = ""
+			c.Channels.QQ["bot-1"] = x
+		}},
+		{"enabled missing app_secret", func(c *GatewayConfig) {
+			x := c.Channels.QQ["bot-1"]
+			x.AppSecret = ""
+			c.Channels.QQ["bot-1"] = x
+		}},
+		{"enabled missing agent", func(c *GatewayConfig) {
+			x := c.Channels.QQ["bot-1"]
+			x.Agent = ""
+			c.Channels.QQ["bot-1"] = x
+		}},
+		{"enabled invalid agent id", func(c *GatewayConfig) {
+			x := c.Channels.QQ["bot-1"]
+			x.Agent = "../escape"
+			c.Channels.QQ["bot-1"] = x
+		}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := cfg.Clone()
+			tc.edit(bad)
+			bad.Normalize()
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("%s: expected validation error", tc.name)
+			}
+		})
+	}
+
+	// saveModelPreset 必须完整保留 channels 段
+	store := NewConfigStore(StoreOptions{ConfigPath: path, ConfigDir: dir})
+	if _, err := store.saveModelPreset("default", map[string]string{
+		"model":   "gpt-4.1",
+		"baseurl": "https://api.openai.com/v1",
+		"apikey":  "sk-test",
+		"apitype": "openai",
+	}, presetSaveUpdate); err != nil {
+		t.Fatalf("saveModelPreset: %v", err)
+	}
+	reloaded, err := LoadGatewayConfigRaw(path)
+	if err != nil {
+		t.Fatalf("reload raw: %v", err)
+	}
+	if got := reloaded.Channels.QQ["bot-1"]; got.AppID != "102000001" || !reflect.DeepEqual(got.AllowUsers, []string{"user-a", "user-b"}) {
+		t.Fatalf("saveModelPreset dropped channels.qq: %+v", got)
+	}
+}
+

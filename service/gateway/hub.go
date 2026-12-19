@@ -56,6 +56,7 @@ func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) 
 	key := a.scopeToKey(scope)
 	if key.SessionID != "" {
 		a.hub.g.getOrCreateRoom(key).appendRecord(rec, a.hub.g.nextVersion())
+		a.hub.g.notifyIMRecord(key, scope.RequestID, rec)
 	}
 }
 
@@ -129,6 +130,7 @@ func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
 	room.mu.Unlock()
+	a.hub.g.notifyIMSteerConsumed(key, scope.RequestID)
 }
 
 func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {

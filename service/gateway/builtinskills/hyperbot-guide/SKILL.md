@@ -14,8 +14,8 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 - **Activation via `/reload`**: Changes to MCP servers (`mcp_upsert` / `mcp_remove`), newly created/edited skills, or manually edited config/persona files take effect after the user runs `/reload` (reloads the current agent) or `/reload all`. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and ask the user to run `/reload`.
 - **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers unless explicitly requested.
 - **Refusal boundaries**:
-  - **Never modify `gateway.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `observability`).
-  - Editing model presets, API keys, `auth_header`, `observability`, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/model` (switch, add, or edit model presets in-app) or manual `gateway.json` / filesystem editing followed by `/reload` or `/reload all` (note that `observability` changes require a full process restart).
+  - **Never modify `gateway.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `channels`, `observability`).
+  - Editing model presets, API keys, `auth_header`, `channels`, `observability`, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/model` (switch, add, or edit model presets in-app) or manual `gateway.json` / filesystem editing followed by `/reload` or `/reload all` (note that `channels` and `observability` changes require a full process restart).
 
 ## 2. Agent Packages, Skills & Persona Files
 

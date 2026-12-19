@@ -182,6 +182,37 @@ grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
 
 > 启用后对话内容会上报 Langfuse 服务器；敏感对话建议只使用自部署实例。
 
+### 4. IM 渠道监听模式（可选，QQ 官方 Bot）
+
+默认不开启任何 IM 渠道（`./HyperBot` 仍为纯 TUI 模式，不会下发 IM 工具或提示词）。如需接入 QQ 官方机器人，在 `.hyperbot/gateway.json` 中新增 `channels.qq` 段（密钥支持字面量或 `${ENV_VAR}` 环境变量引用）：
+
+```json
+{
+  "channels": {
+    "qq": {
+      "main": {
+        "enabled": true,
+        "app_id": "your-app-id",
+        "app_secret": "${QQBOT_APP_SECRET}",
+        "agent": "main",
+        "allow_users": ["YOUR_USER_OPENID"]
+      }
+    }
+  }
+}
+```
+
+以无 TUI 常驻监听模式启动：
+
+```bash
+./HyperBot serve
+```
+
+- **动态装配**：仅监听模式且仅对 `channels.qq` 中明确绑定的目标 Agent 注入 `im_send` 工具与 `# IM Channel Context` 提示词；TUI 模式与未绑定 Agent 保持完全干净。
+- **回复策略**：Agent 可通过 `im_send` 主动发送文本、本地图片或附件（单文件直传上限 5 MB）；本轮成功调用 `im_send` 后不再重复兜底；未调用或执行失败时，由网关自动回发最终答复或错误摘要。
+- **内置私聊指令**：支持 `/new`（旋转并持久化新会话 ID）、`/stop`（中断并清空排队）、`/reload`、`/reload all` 与 `/help`；其余 `/...` 指令透传给 Agent 技能系统。
+- **鉴权与会话持久化**：`allow_users` 非空时仅放行白名单 `user_openid`；每个聊天对的当前会话 ID 持久化于 `.hyperbot/im_sessions.json`，入站附件保存至 `output/im_inbox/`。
+
 ## 状态栏附加（Status Block）
 
 每次模型调用前，一段状态块作为 system 消息**追加在请求消息尾部**，随轮次重新生成：

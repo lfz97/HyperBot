@@ -70,6 +70,18 @@ func noticeText(code string, params map[string]string) string {
 		return "unknown model preset " + p("preset") + ", use /model to list them"
 	case api.NoticeCodeModelSwitchFailed:
 		return "failed to switch model: " + p("err")
+	case api.NoticeCodeIMSaved:
+		state := "enabled"
+		if p("enabled") == "false" {
+			state = "disabled"
+		}
+		return "saved IM channel " + p("platform") + " for agent " + p("agent") + " (" + state + ", restart serve to apply)"
+	case api.NoticeCodeIMRemoved:
+		return "removed IM channel for agent " + p("agent") + " (restart serve to apply)"
+	case api.NoticeCodeIMUnknown:
+		return "unknown IM platform " + p("platform") + ", use /im to list them"
+	case api.NoticeCodeIMSaveFailed:
+		return "failed to save IM channel: " + p("err")
 	case api.NoticeCodeQueueFull:
 		if max := p("max"); max != "" {
 			return "message queue full (max " + max + ")"

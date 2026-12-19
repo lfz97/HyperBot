@@ -219,10 +219,10 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 			allowUsers: allow,
 			allowAll:   allowAll,
 		}
-		if agentSet[agentID] == nil {
-			agentSet[agentID] = make(map[string]struct{})
+		if _, dup := agentSet[agentID]; dup {
+			return nil, fmt.Errorf("IM channel %q: agent %q is already bound to another IM channel", chID, agentID)
 		}
-		agentSet[agentID][chID] = struct{}{}
+		agentSet[agentID] = map[string]struct{}{chID: {}}
 	}
 
 	boundAgents := make(map[string][]string, len(agentSet))

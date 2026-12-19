@@ -51,6 +51,11 @@ const (
 	NoticeCodeModelUnknown      = "model_unknown"
 	NoticeCodeModelSwitchFailed = "model_switch_failed"
 
+	NoticeCodeIMSaved      = "im_saved"
+	NoticeCodeIMRemoved    = "im_removed"
+	NoticeCodeIMUnknown    = "im_unknown"
+	NoticeCodeIMSaveFailed = "im_save_failed"
+
 	NoticeCodeQueueFull = "queue_full"
 
 	NoticeCodeAgentUnknown      = "agent_unknown"
@@ -100,6 +105,18 @@ const (
 	ModelFieldReasoningEffort = "reasoning_effort"
 	ModelFieldVision          = "vision"
 	ModelFieldAuthHeader      = "auth_header"
+)
+
+// IM 平台标识与共享表单字段键，供 gateway/ConfigStore 与 tui/imPage 对齐。
+const (
+	IMPlatformQQ = "qq"
+)
+
+const (
+	IMFieldEnabled    = "enabled"
+	IMFieldAppID      = "app_id"
+	IMFieldAppSecret  = "app_secret"
+	IMFieldAllowUsers = "allow_users"
 )
 
 // SessionKey 唯一标识客户端与网关之间共享的会话寻址三元组。
@@ -181,6 +198,17 @@ type ModelPreset struct {
 	Current       bool   `json:"current,omitempty"`
 }
 
+// IMChannelSummary 描述 /im 选择浮层中的单个脱敏 IM 渠道摘要（不含密钥）。
+type IMChannelSummary struct {
+	Platform        string `json:"platform"`
+	DisplayName     string `json:"displayName"`
+	Configured      bool   `json:"configured,omitempty"`
+	Enabled         bool   `json:"enabled,omitempty"`
+	Account         string `json:"account,omitempty"`
+	AllowUsersCount int    `json:"allowUsersCount,omitempty"`
+	AllowAll        bool   `json:"allowAll,omitempty"`
+}
+
 // ConfigState 描述启动配置阶段与预填字段快照。
 type ConfigState struct {
 	State  string            `json:"state"`
@@ -255,6 +283,10 @@ type Client interface {
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error
 	SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error
+	IMChannels(agentID string) []IMChannelSummary
+	IMChannelFields(agentID, platform string) (map[string]string, bool)
+	SaveIMChannel(agentID, platform string, vals map[string]string) error
+	RemoveIMChannel(agentID string) error
 	Reload(agentID string) error
 	CreateAgent(name string) (string, error)
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 )
 
@@ -590,6 +591,14 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 				Agent:     "main",
 			})
 		}},
+		{"duplicate agent binding", func(c *GatewayConfig) {
+			c.Channels.QQ = append(c.Channels.QQ, QQChannelConfig{
+				Enabled:   true,
+				AppID:     "102000002",
+				AppSecret: "sec-2",
+				Agent:     "main",
+			})
+		}},
 		{"enabled missing app_id", func(c *GatewayConfig) {
 			c.Channels.QQ[0].AppID = ""
 		}},
@@ -601,6 +610,9 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 		}},
 		{"enabled invalid agent id", func(c *GatewayConfig) {
 			c.Channels.QQ[0].Agent = "../escape"
+		}},
+		{"disabled invalid agent id", func(c *GatewayConfig) {
+			c.Channels.QQ[1].Agent = "BadAgent"
 		}},
 	}
 	for _, tc := range badCases {
@@ -636,3 +648,135 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 	}
 }
 
+func TestGatewayIMChannelConfigCRUD(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	cfg.Observability = config.Observability{Service: "langfuse", Host: "http://lf.local", Enabled: false}
+	store, cfgPath := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if _, err := gw.ensureAgent(t.Context(), "main"); err != nil {
+		t.Fatalf("ensureAgent main: %v", err)
+	}
+
+	// 1. 初始未配置：IMChannels 返回脱敏未绑定摘要，IMChannelFields 返回默认字段。
+	list := gw.IMChannels("main")
+	if len(list) != 1 || list[0].Platform != "qq" || list[0].Configured {
+		t.Fatalf("initial IMChannels(main) = %+v", list)
+	}
+	fields, ok := gw.IMChannelFields("main", "qq")
+	if !ok || fields["enabled"] != "true" || fields["app_id"] != "" {
+		t.Fatalf("initial IMChannelFields(main, qq) = (%+v, %v)", fields, ok)
+	}
+	if _, ok := gw.IMChannelFields("main", "unknown"); ok {
+		t.Fatal("unsupported IM platform must return ok=false")
+	}
+
+	// 2. 非法字段校验失败不落盘、不破坏运行中引擎。
+	for _, bad := range []map[string]string{
+		{"enabled": "true", "app_id": "", "app_secret": "sec"},
+		{"enabled": "true", "app_id": "bad id", "app_secret": "sec"},
+		{"enabled": "true", "app_id": "102000001", "app_secret": ""},
+		{"enabled": "maybe", "app_id": "102000001", "app_secret": "sec"},
+	} {
+		if err := gw.SaveIMChannel("main", "qq", bad); err == nil {
+			t.Fatalf("expected error for invalid IM fields %+v", bad)
+		}
+	}
+
+	// 3. 保存 main 的 QQ 渠道：解析逗号/中文逗号/分号/空白并去重，不重启运行中引擎。
+	if err := gw.SaveIMChannel("main", "qq", map[string]string{
+		"enabled":     "true",
+		"app_id":      "102000001",
+		"app_secret":  "${QQBOT_APP_SECRET}",
+		"allow_users": "u1, u2，u1;u3\nu4",
+	}); err != nil {
+		t.Fatalf("SaveIMChannel(main): %v", err)
+	}
+	if mainEng.shutdowns != 0 {
+		t.Fatalf("SaveIMChannel must not shutdown running TUI engine, got %d", mainEng.shutdowns)
+	}
+	list = gw.IMChannels("main")
+	if len(list) != 1 || !list[0].Configured || !list[0].Enabled || list[0].Account != "102000001" || list[0].AllowUsersCount != 4 || list[0].AllowAll {
+		t.Fatalf("IMChannels(main) after save = %+v", list)
+	}
+	if n := gw.Notice(api.SessionKey{}); n.Code != "im_saved" || n.Params["agent"] != "main" || n.Params["enabled"] != "true" {
+		t.Fatalf("notice after SaveIMChannel = %+v", n)
+	}
+
+	// 4. 跨 Agent 重复 app_id 拒绝；ops 绑定独立 app_id 成功。
+	if err := gw.SaveIMChannel("ops", "qq", map[string]string{
+		"enabled":    "true",
+		"app_id":     "102000001",
+		"app_secret": "sec-ops",
+	}); err == nil || !strings.Contains(err.Error(), "main") {
+		t.Fatalf("expected duplicate app_id error mentioning main, got %v", err)
+	}
+	if err := gw.SaveIMChannel("ops", "qq", map[string]string{
+		"enabled":     "false",
+		"app_id":      "102000002",
+		"app_secret":  "sec-ops",
+		"allow_users": "*",
+	}); err != nil {
+		t.Fatalf("SaveIMChannel(ops): %v", err)
+	}
+	opsList := gw.IMChannels("ops")
+	if len(opsList) != 1 || !opsList[0].Configured || opsList[0].Enabled || !opsList[0].AllowAll || opsList[0].AllowUsersCount != 0 {
+		t.Fatalf("IMChannels(ops) = %+v", opsList)
+	}
+
+	// 5. 原地更新 main 不产生重复条目，且完整保留 models / observability / ops 渠道。
+	if err := gw.SaveIMChannel("main", "qq", map[string]string{
+		"enabled":     "true",
+		"app_id":      "102000003",
+		"app_secret":  "sec-main-v2",
+		"allow_users": "u9",
+	}); err != nil {
+		t.Fatalf("SaveIMChannel(main update): %v", err)
+	}
+	raw, err := LoadGatewayConfigRaw(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadGatewayConfigRaw: %v", err)
+	}
+	if raw.Observability.Host != "http://lf.local" || len(raw.Models) != len(cfg.Models) {
+		t.Fatalf("SaveIMChannel dropped sibling config sections: obs=%+v models=%d", raw.Observability, len(raw.Models))
+	}
+	if len(raw.Channels.QQ) != 2 || raw.Channels.QQ[0].Agent != "main" || raw.Channels.QQ[0].AppID != "102000003" || !reflect.DeepEqual(raw.Channels.QQ[0].AllowUsers, []string{"u9"}) || raw.Channels.QQ[1].Agent != "ops" {
+		t.Fatalf("unexpected channels.qq after update: %+v", raw.Channels.QQ)
+	}
+
+	// 6. 解绑 main（含幂等重复调用）和 ops，空列表时 JSON 省略 channels.qq。
+	if err := gw.RemoveIMChannel("main"); err != nil {
+		t.Fatalf("RemoveIMChannel(main): %v", err)
+	}
+	if n := gw.Notice(api.SessionKey{}); n.Code != "im_removed" || n.Params["agent"] != "main" {
+		t.Fatalf("notice after RemoveIMChannel = %+v", n)
+	}
+	if err := gw.RemoveIMChannel("main"); err != nil {
+		t.Fatalf("idempotent RemoveIMChannel(main): %v", err)
+	}
+	if err := gw.RemoveIMChannel("ops"); err != nil {
+		t.Fatalf("RemoveIMChannel(ops): %v", err)
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"qq"`) {
+		t.Fatalf("empty channels.qq must be omitted from JSON:\n%s", string(data))
+	}
+	if mainEng.shutdowns != 0 {
+		t.Fatalf("RemoveIMChannel must not shutdown running TUI engine, got %d", mainEng.shutdowns)
+	}
+}

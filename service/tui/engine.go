@@ -145,3 +145,17 @@ func (t *TUI) saveModelPresetCmd(agentID, preset string, vals map[string]string,
 		return modelSavedMsg{err: t.engine.SaveModelPreset(agentID, preset, vals, isNew)}
 	}
 }
+
+// saveIMChannelCmd 异步校验并保存当前 Agent 的唯一 IM 渠道配置。
+func (t *TUI) saveIMChannelCmd(agentID, platform string, vals map[string]string) tea.Cmd {
+	return func() tea.Msg {
+		return imSavedMsg{err: t.engine.SaveIMChannel(agentID, platform, vals)}
+	}
+}
+
+// removeIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
+func (t *TUI) removeIMChannelCmd(agentID string) tea.Cmd {
+	return func() tea.Msg {
+		return imRemovedMsg{err: t.engine.RemoveIMChannel(agentID)}
+	}
+}

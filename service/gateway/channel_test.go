@@ -1230,3 +1230,25 @@ func TestIMGoalSlashCommand(t *testing.T) {
 		t.Fatalf("RunChannels exit error: %v", err)
 	}
 }
+
+func TestAttachChannelsRejectsDuplicateAgent(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(_ string, _ EngineOptions) Engine {
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	err := gw.AttachChannels([]ChannelBinding{
+		{Channel: newFakeIMChannel("qq:102000101"), AgentID: "main", AllowUsers: []string{"u1"}},
+		{Channel: newFakeIMChannel("qq:102000102"), AgentID: "main", AllowUsers: []string{"u2"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("AttachChannels duplicate agent err = %v, want already bound error", err)
+	}
+}

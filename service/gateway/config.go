@@ -258,12 +258,22 @@ func (c *GatewayConfig) Validate() error {
 	}
 
 	seenQQAppID := make(map[string]struct{}, len(c.Channels.QQ))
+	seenChannelAgent := make(map[string]struct{}, len(c.Channels.QQ))
 	for i, ch := range c.Channels.QQ {
 		if ch.AppID != "" {
 			if _, dup := seenQQAppID[ch.AppID]; dup {
 				return fmt.Errorf("channels.qq[%d]: duplicate app_id %q", i, ch.AppID)
 			}
 			seenQQAppID[ch.AppID] = struct{}{}
+		}
+		if ch.Agent != "" {
+			if !agentIDPattern.MatchString(ch.Agent) {
+				return fmt.Errorf("channels.qq[%d]: invalid agent id %q (must match %s)", i, ch.Agent, agentIDPattern.String())
+			}
+			if _, dup := seenChannelAgent[ch.Agent]; dup {
+				return fmt.Errorf("channels.qq[%d]: agent %q is already bound to another IM channel", i, ch.Agent)
+			}
+			seenChannelAgent[ch.Agent] = struct{}{}
 		}
 		if !ch.Enabled {
 			continue
@@ -276,9 +286,6 @@ func (c *GatewayConfig) Validate() error {
 		}
 		if strings.TrimSpace(ch.Agent) == "" {
 			return fmt.Errorf("channels.qq[%d]: agent is required", i)
-		}
-		if !agentIDPattern.MatchString(ch.Agent) {
-			return fmt.Errorf("channels.qq[%d]: invalid agent id %q (must match %s)", i, ch.Agent, agentIDPattern.String())
 		}
 	}
 

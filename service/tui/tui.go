@@ -43,6 +43,8 @@ type TUI struct {
 	agentList   *agentList
 	agentCreate *agentCreatePage
 	modelList   *modelList
+	imList      *imList
+	imPage      *imPage
 	cfgPage     *configPage
 	modals      []modalOverlay
 
@@ -92,12 +94,14 @@ func NewTui(view api.Client, opts ...Option) *TUI {
 		agentList:   newAgentList(),
 		agentCreate: newAgentCreatePage(),
 		modelList:   newModelList(),
+		imList:      newIMList(),
+		imPage:      newIMPage(),
 		cfgPage:     newConfigPage(),
 		pull:        newPullState(),
 		expand:      newExpandState(),
 		toolRender:  newToolRenderer(paramMappers),
 	}
-	t.modals = []modalOverlay{t.cfgPage, t.agentCreate, t.modelList, t.agentList, t.slashPopup, t.resume}
+	t.modals = []modalOverlay{t.cfgPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.slashPopup, t.resume}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -199,6 +203,35 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		ml.visible = false
 		ml.errText = ""
 		t.refreshAfterMutation(true)
+		return t, nil
+
+	case imSavedMsg:
+		p := t.imPage
+		p.busy = false
+		if m.err != nil {
+			if p.isVisible() {
+				p.errText = m.err.Error()
+			}
+			return t, nil
+		}
+		p.visible = false
+		p.returnToList = false
+		p.errText = ""
+		t.recalcComponentSize()
+		return t, nil
+
+	case imRemovedMsg:
+		il := t.imList
+		il.busy = false
+		if m.err != nil {
+			if il.isVisible() {
+				il.errText = m.err.Error()
+			}
+			return t, nil
+		}
+		il.visible = false
+		il.errText = ""
+		t.recalcComponentSize()
 		return t, nil
 
 	case reloadDoneMsg:

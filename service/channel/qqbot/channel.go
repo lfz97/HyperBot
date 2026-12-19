@@ -2,46 +2,46 @@ package qqbot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
-	"runtime"
+	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"HyperBot/service/gateway"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
+	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
+	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
+	qqconfig "github.com/ProgramCX/GoQQBot/pkg/config"
+	"github.com/ProgramCX/GoQQBot/pkg/goqqrobot"
+	qqmsg "github.com/ProgramCX/GoQQBot/pkg/message"
+	qqtypes "github.com/ProgramCX/GoQQBot/shared/types"
 )
 
 const (
-	wsOpDispatch          = 0
-	wsOpHeartbeat         = 1
-	wsOpIdentify          = 2
-	wsOpResume            = 6
-	wsOpReconnect         = 7
-	wsOpInvalidSession    = 9
-	wsOpHello             = 10
-	wsOpHeartbeatACK      = 11
-	defaultHeartbeatMS    = 45000
-	initialReconnectDelay = time.Second
-	maxReconnectDelay     = 30 * time.Second
-	defaultHTTPTimeout    = 30 * time.Second
+	qqAPIHost            = "api.bot.qq.com"
+	maxQuoteElementDepth = 8
+	botPoolWorkers       = 8
+	botPoolQueueSize     = 128
+	botShutdownTimeout   = 10 * time.Second
 )
 
-// Channel 实现 QQ 官方机器人 WebSocket 长连接与 OpenAPI v2 单聊消息收发。
+// Channel 基于 GoQQBot SDK 实现 QQ 官方机器人 WebSocket 长连接与 OpenAPI v2 单聊消息收发。
 type Channel struct {
-	id         string
-	baseURL    string
-	httpClient *http.Client
-	tokens     *tokenManager
-	limiter    *passiveLimiter
-	logf       func(format string, args ...any)
-	onReady    func(botID, username string)
+	id          string
+	appID       string
+	appSecret   string
+	httpClient  *http.Client
+	apiClient   *qqapi.Client
+	robotClient *qqrobot.Client
+	limiter     *passiveLimiter
+	logf        func(format string, args ...any)
+	onReady     func(botID, username string)
+	wsConfig    qqconfig.WebSocket
 }
 
 var (
@@ -64,87 +64,108 @@ func New(cfg Config) (*Channel, error) {
 	if appSecret == "" {
 		return nil, fmt.Errorf("qqbot[%s]: app_secret is required", id)
 	}
+
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
+
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		httpClient = newDefaultHTTPClient()
 	}
+
+	if baseURL != DefaultBaseURL {
+		target, err := url.Parse(baseURL)
+		if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" {
+			return nil, fmt.Errorf("qqbot[%s]: invalid base_url %q", id, cfg.BaseURL)
+		}
+		cloned := *httpClient
+		base := cloned.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		cloned.Transport = &baseURLRewriteTransport{
+			base:   base,
+			target: target,
+		}
+		httpClient = &cloned
+	}
+
 	logf := cfg.Logger
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+
+	apiClient := qqapi.NewClient(appID, appSecret, qqapi.WithHTTPClient(httpClient))
+	robotClient := qqrobot.NewClient(apiClient)
+
 	return &Channel{
-		id:         id,
-		baseURL:    baseURL,
-		httpClient: httpClient,
-		tokens:     newTokenManager(baseURL, appID, appSecret, httpClient),
-		limiter:    newPassiveLimiter(),
-		logf:       logf,
-		onReady:    cfg.OnReady,
+		id:          id,
+		appID:       appID,
+		appSecret:   appSecret,
+		httpClient:  httpClient,
+		apiClient:   apiClient,
+		robotClient: robotClient,
+		limiter:     newPassiveLimiter(),
+		logf:        logf,
+		onReady:     cfg.OnReady,
 	}, nil
 }
 
 func (c *Channel) ID() string       { return c.id }
 func (c *Channel) Platform() string { return PlatformName }
 
-type wsPayload struct {
-	Op int             `json:"op"`
-	S  *int64          `json:"s,omitempty"`
-	T  string          `json:"t,omitempty"`
-	D  json.RawMessage `json:"d,omitempty"`
+func newDefaultHTTPClient() *http.Client {
+	// Timeout stays 0 so large multipart uploads are bounded by caller ctx instead of a fixed 30s cap.
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   30 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		},
+	}
 }
 
-type wsHello struct {
-	HeartbeatInterval int `json:"heartbeat_interval"`
+type baseURLRewriteTransport struct {
+	base   http.RoundTripper
+	target *url.URL
 }
 
-type wsReady struct {
-	Version   int    `json:"version"`
-	SessionID string `json:"session_id"`
-	User      struct {
-		ID       string `json:"id"`
-		Username string `json:"username"`
-		Bot      bool   `json:"bot"`
-	} `json:"user"`
+func (t *baseURLRewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || req.URL.Host != qqAPIHost {
+		return t.base.RoundTrip(req)
+	}
+	cloned := req.Clone(req.Context())
+	cloned.URL.Scheme = t.target.Scheme
+	cloned.URL.Host = t.target.Host
+	cloned.Host = t.target.Host
+	if prefix := strings.TrimRight(t.target.Path, "/"); prefix != "" {
+		if cloned.URL.Path == "" {
+			cloned.URL.Path = prefix
+		} else if strings.HasPrefix(cloned.URL.Path, "/") {
+			cloned.URL.Path = prefix + cloned.URL.Path
+		} else {
+			cloned.URL.Path = prefix + "/" + cloned.URL.Path
+		}
+		if cloned.URL.RawPath != "" {
+			rawPrefix := strings.TrimRight(t.target.EscapedPath(), "/")
+			if strings.HasPrefix(cloned.URL.RawPath, "/") {
+				cloned.URL.RawPath = rawPrefix + cloned.URL.RawPath
+			} else {
+				cloned.URL.RawPath = rawPrefix + "/" + cloned.URL.RawPath
+			}
+		}
+	}
+	return t.base.RoundTrip(cloned)
 }
 
-type qqC2CEvent struct {
-	ID          string              `json:"id"`
-	Content     string              `json:"content"`
-	Timestamp   string              `json:"timestamp"`
-	MessageType int                 `json:"message_type"`
-	Author      qqC2CUser           `json:"author"`
-	Attachments []qqMediaAttachment `json:"attachments"`
-	MsgElements []qqMsgElement      `json:"msg_elements"`
-}
-
-type qqC2CUser struct {
-	ID         string `json:"id"`
-	UserOpenID string `json:"user_openid"`
-	Username   string `json:"username"`
-	Bot        bool   `json:"bot"`
-}
-
-type qqMediaAttachment struct {
-	URL          string `json:"url"`
-	Filename     string `json:"filename"`
-	ContentType  string `json:"content_type"`
-	Size         int64  `json:"size"`
-	ASRReferText string `json:"asr_refer_text"`
-}
-
-type qqMsgElement struct {
-	MsgIdx      string              `json:"msg_idx"`
-	MessageType int                 `json:"message_type"`
-	Content     string              `json:"content"`
-	Attachments []qqMediaAttachment `json:"attachments"`
-	MsgElements []qqMsgElement      `json:"msg_elements"`
-}
-
-// Start 运行 WebSocket 接收主循环并自动指数退避重连，直至 ctx 取消或遇到不可恢复关闭码。
+// Start 运行 GoQQBot WebSocket 接收主循环并自动重连，直至 ctx 取消或遇到不可恢复错误。
 func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, gateway.InboundMessage)) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -153,274 +174,131 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, gat
 		onMessage = func(context.Context, gateway.InboundMessage) {}
 	}
 
-	var sessionID string
-	var lastSeq int64
-	var dispatchWG sync.WaitGroup
-	defer dispatchWG.Wait()
-
-	backoff := initialReconnectDelay
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-
-		res := c.runSession(ctx, &sessionID, &lastSeq, onMessage, &dispatchWG, func() {
-			backoff = initialReconnectDelay
-		})
-		if ctx.Err() != nil {
-			return nil
-		}
-		if res.fatalErr != nil {
-			return res.fatalErr
-		}
-		if res.clearSession {
-			sessionID = ""
-			lastSeq = 0
-		}
-		if res.err != nil {
-			c.logf("qqbot[%s]: disconnected (%v), reconnecting in %s", c.id, res.err, backoff)
-		}
-
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-		backoff *= 2
-		if backoff > maxReconnectDelay {
-			backoff = maxReconnectDelay
-		}
-	}
-}
-
-type sessionOutcome struct {
-	err          error
-	fatalErr     error
-	clearSession bool
-}
-
-func (c *Channel) runSession(
-	ctx context.Context,
-	sessionID *string,
-	lastSeq *int64,
-	onMessage func(context.Context, gateway.InboundMessage),
-	dispatchWG *sync.WaitGroup,
-	resetBackoff func(),
-) sessionOutcome {
-	wsURL, err := c.getGatewayURL(ctx)
-	if err != nil {
-		return sessionOutcome{err: err}
-	}
-
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		return sessionOutcome{err: fmt.Errorf("dial gateway: %w", err)}
-	}
-	conn.SetReadLimit(16 * 1024 * 1024)
-	defer conn.Close(websocket.StatusNormalClosure, "")
-
-	var hello wsPayload
-	if err := wsjson.Read(ctx, conn, &hello); err != nil {
-		return sessionOutcome{err: fmt.Errorf("read hello: %w", err)}
-	}
-	if hello.Op != wsOpHello {
-		return sessionOutcome{err: fmt.Errorf("expected HELLO (op 10), got op %d", hello.Op)}
-	}
-	var hd wsHello
-	_ = json.Unmarshal(hello.D, &hd)
-	hbInterval := time.Duration(hd.HeartbeatInterval) * time.Millisecond
-	if hbInterval <= 0 {
-		hbInterval = defaultHeartbeatMS * time.Millisecond
-	}
-
-	tok, err := c.tokens.get(ctx)
-	if err != nil {
-		return sessionOutcome{err: err}
-	}
-
-	var writeMu sync.Mutex
-	writeJSON := func(wctx context.Context, v any) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return wsjson.Write(wctx, conn, v)
-	}
-
-	if *sessionID != "" && *lastSeq > 0 {
-		resume := map[string]any{
-			"op": wsOpResume,
-			"d": map[string]any{
-				"token":      "QQBot " + tok,
-				"session_id": *sessionID,
-				"seq":        *lastSeq,
+	botCfg := qqconfig.Config{
+		Bot: qqconfig.Bot{
+			AppId:     c.appID,
+			AppSecret: c.appSecret,
+		},
+		Connection: qqconfig.Connection{
+			Mode:      "websocket",
+			WebSocket: c.wsConfig,
+		},
+		Runtime: qqconfig.Runtime{
+			Pool: qqconfig.ServerPool{
+				Workers:   botPoolWorkers,
+				QueueSize: botPoolQueueSize,
 			},
-		}
-		if err := writeJSON(ctx, resume); err != nil {
-			return sessionOutcome{err: fmt.Errorf("send resume: %w", err)}
-		}
-	} else {
-		identify := map[string]any{
-			"op": wsOpIdentify,
-			"d": map[string]any{
-				"token":   "QQBot " + tok,
-				"intents": IntentGroupAndC2C,
-				"shard":   []int{0, 1},
-				"properties": map[string]string{
-					"$os":      runtime.GOOS,
-					"$browser": "hyperbot",
-					"$device":  "hyperbot",
-				},
-			},
-		}
-		if err := writeJSON(ctx, identify); err != nil {
-			return sessionOutcome{err: fmt.Errorf("send identify: %w", err)}
-		}
+			ShutdownTimeout: botShutdownTimeout,
+		},
 	}
 
-	var seqAtomic atomic.Int64
-	seqAtomic.Store(*lastSeq)
-	hbCtx, hbCancel := context.WithCancel(ctx)
-	hbDone := make(chan struct{})
+	bot, err := goqqrobot.NewWithConfig(
+		botCfg,
+		nil,
+		goqqrobot.WithAPIClient(c.apiClient),
+		goqqrobot.WithLogger(newLogfLogger(c.id, c.logf)),
+		goqqrobot.WithErrorHandler(func(_ *qqtypes.Context, err error) {
+			c.logf("qqbot[%s]: event error: %v", c.id, err)
+		}),
+	)
+	if err != nil {
+		return fmt.Errorf("qqbot[%s]: init bot: %w", c.id, err)
+	}
+
+	// Do not register OnCommand so slash commands pass through to OnMessage untouched for Gateway handling.
+	bot.OnMessage(qqmsg.C2C_MESSAGE_CREATE, func(evCtx *qqtypes.Context) error {
+		if evCtx == nil || evCtx.Payload == nil {
+			return nil
+		}
+		rec, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, evCtx.Payload.D)
+		if err != nil {
+			c.logf("qqbot[%s]: decode C2C_MESSAGE_CREATE failed: %v", c.id, err)
+			return nil
+		}
+		msg, ok := c.convertC2CReceived(rec)
+		if !ok {
+			return nil
+		}
+		c.limiter.observeInbound(msg.MessageID, msg.Timestamp)
+		onMessage(evCtx.RequestContext(), msg)
+		return nil
+	})
+
+	profileCtx, cancelProfile := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
-		defer close(hbDone)
-		ticker := time.NewTicker(hbInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-hbCtx.Done():
-				return
-			case <-ticker.C:
-				var d any
-				if s := seqAtomic.Load(); s > 0 {
-					d = s
-				}
-				if err := writeJSON(hbCtx, map[string]any{"op": wsOpHeartbeat, "d": d}); err != nil {
-					if hbCtx.Err() == nil {
-						c.logf("qqbot[%s]: heartbeat write failed: %v", c.id, err)
-					}
-					return
-				}
+		defer wg.Done()
+		var profile *qqrobot.Profile
+		err := c.withAuthRetry(profileCtx, func() error {
+			profile = nil
+			var callErr error
+			profile, callErr = c.robotClient.GetProfile(profileCtx)
+			if profile != nil {
+				return nil
 			}
+			return callErr
+		})
+		if err != nil {
+			if profileCtx.Err() == nil {
+				c.logf("qqbot[%s]: profile lookup failed: %v", c.id, err)
+			}
+			return
+		}
+		if profile == nil {
+			return
+		}
+		c.logf("qqbot[%s]: connected as %s (id=%s)", c.id, profile.Username, profile.ID)
+		if c.onReady != nil {
+			c.onReady(profile.ID, profile.Username)
 		}
 	}()
 	defer func() {
-		hbCancel()
-		<-hbDone
+		cancelProfile()
+		wg.Wait()
 	}()
 
-	for {
-		var p wsPayload
-		if err := wsjson.Read(ctx, conn, &p); err != nil {
-			if ctx.Err() != nil {
-				return sessionOutcome{}
-			}
-			return classifyCloseError(c.id, err, func() { c.tokens.invalidate(tok) })
-		}
-		if p.S != nil && *p.S > 0 {
-			*lastSeq = *p.S
-			seqAtomic.Store(*p.S)
-		}
-
-		switch p.Op {
-		case wsOpDispatch:
-			switch p.T {
-			case "READY":
-				var r wsReady
-				if err := json.Unmarshal(p.D, &r); err == nil {
-					*sessionID = r.SessionID
-					resetBackoff()
-					c.logf("qqbot[%s]: connected as %s (id=%s)", c.id, r.User.Username, r.User.ID)
-					if c.onReady != nil {
-						c.onReady(r.User.ID, r.User.Username)
-					}
-				}
-			case "RESUMED":
-				resetBackoff()
-				c.logf("qqbot[%s]: session resumed", c.id)
-			case "C2C_MESSAGE_CREATE":
-				msg, ok := c.parseC2CEvent(p.D)
-				if !ok {
-					continue
-				}
-				c.limiter.observeInbound(msg.MessageID, msg.Timestamp)
-				dispatchWG.Add(1)
-				go func(in gateway.InboundMessage) {
-					defer dispatchWG.Done()
-					onMessage(ctx, in)
-				}(msg)
-			}
-		case wsOpReconnect:
-			return sessionOutcome{err: errors.New("server requested reconnect"), clearSession: false}
-		case wsOpInvalidSession:
-			return sessionOutcome{err: errors.New("invalid session"), clearSession: true}
-		case wsOpHeartbeatACK:
-		}
+	err = bot.Run(ctx)
+	if ctx.Err() != nil && (err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return nil
 	}
+	return err
 }
 
-func classifyCloseError(channelID string, err error, invalidateToken func()) sessionOutcome {
-	status := websocket.CloseStatus(err)
-	switch status {
-	case 4014:
-		return sessionOutcome{fatalErr: fmt.Errorf("qqbot[%s]: unauthorized intents (close 4014)", channelID)}
-	case 4914:
-		return sessionOutcome{fatalErr: fmt.Errorf("qqbot[%s]: bot is delisted/sandbox-only (close 4914)", channelID)}
-	case 4915:
-		return sessionOutcome{fatalErr: fmt.Errorf("qqbot[%s]: bot is banned (close 4915)", channelID)}
-	case 4008, 4009:
-		return sessionOutcome{err: err, clearSession: false}
-	case 4006, 4007:
-		invalidateToken()
-		return sessionOutcome{err: err, clearSession: true}
-	default:
-		if status == 4004 {
-			invalidateToken()
-		}
-		return sessionOutcome{err: err, clearSession: true}
-	}
-}
-
-func (c *Channel) parseC2CEvent(raw json.RawMessage) (gateway.InboundMessage, bool) {
-	var ev qqC2CEvent
-	if err := json.Unmarshal(raw, &ev); err != nil {
-		c.logf("qqbot[%s]: decode C2C_MESSAGE_CREATE failed: %v", c.id, err)
+func (c *Channel) convertC2CReceived(rec *qqmsg.Received) (gateway.InboundMessage, bool) {
+	if rec == nil || rec.Author.Bot {
 		return gateway.InboundMessage{}, false
 	}
-	if ev.Author.Bot {
-		return gateway.InboundMessage{}, false
-	}
-	peerID := strings.TrimSpace(ev.Author.UserOpenID)
-	if peerID == "" {
-		peerID = strings.TrimSpace(ev.Author.ID)
-	}
+	peerID := strings.TrimSpace(rec.SenderID())
 	if peerID == "" {
 		return gateway.InboundMessage{}, false
 	}
 
-	var parts []string
-	if ev.MessageType == 103 && len(ev.MsgElements) > 0 {
-		for _, q := range collectQuotedText(ev.MsgElements) {
-			parts = append(parts, "[Quoted: "+q+"]")
-		}
+	refID := strings.TrimSpace(rec.MessageScene.MessageIndex())
+	quotedRefID := strings.TrimSpace(rec.MessageScene.ReferencedIndex())
+
+	var qTexts []string
+	var qAtts []gateway.InboundAttachment
+	if len(rec.MsgElements) > 0 {
+		collectQuotedElements(rec.MsgElements, 1, &quotedRefID, &qTexts, &qAtts)
 	}
-	if content := strings.TrimSpace(ev.Content); content != "" {
-		parts = append(parts, content)
+
+	var quote *gateway.InboundQuote
+	if quotedRefID != "" || len(qTexts) > 0 || len(qAtts) > 0 {
+		quote = &gateway.InboundQuote{
+			RefID:       quotedRefID,
+			Text:        strings.Join(qTexts, "\n"),
+			Attachments: qAtts,
+		}
 	}
 
 	var atts []gateway.InboundAttachment
-	for _, a := range ev.Attachments {
-		atts = append(atts, gateway.InboundAttachment{
-			URL:          a.URL,
-			Filename:     a.Filename,
-			ContentType:  a.ContentType,
-			Size:         a.Size,
-			ASRReferText: a.ASRReferText,
-		})
+	for _, a := range rec.Attachments {
+		atts = append(atts, convertQQAttachment(a))
 	}
 
 	ts := time.Now()
-	if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(ev.Timestamp)); err == nil {
+	if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(rec.Timestamp)); err == nil {
 		ts = parsed
 	}
 
@@ -430,22 +308,133 @@ func (c *Channel) parseC2CEvent(raw json.RawMessage) (gateway.InboundMessage, bo
 		ChatType:    gateway.ChatTypeC2C,
 		PeerID:      peerID,
 		SenderID:    peerID,
-		MessageID:   strings.TrimSpace(ev.ID),
-		Text:        strings.Join(parts, "\n"),
+		MessageID:   strings.TrimSpace(rec.ID),
+		RefID:       refID,
+		Text:        strings.TrimSpace(rec.Content),
+		Quote:       quote,
 		Attachments: atts,
 		Timestamp:   ts,
 	}, true
 }
 
-func collectQuotedText(elems []qqMsgElement) []string {
-	var out []string
+func collectQuotedElements(
+	elems []qqmsg.MsgElement,
+	depth int,
+	refID *string,
+	texts *[]string,
+	atts *[]gateway.InboundAttachment,
+) {
+	if depth > maxQuoteElementDepth {
+		return
+	}
 	for _, el := range elems {
+		if *refID == "" {
+			if idx := strings.TrimSpace(el.MessageIndex); idx != "" {
+				*refID = idx
+			}
+		}
 		if txt := strings.TrimSpace(el.Content); txt != "" {
-			out = append(out, txt)
+			*texts = append(*texts, txt)
+		} else if el.ARK != nil {
+			if prompt := strings.TrimSpace(el.ARK.Prompt); prompt != "" {
+				*texts = append(*texts, prompt)
+			}
+		}
+		for _, a := range el.Attachments {
+			*atts = append(*atts, convertQQAttachment(a))
 		}
 		if len(el.MsgElements) > 0 {
-			out = append(out, collectQuotedText(el.MsgElements)...)
+			collectQuotedElements(el.MsgElements, depth+1, refID, texts, atts)
 		}
 	}
-	return out
+}
+
+func convertQQAttachment(a qqmsg.ReceivedAttachment) gateway.InboundAttachment {
+	attURL := strings.TrimSpace(a.URL)
+	if attURL == "" {
+		attURL = strings.TrimSpace(a.VoiceWAVURL)
+	}
+	return gateway.InboundAttachment{
+		URL:          attURL,
+		Filename:     a.Filename,
+		ContentType:  string(a.ContentType),
+		Size:         a.Size,
+		ASRReferText: a.ASRReferText,
+	}
+}
+
+type logfHandler struct {
+	channelID string
+	logf      func(format string, args ...any)
+	attrs     []slog.Attr
+	groups    []string
+}
+
+func newLogfLogger(channelID string, logf func(format string, args ...any)) *slog.Logger {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	return slog.New(&logfHandler{
+		channelID: channelID,
+		logf:      logf,
+	})
+}
+
+func (h *logfHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *logfHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString(r.Level.String())
+	b.WriteByte(' ')
+	b.WriteString(r.Message)
+	writeAttr := func(a slog.Attr) {
+		a.Value = a.Value.Resolve()
+		if a.Equal(slog.Attr{}) {
+			return
+		}
+		b.WriteByte(' ')
+		for _, g := range h.groups {
+			b.WriteString(g)
+			b.WriteByte('.')
+		}
+		b.WriteString(a.Key)
+		b.WriteByte('=')
+		b.WriteString(a.Value.String())
+	}
+	for _, a := range h.attrs {
+		writeAttr(a)
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		writeAttr(a)
+		return true
+	})
+	h.logf("qqbot[%s]: %s", h.channelID, b.String())
+	return nil
+}
+
+func (h *logfHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	next := make([]slog.Attr, len(h.attrs)+len(attrs))
+	copy(next, h.attrs)
+	copy(next[len(h.attrs):], attrs)
+	return &logfHandler{
+		channelID: h.channelID,
+		logf:      h.logf,
+		attrs:     next,
+		groups:    h.groups,
+	}
+}
+
+func (h *logfHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	next := make([]string, len(h.groups)+1)
+	copy(next, h.groups)
+	next[len(h.groups)] = name
+	return &logfHandler{
+		channelID: h.channelID,
+		logf:      h.logf,
+		attrs:     h.attrs,
+		groups:    next,
+	}
 }

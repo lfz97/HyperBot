@@ -1,297 +1,286 @@
 package qqbot
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"HyperBot/service/gateway"
+
+	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
+	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
+	qqmsg "github.com/ProgramCX/GoQQBot/pkg/message"
 )
-
-type apiError struct {
-	HTTPStatus int    `json:"-"`
-	ErrCode    int    `json:"err_code"`
-	Code       int    `json:"code"`
-	Message    string `json:"message"`
-	TraceID    string `json:"trace_id"`
-}
-
-func (e *apiError) effectiveCode() int {
-	if e.ErrCode != 0 {
-		return e.ErrCode
-	}
-	return e.Code
-}
-
-func (e *apiError) Error() string {
-	msg := strings.TrimSpace(e.Message)
-	if e.TraceID != "" {
-		return fmt.Sprintf("qq api error (HTTP %d, code=%d, trace=%s): %s", e.HTTPStatus, e.effectiveCode(), e.TraceID, msg)
-	}
-	return fmt.Sprintf("qq api error (HTTP %d, code=%d): %s", e.HTTPStatus, e.effectiveCode(), msg)
-}
 
 var (
 	msgIDNamePattern   = regexp.MustCompile(`(?i)msg[_ -]?id`)
 	msgIDReasonPattern = regexp.MustCompile(`(?i)(invalid|unauthori[sz]ed|expired|not found|不存在|不合法|过期)`)
+	refNamePattern     = regexp.MustCompile(`(?i)(message_reference|ref_idx|ref_msg_idx|reference|引用)`)
 )
 
 func isMsgIDRejected(err error) bool {
-	var ae *apiError
+	var ae *qqapi.APIError
 	if !errors.As(err, &ae) {
 		return false
 	}
-	switch ae.effectiveCode() {
+	switch ae.Code {
 	case 304103, 40034005, 40034024, 40034128:
 		return true
 	}
-	return ae.HTTPStatus == http.StatusBadRequest &&
-		msgIDNamePattern.MatchString(ae.Message) &&
-		msgIDReasonPattern.MatchString(ae.Message)
+	diag := ae.DiagnosticMessage()
+	return ae.StatusCode == http.StatusBadRequest &&
+		msgIDNamePattern.MatchString(diag) &&
+		msgIDReasonPattern.MatchString(diag)
 }
 
 func isMarkdownRejected(err error) bool {
-	var ae *apiError
+	var ae *qqapi.APIError
 	if !errors.As(err, &ae) {
 		return false
 	}
-	switch ae.effectiveCode() {
+	switch ae.Code {
 	case 22006, 40034008, 40034009, 40034010, 40034011, 40034124, 40034127, 50055, 50056, 50057:
 		return true
 	}
-	return (ae.HTTPStatus == http.StatusBadRequest || ae.HTTPStatus == http.StatusForbidden) &&
-		strings.Contains(strings.ToLower(ae.Message), "markdown")
+	return (ae.StatusCode == http.StatusBadRequest || ae.StatusCode == http.StatusForbidden) &&
+		strings.Contains(strings.ToLower(ae.DiagnosticMessage()), "markdown")
 }
 
-type gatewayBotResponse struct {
-	URL    string `json:"url"`
-	Shards int    `json:"shards"`
-}
-
-type sendMessageResponse struct {
-	ID        string `json:"id"`
-	Timestamp string `json:"timestamp"`
-}
-
-type uploadMediaResponse struct {
-	FileUUID string `json:"file_uuid"`
-	FileInfo string `json:"file_info"`
-	TTL      int    `json:"ttl"`
-}
-
-func (c *Channel) doAPIJSON(ctx context.Context, method, path string, reqBody any, out any) error {
-	var payload []byte
-	var err error
-	if reqBody != nil {
-		payload, err = json.Marshal(reqBody)
-		if err != nil {
-			return fmt.Errorf("marshal request: %w", err)
-		}
+func isReferenceRejected(err error) bool {
+	var ae *qqapi.APIError
+	if !errors.As(err, &ae) {
+		return false
 	}
+	switch ae.Code {
+	case 40061001, 40061002, 40034131:
+		return true
+	}
+	return ae.StatusCode == http.StatusBadRequest &&
+		refNamePattern.MatchString(ae.DiagnosticMessage())
+}
 
-	for attempt := 0; attempt < 2; attempt++ {
-		tok, err := c.tokens.get(ctx)
-		if err != nil {
-			return err
-		}
-		var bodyReader io.Reader
-		if payload != nil {
-			bodyReader = bytes.NewReader(payload)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
-		if err != nil {
-			return fmt.Errorf("build request: %w", err)
-		}
-		req.Header.Set("Authorization", "QQBot "+tok)
-		if payload != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("request %s %s: %w", method, path, err)
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return fmt.Errorf("read response %s %s: %w", method, path, readErr)
-		}
-
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			c.tokens.invalidate(tok)
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			ae := &apiError{
-				HTTPStatus: resp.StatusCode,
-				TraceID:    resp.Header.Get("X-Tps-trace-ID"),
-			}
-			_ = json.Unmarshal(raw, ae)
-			if ae.Message == "" {
-				ae.Message = strings.TrimSpace(string(raw))
-				if len(ae.Message) > 256 {
-					ae.Message = ae.Message[:256]
-				}
-			}
-			return ae
-		}
-
-		if len(raw) > 0 {
-			var probe apiError
-			if json.Unmarshal(raw, &probe) == nil && probe.effectiveCode() != 0 {
-				probe.HTTPStatus = resp.StatusCode
-				if probe.TraceID == "" {
-					probe.TraceID = resp.Header.Get("X-Tps-trace-ID")
-				}
-				return &probe
-			}
-			if out != nil {
-				if err := json.Unmarshal(raw, out); err != nil {
-					return fmt.Errorf("decode response %s %s: %w", method, path, err)
-				}
-			}
-		}
+func (c *Channel) withAuthRetry(ctx context.Context, fn func() error) error {
+	tok, err := c.apiClient.AccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	err = fn()
+	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("request %s %s: unauthorized after token refresh", method, path)
+	var apiErr *qqapi.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
+		c.apiClient.InvalidateToken(tok)
+		return fn()
+	}
+	return err
 }
 
-func (c *Channel) getGatewayURL(ctx context.Context) (string, error) {
-	var resp gatewayBotResponse
-	if err := c.doAPIJSON(ctx, http.MethodGet, "/gateway/bot", nil, &resp); err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(resp.URL) == "" {
-		return "", fmt.Errorf("empty gateway url returned by /gateway/bot")
-	}
-	return strings.TrimSpace(resp.URL), nil
-}
-
-func (c *Channel) sendC2CMessage(
+func (c *Channel) sendC2COutgoing(
 	ctx context.Context,
 	peerID string,
 	replyMsgID string,
-	buildBody func(msgID string, msgSeq int) map[string]any,
-) (string, error) {
-	path := "/v2/users/" + url.PathEscape(peerID) + "/messages"
-	useMsgID, msgSeq := c.limiter.allocate(replyMsgID)
-
-	var resp sendMessageResponse
-	err := c.doAPIJSON(ctx, http.MethodPost, path, buildBody(useMsgID, msgSeq), &resp)
-	if err == nil {
-		return resp.ID, nil
+	replyRefID string,
+	base qqmsg.Outgoing,
+) (*qqmsg.ReplyResult, error) {
+	ref := strings.TrimSpace(replyRefID)
+	out := base
+	if ref != "" {
+		out = out.Reference(ref)
 	}
+
+	sendOnce := func(msgID string, msgSeq int, payload qqmsg.Outgoing) (*qqmsg.ReplyResult, error) {
+		var res *qqmsg.ReplyResult
+		var sendErr error
+		retryErr := c.withAuthRetry(ctx, func() error {
+			res = nil
+			var callErr error
+			if msgID != "" {
+				res, callErr = c.apiClient.SendReply(ctx, qqmsg.ReplyTarget{
+					Scene:     qqmsg.SceneC2C,
+					ID:        peerID,
+					MessageID: msgID,
+				}, payload.Sequence(msgSeq))
+			} else {
+				res, callErr = c.apiClient.SendMessage(ctx, qqmsg.Target{
+					Scene: qqmsg.SceneC2C,
+					ID:    peerID,
+				}, payload)
+			}
+			sendErr = callErr
+			// Do not retry when HTTP succeeded and only response decoding failed (res != nil).
+			if res != nil {
+				return nil
+			}
+			return callErr
+		})
+		if retryErr != nil {
+			return nil, retryErr
+		}
+		return res, sendErr
+	}
+
+	useMsgID, msgSeq := c.limiter.allocate(replyMsgID)
+	res, err := sendOnce(useMsgID, msgSeq, out)
+	if err == nil || res != nil {
+		return res, err
+	}
+
 	if useMsgID != "" && isMsgIDRejected(err) {
 		c.limiter.markInvalid(useMsgID)
 		c.logf("qqbot[%s]: msg_id rejected, retrying proactively", c.id)
-		resp = sendMessageResponse{}
-		if retryErr := c.doAPIJSON(ctx, http.MethodPost, path, buildBody("", 0), &resp); retryErr != nil {
-			return "", retryErr
+		res, err = sendOnce("", 0, out)
+		if err == nil || res != nil {
+			return res, err
 		}
-		return resp.ID, nil
 	}
-	return "", err
+
+	if ref != "" && isReferenceRejected(err) {
+		c.logf("qqbot[%s]: message_reference rejected (%v), retrying without reference", c.id, err)
+		retryMsgID, retrySeq := c.limiter.allocate(replyMsgID)
+		res, err = sendOnce(retryMsgID, retrySeq, base)
+		if res == nil && retryMsgID != "" && isMsgIDRejected(err) {
+			c.limiter.markInvalid(retryMsgID)
+			c.logf("qqbot[%s]: msg_id rejected on reference fallback, retrying proactively", c.id)
+			res, err = sendOnce("", 0, base)
+		}
+	}
+
+	return res, err
 }
 
-func resolveQQFileType(filePath, mediaType string) int {
+func resolveQQFileType(filePath, mediaType string) qqmsg.FileType {
 	switch strings.ToLower(strings.TrimSpace(mediaType)) {
 	case "image":
-		return 1
+		return qqmsg.FileTypeImage
 	case "video":
-		return 2
+		return qqmsg.FileTypeVideo
 	case "voice":
-		return 3
+		return qqmsg.FileTypeVoice
 	case "file":
-		return 4
+		return qqmsg.FileTypeFile
 	}
 	switch strings.ToLower(filepath.Ext(filePath)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-		return 1
+		return qqmsg.FileTypeImage
 	case ".mp4":
-		return 2
+		return qqmsg.FileTypeVideo
 	case ".silk":
-		return 3
+		return qqmsg.FileTypeVoice
 	default:
-		return 4
+		return qqmsg.FileTypeFile
 	}
 }
 
 func (c *Channel) uploadC2CMedia(ctx context.Context, peerID, filePath, mediaType string) (string, error) {
-	info, err := os.Stat(filePath)
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", fmt.Errorf("open media file: %w", err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
 	if err != nil {
 		return "", fmt.Errorf("stat media file: %w", err)
 	}
 	if info.IsDir() {
 		return "", fmt.Errorf("media path is a directory: %s", filePath)
 	}
-	if info.Size() > MaxDirectUploadBytes {
-		return "", fmt.Errorf("file size %d exceeds QQ direct upload limit (%d bytes)", info.Size(), MaxDirectUploadBytes)
-	}
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return "", fmt.Errorf("read media file: %w", err)
-	}
-	if len(data) > MaxDirectUploadBytes {
-		return "", fmt.Errorf("file size %d exceeds QQ direct upload limit (%d bytes)", len(data), MaxDirectUploadBytes)
+	if info.Size() <= 0 {
+		return "", fmt.Errorf("media file is empty: %s", filePath)
 	}
 
-	body := map[string]any{
-		"file_type":    resolveQQFileType(filePath, mediaType),
-		"file_name":    filepath.Base(filePath),
-		"file_data":    base64.StdEncoding.EncodeToString(data),
-		"srv_send_msg": false,
+	target := qqmsg.Target{Scene: qqmsg.SceneC2C, ID: peerID}
+	fileName := filepath.Base(filePath)
+	fileType := resolveQQFileType(filePath, mediaType)
+
+	var uploaded *qqmsg.RichMediaResponse
+	var uploadErr error
+	retryErr := c.withAuthRetry(ctx, func() error {
+		uploaded = nil
+		var callErr error
+		uploaded, callErr = c.apiClient.UploadFile(ctx, target, qqapi.FileUpload{
+			Reader: f,
+			Size:   info.Size(),
+			Name:   fileName,
+			Type:   fileType,
+		})
+		uploadErr = callErr
+		if uploaded != nil {
+			return nil
+		}
+		return callErr
+	})
+	if retryErr != nil {
+		uploadErr = retryErr
 	}
-	var resp uploadMediaResponse
-	path := "/v2/users/" + url.PathEscape(peerID) + "/files"
-	if err := c.doAPIJSON(ctx, http.MethodPost, path, body, &resp); err != nil {
-		return "", err
+
+	if uploadErr != nil && uploaded == nil {
+		var apiErr *qqapi.APIError
+		canFallback := (errors.Is(uploadErr, qqapi.ErrAPIAccessDenied) ||
+			(errors.As(uploadErr, &apiErr) &&
+				(apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed))) &&
+			info.Size() <= MaxDirectUploadBytes
+		if !canFallback {
+			return "", uploadErr
+		}
+
+		c.logf("qqbot[%s]: multipart upload unavailable (%v), falling back to base64 file_data", c.id, uploadErr)
+		data, readErr := io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
+		if readErr != nil {
+			return "", fmt.Errorf("read media file for fallback upload: %w", readErr)
+		}
+		if int64(len(data)) > MaxDirectUploadBytes {
+			return "", fmt.Errorf("file size %d exceeds legacy direct upload limit (%d bytes)", len(data), MaxDirectUploadBytes)
+		}
+
+		req := qqmsg.RichMediaRequest{
+			FileType:   fileType,
+			FileName:   fileName,
+			FileData:   base64.StdEncoding.EncodeToString(data),
+			SrvSendMsg: false,
+		}
+		retryErr = c.withAuthRetry(ctx, func() error {
+			uploaded = nil
+			var callErr error
+			uploaded, callErr = c.apiClient.UploadMedia(ctx, target, req)
+			uploadErr = callErr
+			if uploaded != nil {
+				return nil
+			}
+			return callErr
+		})
+		if retryErr != nil {
+			return "", retryErr
+		}
 	}
-	if strings.TrimSpace(resp.FileInfo) == "" {
+
+	if uploadErr != nil {
+		return "", uploadErr
+	}
+	if uploaded == nil || strings.TrimSpace(uploaded.FileInfo) == "" {
 		return "", fmt.Errorf("qq media upload returned empty file_info")
 	}
-	return resp.FileInfo, nil
+	return uploaded.FileInfo, nil
 }
 
-func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chunk string) (string, error) {
-	id, err := c.sendC2CMessage(ctx, peerID, replyMsgID, func(msgID string, msgSeq int) map[string]any {
-		body := map[string]any{
-			"msg_type": 2,
-			"markdown": map[string]string{"content": chunk},
-		}
-		if msgID != "" {
-			body["msg_id"] = msgID
-			body["msg_seq"] = msgSeq
-		}
-		return body
-	})
-	if err == nil {
-		return id, nil
+func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, replyRefID, chunk string) (*qqmsg.ReplyResult, error) {
+	res, err := c.sendC2COutgoing(ctx, peerID, replyMsgID, replyRefID, qqmsg.Markdown(chunk))
+	if err == nil || res != nil {
+		return res, err
 	}
 	if isMarkdownRejected(err) {
 		c.logf("qqbot[%s]: markdown message rejected (%v), falling back to plain text", c.id, err)
-		return c.sendC2CMessage(ctx, peerID, replyMsgID, func(msgID string, msgSeq int) map[string]any {
-			body := map[string]any{
-				"msg_type": 0,
-				"content":  chunk,
-			}
-			if msgID != "" {
-				body["msg_id"] = msgID
-				body["msg_seq"] = msgSeq
-			}
-			return body
-		})
+		return c.sendC2COutgoing(ctx, peerID, replyMsgID, replyRefID, qqmsg.Text(chunk))
 	}
-	return "", err
+	return nil, err
 }
 
 // Send 向 QQ 单聊目标发送文本（默认 Markdown，被拒时降级纯文本）和/或本地富媒体文件（必要时自动按长度分片）。
@@ -310,48 +299,44 @@ func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gatewa
 		return gateway.SendResult{}, fmt.Errorf("outbound message requires text or file_path")
 	}
 
-	var lastID string
+	var result gateway.SendResult
+	firstRef := strings.TrimSpace(msg.ReplyToRefID)
+
 	if filePath != "" {
 		fileInfo, err := c.uploadC2CMedia(ctx, peerID, filePath, msg.MediaType)
 		if err != nil {
 			return gateway.SendResult{}, err
 		}
-		caption := ""
-		remainingText := text
-		if text != "" && len([]rune(text)) <= MaxTextRunes {
-			caption = text
-			remainingText = ""
+		useRef := firstRef
+		firstRef = ""
+		// GoQQBot Outgoing.Build forbids combining content with msg_type=7 (media), so text is always sent separately.
+		res, err := c.sendC2COutgoing(ctx, peerID, msg.ReplyToMsgID, useRef, qqmsg.Media(fileInfo))
+		if res != nil {
+			result.MessageID = res.ID
+			result.MediaRefID = strings.TrimSpace(res.ExtInfo.RefIndex)
+			result.RefID = result.MediaRefID
 		}
-		id, err := c.sendC2CMessage(ctx, peerID, msg.ReplyToMsgID, func(msgID string, msgSeq int) map[string]any {
-			body := map[string]any{
-				"msg_type": 7,
-				"media":    map[string]string{"file_info": fileInfo},
-			}
-			if caption != "" {
-				body["content"] = caption
-			}
-			if msgID != "" {
-				body["msg_id"] = msgID
-				body["msg_seq"] = msgSeq
-			}
-			return body
-		})
 		if err != nil {
-			return gateway.SendResult{}, err
+			return result, err
 		}
-		lastID = id
-		text = remainingText
 	}
 
 	for _, chunk := range splitTextChunks(text, MaxTextRunes) {
-		id, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, chunk)
-		if err != nil {
-			return gateway.SendResult{MessageID: lastID}, err
+		useRef := firstRef
+		firstRef = ""
+		res, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, useRef, chunk)
+		if res != nil {
+			result.MessageID = res.ID
+			if refIdx := strings.TrimSpace(res.ExtInfo.RefIndex); refIdx != "" {
+				result.RefID = refIdx
+			}
 		}
-		lastID = id
+		if err != nil {
+			return result, err
+		}
 	}
 
-	return gateway.SendResult{MessageID: lastID}, nil
+	return result, nil
 }
 
 // NotifyTyping 向 QQ 单聊用户发送“正在输入”状态通知（msg_type=6）。
@@ -363,62 +348,19 @@ func (c *Channel) NotifyTyping(ctx context.Context, peerID, replyToMsgID string,
 	if seconds <= 0 || seconds > 60 {
 		seconds = 60
 	}
-	_, err := c.sendC2CMessage(ctx, peerID, replyToMsgID, func(msgID string, msgSeq int) map[string]any {
-		body := map[string]any{
-			"msg_type": 6,
-			"input_notify": map[string]int{
-				"input_type":   1,
-				"input_second": seconds,
-			},
-		}
-		if msgID != "" {
-			body["msg_id"] = msgID
-			body["msg_seq"] = msgSeq
-		}
-		return body
-	})
+	_, err := c.sendC2COutgoing(ctx, peerID, replyToMsgID, "", qqmsg.Typing(seconds))
 	return err
 }
 
 const (
-	qqCommandPanelScope  = "c2c"
-	qqCommandPanelTarget = "all"
+	qqCommandPanelScope  = qqrobot.ScopeC2C
+	qqCommandPanelTarget = qqrobot.TargetAll
 	qqCommandPanelRemark = "hyperbot:c2c"
 	maxQQPanelItems      = 20
 	maxQQPanelNameWidth  = 14
 	maxQQPanelDescWidth  = 30
 	maxQQPanelListPages  = 20
 )
-
-type qqPanelItem struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
-	Desc string `json:"desc,omitempty"`
-}
-
-type qqPanel struct {
-	Items   []qqPanelItem `json:"items"`
-	Remark  string        `json:"remark,omitempty"`
-	Version int           `json:"version,omitempty"`
-}
-
-type qqPanelRecord struct {
-	PanelID    string  `json:"panel_id"`
-	Scope      string  `json:"scope"`
-	TargetType string  `json:"target_type"`
-	Panel      qqPanel `json:"panel"`
-	Version    int     `json:"version"`
-}
-
-type qqListPanelsResponse struct {
-	Records    []qqPanelRecord `json:"records"`
-	NextCursor string          `json:"next_cursor"`
-	IsEnd      bool            `json:"is_end"`
-}
-
-type qqCreatePanelResponse struct {
-	PanelID string `json:"panel_id"`
-}
 
 func truncateQQWidth(s string, maxWidth int) string {
 	s = strings.TrimSpace(s)
@@ -441,8 +383,8 @@ func truncateQQWidth(s string, maxWidth int) string {
 	return strings.TrimSpace(b.String())
 }
 
-func buildQQPanelItems(commands []gateway.IMCommand) []qqPanelItem {
-	items := make([]qqPanelItem, 0, min(len(commands), maxQQPanelItems))
+func buildQQPanelItems(commands []gateway.IMCommand) []qqrobot.PanelItem {
+	items := make([]qqrobot.PanelItem, 0, min(len(commands), maxQQPanelItems))
 	for _, cmd := range commands {
 		if len(items) >= maxQQPanelItems {
 			break
@@ -455,23 +397,23 @@ func buildQQPanelItems(commands []gateway.IMCommand) []qqPanelItem {
 		if name == "" {
 			continue
 		}
-		items = append(items, qqPanelItem{
-			Type: "command",
-			Name: name,
-			Desc: truncateQQWidth(cmd.Description, maxQQPanelDescWidth),
+		items = append(items, qqrobot.PanelItem{
+			Type:        qqrobot.PanelCommand,
+			Name:        name,
+			Description: truncateQQWidth(cmd.Description, maxQQPanelDescWidth),
 		})
 	}
 	return items
 }
 
-func qqPanelItemsEqual(a, b []qqPanelItem) bool {
+func qqPanelItemsEqual(a, b []qqrobot.PanelItem) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if strings.TrimSpace(a[i].Type) != strings.TrimSpace(b[i].Type) ||
+		if strings.TrimSpace(string(a[i].Type)) != strings.TrimSpace(string(b[i].Type)) ||
 			strings.TrimSpace(a[i].Name) != strings.TrimSpace(b[i].Name) ||
-			strings.TrimSpace(a[i].Desc) != strings.TrimSpace(b[i].Desc) {
+			strings.TrimSpace(a[i].Description) != strings.TrimSpace(b[i].Description) {
 			return false
 		}
 	}
@@ -486,16 +428,24 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand
 		return nil
 	}
 
-	var existing *qqPanelRecord
+	var existing *qqrobot.PanelRecord
 	cursor := ""
 	for page := 0; page < maxQQPanelListPages; page++ {
-		path := "/v2/panels?scope=" + url.QueryEscape(qqCommandPanelScope) + "&limit=50"
-		if cursor != "" {
-			path += "&cursor=" + url.QueryEscape(cursor)
-		}
-		var resp qqListPanelsResponse
-		if err := c.doAPIJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		var resp *qqrobot.PanelPage
+		err := c.withAuthRetry(ctx, func() error {
+			resp = nil
+			var callErr error
+			resp, callErr = c.robotClient.ListPanels(ctx, qqCommandPanelScope, cursor, 50)
+			if resp != nil {
+				return nil
+			}
+			return callErr
+		})
+		if err != nil {
 			return fmt.Errorf("list command panels: %w", err)
+		}
+		if resp == nil {
+			break
 		}
 		for i := range resp.Records {
 			rec := &resp.Records[i]
@@ -517,25 +467,43 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand
 	}
 
 	if existing == nil {
-		var created qqCreatePanelResponse
-		body := map[string]any{
-			"scope":       qqCommandPanelScope,
-			"target_type": qqCommandPanelTarget,
-			"panel": qqPanel{
+		var created *qqrobot.CreatePanelResult
+		req := qqrobot.CreatePanelRequest{
+			Scope:      qqCommandPanelScope,
+			TargetType: qqCommandPanelTarget,
+			Panel: qqrobot.Panel{
 				Items:   items,
 				Remark:  qqCommandPanelRemark,
 				Version: 1,
 			},
 		}
-		if err := c.doAPIJSON(ctx, http.MethodPost, "/v2/panels", body, &created); err != nil {
-			return fmt.Errorf("create command panel: %w", err)
+		var createErr error
+		retryErr := c.withAuthRetry(ctx, func() error {
+			created = nil
+			var callErr error
+			created, callErr = c.robotClient.CreatePanel(ctx, req)
+			createErr = callErr
+			if created != nil {
+				return nil
+			}
+			return callErr
+		})
+		if retryErr != nil {
+			return fmt.Errorf("create command panel: %w", retryErr)
 		}
-		c.logf("qqbot[%s]: created c2c command panel (id=%s, commands=%d)", c.id, created.PanelID, len(items))
+		if createErr != nil {
+			return fmt.Errorf("create command panel: %w", createErr)
+		}
+		createdID := ""
+		if created != nil {
+			createdID = created.ID
+		}
+		c.logf("qqbot[%s]: created c2c command panel (id=%s, commands=%d)", c.id, createdID, len(items))
 		return nil
 	}
 
 	if qqPanelItemsEqual(existing.Panel.Items, items) {
-		c.logf("qqbot[%s]: c2c command panel up to date (id=%s, commands=%d)", c.id, existing.PanelID, len(items))
+		c.logf("qqbot[%s]: c2c command panel up to date (id=%s, commands=%d)", c.id, existing.ID, len(items))
 		return nil
 	}
 
@@ -543,18 +511,30 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand
 	if nextVersion < 1 {
 		nextVersion = 1
 	}
-	updateBody := map[string]any{
-		"panel": qqPanel{
-			Items:   items,
-			Remark:  qqCommandPanelRemark,
-			Version: nextVersion,
-		},
+	updatePanel := qqrobot.Panel{
+		Items:   items,
+		Remark:  qqCommandPanelRemark,
+		Version: nextVersion,
 	}
-	updatePath := "/v2/panels/" + url.PathEscape(existing.PanelID)
-	if err := c.doAPIJSON(ctx, http.MethodPut, updatePath, updateBody, nil); err != nil {
-		return fmt.Errorf("update command panel %q: %w", existing.PanelID, err)
+	var res *qqrobot.VersionResult
+	var updateErr error
+	retryErr := c.withAuthRetry(ctx, func() error {
+		res = nil
+		var callErr error
+		res, callErr = c.robotClient.UpdatePanel(ctx, existing.ID, updatePanel)
+		updateErr = callErr
+		if res != nil {
+			return nil
+		}
+		return callErr
+	})
+	if retryErr != nil {
+		return fmt.Errorf("update command panel %q: %w", existing.ID, retryErr)
 	}
-	c.logf("qqbot[%s]: updated c2c command panel (id=%s, version=%d, commands=%d)", c.id, existing.PanelID, nextVersion, len(items))
+	if updateErr != nil {
+		return fmt.Errorf("update command panel %q: %w", existing.ID, updateErr)
+	}
+	c.logf("qqbot[%s]: updated c2c command panel (id=%s, version=%d, commands=%d)", c.id, existing.ID, nextVersion, len(items))
 	return nil
 }
 

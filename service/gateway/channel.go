@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +19,6 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 
-	"github.com/google/uuid"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
@@ -30,8 +29,8 @@ const (
 
 	DefaultIMInboxFolder      = "im_inbox"
 	maxIMMessageDedupeEntries = 2048
-	maxInboundAttachmentBytes = 20 * 1024 * 1024
 	imSendTimeout             = 30 * time.Second
+	imMediaSendTimeout        = 10 * time.Minute
 	imTypingTimeout           = 5 * time.Second
 	imTypingDuration          = 60 * time.Second
 	imPromptTimeLayout        = "2006-01-02 15:04:05"
@@ -47,6 +46,13 @@ type InboundAttachment struct {
 	ASRReferText string
 }
 
+// InboundQuote 描述入站消息引用的历史消息文本与附件元数据。
+type InboundQuote struct {
+	RefID       string
+	Text        string
+	Attachments []InboundAttachment
+}
+
 // InboundMessage 描述归一化后的跨平台入站 IM 消息。
 type InboundMessage struct {
 	ChannelID   string
@@ -55,7 +61,9 @@ type InboundMessage struct {
 	PeerID      string
 	SenderID    string
 	MessageID   string
+	RefID       string
 	Text        string
+	Quote       *InboundQuote
 	Attachments []InboundAttachment
 	Timestamp   time.Time
 }
@@ -65,6 +73,7 @@ type OutboundMessage struct {
 	ChatType     string
 	PeerID       string
 	ReplyToMsgID string
+	ReplyToRefID string
 	Text         string
 	FilePath     string
 	MediaType    string // "", "auto", "image", "video", "voice", "file"
@@ -72,7 +81,9 @@ type OutboundMessage struct {
 
 // SendResult 描述 IM 渠道发送成功后的回执信息。
 type SendResult struct {
-	MessageID string
+	MessageID  string
+	RefID      string
+	MediaRefID string
 }
 
 // IMChannel 定义网关消费单个 IM 渠道长连接与出站发送的统一契约。
@@ -134,14 +145,17 @@ type imReplyBinding struct {
 	ChatType     string
 	PeerID       string
 	ReplyToMsgID string
+	ReplyToRefID string
 	UpdatedAt    time.Time
 }
 
 type imTurnTracker struct {
-	Key           api.SessionKey
-	LastFinalText string
-	LastErrorText string
-	SentByTool    bool
+	Key             api.SessionKey
+	ReplyToRefID    string
+	LastFinalText   string
+	LastErrorText   string
+	SentByTool      bool
+	QuotedReplySent bool
 }
 
 // imManager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
@@ -153,6 +167,7 @@ type imManager struct {
 	configPath  string
 	inboxDir    string
 	httpClient  *http.Client
+	retryBase   time.Duration
 	now         func() time.Time
 
 	allowRefreshMu sync.Mutex
@@ -162,6 +177,7 @@ type imManager struct {
 
 	mu            sync.Mutex
 	replyBindings map[api.SessionKey]imReplyBinding
+	queuedRefIDs  map[api.SessionKey]string
 	turns         map[string]*imTurnTracker
 	dedupeOrder   []string
 	dedupeSet     map[string]struct{}
@@ -259,12 +275,14 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		boundAgents:    boundAgents,
 		configPath:     configPath,
 		inboxDir:       inboxDir,
-		httpClient:     &http.Client{Timeout: imSendTimeout},
+		httpClient:     newIMDownloadHTTPClient(),
+		retryBase:      imAttachmentRetryBase,
 		now:            time.Now,
 		hasConfigStat:  hasConfigStat,
 		lastConfigMod:  lastConfigMod,
 		lastConfigSize: lastConfigSize,
 		replyBindings:  make(map[api.SessionKey]imReplyBinding),
+		queuedRefIDs:   make(map[api.SessionKey]string),
 		turns:          make(map[string]*imTurnTracker),
 		dedupeSet:      make(map[string]struct{}),
 	}, nil
@@ -331,6 +349,14 @@ func (g *Gateway) imChannelsForAgent(agentID string) []string {
 		return nil
 	}
 	return mgr.channelsForAgent(agentID)
+}
+
+func (g *Gateway) notifyIMTurnStart(key api.SessionKey, reqID string) {
+	mgr := g.imManager()
+	if mgr == nil {
+		return
+	}
+	mgr.onTurnStart(key, reqID, "")
 }
 
 func (g *Gateway) notifyIMRecord(key api.SessionKey, reqID string, rec engine.Record) {
@@ -504,6 +530,12 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		msg.SenderID = msg.PeerID
 	}
 	msg.MessageID = strings.TrimSpace(msg.MessageID)
+	msg.RefID = strings.TrimSpace(msg.RefID)
+	if msg.Quote != nil {
+		q := *msg.Quote
+		q.RefID = strings.TrimSpace(q.RefID)
+		msg.Quote = &q
+	}
 	if msg.PeerID == "" {
 		return
 	}
@@ -528,6 +560,7 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		ChatType:     msg.ChatType,
 		PeerID:       msg.PeerID,
 		ReplyToMsgID: msg.MessageID,
+		ReplyToRefID: msg.RefID,
 		UpdatedAt:    time.Now(),
 	}
 
@@ -541,8 +574,8 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	log.Default.Infof("im inbound: channel=%s peer=%s msg_id=%s text_runes=%d attachments=%d",
-		msg.ChannelID, msg.PeerID, msg.MessageID, len([]rune(msg.Text)), len(msg.Attachments))
+	log.Default.Infof("im inbound: channel=%s peer=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
+		msg.ChannelID, msg.PeerID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
 
 	key := (api.SessionKey{
 		AgentID:   bc.agentID,
@@ -570,12 +603,15 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	_, queued, ok := m.g.submit(key, prompt)
+	_, queued, ok := m.g.submitWithLaunchHook(key, prompt, func(reqID string) {
+		m.onTurnStart(key, reqID, msg.RefID)
+	})
 	if !ok {
 		m.sendText(ctx, bc.ch, binding, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
 	}
 	if queued {
+		m.setQueuedRefID(key, msg.RefID)
 		m.sendText(ctx, bc.ch, binding, imQueuedNoticeText)
 		return
 	}
@@ -651,6 +687,7 @@ func (m *imManager) handleSlashCommand(
 			return false, ""
 		}
 		recalled, interrupted := m.g.InterruptAndDrainQueued(key)
+		m.clearQueuedRefID(key)
 		switch {
 		case interrupted && len(recalled) > 0:
 			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
@@ -680,12 +717,75 @@ func (m *imManager) handleSlashCommand(
 
 func (m *imManager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 	var parts []string
+	if msg.Quote != nil {
+		if qText := strings.TrimSpace(msg.Quote.Text); qText != "" {
+			parts = append(parts, "[Quoted: "+qText+"]")
+		}
+		localFiles := lookupLocalRefFiles(m.inboxDir, msg.ChannelID, msg.Quote.RefID)
+		if len(localFiles) > 0 && (len(msg.Quote.Attachments) == 0 || len(localFiles) >= len(msg.Quote.Attachments)) {
+			for i, lf := range localFiles {
+				ct := ""
+				if i < len(msg.Quote.Attachments) {
+					ct = strings.TrimSpace(msg.Quote.Attachments[i].ContentType)
+				}
+				if ct == "" {
+					ct = mime.TypeByExtension(filepath.Ext(lf.Path))
+				}
+				if ct == "" {
+					ct = "application/octet-stream"
+				}
+				parts = append(parts, fmt.Sprintf("[Quoted attachment (local): %s (%s, %d bytes) — use view_image (for images) or read_file to inspect]", lf.Path, ct, lf.Size))
+			}
+			for _, qatt := range msg.Quote.Attachments {
+				if asr := strings.TrimSpace(qatt.ASRReferText); asr != "" {
+					parts = append(parts, fmt.Sprintf("[Quoted voice transcript: %s]", asr))
+				}
+			}
+		} else {
+			qDir := refDirPath(m.inboxDir, msg.ChannelID, msg.Quote.RefID)
+			useFixed := qDir != ""
+			if !useFixed {
+				qDir = m.inboxDir
+			}
+			for i, qatt := range msg.Quote.Attachments {
+				if strings.TrimSpace(qatt.URL) != "" {
+					fixedName := ""
+					if useFixed {
+						fixedName = fmt.Sprintf("%02d-%s", i+1, sanitizeAttachmentName(qatt.Filename, i))
+					}
+					savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, qatt, i, qDir, fixedName, m.retryBase)
+					if err != nil {
+						log.Default.Warnf("im quoted attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
+						parts = append(parts, fmt.Sprintf("[Quoted attachment download failed (%s): %v]", sanitizeAttachmentName(qatt.Filename, i), err))
+					} else {
+						ct := strings.TrimSpace(qatt.ContentType)
+						if ct == "" {
+							ct = "application/octet-stream"
+						}
+						parts = append(parts, fmt.Sprintf("[Quoted attachment saved locally: %s (%s, %d bytes) — use view_image (for images) or read_file to inspect]", savedPath, ct, size))
+					}
+				}
+				if asr := strings.TrimSpace(qatt.ASRReferText); asr != "" {
+					parts = append(parts, fmt.Sprintf("[Quoted voice transcript: %s]", asr))
+				}
+			}
+		}
+	}
 	if text := strings.TrimSpace(msg.Text); text != "" {
 		parts = append(parts, text)
 	}
+	directDir := refDirPath(m.inboxDir, msg.ChannelID, msg.RefID)
+	useDirectFixed := directDir != ""
+	if !useDirectFixed {
+		directDir = m.inboxDir
+	}
 	for i, att := range msg.Attachments {
 		if strings.TrimSpace(att.URL) != "" {
-			savedPath, size, err := m.downloadAttachment(ctx, att, i)
+			fixedName := ""
+			if useDirectFixed {
+				fixedName = fmt.Sprintf("%02d-%s", i+1, sanitizeAttachmentName(att.Filename, i))
+			}
+			savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, att, i, directDir, fixedName, m.retryBase)
 			if err != nil {
 				log.Default.Warnf("im attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
 				parts = append(parts, fmt.Sprintf("[Attachment download failed (%s): %v]", sanitizeAttachmentName(att.Filename, i), err))
@@ -706,56 +806,6 @@ func (m *imManager) buildPrompt(ctx context.Context, msg InboundMessage) string 
 		return ""
 	}
 	return fmt.Sprintf("[IM %s] %s", m.nowTime().Format(imPromptTimeLayout), body)
-}
-
-func (m *imManager) downloadAttachment(ctx context.Context, att InboundAttachment, idx int) (string, int64, error) {
-	rawURL := strings.TrimSpace(att.URL)
-	if strings.HasPrefix(rawURL, "//") {
-		rawURL = "https:" + rawURL
-	}
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		return "", 0, fmt.Errorf("unsupported attachment URL scheme")
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, imSendTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", 0, err
-	}
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return "", 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", 0, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxInboundAttachmentBytes+1))
-	if err != nil {
-		return "", 0, err
-	}
-	if len(data) > maxInboundAttachmentBytes {
-		return "", 0, fmt.Errorf("exceeds %d MB limit", maxInboundAttachmentBytes/(1024*1024))
-	}
-
-	if err := os.MkdirAll(m.inboxDir, 0o755); err != nil {
-		return "", 0, err
-	}
-	fileName := fmt.Sprintf("%s-%s-%s",
-		time.Now().Format("20060102-150405"),
-		shortID(uuid.NewString()),
-		sanitizeAttachmentName(att.Filename, idx),
-	)
-	target := filepath.Join(m.inboxDir, fileName)
-	if err := os.WriteFile(target, data, 0o600); err != nil {
-		return "", 0, err
-	}
-	if abs, err := filepath.Abs(target); err == nil {
-		target = abs
-	}
-	return target, int64(len(data)), nil
 }
 
 func sanitizeAttachmentName(raw string, idx int) string {
@@ -789,9 +839,56 @@ func (m *imManager) sendText(ctx context.Context, ch IMChannel, binding imReplyB
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
+		ReplyToRefID: binding.ReplyToRefID,
 		Text:         text,
 	}); err != nil {
 		log.Default.Warnf("im send failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
+	}
+}
+
+func (m *imManager) setQueuedRefID(key api.SessionKey, refID string) {
+	m.mu.Lock()
+	refID = strings.TrimSpace(refID)
+	if refID == "" {
+		delete(m.queuedRefIDs, key)
+	} else {
+		m.queuedRefIDs[key] = refID
+	}
+	m.mu.Unlock()
+}
+
+func (m *imManager) clearQueuedRefID(key api.SessionKey) {
+	m.mu.Lock()
+	delete(m.queuedRefIDs, key)
+	m.mu.Unlock()
+}
+
+func (m *imManager) onTurnStart(key api.SessionKey, reqID, explicitRefID string) {
+	reqID = strings.TrimSpace(reqID)
+	if reqID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, bound := m.replyBindings[key]; !bound {
+		return
+	}
+	refID := strings.TrimSpace(explicitRefID)
+	if refID == "" {
+		if qRef, ok := m.queuedRefIDs[key]; ok {
+			refID = strings.TrimSpace(qRef)
+			delete(m.queuedRefIDs, key)
+		} else {
+			refID = strings.TrimSpace(m.replyBindings[key].ReplyToRefID)
+		}
+	}
+	tracker := m.turns[reqID]
+	if tracker == nil {
+		tracker = &imTurnTracker{Key: key}
+		m.turns[reqID] = tracker
+	}
+	if tracker.ReplyToRefID == "" {
+		tracker.ReplyToRefID = refID
 	}
 }
 
@@ -831,6 +928,13 @@ func (m *imManager) onSteerConsumed(key api.SessionKey, reqID string) {
 	if tracker := m.turns[reqID]; tracker != nil && tracker.Key == key {
 		tracker.SentByTool = false
 		tracker.LastFinalText = ""
+		tracker.QuotedReplySent = false
+		if qRef, ok := m.queuedRefIDs[key]; ok {
+			tracker.ReplyToRefID = strings.TrimSpace(qRef)
+			delete(m.queuedRefIDs, key)
+		} else {
+			tracker.ReplyToRefID = strings.TrimSpace(m.replyBindings[key].ReplyToRefID)
+		}
 	}
 	m.mu.Unlock()
 }
@@ -845,6 +949,14 @@ func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled boo
 	var bc *boundChannel
 	if hasBinding {
 		bc = m.channels[binding.ChannelID]
+	}
+	var replyRefID string
+	if tracker != nil {
+		if !tracker.QuotedReplySent {
+			replyRefID = tracker.ReplyToRefID
+		}
+	} else if hasBinding {
+		replyRefID = binding.ReplyToRefID
 	}
 	m.mu.Unlock()
 
@@ -871,6 +983,7 @@ func (m *imManager) onTurnFinish(key api.SessionKey, reqID string, cancelled boo
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
+		ReplyToRefID: replyRefID,
 		Text:         fallback,
 	}); err != nil {
 		log.Default.Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",

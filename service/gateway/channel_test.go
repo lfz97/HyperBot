@@ -1,15 +1,19 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,7 +69,15 @@ func (f *fakeIMChannel) Send(_ context.Context, msg OutboundMessage) (SendResult
 	n := len(f.sent)
 	f.mu.Unlock()
 	f.sendCh <- msg
-	return SendResult{MessageID: "out-" + string(rune('0'+n))}, nil
+	seq := strconv.Itoa(n)
+	res := SendResult{
+		MessageID: "out-" + seq,
+		RefID:     "ref-out-" + seq,
+	}
+	if strings.TrimSpace(msg.FilePath) != "" {
+		res.MediaRefID = "ref-media-" + seq
+	}
+	return res, nil
 }
 
 func (f *fakeIMChannel) NotifyTyping(_ context.Context, _, _ string, _ int) error {
@@ -1258,5 +1270,714 @@ func TestAttachChannelsRejectsDuplicateAgent(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "already bound") {
 		t.Fatalf("AttachChannels duplicate agent err = %v, want already bound error", err)
+	}
+}
+
+func TestIMQuoteCacheReuseAndHistoricalBackfill(t *testing.T) {
+	var inboundHits, historyHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/inbound.png":
+			inboundHits.Add(1)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("png-data-cached"))
+		case "/history.log":
+			historyHits.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("history-log-body"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	prompts := make(chan string, 8)
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		prompts <- req.Prompt
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "ok"},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ch := newFakeIMChannel("qq:quote-cache")
+	if err := gw.AttachChannels([]ChannelBinding{{Channel: ch, AgentID: "main", AllowUsers: []string{"u1"}}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+	inboxDir := gw.imManager().inboxDir
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 1. 入站附件落入 refs/<hash>/，后续引用同一 RefID 直接命中本地磁盘且零额外 HTTP 请求。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-cache",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-in-1",
+		RefID:     "ref-in-1",
+		Text:      "original image",
+		Attachments: []InboundAttachment{{
+			URL:         srv.URL + "/inbound.png",
+			Filename:    "inbound.png",
+			ContentType: "image/png",
+		}},
+	})
+	p1 := <-prompts
+	_ = waitOutbound(t, ch)
+	wantDir := refDirPath(inboxDir, "qq:quote-cache", "ref-in-1")
+	wantFile := filepath.Join(wantDir, "01-inbound.png")
+	if abs, err := filepath.Abs(wantFile); err == nil {
+		wantFile = abs
+	}
+	if !strings.Contains(p1, wantFile) {
+		t.Fatalf("inbound attachment not saved under refs dir: prompt=%q want=%q", p1, wantFile)
+	}
+	if got := inboundHits.Load(); got != 1 {
+		t.Fatalf("inboundHits = %d, want 1", got)
+	}
+
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-cache",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-q-1",
+		RefID:     "ref-q-1",
+		Text:      "check again",
+		Quote: &InboundQuote{
+			RefID: "ref-in-1",
+			Text:  "original image",
+			Attachments: []InboundAttachment{{
+				URL:          srv.URL + "/inbound.png",
+				Filename:     "inbound.png",
+				ContentType:  "image/png",
+				ASRReferText: "quoted voice",
+			}},
+		},
+	})
+	p2 := <-prompts
+	_ = waitOutbound(t, ch)
+	if got := inboundHits.Load(); got != 1 {
+		t.Fatalf("quoting cached inbound attachment must not re-download: hits=%d", got)
+	}
+	if !strings.Contains(p2, "[Quoted: original image]") ||
+		!strings.Contains(p2, "[Quoted attachment (local): "+wantFile) ||
+		!strings.Contains(p2, "[Quoted voice transcript: quoted voice]") {
+		t.Fatalf("unexpected cached quote prompt: %q", p2)
+	}
+
+	// 2. 引用历史未缓存消息：首次下载到 refs/<hash>/，第二次引用直接命中本地。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-cache",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-q-hist-1",
+		RefID:     "ref-q-hist-1",
+		Text:      "first quote",
+		Quote: &InboundQuote{
+			RefID: "ref-hist-1",
+			Text:  "old log",
+			Attachments: []InboundAttachment{{
+				URL:         srv.URL + "/history.log",
+				Filename:    "history.log",
+				ContentType: "text/plain",
+			}},
+		},
+	})
+	p3 := <-prompts
+	_ = waitOutbound(t, ch)
+	histFile := filepath.Join(refDirPath(inboxDir, "qq:quote-cache", "ref-hist-1"), "01-history.log")
+	if abs, err := filepath.Abs(histFile); err == nil {
+		histFile = abs
+	}
+	if got := historyHits.Load(); got != 1 {
+		t.Fatalf("historyHits after first quote = %d, want 1", got)
+	}
+	if !strings.Contains(p3, "[Quoted attachment saved locally: "+histFile) {
+		t.Fatalf("unexpected historical quote prompt: %q", p3)
+	}
+
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-cache",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-q-hist-2",
+		RefID:     "ref-q-hist-2",
+		Text:      "second quote",
+		Quote: &InboundQuote{
+			RefID: "ref-hist-1",
+			Text:  "old log",
+			Attachments: []InboundAttachment{{
+				URL:         srv.URL + "/history.log",
+				Filename:    "history.log",
+				ContentType: "text/plain",
+			}},
+		},
+	})
+	p4 := <-prompts
+	_ = waitOutbound(t, ch)
+	if got := historyHits.Load(); got != 1 {
+		t.Fatalf("second quote of historical message must hit local cache: hits=%d", got)
+	}
+	if !strings.Contains(p4, "[Quoted attachment (local): "+histFile) {
+		t.Fatalf("unexpected second historical quote prompt: %q", p4)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+func TestIMOutboundOriginPointerReuseAndFallback(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("redownloaded-report"))
+	}))
+	t.Cleanup(srv.Close)
+
+	origPath := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(origPath, []byte("original-report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	var seenTools []tool.Tool
+	prompts := make(chan string, 4)
+	sendDone := make(chan struct{}, 1)
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		prompts <- req.Prompt
+		if strings.Contains(req.Prompt, "send report") {
+			tl, ok := hasTool(seenTools, IMSendToolName)
+			if !ok {
+				t.Error("im_send tool missing")
+				return engine.TurnOutcomeFailed
+			}
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			args, _ := json.Marshal(map[string]string{
+				"text":      "here is report",
+				"file_path": origPath,
+			})
+			if _, err := tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), args); err != nil {
+				t.Errorf("im_send file failed: %v", err)
+				return engine.TurnOutcomeFailed
+			}
+			sendDone <- struct{}{}
+			return engine.TurnOutcomeCompleted
+		}
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "ack"},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			if agentID == "main" {
+				seenTools = opts.HostTools
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ch := newFakeIMChannel("qq:origin-ref")
+	if err := gw.AttachChannels([]ChannelBinding{{Channel: ch, AgentID: "main", AllowUsers: []string{"u1"}}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+	inboxDir := gw.imManager().inboxDir
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 1. 出站发送本地文件 -> 记录 origin.txt 指针而非拷贝文件。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:origin-ref",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-send-1",
+		RefID:     "ref-send-1",
+		Text:      "send report",
+	})
+	<-prompts
+	sent := waitOutbound(t, ch)
+	<-sendDone
+	if sent.FilePath != origPath {
+		t.Fatalf("sent outbound = %+v, want FilePath=%q", sent, origPath)
+	}
+	// fakeIMChannel returns MediaRefID = "ref-media-1" for the first outbound message with FilePath.
+	refDir := refDirPath(inboxDir, "qq:origin-ref", "ref-media-1")
+	entries, err := os.ReadDir(refDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", refDir, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != imOriginPointerFile {
+		t.Fatalf("ref dir entries = %v, want only %s (no file copy)", entries, imOriginPointerFile)
+	}
+	pointerBytes, err := os.ReadFile(filepath.Join(refDir, imOriginPointerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(pointerBytes)); got != origPath {
+		t.Fatalf("origin.txt = %q, want %q", got, origPath)
+	}
+
+	// 2. 引用 MediaRefID -> 零 HTTP 下载，直接解析到原文件路径。
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:origin-ref",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-q-orig",
+		Text:      "summarize it",
+		Quote: &InboundQuote{
+			RefID: "ref-media-1",
+			Attachments: []InboundAttachment{{
+				URL:         srv.URL + "/report.txt",
+				Filename:    "report.txt",
+				ContentType: "text/plain",
+			}},
+		},
+	})
+	qPrompt1 := <-prompts
+	_ = waitOutbound(t, ch)
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("quoting existing origin file must not hit HTTP: hits=%d", got)
+	}
+	if !strings.Contains(qPrompt1, "[Quoted attachment (local): "+origPath) {
+		t.Fatalf("expected original path in quote prompt, got %q", qPrompt1)
+	}
+
+	// 3. 删除原文件后再引用 -> 干净回退到 HTTP 下载。
+	if err := os.Remove(origPath); err != nil {
+		t.Fatal(err)
+	}
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:origin-ref",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-q-deleted",
+		Text:      "summarize again",
+		Quote: &InboundQuote{
+			RefID: "ref-media-1",
+			Attachments: []InboundAttachment{{
+				URL:         srv.URL + "/report.txt",
+				Filename:    "report.txt",
+				ContentType: "text/plain",
+			}},
+		},
+	})
+	qPrompt2 := <-prompts
+	_ = waitOutbound(t, ch)
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("deleted origin file must fall back to HTTP download: hits=%d", got)
+	}
+	fallbackFile := filepath.Join(refDir, "01-report.txt")
+	if !strings.Contains(qPrompt2, "[Quoted attachment saved locally: "+fallbackFile) {
+		t.Fatalf("expected fallback downloaded path in prompt, got %q", qPrompt2)
+	}
+	gotData, err := os.ReadFile(fallbackFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotData) != "redownloaded-report" {
+		t.Fatalf("fallback file contents = %q, want redownloaded-report", gotData)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+func TestIMQuoteWithGoalSlashCommand(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("error trace line"))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	prompts := make(chan string, 4)
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		prompts <- req.Prompt
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "started"},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ch := newFakeIMChannel("qq:quote-goal")
+	if err := gw.AttachChannels([]ChannelBinding{{Channel: ch, AgentID: "main", AllowUsers: []string{"u1"}}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 先缓存一条带附件的入站消息
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-goal",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-log-1",
+		RefID:     "ref-log-1",
+		Text:      "server crash log",
+		Attachments: []InboundAttachment{{
+			URL:         srv.URL + "/crash.log",
+			Filename:    "crash.log",
+			ContentType: "text/plain",
+		}},
+	})
+	<-prompts
+	_ = waitOutbound(t, ch)
+
+	// 引用消息并回复 /goal 分析日志
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:quote-goal",
+		PeerID:    "u1",
+		SenderID:  "u1",
+		MessageID: "m-goal-q",
+		RefID:     "ref-goal-q",
+		Text:      "/goal 分析日志",
+		Quote: &InboundQuote{
+			RefID: "ref-log-1",
+			Text:  "server crash log",
+			Attachments: []InboundAttachment{{
+				URL:         srv.URL + "/crash.log",
+				Filename:    "crash.log",
+				ContentType: "text/plain",
+			}},
+		},
+	})
+	gotPrompt := <-prompts
+	_ = waitOutbound(t, ch)
+
+	const sessionKey = "qq:quote-goal:u1|qq:quote-goal:u1"
+	mainEng.mu.Lock()
+	gotGoal := mainEng.goals[sessionKey]
+	mainEng.mu.Unlock()
+	if gotGoal != "分析日志" {
+		t.Fatalf("goal objective = %q, want %q", gotGoal, "分析日志")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("quoted attachment should reuse local cache: hits=%d", got)
+	}
+	if !strings.Contains(gotPrompt, "[Quoted: server crash log]") ||
+		!strings.Contains(gotPrompt, "[Quoted attachment (local): ") ||
+		!strings.HasSuffix(gotPrompt, "\n分析日志") {
+		t.Fatalf("unexpected /goal quote prompt: %q", gotPrompt)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+func TestIMStreamingDownloadRetriesAndLargePayload(t *testing.T) {
+	inboxDir := t.TempDir()
+	refDir := refDirPath(inboxDir, "qq:dl", "ref-tmp")
+	if err := os.MkdirAll(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(refDir, ".tmp-incomplete"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if files := lookupLocalRefFiles(inboxDir, "qq:dl", "ref-tmp"); len(files) != 0 {
+		t.Fatalf("lookupLocalRefFiles must ignore .tmp-* files, got %+v", files)
+	}
+
+	var err500Hits, shortHits, err404Hits atomic.Int32
+	const largeSize = 21 * 1024 * 1024
+	chunk := bytes.Repeat([]byte("A"), 64*1024)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/flaky500":
+			if err500Hits.Add(1) <= 2 {
+				http.Error(w, "temporary", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte("recovered-500"))
+		case "/shortread":
+			if shortHits.Add(1) == 1 {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("ResponseWriter does not support Hijacker")
+					return
+				}
+				conn, buf, err := hj.Hijack()
+				if err != nil {
+					t.Errorf("Hijack: %v", err)
+					return
+				}
+				_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: application/octet-stream\r\n\r\n")
+				_, _ = buf.Write(bytes.Repeat([]byte("x"), 40))
+				_ = buf.Flush()
+				_ = conn.Close()
+				return
+			}
+			body := bytes.Repeat([]byte("y"), 100)
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write(body)
+		case "/notfound":
+			err404Hits.Add(1)
+			http.NotFound(w, r)
+		case "/large21mb":
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", largeSize))
+			remaining := largeSize
+			for remaining > 0 {
+				n := len(chunk)
+				if remaining < n {
+					n = remaining
+				}
+				if _, err := w.Write(chunk[:n]); err != nil {
+					return
+				}
+				remaining -= n
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := newIMDownloadHTTPClient()
+	ctx := context.Background()
+
+	// 1. HTTP 500 重试恢复
+	p500, n500, err := downloadAttachmentStreaming(ctx, client, InboundAttachment{URL: srv.URL + "/flaky500", Filename: "ok.txt"}, 0, t.TempDir(), "01-ok.txt", time.Millisecond)
+	if err != nil || n500 != int64(len("recovered-500")) {
+		t.Fatalf("flaky500 download = (%q, %d, %v)", p500, n500, err)
+	}
+	if got := err500Hits.Load(); got != 3 {
+		t.Fatalf("flaky500 hits = %d, want 3", got)
+	}
+
+	// 2. Content-Length 短读重试恢复
+	shortDir := t.TempDir()
+	pShort, nShort, err := downloadAttachmentStreaming(ctx, client, InboundAttachment{URL: srv.URL + "/shortread", Filename: "s.bin"}, 0, shortDir, "01-s.bin", time.Millisecond)
+	if err != nil || nShort != 100 {
+		t.Fatalf("shortread download = (%q, %d, %v)", pShort, nShort, err)
+	}
+	if got := shortHits.Load(); got != 2 {
+		t.Fatalf("shortread hits = %d, want 2", got)
+	}
+
+	// 3. HTTP 404 不重试
+	if _, _, err := downloadAttachmentStreaming(ctx, client, InboundAttachment{URL: srv.URL + "/notfound", Filename: "miss.txt"}, 0, t.TempDir(), "01-miss.txt", time.Millisecond); err == nil {
+		t.Fatal("expected error for HTTP 404")
+	}
+	if got := err404Hits.Load(); got != 1 {
+		t.Fatalf("404 must not retry: hits=%d, want 1", got)
+	}
+
+	// 4. 21 MB 流式下载（突破旧 20 MB 上限）且无残留 .tmp-* 文件
+	largeDir := t.TempDir()
+	pLarge, nLarge, err := downloadAttachmentStreaming(ctx, client, InboundAttachment{URL: srv.URL + "/large21mb", Filename: "big.bin"}, 0, largeDir, "01-big.bin", time.Millisecond)
+	if err != nil {
+		t.Fatalf("large21mb download failed: %v", err)
+	}
+	if nLarge != largeSize {
+		t.Fatalf("large21mb size = %d, want %d", nLarge, largeSize)
+	}
+	info, err := os.Stat(pLarge)
+	if err != nil || info.Size() != largeSize {
+		t.Fatalf("large21mb stat = (%v, %v), want size %d", info, err, largeSize)
+	}
+	entries, err := os.ReadDir(largeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "01-big.bin" {
+		t.Fatalf("unexpected files in largeDir (leftover tmp?): %v", entries)
+	}
+}
+
+func TestIMPerTurnReplyToRefIDAndQueuedIsolation(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	var seenTools []tool.Tool
+	turn1Entered := make(chan struct{})
+	turn1Release := make(chan struct{})
+	turn2Entered := make(chan struct{})
+	turn2Release := make(chan struct{})
+
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		switch {
+		case strings.Contains(req.Prompt, "multi-tool-A"):
+			tl, ok := hasTool(seenTools, IMSendToolName)
+			if !ok {
+				t.Error("im_send missing")
+				return engine.TurnOutcomeFailed
+			}
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			callCtx := agent.NewInvocationContext(ctx, inv)
+			args1, _ := json.Marshal(map[string]string{"text": "A-step-1"})
+			if _, err := tl.(tool.CallableTool).Call(callCtx, args1); err != nil {
+				t.Errorf("im_send #1 failed: %v", err)
+				return engine.TurnOutcomeFailed
+			}
+			close(turn1Entered)
+			<-turn1Release
+			args2, _ := json.Marshal(map[string]string{"text": "A-step-2"})
+			if _, err := tl.(tool.CallableTool).Call(callCtx, args2); err != nil {
+				t.Errorf("im_send #2 failed: %v", err)
+				return engine.TurnOutcomeFailed
+			}
+			return engine.TurnOutcomeCompleted
+
+		case strings.Contains(req.Prompt, "queued-B2"):
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "B2-fallback"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case strings.Contains(req.Prompt, "queued-B"):
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "B-reply"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case strings.Contains(req.Prompt, "fallback-A2"):
+			close(turn2Entered)
+			<-turn2Release
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "A2-fallback"},
+			})
+			return engine.TurnOutcomeCompleted
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+			if agentID == "main" {
+				seenTools = opts.HostTools
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	ch := newFakeIMChannel("qq:ref-turn")
+	if err := gw.AttachChannels([]ChannelBinding{{Channel: ch, AgentID: "main", AllowUsers: []string{"u1"}}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 1. 同一轮内第一次 im_send 带 ref-A，第二次 im_send 不再重复引用。
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:ref-turn", PeerID: "u1", SenderID: "u1", MessageID: "m-A", RefID: "ref-A", Text: "multi-tool-A"})
+	outA1 := waitOutbound(t, ch)
+	if outA1.Text != "A-step-1" || outA1.ReplyToRefID != "ref-A" {
+		t.Fatalf("first im_send = %+v, want Text=A-step-1 ReplyToRefID=ref-A", outA1)
+	}
+	<-turn1Entered
+
+	// 排队消息 B 立即获得引用 ref-B 的入队回执。
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:ref-turn", PeerID: "u1", SenderID: "u1", MessageID: "m-B", RefID: "ref-B", Text: "queued-B"})
+	ackB := waitOutbound(t, ch)
+	if ackB.Text != imQueuedNoticeText || ackB.ReplyToMsgID != "m-B" || ackB.ReplyToRefID != "ref-B" {
+		t.Fatalf("queued ack B = %+v, want ReplyToRefID=ref-B", ackB)
+	}
+	close(turn1Release)
+
+	outA2 := waitOutbound(t, ch)
+	if outA2.Text != "A-step-2" || outA2.ReplyToRefID != "" {
+		t.Fatalf("second im_send in same turn = %+v, want empty ReplyToRefID", outA2)
+	}
+	outB := waitOutbound(t, ch)
+	if outB.Text != "B-reply" || outB.ReplyToRefID != "ref-B" {
+		t.Fatalf("turn B reply = %+v, want Text=B-reply ReplyToRefID=ref-B", outB)
+	}
+
+	// 2. 兜底回复隔离：运行中的轮次 A2 尚未发任何消息时 B2 入队，A2 完成仍引用 ref-A2，随后 B2 引用 ref-B2。
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:ref-turn", PeerID: "u1", SenderID: "u1", MessageID: "m-A2", RefID: "ref-A2", Text: "fallback-A2"})
+	<-turn2Entered
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:ref-turn", PeerID: "u1", SenderID: "u1", MessageID: "m-B2", RefID: "ref-B2", Text: "queued-B2"})
+	ackB2 := waitOutbound(t, ch)
+	if ackB2.Text != imQueuedNoticeText || ackB2.ReplyToRefID != "ref-B2" {
+		t.Fatalf("queued ack B2 = %+v, want ReplyToRefID=ref-B2", ackB2)
+	}
+	close(turn2Release)
+
+	outA2Fallback := waitOutbound(t, ch)
+	if outA2Fallback.Text != "A2-fallback" || outA2Fallback.ReplyToRefID != "ref-A2" {
+		t.Fatalf("turn A2 fallback = %+v, want Text=A2-fallback ReplyToRefID=ref-A2", outA2Fallback)
+	}
+	outB2Fallback := waitOutbound(t, ch)
+	if outB2Fallback.Text != "B2-fallback" || outB2Fallback.ReplyToRefID != "ref-B2" {
+		t.Fatalf("turn B2 fallback = %+v, want Text=B2-fallback ReplyToRefID=ref-B2", outB2Fallback)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
 	}
 }

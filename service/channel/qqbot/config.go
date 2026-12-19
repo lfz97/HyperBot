@@ -1,18 +1,19 @@
 package qqbot
 
-import "net/http"
+import (
+	"net/http"
+
+	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
+)
 
 const (
 	// DefaultBaseURL 是 QQ 机器人官方 OpenAPI 接入域名。
-	DefaultBaseURL = "https://api.bot.qq.com"
+	DefaultBaseURL = qqapi.BaseURL
 
 	// PlatformName 是该渠道在 Gateway 中上报的平台标识。
 	PlatformName = "qq"
 
-	// IntentGroupAndC2C 订阅群聊与单聊消息事件（含 C2C_MESSAGE_CREATE）。
-	IntentGroupAndC2C = 1 << 25
-
-	// MaxDirectUploadBytes 是 QQ 官方单聊富媒体二进制直传上限（5 MB）。
+	// MaxDirectUploadBytes 是旧版 base64 file_data 上传回退阈值（5 MB）。
 	MaxDirectUploadBytes = 5 * 1024 * 1024
 
 	// MaxTextRunes 是单条 QQ 文本消息的拆分阈值。

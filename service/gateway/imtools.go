@@ -9,6 +9,7 @@ import (
 	"HyperBot/service/api"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
@@ -77,23 +78,41 @@ func (m *imManager) sendFromTool(
 		return nil, fmt.Errorf("unsupported media_type %q (want auto, image, video, voice, or file)", req.MediaType)
 	}
 
+	reqID = strings.TrimSpace(reqID)
 	m.mu.Lock()
 	binding, ok := m.replyBindings[key]
 	var bc *boundChannel
 	if ok {
 		bc = m.channels[binding.ChannelID]
 	}
+	var replyRefID string
+	if reqID != "" {
+		if tracker := m.turns[reqID]; tracker != nil {
+			if !tracker.QuotedReplySent {
+				replyRefID = tracker.ReplyToRefID
+			}
+		} else if ok {
+			replyRefID = binding.ReplyToRefID
+		}
+	} else if ok {
+		replyRefID = binding.ReplyToRefID
+	}
 	m.mu.Unlock()
 	if !ok || bc == nil {
 		return nil, fmt.Errorf("current session is not bound to an active IM conversation; output plain text directly instead")
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, imSendTimeout)
+	timeout := imSendTimeout
+	if filePath != "" {
+		timeout = imMediaSendTimeout
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := bc.ch.Send(sendCtx, OutboundMessage{
 		ChatType:     binding.ChatType,
 		PeerID:       binding.PeerID,
 		ReplyToMsgID: binding.ReplyToMsgID,
+		ReplyToRefID: replyRefID,
 		Text:         text,
 		FilePath:     filePath,
 		MediaType:    mediaType,
@@ -102,15 +121,28 @@ func (m *imManager) sendFromTool(
 		return nil, fmt.Errorf("send to IM channel %q: %w", binding.ChannelID, err)
 	}
 
-	if reqID = strings.TrimSpace(reqID); reqID != "" {
+	if reqID != "" {
 		m.mu.Lock()
 		tracker := m.turns[reqID]
 		if tracker == nil {
-			tracker = &imTurnTracker{Key: key}
+			tracker = &imTurnTracker{Key: key, ReplyToRefID: replyRefID}
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
+		tracker.QuotedReplySent = true
 		m.mu.Unlock()
+	}
+
+	if filePath != "" {
+		mediaRef := strings.TrimSpace(res.MediaRefID)
+		if mediaRef == "" {
+			mediaRef = strings.TrimSpace(res.RefID)
+		}
+		if mediaRef != "" {
+			if err := recordOutboundFileRef(m.inboxDir, binding.ChannelID, mediaRef, filePath); err != nil {
+				log.Default.Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v", binding.ChannelID, mediaRef, err)
+			}
+		}
 	}
 
 	return map[string]string{

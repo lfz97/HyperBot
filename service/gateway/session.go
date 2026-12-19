@@ -45,6 +45,10 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
 }
 
 func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued bool, ok bool) {
+	return g.submitWithLaunchHook(key, line, nil)
+}
+
+func (g *Gateway) submitWithLaunchHook(key api.SessionKey, line string, onLaunch func(reqID string)) (reqID string, queued bool, ok bool) {
 	if strings.TrimSpace(line) == "" {
 		return "", false, false
 	}
@@ -97,6 +101,9 @@ func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued 
 	room.mu.Unlock()
 	g.mu.Unlock()
 
+	if onLaunch != nil {
+		onLaunch(launch.reqID)
+	}
 	go g.runSessionLoop(key, room, launch)
 
 	return launch.reqID, false, true
@@ -180,6 +187,9 @@ func (g *Gateway) finishTurnStep(
 	room.mu.Unlock()
 	g.mu.Unlock()
 	g.notifyIMTurnFinish(key, reqID, cancelled, errText)
+	if continuing {
+		g.notifyIMTurnStart(key, next.reqID)
+	}
 	return next, continuing
 }
 

@@ -1,13 +1,20 @@
 package qqbot
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,38 +23,10 @@ import (
 
 	"HyperBot/service/gateway"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
+	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
+	qqconfig "github.com/ProgramCX/GoQQBot/pkg/config"
+	qqmsg "github.com/ProgramCX/GoQQBot/pkg/message"
 )
-
-func TestTokenManagerFlexIntCachingAndInvalidation(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if n == 1 {
-			_, _ = w.Write([]byte(`{"access_token":"tok-1","expires_in":"7200"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"access_token":"tok-2","expires_in":7200}`))
-	}))
-	defer srv.Close()
-
-	tm := newTokenManager(srv.URL, "app1", "sec1", srv.Client())
-	t1, err := tm.get(context.Background())
-	if err != nil || t1 != "tok-1" {
-		t.Fatalf("first token = (%q, %v)", t1, err)
-	}
-	t1b, err := tm.get(context.Background())
-	if err != nil || t1b != "tok-1" || calls.Load() != 1 {
-		t.Fatalf("expected cached token, got (%q, %v, calls=%d)", t1b, err, calls.Load())
-	}
-	tm.invalidate("tok-1")
-	t2, err := tm.get(context.Background())
-	if err != nil || t2 != "tok-2" || calls.Load() != 2 {
-		t.Fatalf("expected refreshed token, got (%q, %v, calls=%d)", t2, err, calls.Load())
-	}
-}
 
 func TestPassiveLimiterWindowAndLimit(t *testing.T) {
 	l := newPassiveLimiter()
@@ -83,21 +62,31 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	var tokCalls atomic.Int32
 	var apiPaths []string
 	var msgBodies []map[string]any
-	var uploadBody map[string]any
-	rejectOnce := true
-	firstAuthFail := true
+	var prepareBody map[string]any
+	var partFinishBodies []map[string]any
+	var mergeBody map[string]any
+	var legacyUploadBody map[string]any
+	var uploadedParts = make(map[string][]byte)
+	var storageAuthHeaders []string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rejectMsgIDOnce := true
+	firstAuthFail := true
+	rejectRefOnce := false
+	prepareReturn404 := false
+	msgSeqResp := 0
+
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/app/getAppAccessToken":
+		switch {
+		case r.URL.Path == "/app/getAppAccessToken":
 			n := tokCalls.Add(1)
 			if n == 1 {
 				_, _ = w.Write([]byte(`{"access_token":"tok-old","expires_in":7200}`))
 			} else {
 				_, _ = w.Write([]byte(`{"access_token":"tok-new","expires_in":"7200"}`))
 			}
-		case "/v2/users/u1/messages":
+		case r.URL.Path == "/v2/users/u1/messages":
 			if firstAuthFail && r.Header.Get("Authorization") == "QQBot tok-old" {
 				firstAuthFail = false
 				w.WriteHeader(http.StatusUnauthorized)
@@ -109,22 +98,83 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 			mu.Lock()
 			apiPaths = append(apiPaths, r.URL.Path)
 			msgBodies = append(msgBodies, body)
-			shouldReject := rejectOnce && body["msg_id"] != nil
-			if shouldReject {
-				rejectOnce = false
+			shouldRejectMsgID := rejectMsgIDOnce && body["msg_id"] != nil
+			if shouldRejectMsgID {
+				rejectMsgIDOnce = false
 			}
+			shouldRejectRef := rejectRefOnce && body["message_reference"] != nil
+			if shouldRejectRef {
+				rejectRefOnce = false
+			}
+			msgSeqResp++
+			respSeq := msgSeqResp
 			mu.Unlock()
-			if shouldReject {
+
+			if shouldRejectMsgID {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"err_code":40034128,"message":"passive reply expired"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"msg-ok"}`))
-		case "/v2/users/u1/files":
+			if shouldRejectRef {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"message":"invalid ref_idx"}`))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"msg-%d","ext_info":{"ref_idx":"ref-out-%d"}}`, respSeq, respSeq)
+		case r.URL.Path == "/v2/users/u1/upload_prepare":
+			mu.Lock()
+			use404 := prepareReturn404
+			mu.Unlock()
+			if use404 {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"not found"}`))
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			size, _ := strconv.ParseInt(fmt.Sprint(body["file_size"]), 10, 64)
+			const blockSize = 4 * 1024 * 1024
+			var parts []map[string]any
+			for offset, idx := int64(0), 0; offset < size; offset, idx = offset+blockSize, idx+1 {
+				partLen := min(int64(blockSize), size-offset)
+				parts = append(parts, map[string]any{
+					"index":         idx,
+					"presigned_url": fmt.Sprintf("%s/storage/part/%d?sig=test", srv.URL, idx),
+					"block_size":    strconv.FormatInt(partLen, 10),
+				})
+			}
+			mu.Lock()
+			prepareBody = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"upload_id":  "up-6mb",
+				"block_size": strconv.Itoa(blockSize),
+				"parts":      parts,
+			})
+		case strings.HasPrefix(r.URL.Path, "/storage/part/"):
+			data, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			storageAuthHeaders = append(storageAuthHeaders, r.Header.Get("Authorization"))
+			uploadedParts[r.URL.Path] = data
+			mu.Unlock()
+			w.Header().Set("ETag", `"etag-ok"`)
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/v2/users/u1/upload_part_finish":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			uploadBody = body
+			partFinishBodies = append(partFinishBodies, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/v2/users/u1/files":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if body["upload_id"] != nil {
+				mergeBody = body
+			} else {
+				legacyUploadBody = body
+			}
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"file_uuid":"uuid-1","file_info":"fi-123","ttl":300}`))
 		default:
@@ -148,11 +198,15 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Send with fallback: %v", err)
 	}
+	if tokCalls.Load() != 2 {
+		t.Fatalf("expected token refresh after 401, got %d token calls", tokCalls.Load())
+	}
 	if id, _ := ch.limiter.allocate("in-1"); id != "" {
 		t.Fatal("rejected msg_id must be marked invalid")
 	}
 	mu.Lock()
 	firstBody := msgBodies[0]
+	msgBodies = nil
 	mu.Unlock()
 	md, _ := firstBody["markdown"].(map[string]any)
 	if firstBody["msg_type"] != float64(2) || md["content"] != "hello" {
@@ -162,18 +216,127 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 		t.Fatalf("msg_type=2 must not include top-level content: %+v", firstBody)
 	}
 
-	// 2. 长文本自动拆分
+	// 2. 长文本自动拆分：ReplyToRefID 仅附加在首片，且捕获 ext_info.ref_idx
 	longText := strings.Repeat("a", 1500) + "\n" + strings.Repeat("b", 1200)
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{ChatType: gateway.ChatTypeC2C, PeerID: "u1", Text: longText}); err != nil {
+	res, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType:     gateway.ChatTypeC2C,
+		PeerID:       "u1",
+		ReplyToRefID: "quote-ref-1",
+		Text:         longText,
+	})
+	if err != nil {
 		t.Fatalf("Send long text: %v", err)
 	}
 	chunks := splitTextChunks(longText, MaxTextRunes)
 	if len(chunks) != 2 {
 		t.Fatalf("splitTextChunks = %d chunks, want 2", len(chunks))
 	}
+	mu.Lock()
+	if len(msgBodies) != 2 {
+		t.Fatalf("expected 2 chunk requests, got %d", len(msgBodies))
+	}
+	ref0, _ := msgBodies[0]["message_reference"].(map[string]any)
+	if ref0["message_id"] != "quote-ref-1" {
+		t.Fatalf("chunk 0 message_reference = %+v, want quote-ref-1", msgBodies[0]["message_reference"])
+	}
+	if _, hasRef := msgBodies[1]["message_reference"]; hasRef {
+		t.Fatalf("chunk 1 must not repeat message_reference: %+v", msgBodies[1])
+	}
+	msgBodies = nil
+	mu.Unlock()
+	if res.RefID == "" || !strings.HasPrefix(res.RefID, "ref-out-") {
+		t.Fatalf("expected SendResult.RefID from ext_info.ref_idx, got %+v", res)
+	}
 
-	// 3. 本地图片上传 + msg_type=7 发送
+	// 3. message_reference 被拒绝时去掉引用重试一次
+	mu.Lock()
+	rejectRefOnce = true
+	mu.Unlock()
+	ch.limiter.observeInbound("in-ref", time.Now())
+	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType:     gateway.ChatTypeC2C,
+		PeerID:       "u1",
+		ReplyToMsgID: "in-ref",
+		ReplyToRefID: "bad-ref",
+		Text:         "after ref reject",
+	}); err != nil {
+		t.Fatalf("Send with reference fallback: %v", err)
+	}
+	mu.Lock()
+	if len(msgBodies) != 2 {
+		t.Fatalf("expected 2 attempts on reference rejection, got %+v", msgBodies)
+	}
+	if msgBodies[0]["message_reference"] == nil || msgBodies[1]["message_reference"] != nil {
+		t.Fatalf("expected retry without message_reference, got %+v", msgBodies)
+	}
+	msgBodies = nil
+	mu.Unlock()
+
+	// 4. 6MB (>5MB) 富媒体分片上传 + 同时携带 Text 时拆分两条发送且单独记录 MediaRefID
 	tmpDir := t.TempDir()
+	bigPath := filepath.Join(tmpDir, "large.bin")
+	bigData := bytes.Repeat([]byte("0123456789abcdef"), (6*1024*1024)/16)
+	if err := os.WriteFile(bigPath, bigData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantMD5 := md5.Sum(bigData)
+	wantSHA1 := sha1.Sum(bigData)
+	mediaRes, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType:     gateway.ChatTypeC2C,
+		PeerID:       "u1",
+		ReplyToRefID: "media-quote-ref",
+		FilePath:     bigPath,
+		Text:         "caption text",
+	})
+	if err != nil {
+		t.Fatalf("Send 6MB media+text: %v", err)
+	}
+	mu.Lock()
+	if prepareBody["file_size"] != strconv.Itoa(len(bigData)) ||
+		prepareBody["md5"] != hex.EncodeToString(wantMD5[:]) ||
+		prepareBody["sha1"] != hex.EncodeToString(wantSHA1[:]) ||
+		prepareBody["md5_10m"] != hex.EncodeToString(wantMD5[:]) {
+		t.Fatalf("unexpected upload_prepare body: %+v", prepareBody)
+	}
+	if len(uploadedParts) != 2 || len(partFinishBodies) != 2 {
+		t.Fatalf("expected 2 multipart chunks, got parts=%d finish=%d", len(uploadedParts), len(partFinishBodies))
+	}
+	for _, auth := range storageAuthHeaders {
+		if auth != "" {
+			t.Fatalf("presigned storage PUT must not send Authorization header, got %q", auth)
+		}
+	}
+	if partFinishBodies[0]["part_index"] != float64(0) || partFinishBodies[1]["part_index"] != float64(1) {
+		t.Fatalf("unexpected part_finish indices: %+v", partFinishBodies)
+	}
+	if mergeBody["upload_id"] != "up-6mb" || mergeBody["file_name"] != "large.bin" || mergeBody["srv_send_msg"] != false {
+		t.Fatalf("unexpected merge body: %+v", mergeBody)
+	}
+	if len(msgBodies) != 2 {
+		t.Fatalf("expected separate media + text sends, got %+v", msgBodies)
+	}
+	if msgBodies[0]["msg_type"] != float64(7) {
+		t.Fatalf("first message must be media msg_type=7, got %+v", msgBodies[0])
+	}
+	if _, hasContent := msgBodies[0]["content"]; hasContent {
+		t.Fatalf("msg_type=7 must not contain conflicting content: %+v", msgBodies[0])
+	}
+	if refMedia, _ := msgBodies[0]["message_reference"].(map[string]any); refMedia["message_id"] != "media-quote-ref" {
+		t.Fatalf("media message missing message_reference: %+v", msgBodies[0])
+	}
+	if msgBodies[1]["msg_type"] != float64(2) || msgBodies[1]["message_reference"] != nil {
+		t.Fatalf("text message after media must be markdown without repeated reference: %+v", msgBodies[1])
+	}
+	msgBodies = nil
+	mu.Unlock()
+	if mediaRes.MediaRefID == "" || mediaRes.RefID == "" || mediaRes.MediaRefID == mediaRes.RefID {
+		t.Fatalf("expected distinct MediaRefID and RefID, got %+v", mediaRes)
+	}
+
+	// 5. /upload_prepare 返回 404 时小文件回退 base64 file_data 上传
+	mu.Lock()
+	prepareReturn404 = true
+	mu.Unlock()
 	imgPath := filepath.Join(tmpDir, "shot.png")
 	rawImg := []byte("fake-png-bytes")
 	if err := os.WriteFile(imgPath, rawImg, 0o600); err != nil {
@@ -183,349 +346,44 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 		ChatType: gateway.ChatTypeC2C,
 		PeerID:   "u1",
 		FilePath: imgPath,
-		Text:     "caption",
 	}); err != nil {
-		t.Fatalf("Send media: %v", err)
+		t.Fatalf("Send small media fallback: %v", err)
 	}
 	mu.Lock()
-	gotFileData, _ := uploadBody["file_data"].(string)
-	gotFileType, _ := uploadBody["file_type"].(float64)
-	gotSrvSend, _ := uploadBody["srv_send_msg"].(bool)
+	gotFileData, _ := legacyUploadBody["file_data"].(string)
+	gotFileType, _ := legacyUploadBody["file_type"].(float64)
+	gotSrvSend, _ := legacyUploadBody["srv_send_msg"].(bool)
 	mu.Unlock()
 	if gotFileType != 1 || gotSrvSend || gotFileData != base64.StdEncoding.EncodeToString(rawImg) {
-		t.Fatalf("unexpected upload payload: type=%v srv_send=%v data=%q", gotFileType, gotSrvSend, gotFileData)
+		t.Fatalf("unexpected fallback upload payload: type=%v srv_send=%v data=%q", gotFileType, gotSrvSend, gotFileData)
 	}
 
-	// 4. 超过 5MB 直接拒绝
-	bigPath := filepath.Join(tmpDir, "big.bin")
-	if err := os.WriteFile(bigPath, make([]byte, MaxDirectUploadBytes+1), 0o600); err != nil {
+	// 6. 0 字节文件直接拒绝
+	emptyPath := filepath.Join(tmpDir, "empty.bin")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{ChatType: gateway.ChatTypeC2C, PeerID: "u1", FilePath: bigPath}); err == nil {
-		t.Fatal("expected error for >5MB direct upload")
+	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
+		ChatType: gateway.ChatTypeC2C,
+		PeerID:   "u1",
+		FilePath: emptyPath,
+	}); err == nil {
+		t.Fatal("expected error for 0-byte file")
 	}
 
-	// 5. NotifyTyping msg_type=6
+	// 7. NotifyTyping msg_type=6 + input_notify
 	if err := ch.NotifyTyping(context.Background(), "u1", "", 60); err != nil {
 		t.Fatalf("NotifyTyping: %v", err)
 	}
 	mu.Lock()
 	last := msgBodies[len(msgBodies)-1]
 	mu.Unlock()
-	if last["msg_type"] != float64(6) {
-		t.Fatalf("NotifyTyping msg_type = %v, want 6", last["msg_type"])
+	notify, _ := last["input_notify"].(map[string]any)
+	if last["msg_type"] != float64(6) || notify["input_type"] != float64(1) || notify["input_second"] != float64(60) {
+		t.Fatalf("NotifyTyping payload = %+v, want msg_type=6 input_notify={1,60}", last)
 	}
 	if len(apiPaths) == 0 {
 		t.Fatal("expected API calls")
-	}
-}
-
-func TestWebSocketLifecycleReconnectResumeAndFatal(t *testing.T) {
-	var mu sync.Mutex
-	var connCount int
-	var ops []int
-	var identifyIntent float64
-	var gotHB atomic.Bool
-	gotMsg := make(chan gateway.InboundMessage, 4)
-
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/app/getAppAccessToken":
-			_, _ = w.Write([]byte(`{"access_token":"tok-ws","expires_in":7200}`))
-		case "/gateway/bot":
-			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-			_ = json.NewEncoder(w).Encode(map[string]any{"url": wsURL, "shards": 1})
-		case "/ws":
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.CloseNow()
-
-			mu.Lock()
-			connCount++
-			n := connCount
-			mu.Unlock()
-
-			_ = wsjson.Write(r.Context(), conn, map[string]any{"op": 10, "d": map[string]int{"heartbeat_interval": 40}})
-			var p wsPayload
-			if err := wsjson.Read(r.Context(), conn, &p); err != nil {
-				return
-			}
-			mu.Lock()
-			ops = append(ops, p.Op)
-			if p.Op == wsOpIdentify {
-				var d map[string]any
-				_ = json.Unmarshal(p.D, &d)
-				identifyIntent, _ = d["intents"].(float64)
-			}
-			mu.Unlock()
-
-			switch n {
-			case 1:
-				_ = wsjson.Write(r.Context(), conn, map[string]any{
-					"op": 0, "s": 1, "t": "READY",
-					"d": map[string]any{"version": 1, "session_id": "sess-1", "user": map[string]any{"id": "bot1", "username": "HyperBot", "bot": true}},
-				})
-				// 等至少一次心跳 op=1
-				deadline := time.After(500 * time.Millisecond)
-				for !gotHB.Load() {
-					readCtx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
-					var hb wsPayload
-					err := wsjson.Read(readCtx, conn, &hb)
-					cancel()
-					if err == nil && hb.Op == wsOpHeartbeat {
-						gotHB.Store(true)
-						_ = wsjson.Write(r.Context(), conn, map[string]any{"op": 11})
-						break
-					}
-					select {
-					case <-deadline:
-						return
-					default:
-					}
-				}
-				// 下发一条带附件与引用消息的 C2C_MESSAGE_CREATE
-				_ = wsjson.Write(r.Context(), conn, map[string]any{
-					"op": 0, "s": 2, "t": "C2C_MESSAGE_CREATE",
-					"d": map[string]any{
-						"id":           "m-quoted",
-						"content":      "reply text",
-						"timestamp":    "2026-12-19T10:00:00+08:00",
-						"message_type": 103,
-						"author":       map[string]any{"user_openid": "u-open"},
-						"msg_elements": []map[string]any{{"content": "original quote"}},
-						"attachments":  []map[string]any{{"url": "https://example.com/a.png", "filename": "a.png", "content_type": "image/png"}},
-					},
-				})
-				time.Sleep(50 * time.Millisecond)
-				_ = conn.Close(websocket.StatusCode(4009), "session expired")
-			case 2:
-				// 4009 后应走 Resume (op=6)；然后用 4006 关闭，下次应重新 Identify (op=2)
-				_ = wsjson.Write(r.Context(), conn, map[string]any{"op": 0, "s": 3, "t": "RESUMED", "d": ""})
-				time.Sleep(30 * time.Millisecond)
-				_ = conn.Close(websocket.StatusCode(4006), "invalid session")
-			case 3:
-				// 4006 后应重新 Identify (op=2)；然后用 4014 终止
-				_ = conn.Close(websocket.StatusCode(4014), "unauthorized intents")
-			}
-		}
-	}))
-	defer srv.Close()
-
-	ch, err := New(Config{ID: "qq:ws", AppID: "123", AppSecret: "sec", BaseURL: srv.URL, HTTPClient: srv.Client()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	startErr := ch.Start(ctx, func(_ context.Context, msg gateway.InboundMessage) {
-		gotMsg <- msg
-	})
-	if startErr == nil || !strings.Contains(startErr.Error(), "4014") {
-		t.Fatalf("expected fatal 4014 error, got %v", startErr)
-	}
-	if !gotHB.Load() {
-		t.Fatal("expected heartbeat op=1")
-	}
-	if identifyIntent != float64(IntentGroupAndC2C) {
-		t.Fatalf("identify intents = %v, want %d", identifyIntent, IntentGroupAndC2C)
-	}
-	mu.Lock()
-	gotOps := append([]int(nil), ops...)
-	mu.Unlock()
-	if len(gotOps) != 3 || gotOps[0] != wsOpIdentify || gotOps[1] != wsOpResume || gotOps[2] != wsOpIdentify {
-		t.Fatalf("handshake ops = %v, want [2 6 2]", gotOps)
-	}
-	select {
-	case m := <-gotMsg:
-		if m.PeerID != "u-open" || m.MessageID != "m-quoted" || !strings.Contains(m.Text, "[Quoted: original quote]") || !strings.Contains(m.Text, "reply text") || len(m.Attachments) != 1 {
-			t.Fatalf("unexpected inbound message: %+v", m)
-		}
-	default:
-		t.Fatal("expected C2C_MESSAGE_CREATE inbound message")
-	}
-}
-
-func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
-	var mu sync.Mutex
-	var reqLog []string
-	var panels []qqPanelRecord
-	var lastCreate map[string]any
-	var lastUpdate map[string]any
-	nextID := 1
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/app/getAppAccessToken" {
-			_, _ = w.Write([]byte(`{"access_token":"tok-panel","expires_in":7200}`))
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		reqLog = append(reqLog, r.Method+" "+r.URL.RequestURI())
-
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/panels":
-			if got := r.URL.Query().Get("scope"); got != "c2c" {
-				t.Errorf("GET /v2/panels scope = %q, want c2c", got)
-			}
-			cursor := r.URL.Query().Get("cursor")
-			if cursor == "" {
-				// 第一页放一个其他备注的面板，强制客户端翻到第二页。
-				_ = json.NewEncoder(w).Encode(qqListPanelsResponse{
-					Records: []qqPanelRecord{{
-						PanelID:    "p-other",
-						Scope:      "c2c",
-						TargetType: "all",
-						Panel:      qqPanel{Remark: "other:bot", Items: []qqPanelItem{{Type: "command", Name: "/other"}}},
-						Version:    1,
-					}},
-					NextCursor: "cur-2",
-					IsEnd:      false,
-				})
-				return
-			}
-			if cursor != "cur-2" {
-				t.Errorf("unexpected cursor %q", cursor)
-			}
-			_ = json.NewEncoder(w).Encode(qqListPanelsResponse{
-				Records:    append([]qqPanelRecord(nil), panels...),
-				NextCursor: "",
-				IsEnd:      true,
-			})
-
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/panels":
-			var body struct {
-				Scope      string  `json:"scope"`
-				TargetType string  `json:"target_type"`
-				Panel      qqPanel `json:"panel"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode POST body: %v", err)
-			}
-			var raw map[string]any
-			rawBytes, _ := json.Marshal(body)
-			_ = json.Unmarshal(rawBytes, &raw)
-			lastCreate = raw
-
-			id := "p-hyperbot-" + string(rune('0'+nextID))
-			nextID++
-			panels = append(panels, qqPanelRecord{
-				PanelID:    id,
-				Scope:      body.Scope,
-				TargetType: body.TargetType,
-				Panel:      body.Panel,
-				Version:    body.Panel.Version,
-			})
-			_ = json.NewEncoder(w).Encode(qqCreatePanelResponse{PanelID: id})
-
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/panels/"):
-			id := strings.TrimPrefix(r.URL.Path, "/v2/panels/")
-			var body struct {
-				Panel qqPanel `json:"panel"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decode PUT body: %v", err)
-			}
-			rawBytes, _ := json.Marshal(body)
-			_ = json.Unmarshal(rawBytes, &lastUpdate)
-			found := false
-			for i := range panels {
-				if panels[i].PanelID == id {
-					panels[i].Panel = body.Panel
-					panels[i].Version = body.Panel.Version
-					found = true
-				}
-			}
-			if !found {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"err_code":40030001,"message":"panel not found"}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{}`))
-
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	ch, err := New(Config{ID: "qq:panel", AppID: "123", AppSecret: "sec", BaseURL: srv.URL, HTTPClient: srv.Client()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	// 验证 CJK=2 / ASCII=1 宽度截断且不切坏 UTF-8 字符
-	if got := truncateQQWidth("/reload all extra", 14); got != "/reload all ex" {
-		t.Fatalf("truncateQQWidth ASCII = %q, want %q", got, "/reload all ex")
-	}
-	if got := truncateQQWidth("一二三四五六七八", 10); got != "一二三四五" {
-		t.Fatalf("truncateQQWidth CJK = %q, want %q", got, "一二三四五")
-	}
-	if got := truncateQQWidth("a一二三四五", 6); got != "a一二" {
-		t.Fatalf("truncateQQWidth mixed = %q, want %q", got, "a一二")
-	}
-
-	cmdsV1 := []gateway.IMCommand{
-		{Command: "/stop", Description: "中断当前运行并清空排队"},
-		{Command: "/reload", Description: "重载当前 Agent 配置"},
-		{Command: "/reload all", Description: "重载全部 Agent 配置"},
-		{Command: "/help", Description: "查看可用指令"},
-	}
-
-	// 1. 首次同步：翻页查询后未命中，调用 POST 创建且 version=1
-	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
-		t.Fatalf("first SyncCommands: %v", err)
-	}
-	mu.Lock()
-	if len(reqLog) != 3 ||
-		reqLog[0] != "GET /v2/panels?scope=c2c&limit=50" ||
-		reqLog[1] != "GET /v2/panels?scope=c2c&limit=50&cursor=cur-2" ||
-		reqLog[2] != "POST /v2/panels" {
-		t.Fatalf("first sync reqLog = %v", reqLog)
-	}
-	if lastCreate["scope"] != "c2c" || lastCreate["target_type"] != "all" {
-		t.Fatalf("unexpected create metadata: %+v", lastCreate)
-	}
-	createdPanel := lastCreate["panel"].(map[string]any)
-	if createdPanel["remark"] != qqCommandPanelRemark || createdPanel["version"] != float64(1) {
-		t.Fatalf("unexpected create panel: %+v", createdPanel)
-	}
-	reqLog = nil
-	mu.Unlock()
-
-	// 2. 内容一致再次同步：仅 GET 翻页，跳过 POST/PUT
-	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
-		t.Fatalf("second SyncCommands: %v", err)
-	}
-	mu.Lock()
-	if len(reqLog) != 2 || reqLog[0] != "GET /v2/panels?scope=c2c&limit=50" || reqLog[1] != "GET /v2/panels?scope=c2c&limit=50&cursor=cur-2" {
-		t.Fatalf("noop sync must only GET panels, got %v", reqLog)
-	}
-	reqLog = nil
-	mu.Unlock()
-
-	// 3. 指令变更后同步：调用 PUT /v2/panels/{panel_id} 并包裹 {"panel": ...} 且递增 version=2
-	cmdsV2 := append(append([]gateway.IMCommand(nil), cmdsV1...), gateway.IMCommand{Command: "/ping", Description: "连通性测试"})
-	if err := ch.SyncCommands(context.Background(), cmdsV2); err != nil {
-		t.Fatalf("third SyncCommands: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(reqLog) != 3 || reqLog[2] != "PUT /v2/panels/p-hyperbot-1" {
-		t.Fatalf("update sync reqLog = %v", reqLog)
-	}
-	updatedPanel := lastUpdate["panel"].(map[string]any)
-	if updatedPanel["remark"] != qqCommandPanelRemark || updatedPanel["version"] != float64(2) {
-		t.Fatalf("unexpected update panel: %+v", updatedPanel)
-	}
-	items := updatedPanel["items"].([]any)
-	if len(items) != len(cmdsV2) {
-		t.Fatalf("updated items len = %d, want %d", len(items), len(cmdsV2))
 	}
 }
 
@@ -594,12 +452,13 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	rejectMode = "md_denied"
 	mu.Unlock()
 
-	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0 并递增 msg_seq (1 -> 2)
+	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0，保留 message_reference 并递增 msg_seq (1 -> 2)
 	ch.limiter.observeInbound("in-md-1", time.Now())
 	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
 		ChatType:     gateway.ChatTypeC2C,
 		PeerID:       "u-md",
 		ReplyToMsgID: "in-md-1",
+		ReplyToRefID: "md-ref-1",
 		Text:         "# heading",
 	}); err != nil {
 		t.Fatalf("markdown fallback Send: %v", err)
@@ -611,8 +470,9 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	if bodies[0]["msg_type"] != float64(2) || bodies[0]["msg_seq"] != float64(1) {
 		t.Fatalf("first attempt = %+v, want msg_type=2 msg_seq=1", bodies[0])
 	}
-	if bodies[1]["msg_type"] != float64(0) || bodies[1]["msg_seq"] != float64(2) || bodies[1]["content"] != "# heading" {
-		t.Fatalf("fallback attempt = %+v, want msg_type=0 msg_seq=2 content=# heading", bodies[1])
+	ref1, _ := bodies[1]["message_reference"].(map[string]any)
+	if bodies[1]["msg_type"] != float64(0) || bodies[1]["msg_seq"] != float64(2) || bodies[1]["content"] != "# heading" || ref1["message_id"] != "md-ref-1" {
+		t.Fatalf("fallback attempt = %+v, want msg_type=0 msg_seq=2 content=# heading message_reference=md-ref-1", bodies[1])
 	}
 	if _, hasMD := bodies[1]["markdown"]; hasMD {
 		t.Fatalf("msg_type=0 fallback must not include markdown: %+v", bodies[1])
@@ -634,4 +494,399 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 		t.Fatalf("non-markdown error must not retry as msg_type=0, got %+v", bodies)
 	}
 	mu.Unlock()
+}
+
+func TestConvertC2CReceivedQuotesAndAttachments(t *testing.T) {
+	ch, err := New(Config{ID: "qq:conv", AppID: "123", AppSecret: "sec"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 1. 正常消息 + message_scene.ext msg_idx + 直带附件
+	recNormal, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, []byte(`{
+		"id": "m-norm",
+		"content": "  hello world  ",
+		"timestamp": "2026-12-19T10:00:00+08:00",
+		"author": {"user_openid": "u-open"},
+		"message_scene": {"ext": ["msg_idx=idx-norm"]},
+		"attachments": [{"url": "https://example.com/a.png", "filename": "a.png", "content_type": "image/png", "size": 42}]
+	}`))
+	if err != nil {
+		t.Fatalf("DecodeReceived normal: %v", err)
+	}
+	msg, ok := ch.convertC2CReceived(recNormal)
+	if !ok {
+		t.Fatal("expected normal message to convert")
+	}
+	if msg.PeerID != "u-open" || msg.MessageID != "m-norm" || msg.RefID != "idx-norm" || msg.Text != "hello world" || msg.Quote != nil {
+		t.Fatalf("unexpected normal message: %+v", msg)
+	}
+	if len(msg.Attachments) != 1 || msg.Attachments[0].URL != "https://example.com/a.png" || msg.Attachments[0].ContentType != "image/png" {
+		t.Fatalf("unexpected attachments: %+v", msg.Attachments)
+	}
+
+	// 2. 跳过 bot 消息
+	recBot, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, []byte(`{
+		"id": "m-bot",
+		"content": "ignored",
+		"author": {"user_openid": "u-bot", "bot": true}
+	}`))
+	if err != nil {
+		t.Fatalf("DecodeReceived bot: %v", err)
+	}
+	if _, ok := ch.convertC2CReceived(recBot); ok {
+		t.Fatal("expected bot message to be skipped")
+	}
+
+	// 3. 语音附件 url 为空时回退 voice_wav_url 并保留 asr_refer_text
+	recVoice, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, []byte(`{
+		"id": "m-voice",
+		"content": "",
+		"author": {"user_openid": "u-v"},
+		"attachments": [{"voice_wav_url": "https://example.com/v.wav", "filename": "v.silk", "content_type": "voice", "asr_refer_text": "你好"}]
+	}`))
+	if err != nil {
+		t.Fatalf("DecodeReceived voice: %v", err)
+	}
+	vMsg, ok := ch.convertC2CReceived(recVoice)
+	if !ok || len(vMsg.Attachments) != 1 || vMsg.Attachments[0].URL != "https://example.com/v.wav" || vMsg.Attachments[0].ASRReferText != "你好" {
+		t.Fatalf("unexpected voice message: ok=%v msg=%+v", ok, vMsg)
+	}
+
+	// 4. message_type=103 引用消息：递归文本、附件、ARK prompt，/goal 文本保持干净独立不拼 [Quoted: ...]
+	recQuote, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, []byte(`{
+		"id": "m-quoted",
+		"content": "/goal summarize this",
+		"timestamp": "2026-12-19T10:05:00+08:00",
+		"message_type": 103,
+		"author": {"user_openid": "u-q"},
+		"message_scene": {"ext": ["msg_idx=idx-cur", "ref_msg_idx=idx-quoted"]},
+		"msg_elements": [{
+			"msg_idx": "idx-elem",
+			"content": "outer quote",
+			"attachments": [{"url": "https://example.com/q.png", "filename": "q.png", "content_type": "image/png"}],
+			"msg_elements": [{
+				"content": "",
+				"ark_data": {"prompt": "card prompt"}
+			}]
+		}]
+	}`))
+	if err != nil {
+		t.Fatalf("DecodeReceived quote: %v", err)
+	}
+	qMsg, ok := ch.convertC2CReceived(recQuote)
+	if !ok {
+		t.Fatal("expected quoted message to convert")
+	}
+	if qMsg.Text != "/goal summarize this" {
+		t.Fatalf("msg.Text must stay clean without [Quoted: ...] prefix, got %q", qMsg.Text)
+	}
+	if qMsg.RefID != "idx-cur" {
+		t.Fatalf("RefID = %q, want idx-cur", qMsg.RefID)
+	}
+	if qMsg.Quote == nil {
+		t.Fatal("expected Quote to be populated")
+	}
+	if qMsg.Quote.RefID != "idx-quoted" {
+		t.Fatalf("Quote.RefID = %q, want idx-quoted", qMsg.Quote.RefID)
+	}
+	if qMsg.Quote.Text != "outer quote\ncard prompt" {
+		t.Fatalf("Quote.Text = %q, want %q", qMsg.Quote.Text, "outer quote\ncard prompt")
+	}
+	if len(qMsg.Quote.Attachments) != 1 || qMsg.Quote.Attachments[0].URL != "https://example.com/q.png" {
+		t.Fatalf("unexpected Quote.Attachments: %+v", qMsg.Quote.Attachments)
+	}
+
+	// 5. 缺少 ref_msg_idx 时回退首个元素 msg_idx，且超过 8 层深度被截断
+	nested := `{"content":"too-deep"}`
+	for i := 0; i < 9; i++ {
+		nested = fmt.Sprintf(`{"msg_idx":"elem-%d","content":"lvl-%d","msg_elements":[%s]}`, i, i, nested)
+	}
+	recDeep, err := qqmsg.DecodeReceived(qqmsg.C2C_MESSAGE_CREATE, []byte(fmt.Sprintf(`{
+		"id": "m-deep",
+		"content": "hi",
+		"author": {"user_openid": "u-d"},
+		"msg_elements": [%s]
+	}`, nested)))
+	if err != nil {
+		t.Fatalf("DecodeReceived deep: %v", err)
+	}
+	dMsg, ok := ch.convertC2CReceived(recDeep)
+	if !ok || dMsg.Quote == nil {
+		t.Fatalf("expected deep quote, got ok=%v msg=%+v", ok, dMsg)
+	}
+	if dMsg.Quote.RefID != "elem-8" {
+		t.Fatalf("expected fallback Quote.RefID elem-8, got %q", dMsg.Quote.RefID)
+	}
+	if strings.Contains(dMsg.Quote.Text, "too-deep") {
+		t.Fatalf("expected depth > 8 to be truncated, got %q", dMsg.Quote.Text)
+	}
+}
+
+func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
+	// 1. OnReady + ctx 取消返回 nil（/gateway 返回 500 避免任何真实 WebSocket 拨号）
+	readyCh := make(chan string, 1)
+	srvReady := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/app/getAppAccessToken":
+			_, _ = w.Write([]byte(`{"access_token":"tok-start","expires_in":7200}`))
+		case "/users/@me":
+			_, _ = w.Write([]byte(`{"id":"bot-42","username":"HyperBot","bot":true}`))
+		case "/gateway":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"offline for test"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srvReady.Close()
+
+	chReady, err := New(Config{
+		ID:         "qq:ready",
+		AppID:      "123",
+		AppSecret:  "sec",
+		BaseURL:    srvReady.URL,
+		HTTPClient: srvReady.Client(),
+		OnReady: func(botID, username string) {
+			select {
+			case readyCh <- botID + ":" + username:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	chReady.wsConfig = qqconfig.WebSocket{
+		Reconnect: qqconfig.Reconnect{
+			InitialDelay: 50 * time.Millisecond,
+			MaxDelay:     100 * time.Millisecond,
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- chReady.Start(ctx, func(context.Context, gateway.InboundMessage) {})
+	}()
+
+	select {
+	case got := <-readyCh:
+		if got != "bot-42:HyperBot" {
+			t.Fatalf("OnReady = %q, want bot-42:HyperBot", got)
+		}
+		cancel()
+	case err := <-done:
+		t.Fatalf("Start exited before OnReady: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for OnReady")
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("expected nil on ctx cancellation, got %v", err)
+	}
+
+	// 2. 认证错误码 100016 触发终端错误立即返回
+	srvAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":100016,"message":"invalid app secret"}`))
+	}))
+	defer srvAuth.Close()
+
+	chAuth, err := New(Config{
+		ID:         "qq:auth",
+		AppID:      "123",
+		AppSecret:  "bad-sec",
+		BaseURL:    srvAuth.URL,
+		HTTPClient: srvAuth.Client(),
+	})
+	if err != nil {
+		t.Fatalf("New auth: %v", err)
+	}
+
+	authCtx, authCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer authCancel()
+	startErr := chAuth.Start(authCtx, func(context.Context, gateway.InboundMessage) {})
+	if startErr == nil || !strings.Contains(startErr.Error(), "100016") {
+		t.Fatalf("expected terminal 100016 auth error, got %v", startErr)
+	}
+}
+
+func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
+	var mu sync.Mutex
+	var reqLog []string
+	var panels []qqrobot.PanelRecord
+	var lastCreate map[string]any
+	var lastUpdate map[string]any
+	nextID := 1
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/app/getAppAccessToken" {
+			_, _ = w.Write([]byte(`{"access_token":"tok-panel","expires_in":7200}`))
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		reqLog = append(reqLog, r.Method+" "+r.URL.RequestURI())
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/panels":
+			if got := r.URL.Query().Get("scope"); got != "c2c" {
+				t.Errorf("GET /v2/panels scope = %q, want c2c", got)
+			}
+			cursor := r.URL.Query().Get("cursor")
+			if cursor == "" {
+				// 第一页放一个其他备注的面板，强制客户端翻到第二页。
+				_ = json.NewEncoder(w).Encode(qqrobot.PanelPage{
+					Records: []qqrobot.PanelRecord{{
+						ID:         "p-other",
+						Scope:      qqrobot.ScopeC2C,
+						TargetType: qqrobot.TargetAll,
+						Panel:      qqrobot.Panel{Remark: "other:bot", Items: []qqrobot.PanelItem{{Type: qqrobot.PanelCommand, Name: "/other"}}},
+						Version:    1,
+					}},
+					NextCursor: "cur-2",
+					IsEnd:      false,
+				})
+				return
+			}
+			if cursor != "cur-2" {
+				t.Errorf("unexpected cursor %q", cursor)
+			}
+			_ = json.NewEncoder(w).Encode(qqrobot.PanelPage{
+				Records:    append([]qqrobot.PanelRecord(nil), panels...),
+				NextCursor: "",
+				IsEnd:      true,
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/panels":
+			var body qqrobot.CreatePanelRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode POST body: %v", err)
+			}
+			var raw map[string]any
+			rawBytes, _ := json.Marshal(body)
+			_ = json.Unmarshal(rawBytes, &raw)
+			lastCreate = raw
+
+			id := "p-hyperbot-" + string(rune('0'+nextID))
+			nextID++
+			panels = append(panels, qqrobot.PanelRecord{
+				ID:         id,
+				Scope:      body.Scope,
+				TargetType: body.TargetType,
+				Panel:      body.Panel,
+				Version:    body.Panel.Version,
+			})
+			_ = json.NewEncoder(w).Encode(qqrobot.CreatePanelResult{ID: id})
+
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/panels/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v2/panels/")
+			var body struct {
+				Panel qqrobot.Panel `json:"panel"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode PUT body: %v", err)
+			}
+			rawBytes, _ := json.Marshal(body)
+			_ = json.Unmarshal(rawBytes, &lastUpdate)
+			found := false
+			for i := range panels {
+				if panels[i].ID == id {
+					panels[i].Panel = body.Panel
+					panels[i].Version = body.Panel.Version
+					found = true
+				}
+			}
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"err_code":40030001,"message":"panel not found"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"version":2}`))
+
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ch, err := New(Config{ID: "qq:panel", AppID: "123", AppSecret: "sec", BaseURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 验证 CJK=2 / ASCII=1 宽度截断且不切坏 UTF-8 字符
+	if got := truncateQQWidth("/reload all extra", 14); got != "/reload all ex" {
+		t.Fatalf("truncateQQWidth ASCII = %q, want %q", got, "/reload all ex")
+	}
+	if got := truncateQQWidth("一二三四五六七八", 10); got != "一二三四五" {
+		t.Fatalf("truncateQQWidth CJK = %q, want %q", got, "一二三四五")
+	}
+	if got := truncateQQWidth("a一二三四五", 6); got != "a一二" {
+		t.Fatalf("truncateQQWidth mixed = %q, want %q", got, "a一二")
+	}
+
+	cmdsV1 := []gateway.IMCommand{
+		{Command: "/stop", Description: "中断当前运行并清空排队"},
+		{Command: "/reload", Description: "重载当前 Agent 配置"},
+		{Command: "/reload all", Description: "重载全部 Agent 配置"},
+		{Command: "/help", Description: "查看可用指令"},
+	}
+
+	// 1. 首次同步：翻页查询后未命中，调用 POST 创建且 version=1
+	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
+		t.Fatalf("first SyncCommands: %v", err)
+	}
+	mu.Lock()
+	if len(reqLog) != 3 ||
+		reqLog[0] != "GET /v2/panels?limit=50&scope=c2c" ||
+		reqLog[1] != "GET /v2/panels?cursor=cur-2&limit=50&scope=c2c" ||
+		reqLog[2] != "POST /v2/panels" {
+		t.Fatalf("first sync reqLog = %v", reqLog)
+	}
+	if lastCreate["scope"] != "c2c" || lastCreate["target_type"] != "all" {
+		t.Fatalf("unexpected create metadata: %+v", lastCreate)
+	}
+	createdPanel := lastCreate["panel"].(map[string]any)
+	if createdPanel["remark"] != qqCommandPanelRemark || createdPanel["version"] != float64(1) {
+		t.Fatalf("unexpected create panel: %+v", createdPanel)
+	}
+	reqLog = nil
+	mu.Unlock()
+
+	// 2. 内容一致再次同步：仅 GET 翻页，跳过 POST/PUT
+	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
+		t.Fatalf("second SyncCommands: %v", err)
+	}
+	mu.Lock()
+	if len(reqLog) != 2 || reqLog[0] != "GET /v2/panels?limit=50&scope=c2c" || reqLog[1] != "GET /v2/panels?cursor=cur-2&limit=50&scope=c2c" {
+		t.Fatalf("noop sync must only GET panels, got %v", reqLog)
+	}
+	reqLog = nil
+	mu.Unlock()
+
+	// 3. 指令变更后同步：调用 PUT /v2/panels/{panel_id} 并包裹 {"panel": ...} 且递增 version=2
+	cmdsV2 := append(append([]gateway.IMCommand(nil), cmdsV1...), gateway.IMCommand{Command: "/ping", Description: "连通性测试"})
+	if err := ch.SyncCommands(context.Background(), cmdsV2); err != nil {
+		t.Fatalf("third SyncCommands: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqLog) != 3 || reqLog[2] != "PUT /v2/panels/p-hyperbot-1" {
+		t.Fatalf("update sync reqLog = %v", reqLog)
+	}
+	updatedPanel := lastUpdate["panel"].(map[string]any)
+	if updatedPanel["remark"] != qqCommandPanelRemark || updatedPanel["version"] != float64(2) {
+		t.Fatalf("unexpected update panel: %+v", updatedPanel)
+	}
+	items := updatedPanel["items"].([]any)
+	if len(items) != len(cmdsV2) {
+		t.Fatalf("updated items len = %d, want %d", len(items), len(cmdsV2))
+	}
 }

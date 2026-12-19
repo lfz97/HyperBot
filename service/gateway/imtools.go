@@ -103,7 +103,6 @@ func (m *imManager) sendFromTool(
 	}
 
 	if reqID = strings.TrimSpace(reqID); reqID != "" {
-		var cancelProgress context.CancelFunc
 		m.mu.Lock()
 		tracker := m.turns[reqID]
 		if tracker == nil {
@@ -111,12 +110,7 @@ func (m *imManager) sendFromTool(
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
-		cancelProgress = tracker.progressCancel
-		tracker.progressCancel = nil
 		m.mu.Unlock()
-		if cancelProgress != nil {
-			cancelProgress()
-		}
 	}
 
 	return map[string]string{
@@ -133,6 +127,7 @@ func imChannelContext(channels []string) string {
 	sb.WriteString("- Use `" + IMSendToolName + "` to reply to the current IM chat with text, local images, or file attachments (including multi-message progress updates).\n")
 	sb.WriteString("- Once `" + IMSendToolName + "` succeeds during a turn, the turn's final assistant text will not be re-sent as a fallback, so do not repeat the same message outside the tool.\n")
 	sb.WriteString("- If you do not call `" + IMSendToolName + "` during a turn, your final assistant message will be delivered as a fallback.\n")
+	sb.WriteString("- Each inbound IM message is prefixed with its local arrival time `[IM YYYY-MM-DD HH:MM:SS]`. Compare it with `TIMENOW` in the tail `[STATUS]` block: if a task is still running after ~60 seconds with no reply sent yet, call `" + IMSendToolName + "` once to briefly update the user so they are not left waiting (and remember to also send the final answer via `" + IMSendToolName + "` when done, since the fallback is disabled after `" + IMSendToolName + "` succeeds in a turn).\n")
 	sb.WriteString("- Keep messages concise and friendly for mobile chat screens.\n")
 	return sb.String()
 }

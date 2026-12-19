@@ -282,7 +282,7 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 			return engine.TurnOutcomeCancelled
 
 		case "queue":
-			if strings.HasPrefix(req.Prompt, "q-first") {
+			if strings.Contains(req.Prompt, "q-first") {
 				sink.OnRecord(scope, engine.Record{
 					Type: engine.RecMessage,
 					Msg:  &model.Message{Role: model.RoleAssistant, Content: "reply-first"},
@@ -312,8 +312,8 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello"})
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello dup"})
 	gotPrompt := <-prompts
-	if gotPrompt != "hello" {
-		t.Fatalf("prompt = %q, want hello", gotPrompt)
+	if !strings.HasPrefix(gotPrompt, "[IM ") || !strings.HasSuffix(gotPrompt, "] hello") {
+		t.Fatalf("prompt = %q, want [IM <timestamp>] hello", gotPrompt)
 	}
 	out1 := waitOutbound(t, ch)
 	if out1.Text != "final answer" || out1.ReplyToMsgID != "m-1" {
@@ -727,10 +727,10 @@ func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
 	// 2. 写入白名单后无需重启即刻放行
 	writeCfg([]string{"user-hot"})
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h2", Text: "second"})
-	if got := <-called; got != "second" {
-		t.Fatalf("prompt after hot-reload = %q, want second", got)
+	if got := <-called; !strings.HasPrefix(got, "[IM ") || !strings.HasSuffix(got, "] second") {
+		t.Fatalf("prompt after hot-reload = %q, want [IM <timestamp>] second", got)
 	}
-	if out := waitOutbound(t, ch); out.Text != "ack:second" {
+	if out := waitOutbound(t, ch); !strings.HasPrefix(out.Text, "ack:[IM ") || !strings.HasSuffix(out.Text, "] second") {
 		t.Fatalf("reply after hot-reload = %+v", out)
 	}
 
@@ -739,10 +739,10 @@ func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h3", Text: "third"})
-	if got := <-called; got != "third" {
-		t.Fatalf("prompt with corrupt json = %q, want third", got)
+	if got := <-called; !strings.HasPrefix(got, "[IM ") || !strings.HasSuffix(got, "] third") {
+		t.Fatalf("prompt with corrupt json = %q, want [IM <timestamp>] third", got)
 	}
-	if out := waitOutbound(t, ch); out.Text != "ack:third" {
+	if out := waitOutbound(t, ch); !strings.HasPrefix(out.Text, "ack:[IM ") || !strings.HasSuffix(out.Text, "] third") {
 		t.Fatalf("reply with corrupt json = %+v", out)
 	}
 
@@ -866,13 +866,13 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	})
 	select {
 	case got := <-called:
-		if got != "/home/user/report.txt" {
-			t.Fatalf("agent prompt = %q, want /home/user/report.txt", got)
+		if !strings.HasPrefix(got, "[IM ") || !strings.HasSuffix(got, "] /home/user/report.txt") {
+			t.Fatalf("agent prompt = %q, want [IM <timestamp>] /home/user/report.txt", got)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for path message to reach agent")
 	}
-	if out := waitOutbound(t, ch.fakeIMChannel); out.Text != "agent:/home/user/report.txt" {
+	if out := waitOutbound(t, ch.fakeIMChannel); !strings.HasPrefix(out.Text, "agent:[IM ") || !strings.HasSuffix(out.Text, "] /home/user/report.txt") {
 		t.Fatalf("path reply = %+v", out)
 	}
 
@@ -882,16 +882,14 @@ func TestIMCommandSyncAndHelpAliases(t *testing.T) {
 	}
 }
 
-func TestIMProgressNoticeAndQueuedAck(t *testing.T) {
+func TestIMPromptTimestampAndQueuedAck(t *testing.T) {
 	cfg := multiAgentIMTestConfig()
 	store, _ := newTestConfigStore(t, cfg)
 	mainEng := newFakeEngine()
-	var seenTools []tool.Tool
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(agentID string, opts EngineOptions) Engine {
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
 			if agentID == "main" {
-				seenTools = opts.HostTools
 				return mainEng
 			}
 			return newFakeEngine()
@@ -906,94 +904,26 @@ func TestIMProgressNoticeAndQueuedAck(t *testing.T) {
 	if err := gw.AttachChannels([]ChannelBinding{{
 		Channel:    ch,
 		AgentID:    "main",
-		AllowUsers: []string{"owner-prog"},
+		AllowUsers: []string{"owner-ts"},
 	}}); err != nil {
 		t.Fatalf("AttachChannels: %v", err)
 	}
-	const delay = 40 * time.Millisecond
-	gw.imManager().progressDelay = delay
+	fixedNow := time.Date(2026, 12, 19, 17, 38, 5, 0, time.Local)
+	gw.imManager().now = func() time.Time { return fixedNow }
 
-	var mu sync.Mutex
-	mode := "slow"
-	releaseSlow := make(chan struct{})
-	toolDone := make(chan struct{})
-	steerStarted := make(chan struct{}, 1)
-	triggerSteer := make(chan struct{})
-	finishSteer := make(chan struct{})
-
-	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		started <- req.Prompt
+		if strings.Contains(req.Prompt, "check status") {
+			<-release
+		}
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
-		mu.Lock()
-		m := mode
-		mu.Unlock()
-
-		switch m {
-		case "slow":
-			<-releaseSlow
-			sink.OnRecord(scope, engine.Record{
-				Type: engine.RecMessage,
-				Msg:  &model.Message{Role: model.RoleAssistant, Content: "slow-done"},
-			})
-			return engine.TurnOutcomeCompleted
-
-		case "fast":
-			sink.OnRecord(scope, engine.Record{
-				Type: engine.RecMessage,
-				Msg:  &model.Message{Role: model.RoleAssistant, Content: "fast-done"},
-			})
-			return engine.TurnOutcomeCompleted
-
-		case "tool_early":
-			defer close(toolDone)
-			tl, ok := hasTool(seenTools, IMSendToolName)
-			if !ok {
-				t.Error("im_send tool missing")
-				return engine.TurnOutcomeFailed
-			}
-			inv := agent.NewInvocation(
-				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
-				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
-			)
-			callCtx := agent.NewInvocationContext(ctx, inv)
-			args, _ := json.Marshal(map[string]string{"text": "tool-sent"})
-			if _, err := tl.(tool.CallableTool).Call(callCtx, args); err != nil {
-				t.Errorf("im_send failed: %v", err)
-				return engine.TurnOutcomeFailed
-			}
-			time.Sleep(110 * time.Millisecond)
-			sink.OnRecord(scope, engine.Record{
-				Type: engine.RecMessage,
-				Msg:  &model.Message{Role: model.RoleAssistant, Content: "ignored-after-tool"},
-			})
-			return engine.TurnOutcomeCompleted
-
-		case "steer":
-			steerStarted <- struct{}{}
-			<-triggerSteer
-			steerSink, ok := sink.(engine.SteerSink)
-			if !ok {
-				t.Error("engine sink must implement SteerSink")
-				return engine.TurnOutcomeFailed
-			}
-			_ = steerSink.DrainSteer(scope)
-			steerSink.OnSteerConsumed(scope)
-			<-finishSteer
-			sink.OnRecord(scope, engine.Record{
-				Type: engine.RecMessage,
-				Msg:  &model.Message{Role: model.RoleAssistant, Content: "steer-done"},
-			})
-			return engine.TurnOutcomeCompleted
-		}
+		sink.OnRecord(scope, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "done:" + req.Prompt},
+		})
 		return engine.TurnOutcomeCompleted
-	}
-
-	assertNoExtraOutbound := func(label string, wait time.Duration) {
-		t.Helper()
-		select {
-		case extra := <-ch.sendCh:
-			t.Fatalf("%s: unexpected extra outbound: %+v", label, extra)
-		case <-time.After(wait):
-		}
 	}
 
 	waitTypingAtLeast := func(want int) {
@@ -1013,75 +943,48 @@ func TestIMProgressNoticeAndQueuedAck(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() { runDone <- gw.RunChannels(runCtx) }()
 
-	// 1. 慢轮次且未调用 im_send：超时后仅推送一次“正在处理中，请稍等…”，随后发出最终回复
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-slow", Text: "slow"})
-	if prog := waitOutbound(t, ch); prog.Text != imProgressNoticeText || prog.ReplyToMsgID != "m-slow" {
-		t.Fatalf("slow progress notice = %+v", prog)
-	}
-	assertNoExtraOutbound("slow turn repeat guard", 120*time.Millisecond)
-	close(releaseSlow)
-	if out := waitOutbound(t, ch); out.Text != "slow-done" {
-		t.Fatalf("slow final reply = %+v", out)
-	}
-
-	// 2. 快轮次在超时前结束：不发进度提示
-	mu.Lock()
-	mode = "fast"
-	mu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-fast", Text: "fast"})
-	if out := waitOutbound(t, ch); out.Text != "fast-done" {
-		t.Fatalf("fast final reply = %+v", out)
-	}
-	assertNoExtraOutbound("fast turn no progress notice", 100*time.Millisecond)
-
-	// 3. 慢轮次在超时前成功调用 im_send：取消进度定时器，不补发进度提示或兜底文本
-	mu.Lock()
-	mode = "tool_early"
-	mu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-tool", Text: "tool"})
-	if out := waitOutbound(t, ch); out.Text != "tool-sent" {
-		t.Fatalf("tool outbound = %+v", out)
-	}
+	// 1. 首条入站消息带固定本地接收时间戳，且注入提示词包含时间戳与 60s 进度说明
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-ts", SenderID: "owner-ts", MessageID: "m-t1", Text: "check status"})
 	select {
-	case <-toolDone:
+	case got := <-started:
+		want := "[IM 2026-12-19 17:38:05] check status"
+		if got != want {
+			t.Fatalf("prompt = %q, want %q", got, want)
+		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for tool_early turn completion")
+		t.Fatal("timed out waiting for turn start")
 	}
-	assertNoExtraOutbound("tool_early no progress or fallback", 100*time.Millisecond)
-
-	// 4. 运行中收到追加/Steer 消息：立即回复入队提示且不重复触发 NotifyTyping；消费后重新计时并在静默超时后提示
-	typingBefore := ch.typingCount()
-	mu.Lock()
-	mode = "steer"
-	mu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-q1", Text: "start"})
-	select {
-	case <-steerStarted:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for steer turn start")
-	}
-	waitTypingAtLeast(typingBefore + 1)
-	typingAfterFirst := ch.typingCount()
-	if typingAfterFirst != typingBefore+1 {
-		t.Fatalf("typingCount after first turn = %d, want %d", typingAfterFirst, typingBefore+1)
+	agentPrompt := mainEng.startedCfgs[0].AgentPrompt
+	for _, needle := range []string{"[IM YYYY-MM-DD HH:MM:SS]", "TIMENOW", "60 seconds"} {
+		if !strings.Contains(agentPrompt, needle) {
+			t.Fatalf("AgentPrompt missing %q: %s", needle, agentPrompt)
+		}
 	}
 
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-prog", SenderID: "owner-prog", MessageID: "m-q2", Text: "steer-in"})
-	if qAck := waitOutbound(t, ch); qAck.Text != imQueuedNoticeText || qAck.ReplyToMsgID != "m-q2" {
-		t.Fatalf("steer queued ack = %+v", qAck)
+	waitTypingAtLeast(1)
+	if got := ch.typingCount(); got != 1 {
+		t.Fatalf("typingCount after first turn = %d, want 1", got)
+	}
+
+	// 2. 运行中追加/Steer 消息：立即回复入队提示且不重复触发 NotifyTyping
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000011", PeerID: "owner-ts", SenderID: "owner-ts", MessageID: "m-t2", Text: "follow up"})
+	if qAck := waitOutbound(t, ch); qAck.Text != imQueuedNoticeText || qAck.ReplyToMsgID != "m-t2" {
+		t.Fatalf("queued ack = %+v", qAck)
 	}
 	time.Sleep(20 * time.Millisecond)
-	if got := ch.typingCount(); got != typingAfterFirst {
-		t.Fatalf("queued message must not call NotifyTyping: got %d, want %d", got, typingAfterFirst)
+	if got := ch.typingCount(); got != 1 {
+		t.Fatalf("queued message must not call NotifyTyping: got %d, want 1", got)
 	}
 
-	close(triggerSteer)
-	if prog := waitOutbound(t, ch); prog.Text != imProgressNoticeText {
-		t.Fatalf("progress notice after steer consumed = %+v", prog)
+	close(release)
+	if out1 := waitOutbound(t, ch); out1.Text != "done:[IM 2026-12-19 17:38:05] check status" {
+		t.Fatalf("first reply = %+v", out1)
 	}
-	close(finishSteer)
-	if out := waitOutbound(t, ch); out.Text != "steer-done" {
-		t.Fatalf("steer final reply = %+v", out)
+	if got2 := <-started; got2 != "[IM 2026-12-19 17:38:05] follow up" {
+		t.Fatalf("queued prompt = %q", got2)
+	}
+	if out2 := waitOutbound(t, ch); out2.Text != "done:[IM 2026-12-19 17:38:05] follow up" {
+		t.Fatalf("second reply = %+v", out2)
 	}
 
 	cancelRun()

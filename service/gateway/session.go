@@ -106,7 +106,6 @@ func (g *Gateway) runSessionLoop(key api.SessionKey, room *sessionRoom, launch t
 	defer g.wg.Done()
 
 	for {
-		g.notifyIMTurnStart(key, launch.reqID)
 		curEng, err := g.ensureAgent(launch.ctx, key.AgentID)
 		if err != nil {
 			launch.cancel()

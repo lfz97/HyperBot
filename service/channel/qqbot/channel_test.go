@@ -529,7 +529,7 @@ func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
 	}
 }
 
-func TestSendMarkdownFallbackAndFenceChunking(t *testing.T) {
+func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []map[string]any
 	rejectMode := "none"
@@ -634,17 +634,4 @@ func TestSendMarkdownFallbackAndFenceChunking(t *testing.T) {
 		t.Fatalf("non-markdown error must not retry as msg_type=0, got %+v", bodies)
 	}
 	mu.Unlock()
-
-	// 4. 长 ```go 代码块拆分时自动闭合与重开围栏
-	codeText := "```go\n" + strings.Repeat("fmt.Println(1)\n", 160) + "```"
-	chunks := splitTextChunks(codeText, MaxTextRunes)
-	if len(chunks) != 2 {
-		t.Fatalf("splitTextChunks code block = %d chunks, want 2", len(chunks))
-	}
-	if !strings.HasPrefix(chunks[0], "```go\n") || !strings.HasSuffix(chunks[0], "\n```") {
-		t.Fatalf("chunk[0] fence not balanced: start=%q end=%q", chunks[0][:min(20, len(chunks[0]))], chunks[0][max(0, len(chunks[0])-20):])
-	}
-	if !strings.HasPrefix(chunks[1], "```go\n") || !strings.HasSuffix(chunks[1], "\n```") {
-		t.Fatalf("chunk[1] fence not balanced: start=%q end=%q", chunks[1][:min(20, len(chunks[1]))], chunks[1][max(0, len(chunks[1])-20):])
-	}
 }

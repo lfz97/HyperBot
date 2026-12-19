@@ -558,21 +558,6 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand
 	return nil
 }
 
-func updateOpenCodeFence(openFence, chunk string) string {
-	for _, line := range strings.Split(chunk, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "```") {
-			continue
-		}
-		if openFence == "" {
-			openFence = trimmed
-		} else {
-			openFence = ""
-		}
-	}
-	return openFence
-}
-
 func splitTextChunks(text string, maxRunes int) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -598,22 +583,10 @@ func splitTextChunks(text string, maxRunes int) []string {
 				break
 			}
 		}
-		part := strings.TrimSpace(string(remaining[:cut]))
-		rest := remaining[cut:]
-		if part != "" {
-			if openFence := updateOpenCodeFence("", part); openFence != "" && strings.TrimSpace(string(rest)) != "" {
-				fencePrefix := []rune(openFence + "\n")
-				if len(fencePrefix) < cut && len([]rune(openFence))+8 < maxRunes {
-					part += "\n```"
-					next := make([]rune, 0, len(fencePrefix)+len(rest))
-					next = append(next, fencePrefix...)
-					next = append(next, rest...)
-					rest = next
-				}
-			}
+		if part := strings.TrimSpace(string(remaining[:cut])); part != "" {
 			chunks = append(chunks, part)
 		}
-		remaining = rest
+		remaining = remaining[cut:]
 	}
 	return chunks
 }

@@ -292,11 +292,14 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 		return engine.TurnOutcomeCompleted
 	}
 
-	// 1. 白名单拦截 + 去重 + 兜底回复
+	// 1. 白名单拦截（直接回复 user_openid）+ 去重 + 兜底回复
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "stranger", SenderID: "stranger", MessageID: "m-deny", Text: "hi"})
-	time.Sleep(50 * time.Millisecond)
+	denyOut := waitOutbound(t, ch)
+	if denyOut.PeerID != "stranger" || denyOut.ReplyToMsgID != "m-deny" || !strings.Contains(denyOut.Text, "stranger") {
+		t.Fatalf("unexpected allow_users rejection reply = %+v", denyOut)
+	}
 	if len(prompts) != 0 {
-		t.Fatal("non-allowlisted sender must be dropped")
+		t.Fatal("non-allowlisted sender must not invoke engine")
 	}
 
 	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello"})
@@ -511,4 +514,133 @@ func TestIMSteerConsumedResetsToolSentFallback(t *testing.T) {
 		t.Fatalf("RunChannels exit error: %v", err)
 	}
 }
+
+func TestIMEmptyAllowUsersRepliesOpenIDAndWildcardAllows(t *testing.T) {
+	t.Run("empty_allow_users_fail_closed_and_replies_openid", func(t *testing.T) {
+		cfg := multiAgentIMTestConfig()
+		store, _ := newTestConfigStore(t, cfg)
+		mainEng := newFakeEngine()
+		called := make(chan string, 1)
+		mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+			called <- req.Prompt
+			return engine.TurnOutcomeCompleted
+		}
+		gw := New(Options{
+			Store: store,
+			EngineFactory: func(agentID string, _ EngineOptions) Engine {
+				if agentID == "main" {
+					return mainEng
+				}
+				return newFakeEngine()
+			},
+		})
+		t.Cleanup(gw.Close)
+		if err := gw.Init(); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+
+		ch := newFakeIMChannel("qq:102000002")
+		if err := gw.AttachChannels([]ChannelBinding{{
+			Channel:    ch,
+			AgentID:    "main",
+			AllowUsers: nil,
+		}}); err != nil {
+			t.Fatalf("AttachChannels: %v", err)
+		}
+
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		defer cancelRun()
+		runDone := make(chan error, 1)
+		go func() { runDone <- gw.RunChannels(runCtx) }()
+
+		ch.pushInbound(t, InboundMessage{
+			ChannelID: "qq:102000002",
+			PeerID:    "openid-new-user",
+			SenderID:  "openid-new-user",
+			MessageID: "m-empty-allow",
+			Text:      "hi",
+		})
+		out := waitOutbound(t, ch)
+		if out.PeerID != "openid-new-user" || out.ReplyToMsgID != "m-empty-allow" || !strings.Contains(out.Text, "openid-new-user") {
+			t.Fatalf("unexpected rejection reply = %+v", out)
+		}
+		select {
+		case p := <-called:
+			t.Fatalf("engine must not run when allow_users is empty, got prompt %q", p)
+		case <-time.After(80 * time.Millisecond):
+		}
+
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Fatalf("RunChannels exit error: %v", err)
+		}
+	})
+
+	t.Run("wildcard_allows_any_sender", func(t *testing.T) {
+		cfg := multiAgentIMTestConfig()
+		store, _ := newTestConfigStore(t, cfg)
+		mainEng := newFakeEngine()
+		called := make(chan string, 1)
+		mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+			called <- req.UserID
+			sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "welcome"},
+			})
+			return engine.TurnOutcomeCompleted
+		}
+		gw := New(Options{
+			Store: store,
+			EngineFactory: func(agentID string, _ EngineOptions) Engine {
+				if agentID == "main" {
+					return mainEng
+				}
+				return newFakeEngine()
+			},
+		})
+		t.Cleanup(gw.Close)
+		if err := gw.Init(); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+
+		ch := newFakeIMChannel("qq:102000003")
+		if err := gw.AttachChannels([]ChannelBinding{{
+			Channel:    ch,
+			AgentID:    "main",
+			AllowUsers: []string{"*"},
+		}}); err != nil {
+			t.Fatalf("AttachChannels: %v", err)
+		}
+
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		defer cancelRun()
+		runDone := make(chan error, 1)
+		go func() { runDone <- gw.RunChannels(runCtx) }()
+
+		ch.pushInbound(t, InboundMessage{
+			ChannelID: "qq:102000003",
+			PeerID:    "any-user",
+			SenderID:  "any-user",
+			MessageID: "m-wildcard",
+			Text:      "hi",
+		})
+		select {
+		case gotUser := <-called:
+			if gotUser != "qq:102000003:any-user" {
+				t.Fatalf("gotUser = %q, want qq:102000003:any-user", gotUser)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for wildcard sender to invoke engine")
+		}
+		if out := waitOutbound(t, ch); out.Text != "welcome" {
+			t.Fatalf("outbound = %+v, want welcome", out)
+		}
+
+		cancelRun()
+		if err := <-runDone; err != nil {
+			t.Fatalf("RunChannels exit error: %v", err)
+		}
+	})
+}
+
 

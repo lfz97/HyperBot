@@ -93,6 +93,7 @@ type boundChannel struct {
 	ch         IMChannel
 	agentID    string
 	allowUsers map[string]struct{}
+	allowAll   bool
 }
 
 type imReplyBinding struct {
@@ -155,15 +156,23 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
 		}
 		allow := make(map[string]struct{}, len(b.AllowUsers))
+		allowAll := false
 		for _, u := range b.AllowUsers {
-			if u = strings.TrimSpace(u); u != "" {
-				allow[u] = struct{}{}
+			u = strings.TrimSpace(u)
+			if u == "" {
+				continue
 			}
+			if u == "*" {
+				allowAll = true
+				continue
+			}
+			allow[u] = struct{}{}
 		}
 		channels[chID] = &boundChannel{
 			ch:         b.Channel,
 			agentID:    agentID,
 			allowUsers: allow,
+			allowAll:   allowAll,
 		}
 		if agentSet[agentID] == nil {
 			agentSet[agentID] = make(map[string]struct{})
@@ -360,11 +369,25 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		}
 	}
 
-	if len(bc.allowUsers) > 0 {
-		if _, allowed := bc.allowUsers[msg.SenderID]; !allowed {
-			log.Default.Warnf("im inbound dropped: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
-			return
-		}
+	binding := imReplyBinding{
+		ChannelID:    msg.ChannelID,
+		ChatType:     msg.ChatType,
+		PeerID:       msg.PeerID,
+		ReplyToMsgID: msg.MessageID,
+		UpdatedAt:    time.Now(),
+	}
+
+	allowed := bc.allowAll
+	if !allowed {
+		_, allowed = bc.allowUsers[msg.SenderID]
+	}
+	if !allowed {
+		log.Default.Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
+		m.sendText(ctx, bc.ch, binding, fmt.Sprintf(
+			"当前用户未在 allow_users 白名单中，你的 user_openid 为：\n%s\n请将其加入 gateway.json 对应渠道的 allow_users 后重启生效。",
+			msg.SenderID,
+		))
+		return
 	}
 
 	log.Default.Infof("im inbound: channel=%s peer=%s msg_id=%s text_runes=%d attachments=%d",
@@ -376,13 +399,6 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		SessionID: msg.ChannelID + ":" + msg.PeerID,
 	}).Normalize()
 
-	binding := imReplyBinding{
-		ChannelID:    msg.ChannelID,
-		ChatType:     msg.ChatType,
-		PeerID:       msg.PeerID,
-		ReplyToMsgID: msg.MessageID,
-		UpdatedAt:    time.Now(),
-	}
 	m.mu.Lock()
 	m.replyBindings[key] = binding
 	m.mu.Unlock()

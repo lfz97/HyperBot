@@ -538,18 +538,18 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
     }
   },
   "channels": {
-    "qq": {
-      "bot-1": {
+    "qq": [
+      {
         "enabled": true,
         "app_id": " 102000001 ",
         "app_secret": " ${TEST_QQ_SECRET} ",
         "agent": " main ",
         "allow_users": [" user-a ", "", "  ", "user-b"]
       },
-      "disabled-bot": {
+      {
         "enabled": false
       }
-    }
+    ]
   }
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
@@ -559,7 +559,10 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadDiskConfig: %v", err)
 	}
-	ch := cfg.Channels.QQ["bot-1"]
+	if len(cfg.Channels.QQ) != 2 {
+		t.Fatalf("channels.qq len = %d, want 2", len(cfg.Channels.QQ))
+	}
+	ch := cfg.Channels.QQ[0]
 	if ch.AppID != "102000001" || ch.AppSecret != "${TEST_QQ_SECRET}" || ch.Agent != "main" {
 		t.Fatalf("unexpected normalized channel = %+v", ch)
 	}
@@ -569,8 +572,8 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 
 	// Clone 必须深拷贝 AllowUsers
 	cloned := cfg.Clone()
-	cloned.Channels.QQ["bot-1"].AllowUsers[0] = "mutated"
-	if cfg.Channels.QQ["bot-1"].AllowUsers[0] != "user-a" {
+	cloned.Channels.QQ[0].AllowUsers[0] = "mutated"
+	if cfg.Channels.QQ[0].AllowUsers[0] != "user-a" {
 		t.Fatal("Clone must deep-copy channels.qq AllowUsers")
 	}
 
@@ -579,28 +582,25 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 		name string
 		edit func(*GatewayConfig)
 	}{
-		{"invalid key", func(c *GatewayConfig) {
-			c.Channels.QQ["bad key!"] = QQChannelConfig{Enabled: false}
+		{"duplicate app_id", func(c *GatewayConfig) {
+			c.Channels.QQ = append(c.Channels.QQ, QQChannelConfig{
+				Enabled:   true,
+				AppID:     "102000001",
+				AppSecret: "sec-2",
+				Agent:     "main",
+			})
 		}},
 		{"enabled missing app_id", func(c *GatewayConfig) {
-			x := c.Channels.QQ["bot-1"]
-			x.AppID = ""
-			c.Channels.QQ["bot-1"] = x
+			c.Channels.QQ[0].AppID = ""
 		}},
 		{"enabled missing app_secret", func(c *GatewayConfig) {
-			x := c.Channels.QQ["bot-1"]
-			x.AppSecret = ""
-			c.Channels.QQ["bot-1"] = x
+			c.Channels.QQ[0].AppSecret = ""
 		}},
 		{"enabled missing agent", func(c *GatewayConfig) {
-			x := c.Channels.QQ["bot-1"]
-			x.Agent = ""
-			c.Channels.QQ["bot-1"] = x
+			c.Channels.QQ[0].Agent = ""
 		}},
 		{"enabled invalid agent id", func(c *GatewayConfig) {
-			x := c.Channels.QQ["bot-1"]
-			x.Agent = "../escape"
-			c.Channels.QQ["bot-1"] = x
+			c.Channels.QQ[0].Agent = "../escape"
 		}},
 	}
 	for _, tc := range badCases {
@@ -628,7 +628,10 @@ func TestChannelsQQConfigAndResolveSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload raw: %v", err)
 	}
-	if got := reloaded.Channels.QQ["bot-1"]; got.AppID != "102000001" || !reflect.DeepEqual(got.AllowUsers, []string{"user-a", "user-b"}) {
+	if len(reloaded.Channels.QQ) != 2 {
+		t.Fatalf("saveModelPreset changed channels.qq len: %+v", reloaded.Channels.QQ)
+	}
+	if got := reloaded.Channels.QQ[0]; got.AppID != "102000001" || !reflect.DeepEqual(got.AllowUsers, []string{"user-a", "user-b"}) {
 		t.Fatalf("saveModelPreset dropped channels.qq: %+v", got)
 	}
 }

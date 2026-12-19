@@ -191,7 +191,7 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
-	ch := newFakeIMChannel("qq:main")
+	ch := newFakeIMChannel("qq:102000001")
 	if err := gw.AttachChannels([]ChannelBinding{{
 		Channel:    ch,
 		AgentID:    "main",
@@ -211,6 +211,9 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	modeMu := sync.Mutex{}
 	mode := "fallback"
 	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		if req.UserID != "qq:102000001:owner-openid" || req.SessionID != "qq:102000001:owner-openid" {
+			t.Errorf("unexpected deterministic session keys: user=%q session=%q", req.UserID, req.SessionID)
+		}
 		prompts <- req.Prompt
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
 		modeMu.Lock()
@@ -290,14 +293,14 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	}
 
 	// 1. 白名单拦截 + 去重 + 兜底回复
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "stranger", SenderID: "stranger", MessageID: "m-deny", Text: "hi"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "stranger", SenderID: "stranger", MessageID: "m-deny", Text: "hi"})
 	time.Sleep(50 * time.Millisecond)
 	if len(prompts) != 0 {
 		t.Fatal("non-allowlisted sender must be dropped")
 	}
 
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello"})
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello dup"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello dup"})
 	gotPrompt := <-prompts
 	if gotPrompt != "hello" {
 		t.Fatalf("prompt = %q, want hello", gotPrompt)
@@ -316,7 +319,7 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	modeMu.Lock()
 	mode = "tool_send"
 	modeMu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-2", Text: "use tool"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-2", Text: "use tool"})
 	<-prompts
 	out2 := waitOutbound(t, ch)
 	if out2.Text != "sent via tool" {
@@ -332,7 +335,7 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	modeMu.Lock()
 	mode = "fail"
 	modeMu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-3", Text: "boom"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-3", Text: "boom"})
 	<-prompts
 	out3 := waitOutbound(t, ch)
 	if !strings.Contains(out3.Text, "upstream 401 unauthorized") {
@@ -344,7 +347,7 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	mode = "fallback"
 	modeMu.Unlock()
 	ch.pushInbound(t, InboundMessage{
-		ChannelID: "qq:main",
+		ChannelID: "qq:102000001",
 		PeerID:    "owner-openid",
 		SenderID:  "owner-openid",
 		MessageID: "m-4",
@@ -364,9 +367,9 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	modeMu.Lock()
 	mode = "queue"
 	modeMu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5a", Text: "q-first"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5a", Text: "q-first"})
 	<-prompts
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5b", Text: "q-second"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5b", Text: "q-second"})
 	<-prompts
 	qOut1 := waitOutbound(t, ch)
 	qOut2 := waitOutbound(t, ch)
@@ -374,32 +377,17 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 		t.Fatalf("queued replies = %q, %q", qOut1.Text, qOut2.Text)
 	}
 
-	// 6. 内置指令：/help、/new（落盘 im_sessions.json）、/reload、/stop
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-help", Text: "/help"})
-	if help := waitOutbound(t, ch); !strings.Contains(help.Text, "/new") || !strings.Contains(help.Text, "/stop") {
+	// 6. 内置指令：/help（不含 /new）、/reload、/stop；不再生成 im_sessions.json
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-help", Text: "/help"})
+	if help := waitOutbound(t, ch); strings.Contains(help.Text, "/new") || !strings.Contains(help.Text, "/stop") || !strings.Contains(help.Text, "/reload") {
 		t.Fatalf("help reply = %+v", help)
 	}
 
-	oldData, err := os.ReadFile(filepath.Join(cfgDir, DefaultIMSessionsFile))
-	if err != nil {
-		t.Fatalf("expected im_sessions.json persisted: %v", err)
-	}
-	var oldMap map[string]string
-	_ = json.Unmarshal(oldData, &oldMap)
-	oldSID := oldMap["qq:main:owner-openid"]
-
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-new", Text: "/new"})
-	if newReply := waitOutbound(t, ch); !strings.Contains(newReply.Text, "已开启新会话") {
-		t.Fatalf("/new reply = %+v", newReply)
-	}
-	newData, _ := os.ReadFile(filepath.Join(cfgDir, DefaultIMSessionsFile))
-	var newMap map[string]string
-	_ = json.Unmarshal(newData, &newMap)
-	if newMap["qq:main:owner-openid"] == "" || newMap["qq:main:owner-openid"] == oldSID {
-		t.Fatalf("/new must rotate session id: old=%q new=%q", oldSID, newMap["qq:main:owner-openid"])
+	if _, err := os.Stat(filepath.Join(cfgDir, "im_sessions.json")); !os.IsNotExist(err) {
+		t.Fatalf("im_sessions.json must not be created, stat err=%v", err)
 	}
 
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-reload", Text: "/reload"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-reload", Text: "/reload"})
 	if reloadReply := waitOutbound(t, ch); !strings.Contains(reloadReply.Text, "已重载") {
 		t.Fatalf("/reload reply = %+v", reloadReply)
 	}
@@ -407,9 +395,9 @@ func TestIMInboundRoutingFallbackToolAndCommands(t *testing.T) {
 	modeMu.Lock()
 	mode = "block"
 	modeMu.Unlock()
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-blk", Text: "wait"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-blk", Text: "wait"})
 	<-prompts
-	ch.pushInbound(t, InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-stop", Text: "/stop"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-stop", Text: "/stop"})
 	if stopReply := waitOutbound(t, ch); !strings.Contains(stopReply.Text, "中断") {
 		t.Fatalf("/stop reply = %+v", stopReply)
 	}

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -26,7 +25,6 @@ const (
 	ChatTypeC2C   = "c2c"
 	ChatTypeGroup = "group"
 
-	DefaultIMSessionsFile     = "im_sessions.json"
 	DefaultIMInboxFolder      = "im_inbox"
 	maxIMMessageDedupeEntries = 2048
 	maxInboundAttachmentBytes = 20 * 1024 * 1024
@@ -113,19 +111,15 @@ type imTurnTracker struct {
 }
 
 // imManager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
-// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Gateway、渠道网络发送、HTTP 下载或触盘 I/O。
+// 锁序约束：mu 为叶锁，绝不在持有 mu 时调用 Gateway、渠道网络发送、HTTP 下载或触盘 I/O。
 type imManager struct {
-	g            *Gateway
-	channels     map[string]*boundChannel
-	boundAgents  map[string][]string
-	sessionsPath string
-	inboxDir     string
-	httpClient   *http.Client
-
-	persistMu sync.Mutex
+	g           *Gateway
+	channels    map[string]*boundChannel
+	boundAgents map[string][]string
+	inboxDir    string
+	httpClient  *http.Client
 
 	mu            sync.Mutex
-	sessions      map[string]string
 	replyBindings map[api.SessionKey]imReplyBinding
 	turns         map[string]*imTurnTracker
 	dedupeOrder   []string
@@ -182,85 +176,23 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		boundAgents[agentID] = slices.Sorted(maps.Keys(set))
 	}
 
-	var sessionsPath string
 	inboxDir := filepath.Join(os.TempDir(), "hyperbot-im-inbox")
 	if g.store != nil {
-		opts := g.store.Options()
-		configDir := strings.TrimSpace(opts.ConfigDir)
-		if configDir == "" && strings.TrimSpace(opts.ConfigPath) != "" {
-			configDir = filepath.Dir(opts.ConfigPath)
-		}
-		if configDir != "" {
-			sessionsPath = filepath.Join(configDir, DefaultIMSessionsFile)
-		}
-		if outDir := strings.TrimSpace(opts.OutputDir); outDir != "" {
+		if outDir := strings.TrimSpace(g.store.Options().OutputDir); outDir != "" {
 			inboxDir = filepath.Join(outDir, DefaultIMInboxFolder)
 		}
-	}
-
-	sessions, err := loadIMSessions(sessionsPath)
-	if err != nil {
-		return nil, err
 	}
 
 	return &imManager{
 		g:             g,
 		channels:      channels,
 		boundAgents:   boundAgents,
-		sessionsPath:  sessionsPath,
 		inboxDir:      inboxDir,
 		httpClient:    &http.Client{Timeout: imSendTimeout},
-		sessions:      sessions,
 		replyBindings: make(map[api.SessionKey]imReplyBinding),
 		turns:         make(map[string]*imTurnTracker),
 		dedupeSet:     make(map[string]struct{}),
 	}, nil
-}
-
-func loadIMSessions(path string) (map[string]string, error) {
-	sessions := make(map[string]string)
-	if strings.TrimSpace(path) == "" {
-		return sessions, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return sessions, nil
-		}
-		return nil, fmt.Errorf("read %s: %w", DefaultIMSessionsFile, err)
-	}
-	if len(strings.TrimSpace(string(data))) == 0 {
-		return sessions, nil
-	}
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", DefaultIMSessionsFile, err)
-	}
-	if sessions == nil {
-		sessions = make(map[string]string)
-	}
-	return sessions, nil
-}
-
-func (m *imManager) persistSessions() error {
-	if strings.TrimSpace(m.sessionsPath) == "" {
-		return nil
-	}
-	m.persistMu.Lock()
-	defer m.persistMu.Unlock()
-
-	m.mu.Lock()
-	snap := maps.Clone(m.sessions)
-	m.mu.Unlock()
-
-	data, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal %s: %w", DefaultIMSessionsFile, err)
-	}
-	data = append(data, '\n')
-	if err := os.MkdirAll(filepath.Dir(m.sessionsPath), 0o755); err != nil {
-		return fmt.Errorf("create dir for %s: %w", DefaultIMSessionsFile, err)
-	}
-	return writeFileAtomic(m.sessionsPath, data, 0o600)
 }
 
 // AttachChannels 在监听模式下挂载一个或多个 IM 渠道实例并激活按 Agent 的动态工具/提示词注入。
@@ -397,22 +329,6 @@ func (m *imManager) markSeenLocked(dedupeKey string) bool {
 	return true
 }
 
-func (m *imManager) sessionMapKey(channelID, peerID string) string {
-	return channelID + ":" + peerID
-}
-
-func (m *imManager) getOrCreateSessionID(channelID, peerID string) (string, bool) {
-	mapKey := m.sessionMapKey(channelID, peerID)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if sid := strings.TrimSpace(m.sessions[mapKey]); sid != "" {
-		return sid, false
-	}
-	sid := uuid.NewString()
-	m.sessions[mapKey] = sid
-	return sid, true
-}
-
 func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 	msg.ChannelID = strings.TrimSpace(msg.ChannelID)
 	msg.ChatType = strings.TrimSpace(msg.ChatType)
@@ -454,17 +370,10 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 	log.Default.Infof("im inbound: channel=%s peer=%s msg_id=%s text_runes=%d attachments=%d",
 		msg.ChannelID, msg.PeerID, msg.MessageID, len([]rune(msg.Text)), len(msg.Attachments))
 
-	sessionID, created := m.getOrCreateSessionID(msg.ChannelID, msg.PeerID)
-	if created {
-		if err := m.persistSessions(); err != nil {
-			log.Default.Warnf("im persist sessions failed: %v", err)
-		}
-	}
-
 	key := (api.SessionKey{
 		AgentID:   bc.agentID,
 		UserID:    msg.ChannelID + ":" + msg.SenderID,
-		SessionID: sessionID,
+		SessionID: msg.ChannelID + ":" + msg.PeerID,
 	}).Normalize()
 
 	binding := imReplyBinding{
@@ -530,36 +439,7 @@ func (m *imManager) handleSlashCommand(
 		if len(fields) != 1 {
 			return false
 		}
-		m.sendText(ctx, bc.ch, binding, "可用指令:\n/new - 开启新会话\n/stop - 中断当前运行并清空排队\n/reload - 重载当前 Agent 配置\n/reload all - 重载全部 Agent 配置\n/help - 查看帮助")
-		return true
-
-	case "/new":
-		if len(fields) != 1 {
-			return false
-		}
-		if m.g.RunState(key).Running {
-			m.sendText(ctx, bc.ch, binding, "当前会话正在运行，请先发送 /stop 或等待完成后再执行 /new。")
-			return true
-		}
-		newSID := uuid.NewString()
-		newKey := (api.SessionKey{
-			AgentID:   key.AgentID,
-			UserID:    key.UserID,
-			SessionID: newSID,
-		}).Normalize()
-		if !m.g.NewSession(newKey) {
-			m.sendText(ctx, bc.ch, binding, "开启新会话失败，请稍后重试。")
-			return true
-		}
-		mapKey := m.sessionMapKey(binding.ChannelID, binding.PeerID)
-		m.mu.Lock()
-		m.sessions[mapKey] = newSID
-		m.replyBindings[newKey] = binding
-		m.mu.Unlock()
-		if err := m.persistSessions(); err != nil {
-			log.Default.Warnf("im persist sessions failed: %v", err)
-		}
-		m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已开启新会话 (%s)。", shortID(newSID)))
+		m.sendText(ctx, bc.ch, binding, "可用指令:\n/stop - 中断当前运行并清空排队\n/reload - 重载当前 Agent 配置\n/reload all - 重载全部 Agent 配置\n/help - 查看帮助")
 		return true
 
 	case "/stop":

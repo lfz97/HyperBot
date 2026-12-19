@@ -17,10 +17,7 @@ import (
 // 无空白字符，保证 `/model <preset>` 命令参数解析无歧义。
 var modelPresetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-var (
-	channelKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
-	envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
+var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ValidateModelPresetName 校验新增模型预设别名的格式合法性。
 func ValidateModelPresetName(name string) error {
@@ -60,7 +57,7 @@ const (
 
 // ChannelsConfig 描述 gateway.json 中的 IM 渠道配置集合。
 type ChannelsConfig struct {
-	QQ map[string]QQChannelConfig `json:"qq,omitempty"`
+	QQ []QQChannelConfig `json:"qq,omitempty"`
 }
 
 // QQChannelConfig 描述单个 QQ 官方 Bot 监听实例的配置。
@@ -224,7 +221,8 @@ func (c *GatewayConfig) Normalize() {
 		c.Models[name] = m
 	}
 
-	for id, ch := range c.Channels.QQ {
+	for i := range c.Channels.QQ {
+		ch := &c.Channels.QQ[i]
 		ch.AppID = strings.TrimSpace(ch.AppID)
 		ch.AppSecret = strings.TrimSpace(ch.AppSecret)
 		ch.Agent = strings.TrimSpace(ch.Agent)
@@ -237,7 +235,6 @@ func (c *GatewayConfig) Normalize() {
 			}
 			ch.AllowUsers = cleaned
 		}
-		c.Channels.QQ[id] = ch
 	}
 
 	for id, ag := range c.Agents {
@@ -260,25 +257,28 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
-	for _, id := range slices.Sorted(maps.Keys(c.Channels.QQ)) {
-		if !channelKeyPattern.MatchString(id) {
-			return fmt.Errorf("channels.qq[%q]: invalid channel key (must match %s)", id, channelKeyPattern.String())
+	seenQQAppID := make(map[string]struct{}, len(c.Channels.QQ))
+	for i, ch := range c.Channels.QQ {
+		if ch.AppID != "" {
+			if _, dup := seenQQAppID[ch.AppID]; dup {
+				return fmt.Errorf("channels.qq[%d]: duplicate app_id %q", i, ch.AppID)
+			}
+			seenQQAppID[ch.AppID] = struct{}{}
 		}
-		ch := c.Channels.QQ[id]
 		if !ch.Enabled {
 			continue
 		}
 		if strings.TrimSpace(ch.AppID) == "" {
-			return fmt.Errorf("channels.qq[%q]: app_id is required", id)
+			return fmt.Errorf("channels.qq[%d]: app_id is required", i)
 		}
 		if strings.TrimSpace(ch.AppSecret) == "" {
-			return fmt.Errorf("channels.qq[%q]: app_secret is required", id)
+			return fmt.Errorf("channels.qq[%d]: app_secret is required", i)
 		}
 		if strings.TrimSpace(ch.Agent) == "" {
-			return fmt.Errorf("channels.qq[%q]: agent is required", id)
+			return fmt.Errorf("channels.qq[%d]: agent is required", i)
 		}
 		if !agentIDPattern.MatchString(ch.Agent) {
-			return fmt.Errorf("channels.qq[%q]: invalid agent id %q (must match %s)", id, ch.Agent, agentIDPattern.String())
+			return fmt.Errorf("channels.qq[%d]: invalid agent id %q (must match %s)", i, ch.Agent, agentIDPattern.String())
 		}
 	}
 
@@ -303,10 +303,10 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 		}
 	}
 	if c.Channels.QQ != nil {
-		cp.Channels.QQ = make(map[string]QQChannelConfig, len(c.Channels.QQ))
-		for k, ch := range c.Channels.QQ {
+		cp.Channels.QQ = make([]QQChannelConfig, len(c.Channels.QQ))
+		for i, ch := range c.Channels.QQ {
 			ch.AllowUsers = slices.Clone(ch.AllowUsers)
-			cp.Channels.QQ[k] = ch
+			cp.Channels.QQ[i] = ch
 		}
 	}
 	if c.Agents != nil {

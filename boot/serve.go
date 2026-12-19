@@ -3,11 +3,9 @@ package boot
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"syscall"
 
 	"HyperBot/service/api"
@@ -97,17 +95,16 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 		return nil, nil
 	}
 	var bindings []gateway.ChannelBinding
-	for _, key := range slices.Sorted(maps.Keys(cfg.Channels.QQ)) {
-		qc := cfg.Channels.QQ[key]
+	for i, qc := range cfg.Channels.QQ {
 		if !qc.Enabled {
 			continue
 		}
 		secret := gateway.ResolveSecret(qc.AppSecret)
 		if secret == "" {
-			return nil, fmt.Errorf("channels.qq[%q]: app_secret resolved to empty value", key)
+			return nil, fmt.Errorf("channels.qq[%d]: app_secret resolved to empty value", i)
 		}
 		ch, err := qqbot.New(qqbot.Config{
-			ID:        "qq:" + key,
+			ID:        "qq:" + qc.AppID,
 			AppID:     qc.AppID,
 			AppSecret: secret,
 			Logger:    logf,

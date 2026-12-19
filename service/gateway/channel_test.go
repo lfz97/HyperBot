@@ -643,4 +643,113 @@ func TestIMEmptyAllowUsersRepliesOpenIDAndWildcardAllows(t *testing.T) {
 	})
 }
 
+func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	cfg.Channels.QQ = []QQChannelConfig{{
+		Enabled:   true,
+		AppID:     "102000009",
+		AppSecret: "sec-hot",
+		Agent:     "main",
+	}}
+	store, cfgPath := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	called := make(chan string, 4)
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		called <- req.Prompt
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "ack:" + req.Prompt},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ch := newFakeIMChannel("qq:102000009")
+	if err := gw.AttachChannels([]ChannelBinding{{
+		Channel:    ch,
+		AgentID:    "main",
+		AllowUsers: nil,
+	}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	writeCfg := func(allow []string) {
+		t.Helper()
+		next := cfg.Clone()
+		next.Channels.QQ[0].AllowUsers = allow
+		data, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 初始空 allow_users：拒绝并回复 user_openid
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h1", Text: "first"})
+	if out := waitOutbound(t, ch); !strings.Contains(out.Text, "user-hot") {
+		t.Fatalf("initial reject = %+v", out)
+	}
+	if len(called) != 0 {
+		t.Fatal("engine must not run before allow_users update")
+	}
+
+	// 2. 写入白名单后无需重启即刻放行
+	writeCfg([]string{"user-hot"})
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h2", Text: "second"})
+	if got := <-called; got != "second" {
+		t.Fatalf("prompt after hot-reload = %q, want second", got)
+	}
+	if out := waitOutbound(t, ch); out.Text != "ack:second" {
+		t.Fatalf("reply after hot-reload = %+v", out)
+	}
+
+	// 3. 配置临时写坏时保留上次有效白名单，仍放行
+	if err := os.WriteFile(cfgPath, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h3", Text: "third"})
+	if got := <-called; got != "third" {
+		t.Fatalf("prompt with corrupt json = %q, want third", got)
+	}
+	if out := waitOutbound(t, ch); out.Text != "ack:third" {
+		t.Fatalf("reply with corrupt json = %+v", out)
+	}
+
+	// 4. 恢复合法 JSON 并清空 allow_users：立即收回权限并再次回复 user_openid
+	writeCfg(nil)
+	ch.pushInbound(t, InboundMessage{ChannelID: "qq:102000009", PeerID: "user-hot", SenderID: "user-hot", MessageID: "m-h4", Text: "fourth"})
+	if out := waitOutbound(t, ch); !strings.Contains(out.Text, "user-hot") {
+		t.Fatalf("revoked reject = %+v", out)
+	}
+	if len(called) != 0 {
+		t.Fatal("engine must not run after allow_users revoked")
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}
+
+
 

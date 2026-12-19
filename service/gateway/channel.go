@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -112,19 +113,42 @@ type imTurnTracker struct {
 }
 
 // imManager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
-// 锁序约束：mu 为叶锁，绝不在持有 mu 时调用 Gateway、渠道网络发送、HTTP 下载或触盘 I/O。
+// 锁序约束：allowRefreshMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Gateway、渠道网络发送、HTTP 下载或触盘 I/O。
 type imManager struct {
 	g           *Gateway
 	channels    map[string]*boundChannel
 	boundAgents map[string][]string
+	configPath  string
 	inboxDir    string
 	httpClient  *http.Client
+
+	allowRefreshMu sync.Mutex
+	hasConfigStat  bool
+	lastConfigMod  time.Time
+	lastConfigSize int64
 
 	mu            sync.Mutex
 	replyBindings map[api.SessionKey]imReplyBinding
 	turns         map[string]*imTurnTracker
 	dedupeOrder   []string
 	dedupeSet     map[string]struct{}
+}
+
+func parseAllowUsers(list []string) (map[string]struct{}, bool) {
+	allow := make(map[string]struct{}, len(list))
+	allowAll := false
+	for _, u := range list {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if u == "*" {
+			allowAll = true
+			continue
+		}
+		allow[u] = struct{}{}
+	}
+	return allow, allowAll
 }
 
 func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*imManager, error) {
@@ -155,19 +179,7 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		if _, ok := cfg.Agents[agentID]; !ok {
 			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
 		}
-		allow := make(map[string]struct{}, len(b.AllowUsers))
-		allowAll := false
-		for _, u := range b.AllowUsers {
-			u = strings.TrimSpace(u)
-			if u == "" {
-				continue
-			}
-			if u == "*" {
-				allowAll = true
-				continue
-			}
-			allow[u] = struct{}{}
-		}
+		allow, allowAll := parseAllowUsers(b.AllowUsers)
 		channels[chID] = &boundChannel{
 			ch:         b.Channel,
 			agentID:    agentID,
@@ -185,22 +197,42 @@ func newIMManager(g *Gateway, bindings []ChannelBinding, cfg *GatewayConfig) (*i
 		boundAgents[agentID] = slices.Sorted(maps.Keys(set))
 	}
 
+	var configPath string
+	var hasConfigStat bool
+	var lastConfigMod time.Time
+	var lastConfigSize int64
 	inboxDir := filepath.Join(os.TempDir(), "hyperbot-im-inbox")
 	if g.store != nil {
-		if outDir := strings.TrimSpace(g.store.Options().OutputDir); outDir != "" {
+		opts := g.store.Options()
+		configPath = strings.TrimSpace(opts.ConfigPath)
+		if configPath == "" && strings.TrimSpace(opts.ConfigDir) != "" {
+			configPath = filepath.Join(strings.TrimSpace(opts.ConfigDir), DefaultConfigFile)
+		}
+		if configPath != "" {
+			if info, err := os.Stat(configPath); err == nil {
+				hasConfigStat = true
+				lastConfigMod = info.ModTime()
+				lastConfigSize = info.Size()
+			}
+		}
+		if outDir := strings.TrimSpace(opts.OutputDir); outDir != "" {
 			inboxDir = filepath.Join(outDir, DefaultIMInboxFolder)
 		}
 	}
 
 	return &imManager{
-		g:             g,
-		channels:      channels,
-		boundAgents:   boundAgents,
-		inboxDir:      inboxDir,
-		httpClient:    &http.Client{Timeout: imSendTimeout},
-		replyBindings: make(map[api.SessionKey]imReplyBinding),
-		turns:         make(map[string]*imTurnTracker),
-		dedupeSet:     make(map[string]struct{}),
+		g:              g,
+		channels:       channels,
+		boundAgents:    boundAgents,
+		configPath:     configPath,
+		inboxDir:       inboxDir,
+		httpClient:     &http.Client{Timeout: imSendTimeout},
+		hasConfigStat:  hasConfigStat,
+		lastConfigMod:  lastConfigMod,
+		lastConfigSize: lastConfigSize,
+		replyBindings:  make(map[api.SessionKey]imReplyBinding),
+		turns:          make(map[string]*imTurnTracker),
+		dedupeSet:      make(map[string]struct{}),
 	}, nil
 }
 
@@ -338,6 +370,73 @@ func (m *imManager) markSeenLocked(dedupeKey string) bool {
 	return true
 }
 
+func (m *imManager) refreshAllowUsersIfChanged() {
+	if m.configPath == "" {
+		return
+	}
+	m.allowRefreshMu.Lock()
+	defer m.allowRefreshMu.Unlock()
+
+	info, err := os.Stat(m.configPath)
+	if err != nil {
+		return
+	}
+	if m.hasConfigStat && info.ModTime().Equal(m.lastConfigMod) && info.Size() == m.lastConfigSize {
+		return
+	}
+
+	data, err := os.ReadFile(m.configPath)
+	if err != nil {
+		log.Default.Warnf("im allow_users hot-reload read failed (%s): %v", DefaultConfigFile, err)
+		return
+	}
+	var partial struct {
+		Channels ChannelsConfig `json:"channels"`
+	}
+	if err := json.Unmarshal(data, &partial); err != nil {
+		log.Default.Warnf("im allow_users hot-reload skipped (invalid %s): %v", DefaultConfigFile, err)
+		return
+	}
+
+	type allowEntry struct {
+		allow    map[string]struct{}
+		allowAll bool
+	}
+	updates := make(map[string]allowEntry, len(partial.Channels.QQ))
+	for _, ch := range partial.Channels.QQ {
+		appID := strings.TrimSpace(ch.AppID)
+		if appID == "" {
+			continue
+		}
+		allow, allowAll := parseAllowUsers(ch.AllowUsers)
+		updates["qq:"+appID] = allowEntry{allow: allow, allowAll: allowAll}
+	}
+
+	m.mu.Lock()
+	for chID, entry := range updates {
+		if bc := m.channels[chID]; bc != nil {
+			bc.allowUsers = entry.allow
+			bc.allowAll = entry.allowAll
+		}
+	}
+	m.mu.Unlock()
+
+	m.lastConfigMod = info.ModTime()
+	m.lastConfigSize = info.Size()
+	m.hasConfigStat = true
+	log.Default.Infof("im allow_users hot-reloaded from %s", m.configPath)
+}
+
+func (m *imManager) isSenderAllowed(bc *boundChannel, senderID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if bc.allowAll {
+		return true
+	}
+	_, allowed := bc.allowUsers[senderID]
+	return allowed
+}
+
 func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 	msg.ChannelID = strings.TrimSpace(msg.ChannelID)
 	msg.ChatType = strings.TrimSpace(msg.ChatType)
@@ -377,14 +476,11 @@ func (m *imManager) handleInbound(ctx context.Context, msg InboundMessage) {
 		UpdatedAt:    time.Now(),
 	}
 
-	allowed := bc.allowAll
-	if !allowed {
-		_, allowed = bc.allowUsers[msg.SenderID]
-	}
-	if !allowed {
+	m.refreshAllowUsersIfChanged()
+	if !m.isSenderAllowed(bc, msg.SenderID) {
 		log.Default.Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
 		m.sendText(ctx, bc.ch, binding, fmt.Sprintf(
-			"当前用户未在 allow_users 白名单中，你的 user_openid 为：\n%s\n请将其加入 gateway.json 对应渠道的 allow_users 后重启生效。",
+			"当前用户未在 allow_users 白名单中，你的 user_openid 为：\n%s\n请将其加入 gateway.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
 			msg.SenderID,
 		))
 		return

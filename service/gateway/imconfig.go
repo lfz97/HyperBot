@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -10,22 +13,10 @@ import (
 	"HyperBot/service/engine"
 )
 
-type imPlatformSpec struct {
-	platform    string
-	displayName string
-}
+var errIMChannelNotFound = errors.New("im channel not found")
 
-var supportedIMPlatforms = []imPlatformSpec{
-	{platform: api.IMPlatformQQ, displayName: "QQ Bot"},
-}
-
-func isSupportedIMPlatform(platform string) bool {
-	for _, spec := range supportedIMPlatforms {
-		if spec.platform == platform {
-			return true
-		}
-	}
-	return false
+var supportedIMTypes = []api.IMTypeSpec{
+	{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
 }
 
 func parseIMAllowUsersInput(raw string) []string {
@@ -54,16 +45,9 @@ func parseIMAllowUsersInput(raw string) []string {
 	return out
 }
 
-func formatQQChannelFields(ch *QQChannelConfig) map[string]string {
-	if ch == nil {
-		return map[string]string{
-			api.IMFieldEnabled:    "true",
-			api.IMFieldAppID:      "",
-			api.IMFieldAppSecret:  "",
-			api.IMFieldAllowUsers: "",
-		}
-	}
+func formatIMChannelFields(ch IMChannelConfig) map[string]string {
 	return map[string]string{
+		api.IMFieldType:       ch.Type,
 		api.IMFieldEnabled:    strconv.FormatBool(ch.Enabled),
 		api.IMFieldAppID:      ch.AppID,
 		api.IMFieldAppSecret:  ch.AppSecret,
@@ -71,74 +55,121 @@ func formatQQChannelFields(ch *QQChannelConfig) map[string]string {
 	}
 }
 
-func parseQQChannelFieldMap(agentID string, vals map[string]string) (QQChannelConfig, error) {
-	enabled := true
-	if raw, ok := vals[api.IMFieldEnabled]; ok {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "", "true":
-			enabled = true
-		case "false":
-			enabled = false
-		default:
-			return QQChannelConfig{}, fmt.Errorf("im enabled must be \"true\" or \"false\", got %q", raw)
-		}
+func parseIMEnabledField(vals map[string]string) (bool, error) {
+	raw, ok := vals[api.IMFieldEnabled]
+	if !ok {
+		return true, nil
 	}
-
-	appID := strings.TrimSpace(vals[api.IMFieldAppID])
-	if appID == "" {
-		return QQChannelConfig{}, fmt.Errorf("im app_id is required")
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("im enabled must be \"true\" or \"false\", got %q", raw)
 	}
-	if strings.ContainsAny(appID, " \t\r\n") {
-		return QQChannelConfig{}, fmt.Errorf("im app_id must not contain whitespace")
-	}
-
-	appSecret := strings.TrimSpace(vals[api.IMFieldAppSecret])
-	if appSecret == "" {
-		return QQChannelConfig{}, fmt.Errorf("im app_secret is required")
-	}
-
-	return QQChannelConfig{
-		Enabled:    enabled,
-		AppID:      appID,
-		AppSecret:  appSecret,
-		Agent:      agentID,
-		AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
-	}, nil
 }
 
-// IMChannelFields 返回指定 Agent 在某 IM 平台的可编辑表单字段；平台不受支持时返回 (nil, false)。
-func (s *ConfigStore) IMChannelFields(agentID, platform string) (map[string]string, bool) {
-	platform = strings.ToLower(strings.TrimSpace(platform))
-	if !isSupportedIMPlatform(platform) {
+func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
+	imType := strings.ToLower(strings.TrimSpace(vals[api.IMFieldType]))
+	enabled, err := parseIMEnabledField(vals)
+	if err != nil {
+		return IMChannelConfig{}, err
+	}
+	switch imType {
+	case api.IMPlatformQQ:
+		appID := strings.TrimSpace(vals[api.IMFieldAppID])
+		if appID == "" {
+			return IMChannelConfig{}, fmt.Errorf("im app_id is required")
+		}
+		if strings.ContainsAny(appID, " \t\r\n") {
+			return IMChannelConfig{}, fmt.Errorf("im app_id must not contain whitespace")
+		}
+		appSecret := strings.TrimSpace(vals[api.IMFieldAppSecret])
+		if appSecret == "" {
+			return IMChannelConfig{}, fmt.Errorf("im app_secret is required")
+		}
+		return IMChannelConfig{
+			Type:       imType,
+			Enabled:    enabled,
+			AppID:      appID,
+			AppSecret:  appSecret,
+			AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
+		}, nil
+	default:
+		return IMChannelConfig{}, fmt.Errorf("unsupported IM type %q", imType)
+	}
+}
+
+func sanitizeChannelNameSegment(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "._-")
+}
+
+func deriveIMChannelName(ch IMChannelConfig, existing map[string]IMChannelConfig) string {
+	var base string
+	switch ch.Type {
+	case api.IMPlatformQQ:
+		if seg := sanitizeChannelNameSegment(ch.AppID); seg != "" {
+			base = "qq-" + seg
+		} else {
+			base = "qq-bot"
+		}
+	default:
+		if seg := sanitizeChannelNameSegment(ch.Type); seg != "" {
+			base = seg + "-bot"
+		} else {
+			base = "im-bot"
+		}
+	}
+	if len(base) > 56 {
+		base = strings.TrimRight(base[:56], "._-")
+	}
+	if _, exists := existing[base]; !exists {
+		return base
+	}
+	for i := 2; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", base, i)
+		if _, exists := existing[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
+// IMChannelFields 返回指定命名 IM 渠道的可编辑表单字段；渠道不存在时返回 (nil, false)。
+func (s *ConfigStore) IMChannelFields(name string) (map[string]string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
 		return nil, false
 	}
-	agentID = strings.TrimSpace(agentID)
 	cfg := s.snapshotOrLoadRaw()
-	if cfg != nil && platform == api.IMPlatformQQ {
-		for i := range cfg.Channels.QQ {
-			if strings.TrimSpace(cfg.Channels.QQ[i].Agent) == agentID {
-				return formatQQChannelFields(&cfg.Channels.QQ[i]), true
-			}
-		}
+	if cfg == nil {
+		return nil, false
 	}
-	return formatQQChannelFields(nil), true
+	ch, ok := cfg.Channels[name]
+	if !ok {
+		return nil, false
+	}
+	return formatIMChannelFields(ch), true
 }
 
-func (s *ConfigStore) saveIMChannel(agentID, platform string, vals map[string]string) (*GatewayConfig, bool, error) {
+func (s *ConfigStore) saveIMChannel(agentID, name string, vals map[string]string, isNew bool) (*GatewayConfig, string, string, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, false, fmt.Errorf("gateway config path is not configured")
+		return nil, "", "", fmt.Errorf("gateway config path is not configured")
 	}
 	agentID = strings.TrimSpace(agentID)
-	if !agentIDPattern.MatchString(agentID) {
-		return nil, false, fmt.Errorf("invalid agent id %q (must match %s)", agentID, agentIDPattern.String())
-	}
-	platform = strings.ToLower(strings.TrimSpace(platform))
-	if platform != api.IMPlatformQQ {
-		return nil, false, fmt.Errorf("unsupported IM platform %q", platform)
-	}
-	next, err := parseQQChannelFieldMap(agentID, vals)
+	name = strings.TrimSpace(name)
+	next, err := parseIMChannelFieldMap(vals)
 	if err != nil {
-		return nil, false, err
+		return nil, "", "", err
 	}
 
 	s.mu.Lock()
@@ -146,56 +177,128 @@ func (s *ConfigStore) saveIMChannel(agentID, platform string, vals map[string]st
 
 	cfg, err := s.loadGatewayFileLocked(true)
 	if err != nil {
-		return nil, false, err
+		return nil, "", "", err
 	}
 	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
-	if _, ok := agents[agentID]; !ok {
-		return nil, false, fmt.Errorf("agent %q not found", agentID)
+	if cfg.Channels == nil {
+		cfg.Channels = make(map[string]IMChannelConfig)
 	}
 
-	for _, other := range cfg.Channels.QQ {
-		if other.Agent == agentID {
-			continue
-		}
-		if other.AppID == next.AppID {
-			if other.Agent != "" {
-				return nil, false, fmt.Errorf("app_id %q is already bound to agent %q", next.AppID, other.Agent)
+	if isNew {
+		if agentID != "" {
+			if _, ok := agents[agentID]; !ok {
+				return nil, "", "", fmt.Errorf("agent %q not found", agentID)
 			}
-			return nil, false, fmt.Errorf("duplicate app_id %q", next.AppID)
+		}
+		if name == "" {
+			name = deriveIMChannelName(next, cfg.Channels)
+		} else {
+			if err := ValidateIMChannelName(name); err != nil {
+				return nil, "", "", err
+			}
+			if _, exists := cfg.Channels[name]; exists {
+				return nil, "", "", fmt.Errorf("IM channel %q already exists", name)
+			}
+		}
+	} else {
+		if name == "" {
+			return nil, "", "", fmt.Errorf("channel name is required")
+		}
+		if _, exists := cfg.Channels[name]; !exists {
+			return nil, "", "", fmt.Errorf("%w: %q", errIMChannelNotFound, name)
 		}
 	}
 
-	updatedQQ := make([]QQChannelConfig, 0, len(cfg.Channels.QQ)+1)
-	replaced := false
-	for _, ch := range cfg.Channels.QQ {
-		if ch.Agent == agentID {
-			if !replaced {
-				updatedQQ = append(updatedQQ, next)
-				replaced = true
+	if next.Type == api.IMPlatformQQ {
+		for otherName, other := range cfg.Channels {
+			if otherName == name || other.Type != api.IMPlatformQQ {
+				continue
 			}
-			continue
+			if other.AppID == next.AppID {
+				return nil, "", "", fmt.Errorf("app_id %q is already used by channel %q", next.AppID, otherName)
+			}
 		}
-		updatedQQ = append(updatedQQ, ch)
 	}
-	if !replaced {
-		updatedQQ = append(updatedQQ, next)
+
+	cfg.Channels[name] = next
+	if isNew && agentID != "" {
+		if cfg.IMBindings == nil {
+			cfg.IMBindings = make(map[string]string)
+		}
+		cfg.IMBindings[agentID] = name
 	}
-	cfg.Channels.QQ = updatedQQ
 
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
-		return nil, false, err
+		return nil, "", "", err
 	}
 	cfg.Agents = agents
 
 	persisted, err := s.persistLocked(cfg, warnings)
 	if err != nil {
-		return nil, false, err
+		return nil, "", "", err
 	}
-	return persisted, next.Enabled, nil
+	return persisted, name, next.Type, nil
 }
 
-func (s *ConfigStore) removeIMChannel(agentID string) (*GatewayConfig, bool, error) {
+func (s *ConfigStore) bindIMChannel(agentID, name string) (*GatewayConfig, string, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, "", fmt.Errorf("gateway config path is not configured")
+	}
+	agentID = strings.TrimSpace(agentID)
+	name = strings.TrimSpace(name)
+	if !agentIDPattern.MatchString(agentID) {
+		return nil, "", fmt.Errorf("invalid agent id %q (must match %s)", agentID, agentIDPattern.String())
+	}
+	if name == "" {
+		return nil, "", fmt.Errorf("channel name is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadGatewayFileLocked(true)
+	if err != nil {
+		return nil, "", err
+	}
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+	if _, ok := agents[agentID]; !ok {
+		return nil, "", fmt.Errorf("agent %q not found", agentID)
+	}
+	ch, ok := cfg.Channels[name]
+	if !ok {
+		return nil, "", fmt.Errorf("%w: %q", errIMChannelNotFound, name)
+	}
+
+	for otherAgent, boundName := range cfg.IMBindings {
+		if otherAgent != agentID && boundName == name {
+			return nil, "", fmt.Errorf("channel %q is already bound to agent %q", name, otherAgent)
+		}
+	}
+	if cfg.IMBindings[agentID] == name {
+		cfg.Agents = agents
+		return cfg.Clone(), ch.Type, nil
+	}
+
+	if cfg.IMBindings == nil {
+		cfg.IMBindings = make(map[string]string)
+	}
+	cfg.IMBindings[agentID] = name
+
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return nil, "", err
+	}
+	cfg.Agents = agents
+
+	persisted, err := s.persistLocked(cfg, warnings)
+	if err != nil {
+		return nil, "", err
+	}
+	return persisted, ch.Type, nil
+}
+
+func (s *ConfigStore) unbindIMChannel(agentID string) (*GatewayConfig, bool, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, false, fmt.Errorf("gateway config path is not configured")
 	}
@@ -211,23 +314,12 @@ func (s *ConfigStore) removeIMChannel(agentID string) (*GatewayConfig, bool, err
 	if err != nil {
 		return nil, false, err
 	}
-
-	filtered := make([]QQChannelConfig, 0, len(cfg.Channels.QQ))
-	removed := false
-	for _, ch := range cfg.Channels.QQ {
-		if ch.Agent == agentID {
-			removed = true
-			continue
-		}
-		filtered = append(filtered, ch)
-	}
-	if !removed {
+	if _, ok := cfg.IMBindings[agentID]; !ok {
 		return s.current.Clone(), false, nil
 	}
-	if len(filtered) == 0 {
-		cfg.Channels.QQ = nil
-	} else {
-		cfg.Channels.QQ = filtered
+	delete(cfg.IMBindings, agentID)
+	if len(cfg.IMBindings) == 0 {
+		cfg.IMBindings = nil
 	}
 
 	cfg.Normalize()
@@ -244,7 +336,56 @@ func (s *ConfigStore) removeIMChannel(agentID string) (*GatewayConfig, bool, err
 	return persisted, true, nil
 }
 
-// IMChannels 返回受支持 IM 平台列表，并标注指定 Agent 当前唯一绑定的脱敏渠道摘要。
+func (s *ConfigStore) deleteIMChannel(name string) (*GatewayConfig, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("channel name is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadGatewayFileLocked(true)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := cfg.Channels[name]; !ok {
+		return nil, fmt.Errorf("%w: %q", errIMChannelNotFound, name)
+	}
+	for _, agentID := range slices.Sorted(maps.Keys(cfg.IMBindings)) {
+		if cfg.IMBindings[agentID] == name {
+			return nil, fmt.Errorf("channel %q is bound to agent %q; unbind it first", name, agentID)
+		}
+	}
+
+	delete(cfg.Channels, name)
+	if len(cfg.Channels) == 0 {
+		cfg.Channels = nil
+	}
+
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+	cfg.Agents = agents
+
+	persisted, err := s.persistLocked(cfg, warnings)
+	if err != nil {
+		return nil, err
+	}
+	return persisted, nil
+}
+
+// IMTypes 返回当前支持的 IM 渠道类型元数据列表。
+func (g *Gateway) IMTypes() []api.IMTypeSpec {
+	return slices.Clone(supportedIMTypes)
+}
+
+// IMChannels 返回 gateway.json 中全部命名 IM 渠道的脱敏摘要，并标注占用方及是否绑定到指定 Agent。
 func (g *Gateway) IMChannels(agentID string) []api.IMChannelSummary {
 	agentID = strings.TrimSpace(agentID)
 	g.mu.Lock()
@@ -253,92 +394,96 @@ func (g *Gateway) IMChannels(agentID string) []api.IMChannelSummary {
 	if cfg == nil && g.store != nil {
 		cfg = g.store.Snapshot()
 	}
+	if cfg == nil || len(cfg.Channels) == 0 {
+		return nil
+	}
 
-	out := make([]api.IMChannelSummary, 0, len(supportedIMPlatforms))
-	for _, spec := range supportedIMPlatforms {
+	owner := make(map[string]string, len(cfg.IMBindings))
+	for aID, chName := range cfg.IMBindings {
+		owner[strings.TrimSpace(chName)] = strings.TrimSpace(aID)
+	}
+
+	names := slices.Sorted(maps.Keys(cfg.Channels))
+	out := make([]api.IMChannelSummary, 0, len(names))
+	for _, name := range names {
+		ch := cfg.Channels[name]
+		allow, allowAll := parseAllowUsers(ch.AllowUsers)
+		boundAgent := owner[name]
 		summary := api.IMChannelSummary{
-			Platform:    spec.platform,
-			DisplayName: spec.displayName,
+			Name:            name,
+			Type:            ch.Type,
+			Enabled:         ch.Enabled,
+			AllowUsersCount: len(allow),
+			AllowAll:        allowAll,
+			BoundAgent:      boundAgent,
+			Current:         agentID != "" && boundAgent == agentID,
 		}
-		if cfg != nil && spec.platform == api.IMPlatformQQ {
-			for i := range cfg.Channels.QQ {
-				ch := cfg.Channels.QQ[i]
-				if strings.TrimSpace(ch.Agent) != agentID {
-					continue
-				}
-				allow, allowAll := parseAllowUsers(ch.AllowUsers)
-				summary.Configured = true
-				summary.Enabled = ch.Enabled
-				summary.Account = ch.AppID
-				summary.AllowUsersCount = len(allow)
-				summary.AllowAll = allowAll
-				break
-			}
+		if ch.Type == api.IMPlatformQQ {
+			summary.Account = ch.AppID
 		}
 		out = append(out, summary)
 	}
 	return out
 }
 
-// IMChannelFields 返回指定 Agent 在某 IM 平台的可编辑表单字段（供 /im 配置或编辑浮层预填）。
-func (g *Gateway) IMChannelFields(agentID, platform string) (map[string]string, bool) {
+// IMChannelFields 返回指定命名 IM 渠道的可编辑表单字段（供 /im 编辑浮层预填）。
+func (g *Gateway) IMChannelFields(name string) (map[string]string, bool) {
 	if g.store == nil {
 		return nil, false
 	}
-	return g.store.IMChannelFields(agentID, platform)
+	return g.store.IMChannelFields(name)
 }
 
-// SaveIMChannel 校验并原子保存指定 Agent 的唯一 IM 渠道配置到 gateway.json（不重启运行中的 TUI 引擎）。
-func (g *Gateway) SaveIMChannel(agentID, platform string, vals map[string]string) error {
+// BindIMChannel 将指定 Agent 绑定（或切换）到已有命名 IM 渠道，保证 1-to-1 独占关系。
+func (g *Gateway) BindIMChannel(agentID, name string) error {
 	agentID = strings.TrimSpace(agentID)
-	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
-	if err := g.requireReady("im config", false); err != nil {
+	name = strings.TrimSpace(name)
+	if err := g.requireReady("im bind", true); err != nil {
 		return err
 	}
 
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
-	g.mu.Lock()
-	cfg := g.catalog
-	g.mu.Unlock()
-	if cfg == nil {
-		return fmt.Errorf("gateway config is not loaded")
-	}
-	if _, ok := cfg.Agents[agentID]; !ok {
-		return fmt.Errorf("agent %q not found", agentID)
-	}
-
-	updated, enabled, err := g.store.saveIMChannel(agentID, normalizedPlatform, vals)
+	updated, _, err := g.store.bindIMChannel(agentID, name)
 	if err != nil {
+		if errors.Is(err, errIMChannelNotFound) {
+			g.setGlobalNotice(engine.Notice{
+				Kind:   engine.NoticeWarning,
+				Code:   api.NoticeCodeIMUnknown,
+				Params: map[string]string{"name": name},
+			})
+		} else {
+			g.setGlobalNotice(engine.Notice{
+				Kind:   engine.NoticeWarning,
+				Code:   api.NoticeCodeIMSaveFailed,
+				Params: map[string]string{"err": err.Error()},
+			})
+		}
 		return err
 	}
 	if err := g.setCatalogLocked(updated); err != nil {
 		return err
 	}
 	g.setGlobalNotice(engine.Notice{
-		Kind: engine.NoticeSuccess,
-		Code: api.NoticeCodeIMSaved,
-		Params: map[string]string{
-			"agent":    agentID,
-			"platform": normalizedPlatform,
-			"enabled":  strconv.FormatBool(enabled),
-		},
+		Kind:   engine.NoticeSuccess,
+		Code:   api.NoticeCodeIMBound,
+		Params: map[string]string{"agent": agentID, "name": name},
 	})
 	return nil
 }
 
-// RemoveIMChannel 移除指定 Agent 在 gateway.json 中的 IM 渠道绑定（幂等，不重启运行中的 TUI 引擎）。
-func (g *Gateway) RemoveIMChannel(agentID string) error {
+// UnbindIMChannel 解除指定 Agent 的 IM 渠道绑定（幂等，保留渠道池配置）。
+func (g *Gateway) UnbindIMChannel(agentID string) error {
 	agentID = strings.TrimSpace(agentID)
-	if err := g.requireReady("im config", false); err != nil {
+	if err := g.requireReady("im unbind", true); err != nil {
 		return err
 	}
 
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
-	updated, removed, err := g.store.removeIMChannel(agentID)
+	updated, removed, err := g.store.unbindIMChannel(agentID)
 	if err != nil {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
@@ -353,9 +498,71 @@ func (g *Gateway) RemoveIMChannel(agentID string) error {
 		}
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeSuccess,
-			Code:   api.NoticeCodeIMRemoved,
+			Code:   api.NoticeCodeIMUnbound,
 			Params: map[string]string{"agent": agentID},
 		})
 	}
+	return nil
+}
+
+// SaveIMChannel 在 gateway.json 渠道池中新增（isNew=true 时支持空名自动生成并自动绑定到 agentID）或编辑命名 IM 渠道。
+func (g *Gateway) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error {
+	if err := g.requireReady("im save", false); err != nil {
+		return err
+	}
+
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	updated, savedName, savedType, err := g.store.saveIMChannel(agentID, name, vals, isNew)
+	if err != nil {
+		return err
+	}
+	if err := g.setCatalogLocked(updated); err != nil {
+		return err
+	}
+	code := api.NoticeCodeIMUpdated
+	if isNew {
+		code = api.NoticeCodeIMAdded
+	}
+	g.setGlobalNotice(engine.Notice{
+		Kind: engine.NoticeSuccess,
+		Code: code,
+		Params: map[string]string{
+			"name":  savedName,
+			"type":  savedType,
+			"agent": strings.TrimSpace(agentID),
+		},
+	})
+	return nil
+}
+
+// DeleteIMChannel 从 gateway.json 渠道池中删除未被任何 Agent 绑定的 IM 渠道。
+func (g *Gateway) DeleteIMChannel(name string) error {
+	name = strings.TrimSpace(name)
+	if err := g.requireReady("im delete", true); err != nil {
+		return err
+	}
+
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	updated, err := g.store.deleteIMChannel(name)
+	if err != nil {
+		g.setGlobalNotice(engine.Notice{
+			Kind:   engine.NoticeWarning,
+			Code:   api.NoticeCodeIMSaveFailed,
+			Params: map[string]string{"err": err.Error()},
+		})
+		return err
+	}
+	if err := g.setCatalogLocked(updated); err != nil {
+		return err
+	}
+	g.setGlobalNotice(engine.Notice{
+		Kind:   engine.NoticeSuccess,
+		Code:   api.NoticeCodeIMDeleted,
+		Params: map[string]string{"name": name},
+	})
 	return nil
 }

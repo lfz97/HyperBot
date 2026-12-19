@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,12 +11,16 @@ import (
 	"slices"
 	"strings"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 )
 
 // modelPresetPattern 约束通过 UI 新增的模型预设别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
 // 无空白字符，保证 `/model <preset>` 命令参数解析无歧义。
 var modelPresetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// channelNamePattern 约束 IM 渠道池别名：规则同 modelPresetPattern，保证 `/im <name>` 参数解析无歧义。
+var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -27,6 +32,18 @@ func ValidateModelPresetName(name string) error {
 	}
 	if !modelPresetPattern.MatchString(name) {
 		return fmt.Errorf("invalid preset name %q (must match %s)", name, modelPresetPattern.String())
+	}
+	return nil
+}
+
+// ValidateIMChannelName 校验 IM 渠道别名的格式合法性。
+func ValidateIMChannelName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("channel name is required")
+	}
+	if !channelNamePattern.MatchString(name) {
+		return fmt.Errorf("invalid channel name %q (must match %s)", name, channelNamePattern.String())
 	}
 	return nil
 }
@@ -55,25 +72,21 @@ const (
 	PlaceholderAPIKey   = "your-api-key"
 )
 
-// ChannelsConfig 描述 gateway.json 中的 IM 渠道配置集合。
-type ChannelsConfig struct {
-	QQ []QQChannelConfig `json:"qq,omitempty"`
-}
-
-// QQChannelConfig 描述单个 QQ 官方 Bot 监听实例的配置。
-type QQChannelConfig struct {
+// IMChannelConfig 描述 gateway.json 中单个命名 IM 渠道的配置（扁平结构，按 Type 校验专属字段）。
+type IMChannelConfig struct {
+	Type       string   `json:"type"`
 	Enabled    bool     `json:"enabled"`
-	AppID      string   `json:"app_id"`
-	AppSecret  string   `json:"app_secret"`
-	Agent      string   `json:"agent"`
+	AppID      string   `json:"app_id,omitempty"`
+	AppSecret  string   `json:"app_secret,omitempty"`
 	AllowUsers []string `json:"allow_users,omitempty"`
 }
 
 // GatewayConfig 描述 gateway.json 的宿主级配置模型与从 agents/ 扫描得到的 Agent 映射。
 type GatewayConfig struct {
-	Observability config.Observability    `json:"observability"`
-	Models        map[string]config.Model `json:"models"`
-	Channels      ChannelsConfig          `json:"channels,omitempty"`
+	Observability config.Observability       `json:"observability"`
+	Models        map[string]config.Model    `json:"models"`
+	Channels      map[string]IMChannelConfig `json:"channels,omitempty"`
+	IMBindings    map[string]string          `json:"im_bindings,omitempty"`
 
 	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
@@ -126,6 +139,21 @@ func DefaultGatewayConfig() *GatewayConfig {
 	}
 }
 
+func isLegacyChannelsArrayFormat(data []byte) bool {
+	var probe struct {
+		Channels map[string]json.RawMessage `json:"channels"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return false
+	}
+	for _, raw := range probe.Channels {
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '[' {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadGatewayConfigRaw 读取并归一化 gateway.json，不扫描 agents/ 也不做完整校验，
 // 供启动检查区分语法错误与未配模型参数。
 func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
@@ -135,6 +163,9 @@ func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
 	}
 	var cfg GatewayConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		if isLegacyChannelsArrayFormat(data) {
+			return nil, fmt.Errorf("failed to parse gateway config: legacy channels array format detected (e.g. channels.qq[]); migrate to named channels map + im_bindings or remove channels and reconfigure via /im in TUI")
+		}
 		return nil, fmt.Errorf("failed to parse gateway config: %w", err)
 	}
 	cfg.Normalize()
@@ -221,11 +252,10 @@ func (c *GatewayConfig) Normalize() {
 		c.Models[name] = m
 	}
 
-	for i := range c.Channels.QQ {
-		ch := &c.Channels.QQ[i]
+	for name, ch := range c.Channels {
+		ch.Type = strings.ToLower(strings.TrimSpace(ch.Type))
 		ch.AppID = strings.TrimSpace(ch.AppID)
 		ch.AppSecret = strings.TrimSpace(ch.AppSecret)
-		ch.Agent = strings.TrimSpace(ch.Agent)
 		if len(ch.AllowUsers) > 0 {
 			cleaned := make([]string, 0, len(ch.AllowUsers))
 			for _, u := range ch.AllowUsers {
@@ -233,8 +263,19 @@ func (c *GatewayConfig) Normalize() {
 					cleaned = append(cleaned, u)
 				}
 			}
-			ch.AllowUsers = cleaned
+			if len(cleaned) == 0 {
+				ch.AllowUsers = nil
+			} else {
+				ch.AllowUsers = cleaned
+			}
+		} else {
+			ch.AllowUsers = nil
 		}
+		c.Channels[name] = ch
+	}
+
+	for agentID, chName := range c.IMBindings {
+		c.IMBindings[agentID] = strings.TrimSpace(chName)
 	}
 
 	for id, ag := range c.Agents {
@@ -243,7 +284,7 @@ func (c *GatewayConfig) Normalize() {
 	}
 }
 
-// Validate 校验宿主模型、渠道配置以及（当内存映射非空时）各 Agent 配置的语义一致性。
+// Validate 校验宿主模型、渠道池、绑定关系以及（当内存映射非空时）各 Agent 配置的语义一致性。
 func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
@@ -257,36 +298,52 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
-	seenQQAppID := make(map[string]struct{}, len(c.Channels.QQ))
-	seenChannelAgent := make(map[string]struct{}, len(c.Channels.QQ))
-	for i, ch := range c.Channels.QQ {
-		if ch.AppID != "" {
-			if _, dup := seenQQAppID[ch.AppID]; dup {
-				return fmt.Errorf("channels.qq[%d]: duplicate app_id %q", i, ch.AppID)
+	seenQQAppID := make(map[string]string, len(c.Channels))
+	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
+		if err := ValidateIMChannelName(name); err != nil {
+			return fmt.Errorf("channels[%q]: %w", name, err)
+		}
+		ch := c.Channels[name]
+		switch ch.Type {
+		case api.IMPlatformQQ:
+			if ch.AppID != "" {
+				if strings.ContainsAny(ch.AppID, " \t\r\n") {
+					return fmt.Errorf("channels[%q]: app_id must not contain whitespace", name)
+				}
+				if prev, dup := seenQQAppID[ch.AppID]; dup {
+					return fmt.Errorf("channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
+				}
+				seenQQAppID[ch.AppID] = name
 			}
-			seenQQAppID[ch.AppID] = struct{}{}
-		}
-		if ch.Agent != "" {
-			if !agentIDPattern.MatchString(ch.Agent) {
-				return fmt.Errorf("channels.qq[%d]: invalid agent id %q (must match %s)", i, ch.Agent, agentIDPattern.String())
+			if ch.Enabled {
+				if ch.AppID == "" {
+					return fmt.Errorf("channels[%q]: app_id is required", name)
+				}
+				if ch.AppSecret == "" {
+					return fmt.Errorf("channels[%q]: app_secret is required", name)
+				}
 			}
-			if _, dup := seenChannelAgent[ch.Agent]; dup {
-				return fmt.Errorf("channels.qq[%d]: agent %q is already bound to another IM channel", i, ch.Agent)
-			}
-			seenChannelAgent[ch.Agent] = struct{}{}
+		default:
+			return fmt.Errorf("channels[%q]: unsupported type %q", name, ch.Type)
 		}
-		if !ch.Enabled {
-			continue
+	}
+
+	seenChannelOwner := make(map[string]string, len(c.IMBindings))
+	for _, agentID := range slices.Sorted(maps.Keys(c.IMBindings)) {
+		if !agentIDPattern.MatchString(agentID) {
+			return fmt.Errorf("im_bindings[%q]: invalid agent id (must match %s)", agentID, agentIDPattern.String())
 		}
-		if strings.TrimSpace(ch.AppID) == "" {
-			return fmt.Errorf("channels.qq[%d]: app_id is required", i)
+		chName := c.IMBindings[agentID]
+		if chName == "" {
+			return fmt.Errorf("im_bindings[%q]: channel name is required", agentID)
 		}
-		if strings.TrimSpace(ch.AppSecret) == "" {
-			return fmt.Errorf("channels.qq[%d]: app_secret is required", i)
+		if _, ok := c.Channels[chName]; !ok {
+			return fmt.Errorf("im_bindings[%q]: unknown channel %q", agentID, chName)
 		}
-		if strings.TrimSpace(ch.Agent) == "" {
-			return fmt.Errorf("channels.qq[%d]: agent is required", i)
+		if owner, dup := seenChannelOwner[chName]; dup {
+			return fmt.Errorf("im_bindings[%q]: channel %q is already bound to agent %q", agentID, chName, owner)
 		}
+		seenChannelOwner[chName] = agentID
 	}
 
 	for _, id := range sortedAgentIDs(c.Agents) {
@@ -309,12 +366,15 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 			cp.Models[k] = m.Clone()
 		}
 	}
-	if c.Channels.QQ != nil {
-		cp.Channels.QQ = make([]QQChannelConfig, len(c.Channels.QQ))
-		for i, ch := range c.Channels.QQ {
+	if c.Channels != nil {
+		cp.Channels = make(map[string]IMChannelConfig, len(c.Channels))
+		for name, ch := range c.Channels {
 			ch.AllowUsers = slices.Clone(ch.AllowUsers)
-			cp.Channels.QQ[i] = ch
+			cp.Channels[name] = ch
 		}
+	}
+	if c.IMBindings != nil {
+		cp.IMBindings = maps.Clone(c.IMBindings)
 	}
 	if c.Agents != nil {
 		cp.Agents = make(map[string]AgentConfig, len(c.Agents))

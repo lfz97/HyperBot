@@ -22,7 +22,7 @@ func TestDispatchSlashIMAndPopupCompletion(t *testing.T) {
 		t.Fatalf("selected=%q ok=%v, want /im", sel, ok)
 	}
 
-	// 裸 /im 打开渠道选择浮层
+	// 裸 /im 打开渠道池选择浮层
 	res := tt.dispatchSlash("/im")
 	if !res.handled || res.keepInput || res.cmd != nil {
 		t.Fatalf("/im dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
@@ -32,153 +32,220 @@ func TestDispatchSlashIMAndPopupCompletion(t *testing.T) {
 	}
 	tt.imList.visible = false
 
-	// /im qq 直接打开配置表单（Esc 不返回列表）
-	res = tt.dispatchSlash("/im qq")
-	if !res.handled || res.keepInput || res.cmd != nil {
-		t.Fatalf("/im qq dispatch = %+v", res)
+	// /im qq-main 直接异步触发 BindIMChannel
+	res = tt.dispatchSlash("/im qq-main")
+	if !res.handled || res.keepInput || res.cmd == nil {
+		t.Fatalf("/im qq-main dispatch = %+v, want handled=true non-nil cmd", res)
 	}
-	if !tt.imPage.isVisible() || tt.imPage.platform != "qq" || tt.imPage.returnToList {
-		t.Fatalf("/im qq must open imPage directly, visible=%v platform=%q returnToList=%v",
-			tt.imPage.isVisible(), tt.imPage.platform, tt.imPage.returnToList)
+	res.cmd()
+	if len(e.bindIMCalls) != 1 || e.bindIMCalls[0] != [2]string{"main", "qq-main"} {
+		t.Fatalf("bindIMCalls = %+v, want [[main qq-main]]", e.bindIMCalls)
 	}
-	tt.imPage.visible = false
-
-	// /im bogus 给出 im_unknown 警告，不打开浮层
-	tt.localNotice.Store(nil)
-	res = tt.dispatchSlash("/im bogus")
-	if !res.handled || tt.imPage.isVisible() || tt.imList.isVisible() {
-		t.Fatalf("/im bogus must be handled without opening modals: %+v", res)
-	}
-	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != api.NoticeWarning || ln.Code != api.NoticeCodeIMUnknown {
-		t.Fatalf("local notice after /im bogus = %+v, want warning im_unknown", ln)
-	}
-	_ = e
 }
 
-func TestIMListUnboundAndBoundFlows(t *testing.T) {
+func TestIMListPoolCRUDFlows(t *testing.T) {
 	fv := &fakeView{}
 	tu := NewTui(fv, WithUserID("uid-test"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
-	// 1. 未绑定场景：显示 not configured 且不渲染解绑行；Enter 进入 4 字段配置表单并保存。
+	// 1. 空渠道池：光标直接落在 + Add channel，不显示 Unbind；Enter 打开 6 字段新增表单（Name + IM Type + 4 QQ 字段）。
 	tu.openIMPicker()
-	plainUnbound := ansi.Strip(tu.imList.View(tu.width, tu.height))
-	if !strings.Contains(plainUnbound, "not configured") || strings.Contains(plainUnbound, imRemoveLabel) {
-		t.Fatalf("unexpected unbound imList View:\n%s", plainUnbound)
+	plainEmpty := ansi.Strip(tu.imList.View(tu.width, tu.height))
+	if !strings.Contains(plainEmpty, imAddLabel) || strings.Contains(plainEmpty, imUnbindLabel) {
+		t.Fatalf("unexpected empty imList View:\n%s", plainEmpty)
+	}
+	if !tu.imList.isAddSelected() {
+		t.Fatalf("empty pool must select + Add channel, index=%d", tu.imList.index)
 	}
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !tu.imPage.isVisible() || tu.imList.isVisible() || tu.imPage.editing || !tu.imPage.returnToList || len(tu.imPage.fields) != 4 {
-		t.Fatalf("Enter on unbound qq must open 4-field imPage, visible=%v editing=%v return=%v fields=%d",
-			tu.imPage.isVisible(), tu.imPage.editing, tu.imPage.returnToList, len(tu.imPage.fields))
+	if !tu.imPage.isVisible() || !tu.imPage.isNew || !tu.imPage.returnToList || len(tu.imPage.fields) != 6 {
+		t.Fatalf("Add channel must open 6-field form, visible=%v isNew=%v return=%v fields=%d",
+			tu.imPage.isVisible(), tu.imPage.isNew, tu.imPage.returnToList, len(tu.imPage.fields))
 	}
-	if tu.imPage.fields[0].key != api.IMFieldAppID {
-		t.Fatalf("first focused field must be app_id, got %q", tu.imPage.fields[0].key)
+	if tu.imPage.fields[0].key != api.IMFieldName || tu.imPage.fields[1].key != api.IMFieldType {
+		t.Fatalf("expected Name then IM Type at top of add form, got %q, %q", tu.imPage.fields[0].key, tu.imPage.fields[1].key)
 	}
+
 	typeStr := func(s string) {
 		for _, r := range s {
 			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
 		}
 	}
+	// 填写显式 Name + AppID + AppSecret + AllowUsers（模拟失败后保留错误再成功）
+	typeStr("qq-main")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> IM Type
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> App ID
 	typeStr("102000001")
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> App Secret
 	typeStr("${QQBOT_APP_SECRET}")
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
-	typeStr("openid-1, openid-2")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> Allow Users
+	typeStr("u1, u2")
 
-	// 保存失败时保持表单打开并内联显示错误
 	fv.saveIMErr = errors.New("app_id conflict")
 	_, failCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ := tu.Update(failCmd())
 	tu = m.(*TUI)
 	if !tu.imPage.isVisible() || !strings.Contains(tu.imPage.errText, "app_id conflict") {
-		t.Fatalf("failed IM save must retain form error, visible=%v err=%q", tu.imPage.isVisible(), tu.imPage.errText)
+		t.Fatalf("failed add must keep error, visible=%v err=%q", tu.imPage.isVisible(), tu.imPage.errText)
 	}
 
-	// 再次提交成功关闭表单
 	fv.saveIMErr = nil
-	_, saveCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ = tu.Update(saveCmd())
+	_, addCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = tu.Update(addCmd())
 	tu = m.(*TUI)
 	if tu.imPage.isVisible() {
-		t.Fatal("imPage must close after successful save")
-	}
-	if len(fv.saveIMCalls) < 1 {
-		t.Fatal("expected SaveIMChannel call")
+		t.Fatal("imPage must close after successful add")
 	}
 	lastSave := fv.saveIMCalls[len(fv.saveIMCalls)-1]
-	if lastSave.agentID != "main" || lastSave.platform != "qq" ||
+	if !lastSave.isNew || lastSave.agentID != "main" || lastSave.name != "qq-main" ||
+		lastSave.vals[api.IMFieldType] != api.IMPlatformQQ ||
 		lastSave.vals[api.IMFieldAppID] != "102000001" ||
-		lastSave.vals[api.IMFieldAppSecret] != "${QQBOT_APP_SECRET}" ||
-		lastSave.vals[api.IMFieldAllowUsers] != "openid-1, openid-2" ||
-		lastSave.vals[api.IMFieldEnabled] != "true" {
-		t.Fatalf("unexpected saveIMCall = %+v", lastSave)
+		lastSave.vals[api.IMFieldAllowUsers] != "u1, u2" {
+		t.Fatalf("unexpected add call = %+v", lastSave)
 	}
 
-	// 2. 已绑定场景：显示对齐列 + Remove 行；e 打开编辑页预填，Esc 返回列表；Down+Enter 触发解绑并保留失败错误。
-	fv.imChannels = []api.IMChannelSummary{{
-		Platform:        "qq",
-		DisplayName:     "QQ Bot",
-		Configured:      true,
-		Enabled:         true,
-		Account:         "102000001",
-		AllowUsersCount: 2,
-	}}
+	// 2. 多渠道池：默认选中 current，显示列对齐与 -> owner；支持 e 编辑 + Esc 返回、Enter 切换绑定、d 删除、Unbind 解绑。
+	fv.imChannels = []api.IMChannelSummary{
+		{Name: "qq-ops", Type: "qq", Enabled: true, Account: "102000002", AllowUsersCount: 1, BoundAgent: "ops"},
+		{Name: "qq-main", Type: "qq", Enabled: true, Account: "102000001", AllowUsersCount: 2, BoundAgent: "main", Current: true},
+	}
 	fv.imFields = map[string]map[string]string{
-		"qq": {
+		"qq-main": {
+			api.IMFieldType:       "qq",
 			api.IMFieldEnabled:    "true",
 			api.IMFieldAppID:      "102000001",
 			api.IMFieldAppSecret:  "${QQBOT_APP_SECRET}",
-			api.IMFieldAllowUsers: "openid-1, openid-2",
+			api.IMFieldAllowUsers: "u1, u2",
 		},
 	}
 	tu.openIMPicker()
-	plainBound := ansi.Strip(tu.imList.View(tu.width, tu.height))
-	for _, want := range []string{"qq", "102000001", "enabled", "allow: 2", imRemoveLabel} {
-		if !strings.Contains(plainBound, want) {
-			t.Fatalf("bound imList View missing %q:\n%s", want, plainBound)
+	if tu.imList.index != 1 {
+		t.Fatalf("initial imList index = %d, want 1 (current)", tu.imList.index)
+	}
+	plainPool := ansi.Strip(tu.imList.View(tu.width, tu.height))
+	for _, want := range []string{"qq-ops", "qq-main", "102000001", "enabled", "allow: 2", "-> ops", "-> main", imAddLabel, imUnbindLabel} {
+		if !strings.Contains(plainPool, want) {
+			t.Fatalf("pool imList View missing %q:\n%s", want, plainPool)
 		}
 	}
+
+	// e 打开 5 字段编辑表单（IM Type + 4 QQ 字段），默认聚焦 App ID
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !tu.imPage.isVisible() || !tu.imPage.editing || tu.imPage.values()[api.IMFieldAppID] != "102000001" {
-		t.Fatalf("e on bound row must open prefilled edit imPage, visible=%v editing=%v vals=%+v",
-			tu.imPage.isVisible(), tu.imPage.editing, tu.imPage.values())
+	if !tu.imPage.isVisible() || tu.imPage.isNew || tu.imPage.channelName != "qq-main" || len(tu.imPage.fields) != 5 || tu.imPage.focus != 1 {
+		t.Fatalf("edit imPage unexpected state: visible=%v isNew=%v name=%q fields=%d focus=%d",
+			tu.imPage.isVisible(), tu.imPage.isNew, tu.imPage.channelName, len(tu.imPage.fields), tu.imPage.focus)
 	}
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if tu.imPage.isVisible() || !tu.imList.isVisible() {
-		t.Fatal("Esc from imPage opened via imList must return to imList")
+		t.Fatal("Esc from edit imPage must return to imList")
 	}
 
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
-	if !tu.imList.isRemoveSelected() {
-		t.Fatalf("Down from bound platform must select remove row, index=%d", tu.imList.index)
-	}
-	fv.removeIMErr = errors.New("disk busy")
-	_, rmFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ = tu.Update(rmFailCmd())
+	// d 删除被占用渠道失败时留在列表并显示错误
+	fv.deleteIMErr = errors.New("unbind it first")
+	_, delFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = tu.Update(delFailCmd())
 	tu = m.(*TUI)
-	if !tu.imList.isVisible() || !strings.Contains(tu.imList.errText, "disk busy") {
-		t.Fatalf("failed remove must stay open with error, visible=%v err=%q", tu.imList.isVisible(), tu.imList.errText)
-	}
-	fv.removeIMErr = nil
-	_, rmOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ = tu.Update(rmOKCmd())
-	tu = m.(*TUI)
-	if tu.imList.isVisible() {
-		t.Fatal("imList must close after successful remove")
-	}
-	if len(fv.removeIMCalls) != 2 || fv.removeIMCalls[1] != "main" {
-		t.Fatalf("removeIMCalls = %+v", fv.removeIMCalls)
+	if !tu.imList.isVisible() || !strings.Contains(tu.imList.errText, "unbind it first") {
+		t.Fatalf("failed delete must stay open with error, visible=%v err=%q", tu.imList.isVisible(), tu.imList.errText)
 	}
 
-	// 窄终端渲染不崩溃且保留平台名与解绑行
+	// Up 到 qq-ops -> Enter 触发 BindIMChannel
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp})
+	_, bindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = tu.Update(bindCmd())
+	tu = m.(*TUI)
+	if len(fv.bindIMCalls) != 1 || fv.bindIMCalls[0] != [2]string{"main", "qq-ops"} {
+		t.Fatalf("bindIMCalls = %+v", fv.bindIMCalls)
+	}
+
+	// 打开列表 -> Down 到 + Add channel -> Down 到 × Unbind IM channel -> Enter 解绑
 	tu.openIMPicker()
-	narrow := ansi.Strip(tu.imList.View(34, 14))
-	if !strings.Contains(narrow, "qq") || !strings.Contains(narrow, imRemoveLabel) {
-		t.Fatalf("narrow imList View degraded improperly:\n%s", narrow)
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> + Add channel
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> × Unbind IM channel
+	if !tu.imList.isUnbindSelected() {
+		t.Fatalf("expected unbind selected, index=%d", tu.imList.index)
+	}
+	_, unbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = tu.Update(unbindCmd())
+	tu = m.(*TUI)
+	if len(fv.unbindIMCalls) != 1 || fv.unbindIMCalls[0] != "main" {
+		t.Fatalf("unbindIMCalls = %+v", fv.unbindIMCalls)
+	}
+
+	// 窄终端渲染不崩溃且保留 name / type / add / unbind
+	tu.openIMPicker()
+	narrow := ansi.Strip(tu.imList.View(34, 16))
+	for _, want := range []string{"qq-main", "qq", imAddLabel, imUnbindLabel} {
+		if !strings.Contains(narrow, want) {
+			t.Fatalf("narrow imList View missing %q:\n%s", want, narrow)
+		}
 	}
 	assertNoWideLine(t, narrow, 34)
+}
+
+func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
+	// 临时注册第二个平台以验证切换 IM Type 时动态重排专属字段并保留已填草稿。
+	origSpecs := imFieldSpecsByType["telegram"]
+	imFieldSpecsByType["telegram"] = []configFieldSpec{
+		{"bot_token", "Bot Token", "123456:ABC...", nil},
+		{api.IMFieldAllowUsers, "Allow Users", "user_id1, user_id2", nil},
+		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
+	}
+	t.Cleanup(func() {
+		if origSpecs == nil {
+			delete(imFieldSpecsByType, "telegram")
+		} else {
+			imFieldSpecsByType["telegram"] = origSpecs
+		}
+	})
+
+	fv := &fakeView{}
+	tu := NewTui(fv, WithUserID("uid-test"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	types := []api.IMTypeSpec{
+		{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
+		{Type: "telegram", DisplayName: "Telegram"},
+	}
+	tu.imPage.openAdd("main", types, false)
+
+	typeStr := func(s string) {
+		for _, r := range s {
+			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	typeStr("my-bot")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> IM Type
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> App ID
+	typeStr("102000001")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> App Secret
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> Allow Users
+	typeStr("u1, u2")
+
+	// 回到 IM Type，按 Right 切换到 telegram
+	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
+	if tu.imPage.currentType != "telegram" || len(tu.imPage.fields) != 5 {
+		t.Fatalf("after switching to telegram: type=%q fields=%d", tu.imPage.currentType, len(tu.imPage.fields))
+	}
+	if tu.imPage.fields[2].key != "bot_token" {
+		t.Fatalf("telegram field[2] = %q, want bot_token", tu.imPage.fields[2].key)
+	}
+	if vals := tu.imPage.values(); vals[api.IMFieldName] != "my-bot" || vals[api.IMFieldAllowUsers] != "u1, u2" {
+		t.Fatalf("shared draft lost after type switch: %+v", vals)
+	}
+	if tu.imPage.focus != tu.imPage.typeFieldIndex() {
+		t.Fatalf("focus must stay on IM Type after switch, got %d", tu.imPage.focus)
+	}
+
+	// 切回 qq，之前的 App ID 仍在草稿中恢复
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if tu.imPage.currentType != api.IMPlatformQQ || tu.imPage.values()[api.IMFieldAppID] != "102000001" {
+		t.Fatalf("QQ draft lost after switching back: type=%q vals=%+v", tu.imPage.currentType, tu.imPage.values())
+	}
 }
 
 func TestIMModalPasteAndNotices(t *testing.T) {
@@ -196,8 +263,9 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 	}
 	tu.imList.visible = false
 
-	// imPage: AppID 粘贴覆盖；AllowUsers 粘贴追加（保留原值）；busy 时拦截粘贴。
-	tu.imPage.open("main", "qq", "QQ Bot", true, map[string]string{
+	// imPage: AppID 粘贴覆盖；AllowUsers 粘贴追加；busy 忽略粘贴。
+	tu.imPage.openEdit("main", "qq-main", nil, map[string]string{
+		api.IMFieldType:       "qq",
 		api.IMFieldAppID:      "old-id",
 		api.IMFieldAppSecret:  "old-sec",
 		api.IMFieldAllowUsers: "u1, ",
@@ -224,11 +292,13 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 		params map[string]string
 		want   string
 	}{
-		{api.NoticeCodeIMSaved, map[string]string{"agent": "main", "platform": "qq", "enabled": "true"}, "saved IM channel qq for agent main (enabled, restart serve to apply)"},
-		{api.NoticeCodeIMSaved, map[string]string{"agent": "main", "platform": "qq", "enabled": "false"}, "saved IM channel qq for agent main (disabled, restart serve to apply)"},
-		{api.NoticeCodeIMRemoved, map[string]string{"agent": "main"}, "removed IM channel for agent main (restart serve to apply)"},
-		{api.NoticeCodeIMUnknown, map[string]string{"platform": "slack"}, "unknown IM platform slack, use /im to list them"},
-		{api.NoticeCodeIMSaveFailed, map[string]string{"err": "boom"}, "failed to save IM channel: boom"},
+		{api.NoticeCodeIMBound, map[string]string{"agent": "main", "name": "qq-main"}, "bound agent main to IM channel qq-main (restart serve to apply)"},
+		{api.NoticeCodeIMUnbound, map[string]string{"agent": "main"}, "unbound IM channel for agent main (restart serve to apply)"},
+		{api.NoticeCodeIMAdded, map[string]string{"agent": "main", "name": "qq-main", "type": "qq"}, "added IM channel qq-main (qq) and bound to main (restart serve to apply)"},
+		{api.NoticeCodeIMUpdated, map[string]string{"name": "qq-main", "type": "qq"}, "updated IM channel qq-main (qq) (restart serve to apply)"},
+		{api.NoticeCodeIMDeleted, map[string]string{"name": "qq-main"}, "deleted IM channel qq-main (restart serve to apply)"},
+		{api.NoticeCodeIMUnknown, map[string]string{"name": "missing"}, "unknown IM channel missing, use /im to list them"},
+		{api.NoticeCodeIMSaveFailed, map[string]string{"err": "boom"}, "failed to update IM channel: boom"},
 	}
 	for _, tc := range cases {
 		if got := noticeText(tc.code, tc.params); got != tc.want {

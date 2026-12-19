@@ -220,7 +220,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.recalcComponentSize()
 		return t, nil
 
-	case imRemovedMsg:
+	case imListActionMsg:
 		il := t.imList
 		il.busy = false
 		if m.err != nil {

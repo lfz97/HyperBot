@@ -3,9 +3,12 @@ package boot
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"HyperBot/service/api"
@@ -71,7 +74,7 @@ func BootServe() error {
 		return err
 	}
 	if len(bindings) == 0 {
-		return fmt.Errorf("no enabled IM channels configured in %s", env.ConfigPath)
+		return fmt.Errorf("no enabled and bound IM channels configured in %s", env.ConfigPath)
 	}
 	if err := gw.AttachChannels(bindings); err != nil {
 		return err
@@ -95,28 +98,38 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 		return nil, nil
 	}
 	var bindings []gateway.ChannelBinding
-	for i, qc := range cfg.Channels.QQ {
-		if !qc.Enabled {
+	for _, agentID := range slices.Sorted(maps.Keys(cfg.IMBindings)) {
+		chName := strings.TrimSpace(cfg.IMBindings[agentID])
+		chCfg, ok := cfg.Channels[chName]
+		if !ok {
+			return nil, fmt.Errorf("im_bindings[%q]: unknown channel %q", agentID, chName)
+		}
+		if !chCfg.Enabled {
 			continue
 		}
-		secret := gateway.ResolveSecret(qc.AppSecret)
-		if secret == "" {
-			return nil, fmt.Errorf("channels.qq[%d]: app_secret resolved to empty value", i)
+		switch chCfg.Type {
+		case api.IMPlatformQQ:
+			secret := gateway.ResolveSecret(chCfg.AppSecret)
+			if secret == "" {
+				return nil, fmt.Errorf("channels[%q]: app_secret resolved to empty value", chName)
+			}
+			ch, err := qqbot.New(qqbot.Config{
+				ID:        "qq:" + chCfg.AppID,
+				AppID:     chCfg.AppID,
+				AppSecret: secret,
+				Logger:    logf,
+			})
+			if err != nil {
+				return nil, err
+			}
+			bindings = append(bindings, gateway.ChannelBinding{
+				Channel:    ch,
+				AgentID:    agentID,
+				AllowUsers: chCfg.AllowUsers,
+			})
+		default:
+			return nil, fmt.Errorf("channels[%q]: unsupported type %q", chName, chCfg.Type)
 		}
-		ch, err := qqbot.New(qqbot.Config{
-			ID:        "qq:" + qc.AppID,
-			AppID:     qc.AppID,
-			AppSecret: secret,
-			Logger:    logf,
-		})
-		if err != nil {
-			return nil, err
-		}
-		bindings = append(bindings, gateway.ChannelBinding{
-			Channel:    ch,
-			AgentID:    qc.Agent,
-			AllowUsers: qc.AllowUsers,
-		})
 	}
 	return bindings, nil
 }

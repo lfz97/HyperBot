@@ -443,7 +443,7 @@ func (m *imManager) refreshAllowUsersIfChanged() {
 		return
 	}
 	var partial struct {
-		Channels ChannelsConfig `json:"channels"`
+		Channels map[string]IMChannelConfig `json:"channels"`
 	}
 	if err := json.Unmarshal(data, &partial); err != nil {
 		log.Default.Warnf("im allow_users hot-reload skipped (invalid %s): %v", DefaultConfigFile, err)
@@ -454,8 +454,11 @@ func (m *imManager) refreshAllowUsersIfChanged() {
 		allow    map[string]struct{}
 		allowAll bool
 	}
-	updates := make(map[string]allowEntry, len(partial.Channels.QQ))
-	for _, ch := range partial.Channels.QQ {
+	updates := make(map[string]allowEntry, len(partial.Channels))
+	for _, ch := range partial.Channels {
+		if strings.ToLower(strings.TrimSpace(ch.Type)) != api.IMPlatformQQ {
+			continue
+		}
 		appID := strings.TrimSpace(ch.AppID)
 		if appID == "" {
 			continue

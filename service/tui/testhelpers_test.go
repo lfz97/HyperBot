@@ -35,12 +35,17 @@ type fakeView struct {
 	switchModelErr      error
 	saveModelCalls      []fakeSaveModelCall
 	saveModelErr        error
+	imTypes             []api.IMTypeSpec
 	imChannels          []api.IMChannelSummary
 	imFields            map[string]map[string]string
+	bindIMCalls         [][2]string
+	bindIMErr           error
+	unbindIMCalls       []string
+	unbindIMErr         error
 	saveIMCalls         []fakeSaveIMCall
 	saveIMErr           error
-	removeIMCalls       []string
-	removeIMErr         error
+	deleteIMCalls       []string
+	deleteIMErr         error
 	denyNew             bool
 	denyClear           bool
 	newCalls            int
@@ -207,48 +212,53 @@ func (f *fakeView) SaveModelPreset(agentID, preset string, vals map[string]strin
 }
 
 type fakeSaveIMCall struct {
-	agentID  string
-	platform string
-	vals     map[string]string
+	agentID string
+	name    string
+	vals    map[string]string
+	isNew   bool
 }
 
+func (f *fakeView) IMTypes() []api.IMTypeSpec {
+	if f.imTypes != nil {
+		return append([]api.IMTypeSpec(nil), f.imTypes...)
+	}
+	return []api.IMTypeSpec{{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"}}
+}
 func (f *fakeView) IMChannels(agentID string) []api.IMChannelSummary {
 	if f.imChannels != nil {
 		return append([]api.IMChannelSummary(nil), f.imChannels...)
 	}
-	return []api.IMChannelSummary{{
-		Platform:    api.IMPlatformQQ,
-		DisplayName: "QQ Bot",
-	}}
+	return nil
 }
-func (f *fakeView) IMChannelFields(agentID, platform string) (map[string]string, bool) {
+func (f *fakeView) IMChannelFields(name string) (map[string]string, bool) {
 	if f.imFields != nil {
-		if fields, ok := f.imFields[platform]; ok {
+		if fields, ok := f.imFields[name]; ok {
 			return maps.Clone(fields), true
 		}
 		return nil, false
 	}
-	if strings.ToLower(strings.TrimSpace(platform)) != api.IMPlatformQQ {
-		return nil, false
-	}
-	return map[string]string{
-		api.IMFieldEnabled:    "true",
-		api.IMFieldAppID:      "",
-		api.IMFieldAppSecret:  "",
-		api.IMFieldAllowUsers: "",
-	}, true
+	return nil, false
 }
-func (f *fakeView) SaveIMChannel(agentID, platform string, vals map[string]string) error {
+func (f *fakeView) BindIMChannel(agentID, name string) error {
+	f.bindIMCalls = append(f.bindIMCalls, [2]string{agentID, name})
+	return f.bindIMErr
+}
+func (f *fakeView) UnbindIMChannel(agentID string) error {
+	f.unbindIMCalls = append(f.unbindIMCalls, agentID)
+	return f.unbindIMErr
+}
+func (f *fakeView) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error {
 	f.saveIMCalls = append(f.saveIMCalls, fakeSaveIMCall{
-		agentID:  agentID,
-		platform: platform,
-		vals:     maps.Clone(vals),
+		agentID: agentID,
+		name:    name,
+		vals:    maps.Clone(vals),
+		isNew:   isNew,
 	})
 	return f.saveIMErr
 }
-func (f *fakeView) RemoveIMChannel(agentID string) error {
-	f.removeIMCalls = append(f.removeIMCalls, agentID)
-	return f.removeIMErr
+func (f *fakeView) DeleteIMChannel(name string) error {
+	f.deleteIMCalls = append(f.deleteIMCalls, name)
+	return f.deleteIMErr
 }
 
 func (f *fakeView) Reload(agentID string) error {

@@ -68,13 +68,12 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().AgentID, args)}
 	}},
-	{"/im", "configure IM channel for current agent (/im [platform])", true, func(t *TUI, args string) slashResult {
+	{"/im", "bind, edit, or add an IM channel (/im [name])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openIMPicker()
 			return slashResult{handled: true}
 		}
-		t.openIMPlatformForm(t.currentTarget().AgentID, args)
-		return slashResult{handled: true}
+		return slashResult{handled: true, cmd: t.bindIMChannelCmd(t.currentTarget().AgentID, args)}
 	}},
 	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
 		var targetID string

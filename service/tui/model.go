@@ -61,13 +61,13 @@ type modelSwitchedMsg struct {
 // modelSavedMsg 携带 /model 新增或编辑预设的执行结果（与 configAppliedMsg 共用处理分支）。
 type modelSavedMsg = configAppliedMsg
 
-// imSavedMsg 携带 /im 保存渠道配置的执行结果。
+// imSavedMsg 携带 /im 新增或编辑渠道配置的执行结果。
 type imSavedMsg struct {
 	err error
 }
 
-// imRemovedMsg 携带 /im 解绑渠道配置的执行结果。
-type imRemovedMsg struct {
+// imListActionMsg 携带 /im 列表操作（绑定、解绑、删除）的执行结果。
+type imListActionMsg struct {
 	err error
 }
 

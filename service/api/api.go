@@ -51,8 +51,11 @@ const (
 	NoticeCodeModelUnknown      = "model_unknown"
 	NoticeCodeModelSwitchFailed = "model_switch_failed"
 
-	NoticeCodeIMSaved      = "im_saved"
-	NoticeCodeIMRemoved    = "im_removed"
+	NoticeCodeIMBound      = "im_bound"
+	NoticeCodeIMUnbound    = "im_unbound"
+	NoticeCodeIMAdded      = "im_added"
+	NoticeCodeIMUpdated    = "im_updated"
+	NoticeCodeIMDeleted    = "im_deleted"
 	NoticeCodeIMUnknown    = "im_unknown"
 	NoticeCodeIMSaveFailed = "im_save_failed"
 
@@ -113,6 +116,8 @@ const (
 )
 
 const (
+	IMFieldName       = "name"
+	IMFieldType       = "type"
 	IMFieldEnabled    = "enabled"
 	IMFieldAppID      = "app_id"
 	IMFieldAppSecret  = "app_secret"
@@ -198,15 +203,22 @@ type ModelPreset struct {
 	Current       bool   `json:"current,omitempty"`
 }
 
-// IMChannelSummary 描述 /im 选择浮层中的单个脱敏 IM 渠道摘要（不含密钥）。
+// IMTypeSpec 描述网关支持的单个 IM 渠道类型元数据。
+type IMTypeSpec struct {
+	Type        string `json:"type"`
+	DisplayName string `json:"displayName"`
+}
+
+// IMChannelSummary 描述 /im 选择浮层中的单个脱敏命名 IM 渠道摘要（不含密钥）。
 type IMChannelSummary struct {
-	Platform        string `json:"platform"`
-	DisplayName     string `json:"displayName"`
-	Configured      bool   `json:"configured,omitempty"`
-	Enabled         bool   `json:"enabled,omitempty"`
+	Name            string `json:"name"`
+	Type            string `json:"type"`
+	Enabled         bool   `json:"enabled"`
 	Account         string `json:"account,omitempty"`
 	AllowUsersCount int    `json:"allowUsersCount,omitempty"`
 	AllowAll        bool   `json:"allowAll,omitempty"`
+	BoundAgent      string `json:"boundAgent,omitempty"`
+	Current         bool   `json:"current,omitempty"`
 }
 
 // ConfigState 描述启动配置阶段与预填字段快照。
@@ -283,10 +295,13 @@ type Client interface {
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error
 	SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error
+	IMTypes() []IMTypeSpec
 	IMChannels(agentID string) []IMChannelSummary
-	IMChannelFields(agentID, platform string) (map[string]string, bool)
-	SaveIMChannel(agentID, platform string, vals map[string]string) error
-	RemoveIMChannel(agentID string) error
+	IMChannelFields(name string) (map[string]string, bool)
+	BindIMChannel(agentID, name string) error
+	UnbindIMChannel(agentID string) error
+	SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error
+	DeleteIMChannel(name string) error
 	Reload(agentID string) error
 	CreateAgent(name string) (string, error)
 }

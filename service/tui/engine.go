@@ -146,16 +146,30 @@ func (t *TUI) saveModelPresetCmd(agentID, preset string, vals map[string]string,
 	}
 }
 
-// saveIMChannelCmd 异步校验并保存当前 Agent 的唯一 IM 渠道配置。
-func (t *TUI) saveIMChannelCmd(agentID, platform string, vals map[string]string) tea.Cmd {
+// bindIMChannelCmd 异步将当前 Agent 绑定或切换到指定命名 IM 渠道。
+func (t *TUI) bindIMChannelCmd(agentID, name string) tea.Cmd {
 	return func() tea.Msg {
-		return imSavedMsg{err: t.engine.SaveIMChannel(agentID, platform, vals)}
+		return imListActionMsg{err: t.engine.BindIMChannel(agentID, name)}
 	}
 }
 
-// removeIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
-func (t *TUI) removeIMChannelCmd(agentID string) tea.Cmd {
+// unbindIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
+func (t *TUI) unbindIMChannelCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
-		return imRemovedMsg{err: t.engine.RemoveIMChannel(agentID)}
+		return imListActionMsg{err: t.engine.UnbindIMChannel(agentID)}
+	}
+}
+
+// saveIMChannelCmd 异步新增（并绑定）或编辑命名 IM 渠道配置。
+func (t *TUI) saveIMChannelCmd(agentID, name string, vals map[string]string, isNew bool) tea.Cmd {
+	return func() tea.Msg {
+		return imSavedMsg{err: t.engine.SaveIMChannel(agentID, name, vals, isNew)}
+	}
+}
+
+// deleteIMChannelCmd 异步删除未被绑定的命名 IM 渠道。
+func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
+	return func() tea.Msg {
+		return imListActionMsg{err: t.engine.DeleteIMChannel(name)}
 	}
 }

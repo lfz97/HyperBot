@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"HyperBot/service/api"
@@ -11,42 +12,82 @@ import (
 
 const (
 	imFormBoxWidth    = 84
-	imFormBoxHeight   = 20
+	imFormBoxHeight   = 22
 	imFormMinTextW    = 30
 	imFormLabelW      = 13
 	imFormValueW      = 56
-	imFormHint        = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
+	imFormAddHint     = "←/→ switch type/toggle · tab/↑/↓ move · enter save & bind · esc back"
+	imFormEditHint    = "←/→ switch type/toggle · tab/↑/↓ move · enter save · esc back"
 	imFormRestartHint = "serve mode: allow_users hot-reloads; other changes require restarting serve"
 )
 
-// imQQFieldSpecs 定义 QQ 官方 Bot 配置表单字段顺序（文本输入在前便于打开即输入，布尔开关放最后）。
-var imQQFieldSpecs = []configFieldSpec{
-	{api.IMFieldAppID, "App ID", "e.g. 102000001", nil},
-	{api.IMFieldAppSecret, "App Secret", "secret or ${QQBOT_APP_SECRET}", nil},
-	{api.IMFieldAllowUsers, "Allow Users", "openid1, openid2 (empty=reply openid, *=all)", nil},
-	{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
+var (
+	imNameFieldSpec = configFieldSpec{api.IMFieldName, "Name", "e.g. qq-main (empty: auto)", nil}
+
+	// imQQFieldSpecs 定义 QQ 官方 Bot 配置表单字段顺序（文本输入在前，布尔开关放最后）。
+	imQQFieldSpecs = []configFieldSpec{
+		{api.IMFieldAppID, "App ID", "e.g. 102000001", nil},
+		{api.IMFieldAppSecret, "App Secret", "secret or ${QQBOT_APP_SECRET}", nil},
+		{api.IMFieldAllowUsers, "Allow Users", "openid1, openid2 (empty=reply openid, *=all)", nil},
+		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
+	}
+
+	// imFieldSpecsByType 按 IM 类型映射专属表单字段，方便后续接入更多渠道时即插即用。
+	imFieldSpecsByType = map[string][]configFieldSpec{
+		api.IMPlatformQQ: imQQFieldSpecs,
+	}
+)
+
+func imTypeFieldSpecs(imType string) []configFieldSpec {
+	if specs, ok := imFieldSpecsByType[strings.ToLower(strings.TrimSpace(imType))]; ok {
+		return specs
+	}
+	return imQQFieldSpecs
 }
 
-func buildIMFields(platform string) []*configField {
-	specs := imQQFieldSpecs
-	if strings.ToLower(strings.TrimSpace(platform)) != api.IMPlatformQQ {
-		return nil
+func normalizeIMTypes(types []api.IMTypeSpec, ensureType string) []api.IMTypeSpec {
+	out := make([]api.IMTypeSpec, 0, len(types)+1)
+	seen := make(map[string]bool, len(types)+1)
+	for _, ts := range types {
+		t := strings.ToLower(strings.TrimSpace(ts.Type))
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		label := strings.TrimSpace(ts.DisplayName)
+		if label == "" {
+			label = t
+		}
+		out = append(out, api.IMTypeSpec{Type: t, DisplayName: label})
 	}
-	fields := make([]*configField, 0, len(specs))
-	for _, spec := range specs {
-		fields = append(fields, newConfigField(spec))
+	if len(out) == 0 {
+		out = append(out, api.IMTypeSpec{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"})
+		seen[api.IMPlatformQQ] = true
 	}
-	return fields
+	if extra := strings.ToLower(strings.TrimSpace(ensureType)); extra != "" && !seen[extra] {
+		out = append(out, api.IMTypeSpec{Type: extra, DisplayName: extra})
+	}
+	return out
 }
 
-// imPage 维护单个 Agent 的 IM 渠道配置/编辑表单状态与渲染（复用 configField）。
+func imTypeChoices(types []api.IMTypeSpec) []string {
+	choices := make([]string, len(types))
+	for i, ts := range types {
+		choices[i] = ts.Type
+	}
+	return choices
+}
+
+// imPage 维护 IM 渠道新增与编辑表单（支持按 IM Type 动态切换专属字段并保留已填草稿）。
 type imPage struct {
 	agentID      string
-	platform     string
-	displayName  string
-	editing      bool
+	channelName  string
+	types        []api.IMTypeSpec
+	currentType  string
+	isNew        bool
 	returnToList bool
 	fields       []*configField
+	draft        map[string]string
 	focus        int
 	errText      string
 	visible      bool
@@ -54,29 +95,46 @@ type imPage struct {
 }
 
 func newIMPage() *imPage {
-	return &imPage{
-		fields: buildIMFields(api.IMPlatformQQ),
+	p := &imPage{
+		types:       normalizeIMTypes(nil, ""),
+		currentType: api.IMPlatformQQ,
+		draft:       make(map[string]string),
 	}
+	p.rebuildFields()
+	return p
 }
 
-func (p *imPage) open(agentID, platform, displayName string, editing bool, prefill map[string]string, returnToList bool) {
-	p.agentID = strings.TrimSpace(agentID)
-	p.platform = strings.ToLower(strings.TrimSpace(platform))
-	p.displayName = strings.TrimSpace(displayName)
-	if p.displayName == "" {
-		p.displayName = p.platform
+func (p *imPage) typeFieldIndex() int {
+	if p.isNew {
+		return 1
 	}
-	p.editing = editing
-	p.returnToList = returnToList
-	p.fields = buildIMFields(p.platform)
-	p.errText = ""
-	p.busy = false
-	p.focus = 0
-	for _, f := range p.fields {
+	return 0
+}
+
+func (p *imPage) rebuildFields() {
+	var fields []*configField
+	if p.isNew {
+		fields = append(fields, newConfigField(imNameFieldSpec))
+	}
+	typeSpec := configFieldSpec{
+		key:     api.IMFieldType,
+		label:   "IM Type",
+		choices: imTypeChoices(p.types),
+	}
+	fields = append(fields, newConfigField(typeSpec))
+	for _, spec := range imTypeFieldSpecs(p.currentType) {
+		fields = append(fields, newConfigField(spec))
+	}
+
+	for _, f := range fields {
 		if f.isChoice() {
+			target := p.draft[f.key]
+			if f.key == api.IMFieldType {
+				target = p.currentType
+			}
 			f.choiceIdx = 0
 			for i, c := range f.choices {
-				if c == prefill[f.key] {
+				if c == target {
 					f.choiceIdx = i
 					break
 				}
@@ -84,11 +142,82 @@ func (p *imPage) open(agentID, platform, displayName string, editing bool, prefi
 			continue
 		}
 		f.input.Reset()
-		f.input.SetValue(prefill[f.key])
+		f.input.SetValue(p.draft[f.key])
 		f.input.Blur()
 	}
+	p.fields = fields
+}
+
+func (p *imPage) saveDraft() {
+	if p.draft == nil {
+		p.draft = make(map[string]string)
+	}
+	for _, f := range p.fields {
+		p.draft[f.key] = f.value()
+	}
+}
+
+func (p *imPage) rebuildForType(nextType string) {
+	nextType = strings.ToLower(strings.TrimSpace(nextType))
+	if nextType == "" || nextType == p.currentType {
+		return
+	}
+	p.saveDraft()
+	p.currentType = nextType
+	p.draft[api.IMFieldType] = nextType
+	p.rebuildFields()
+	p.focus = p.typeFieldIndex()
+}
+
+func (p *imPage) openAdd(agentID string, types []api.IMTypeSpec, returnToList bool) {
+	p.agentID = strings.TrimSpace(agentID)
+	p.channelName = ""
+	p.types = normalizeIMTypes(types, "")
+	p.currentType = p.types[0].Type
+	p.isNew = true
+	p.returnToList = returnToList
+	p.draft = map[string]string{
+		api.IMFieldType:    p.currentType,
+		api.IMFieldEnabled: "true",
+	}
+	p.errText = ""
+	p.busy = false
+	p.rebuildFields()
+	p.focus = 0
 	if len(p.fields) > 0 && !p.fields[0].isChoice() {
 		p.fields[0].input.Focus()
+	}
+	p.visible = true
+}
+
+func (p *imPage) openEdit(agentID, name string, types []api.IMTypeSpec, prefill map[string]string, returnToList bool) {
+	p.agentID = strings.TrimSpace(agentID)
+	p.channelName = strings.TrimSpace(name)
+	initialType := strings.ToLower(strings.TrimSpace(prefill[api.IMFieldType]))
+	if initialType == "" {
+		initialType = api.IMPlatformQQ
+	}
+	p.types = normalizeIMTypes(types, initialType)
+	p.currentType = initialType
+	p.isNew = false
+	p.returnToList = returnToList
+	p.draft = maps.Clone(prefill)
+	if p.draft == nil {
+		p.draft = make(map[string]string)
+	}
+	p.draft[api.IMFieldType] = initialType
+	if p.draft[api.IMFieldEnabled] == "" {
+		p.draft[api.IMFieldEnabled] = "true"
+	}
+	p.errText = ""
+	p.busy = false
+	p.rebuildFields()
+	p.focus = 0
+	if len(p.fields) > 1 {
+		p.focus = 1
+	}
+	if len(p.fields) > p.focus && !p.fields[p.focus].isChoice() {
+		p.fields[p.focus].input.Focus()
 	}
 	p.visible = true
 }
@@ -120,12 +249,15 @@ func (p *imPage) values() map[string]string {
 	return vals
 }
 
-func (p *imPage) title() string {
-	verb := "Configure IM"
-	if p.editing {
-		verb = "Edit IM"
+func (p *imPage) titleAndHint() (string, string) {
+	if p.isNew {
+		return "Add IM Channel", imFormAddHint
 	}
-	return fmt.Sprintf("%s · %s (%s)", verb, p.displayName, p.agentID)
+	title := "Edit IM Channel"
+	if p.channelName != "" {
+		title = "Edit IM Channel · " + p.channelName
+	}
+	return title, imFormEditHint
 }
 
 // View 渲染水平居中的 IM 渠道配置表单内容。
@@ -133,9 +265,14 @@ func (p *imPage) View(termWidth, termHeight int) string {
 	textW, _ := modalTextBounds(imFormBoxWidth, imFormBoxHeight, imFormMinTextW, termWidth, termHeight)
 	valueW := max(min(imFormValueW, textW-configFieldW-imFormLabelW-1), 10)
 
-	styledTitle := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render(p.title())
+	title, hint := p.titleAndHint()
+	styledTitle := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render(title)
 	lines := []string{styledTitle, ""}
+	sepIdx := p.typeFieldIndex() + 1
 	for i, f := range p.fields {
+		if i == sepIdx {
+			lines = append(lines, "")
+		}
 		if !f.isChoice() {
 			f.input.SetWidth(modalInputInternalW)
 		}
@@ -152,13 +289,13 @@ func (p *imPage) View(termWidth, termHeight int) string {
 		lines = append(lines, renderModalError(p.errText, textW)...)
 	}
 	lines = append(lines, "",
-		lipgloss.NewStyle().Foreground(cFgMuted).Render(imFormHint),
+		lipgloss.NewStyle().Foreground(cFgMuted).Render(hint),
 		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(imFormRestartHint),
 	)
 	return centerModalLines(lines, textW)
 }
 
-// handleKey 模态接管 IM 配置表单的焦点切换、字段编辑与保存提交。
+// handleKey 模态接管 IM 配置表单的焦点切换、类型切换、字段编辑与保存提交。
 func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
@@ -187,7 +324,12 @@ func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		p.busy = true
 		p.errText = ""
-		return t, t.saveIMChannelCmd(p.agentID, p.platform, p.values())
+		vals := p.values()
+		name := p.channelName
+		if p.isNew {
+			name = vals[api.IMFieldName]
+		}
+		return t, t.saveIMChannelCmd(p.agentID, name, vals, p.isNew)
 	default:
 		if len(p.fields) == 0 {
 			return t, nil
@@ -199,6 +341,11 @@ func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				f.moveChoice(-1)
 			case "right", "space", " ":
 				f.moveChoice(1)
+			default:
+				return t, nil
+			}
+			if f.key == api.IMFieldType {
+				p.rebuildForType(f.value())
 			}
 			return t, nil
 		}

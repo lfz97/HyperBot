@@ -60,7 +60,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.
-  - `/im` / `/im <platform>` — configure, edit, or remove the current agent's unique IM channel (e.g. `qq`) in `gateway.json` without manual editing.
+  - `/im` / `/im <name>` — bind, edit, delete, unbind, or add named IM channels in `gateway.json` (`channels` + `im_bindings`) without manual editing; supports selecting the IM type when adding/editing.
   - `/reload` / `/reload all` — reload config, agent packages, MCP, skills, and personas once the targeted agent(s) are idle.
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns, or choose `+ Add agent` in the picker to create and switch to a new agent.
   - `/resume` / `/resume all` — switch/restore sessions (`Tab` toggles current vs. all workspaces).

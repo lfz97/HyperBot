@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
@@ -656,12 +657,17 @@ func TestIMEmptyAllowUsersRepliesOpenIDAndWildcardAllows(t *testing.T) {
 
 func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
 	cfg := multiAgentIMTestConfig()
-	cfg.Channels.QQ = []QQChannelConfig{{
-		Enabled:   true,
-		AppID:     "102000009",
-		AppSecret: "sec-hot",
-		Agent:     "main",
-	}}
+	cfg.Channels = map[string]IMChannelConfig{
+		"qq-hot": {
+			Type:      api.IMPlatformQQ,
+			Enabled:   true,
+			AppID:     "102000009",
+			AppSecret: "sec-hot",
+		},
+	}
+	cfg.IMBindings = map[string]string{
+		"main": "qq-hot",
+	}
 	store, cfgPath := newTestConfigStore(t, cfg)
 	mainEng := newFakeEngine()
 	called := make(chan string, 4)
@@ -705,7 +711,9 @@ func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
 	writeCfg := func(allow []string) {
 		t.Helper()
 		next := cfg.Clone()
-		next.Channels.QQ[0].AllowUsers = allow
+		entry := next.Channels["qq-hot"]
+		entry.AllowUsers = allow
+		next.Channels["qq-hot"] = entry
 		data, err := json.MarshalIndent(next, "", "  ")
 		if err != nil {
 			t.Fatal(err)

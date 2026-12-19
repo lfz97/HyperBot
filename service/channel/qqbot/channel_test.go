@@ -338,3 +338,183 @@ func TestWebSocketLifecycleReconnectResumeAndFatal(t *testing.T) {
 		t.Fatal("expected C2C_MESSAGE_CREATE inbound message")
 	}
 }
+
+func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
+	var mu sync.Mutex
+	var reqLog []string
+	var panels []qqPanelRecord
+	var lastCreate map[string]any
+	var lastUpdate map[string]any
+	nextID := 1
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/app/getAppAccessToken" {
+			_, _ = w.Write([]byte(`{"access_token":"tok-panel","expires_in":7200}`))
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		reqLog = append(reqLog, r.Method+" "+r.URL.RequestURI())
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/panels":
+			if got := r.URL.Query().Get("scope"); got != "c2c" {
+				t.Errorf("GET /v2/panels scope = %q, want c2c", got)
+			}
+			cursor := r.URL.Query().Get("cursor")
+			if cursor == "" {
+				// 第一页放一个其他备注的面板，强制客户端翻到第二页。
+				_ = json.NewEncoder(w).Encode(qqListPanelsResponse{
+					Records: []qqPanelRecord{{
+						PanelID:    "p-other",
+						Scope:      "c2c",
+						TargetType: "all",
+						Panel:      qqPanel{Remark: "other:bot", Items: []qqPanelItem{{Type: "command", Name: "/other"}}},
+						Version:    1,
+					}},
+					NextCursor: "cur-2",
+					IsEnd:      false,
+				})
+				return
+			}
+			if cursor != "cur-2" {
+				t.Errorf("unexpected cursor %q", cursor)
+			}
+			_ = json.NewEncoder(w).Encode(qqListPanelsResponse{
+				Records:    append([]qqPanelRecord(nil), panels...),
+				NextCursor: "",
+				IsEnd:      true,
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/panels":
+			var body struct {
+				Scope      string  `json:"scope"`
+				TargetType string  `json:"target_type"`
+				Panel      qqPanel `json:"panel"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode POST body: %v", err)
+			}
+			var raw map[string]any
+			rawBytes, _ := json.Marshal(body)
+			_ = json.Unmarshal(rawBytes, &raw)
+			lastCreate = raw
+
+			id := "p-hyperbot-" + string(rune('0'+nextID))
+			nextID++
+			panels = append(panels, qqPanelRecord{
+				PanelID:    id,
+				Scope:      body.Scope,
+				TargetType: body.TargetType,
+				Panel:      body.Panel,
+				Version:    body.Panel.Version,
+			})
+			_ = json.NewEncoder(w).Encode(qqCreatePanelResponse{PanelID: id})
+
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/panels/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v2/panels/")
+			var body struct {
+				Panel qqPanel `json:"panel"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode PUT body: %v", err)
+			}
+			rawBytes, _ := json.Marshal(body)
+			_ = json.Unmarshal(rawBytes, &lastUpdate)
+			found := false
+			for i := range panels {
+				if panels[i].PanelID == id {
+					panels[i].Panel = body.Panel
+					panels[i].Version = body.Panel.Version
+					found = true
+				}
+			}
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"err_code":40030001,"message":"panel not found"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ch, err := New(Config{ID: "qq:panel", AppID: "123", AppSecret: "sec", BaseURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// 验证 CJK=2 / ASCII=1 宽度截断且不切坏 UTF-8 字符
+	if got := truncateQQWidth("/reload all extra", 14); got != "/reload all ex" {
+		t.Fatalf("truncateQQWidth ASCII = %q, want %q", got, "/reload all ex")
+	}
+	if got := truncateQQWidth("一二三四五六七八", 10); got != "一二三四五" {
+		t.Fatalf("truncateQQWidth CJK = %q, want %q", got, "一二三四五")
+	}
+	if got := truncateQQWidth("a一二三四五", 6); got != "a一二" {
+		t.Fatalf("truncateQQWidth mixed = %q, want %q", got, "a一二")
+	}
+
+	cmdsV1 := []gateway.IMCommand{
+		{Command: "/stop", Description: "中断当前运行并清空排队"},
+		{Command: "/reload", Description: "重载当前 Agent 配置"},
+		{Command: "/reload all", Description: "重载全部 Agent 配置"},
+		{Command: "/help", Description: "查看可用指令"},
+	}
+
+	// 1. 首次同步：翻页查询后未命中，调用 POST 创建且 version=1
+	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
+		t.Fatalf("first SyncCommands: %v", err)
+	}
+	mu.Lock()
+	if len(reqLog) != 3 ||
+		reqLog[0] != "GET /v2/panels?scope=c2c&limit=50" ||
+		reqLog[1] != "GET /v2/panels?scope=c2c&limit=50&cursor=cur-2" ||
+		reqLog[2] != "POST /v2/panels" {
+		t.Fatalf("first sync reqLog = %v", reqLog)
+	}
+	if lastCreate["scope"] != "c2c" || lastCreate["target_type"] != "all" {
+		t.Fatalf("unexpected create metadata: %+v", lastCreate)
+	}
+	createdPanel := lastCreate["panel"].(map[string]any)
+	if createdPanel["remark"] != qqCommandPanelRemark || createdPanel["version"] != float64(1) {
+		t.Fatalf("unexpected create panel: %+v", createdPanel)
+	}
+	reqLog = nil
+	mu.Unlock()
+
+	// 2. 内容一致再次同步：仅 GET 翻页，跳过 POST/PUT
+	if err := ch.SyncCommands(context.Background(), cmdsV1); err != nil {
+		t.Fatalf("second SyncCommands: %v", err)
+	}
+	mu.Lock()
+	if len(reqLog) != 2 || reqLog[0] != "GET /v2/panels?scope=c2c&limit=50" || reqLog[1] != "GET /v2/panels?scope=c2c&limit=50&cursor=cur-2" {
+		t.Fatalf("noop sync must only GET panels, got %v", reqLog)
+	}
+	reqLog = nil
+	mu.Unlock()
+
+	// 3. 指令变更后同步：调用 PUT /v2/panels/{panel_id} 并包裹 {"panel": ...} 且递增 version=2
+	cmdsV2 := append(append([]gateway.IMCommand(nil), cmdsV1...), gateway.IMCommand{Command: "/ping", Description: "连通性测试"})
+	if err := ch.SyncCommands(context.Background(), cmdsV2); err != nil {
+		t.Fatalf("third SyncCommands: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reqLog) != 3 || reqLog[2] != "PUT /v2/panels/p-hyperbot-1" {
+		t.Fatalf("update sync reqLog = %v", reqLog)
+	}
+	updatedPanel := lastUpdate["panel"].(map[string]any)
+	if updatedPanel["remark"] != qqCommandPanelRemark || updatedPanel["version"] != float64(2) {
+		t.Fatalf("unexpected update panel: %+v", updatedPanel)
+	}
+	items := updatedPanel["items"].([]any)
+	if len(items) != len(cmdsV2) {
+		t.Fatalf("updated items len = %d, want %d", len(items), len(cmdsV2))
+	}
+}

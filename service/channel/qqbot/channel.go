@@ -45,8 +45,9 @@ type Channel struct {
 }
 
 var (
-	_ gateway.IMChannel       = (*Channel)(nil)
-	_ gateway.IMTypingChannel = (*Channel)(nil)
+	_ gateway.IMChannel          = (*Channel)(nil)
+	_ gateway.IMTypingChannel    = (*Channel)(nil)
+	_ gateway.IMCommandRegistrar = (*Channel)(nil)
 )
 
 // New 构造并校验一个 QQ 官方 Bot 渠道实例。

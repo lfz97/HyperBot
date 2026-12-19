@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -751,5 +752,122 @@ func TestIMAllowUsersHotReloadFromGatewayJSON(t *testing.T) {
 	}
 }
 
+type fakeCommandRegistrarChannel struct {
+	*fakeIMChannel
+	syncCh  chan []IMCommand
+	syncErr error
+}
 
+func (f *fakeCommandRegistrarChannel) SyncCommands(_ context.Context, cmds []IMCommand) error {
+	f.syncCh <- cmds
+	return f.syncErr
+}
 
+func TestIMCommandSyncAndHelpAliases(t *testing.T) {
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	mainEng := newFakeEngine()
+	called := make(chan string, 4)
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		called <- req.Prompt
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		sink.OnRecord(scope, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "agent:" + req.Prompt},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+			if agentID == "main" {
+				return mainEng
+			}
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	ch := &fakeCommandRegistrarChannel{
+		fakeIMChannel: newFakeIMChannel("qq:102000010"),
+		syncCh:        make(chan []IMCommand, 1),
+		syncErr:       errors.New("sync temporarily unavailable"),
+	}
+	if err := gw.AttachChannels([]ChannelBinding{{
+		Channel:    ch,
+		AgentID:    "main",
+		AllowUsers: []string{"owner-cmd"},
+	}}); err != nil {
+		t.Fatalf("AttachChannels: %v", err)
+	}
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- gw.RunChannels(runCtx) }()
+
+	// 1. SyncCommands 异步调用，包含全部内置命令，即使返回错误也不应中断 RunChannels
+	select {
+	case got := <-ch.syncCh:
+		want := []string{"/stop", "/reload", "/reload all", "/help"}
+		if len(got) != len(want) {
+			t.Fatalf("synced commands = %+v, want %v", got, want)
+		}
+		for i, w := range want {
+			if got[i].Command != w || strings.TrimSpace(got[i].Description) == "" {
+				t.Fatalf("synced command[%d] = %+v, want %q with description", i, got[i], w)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SyncCommands")
+	}
+
+	// 2. "/" 与 "/?" 返回统一帮助文本，不触发 Agent
+	for i, text := range []string{"/", "/?"} {
+		ch.pushInbound(t, InboundMessage{
+			ChannelID: "qq:102000010",
+			PeerID:    "owner-cmd",
+			SenderID:  "owner-cmd",
+			MessageID: "m-help-" + string(rune('a'+i)),
+			Text:      text,
+		})
+		out := waitOutbound(t, ch.fakeIMChannel)
+		for _, want := range []string{"/stop", "/reload", "/reload all", "/help"} {
+			if !strings.Contains(out.Text, want) {
+				t.Fatalf("help reply for %q missing %q: %+v", text, want, out)
+			}
+		}
+		if len(called) != 0 {
+			t.Fatalf("help alias %q must not invoke agent", text)
+		}
+	}
+
+	// 3. Unix 路径文本不应被帮助指令拦截，正常透传给 Agent
+	ch.pushInbound(t, InboundMessage{
+		ChannelID: "qq:102000010",
+		PeerID:    "owner-cmd",
+		SenderID:  "owner-cmd",
+		MessageID: "m-path",
+		Text:      "/home/user/report.txt",
+	})
+	select {
+	case got := <-called:
+		if got != "/home/user/report.txt" {
+			t.Fatalf("agent prompt = %q, want /home/user/report.txt", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for path message to reach agent")
+	}
+	if out := waitOutbound(t, ch.fakeIMChannel); out.Text != "agent:/home/user/report.txt" {
+		t.Fatalf("path reply = %+v", out)
+	}
+
+	cancelRun()
+	if err := <-runDone; err != nil {
+		t.Fatalf("RunChannels exit error: %v", err)
+	}
+}

@@ -83,6 +83,33 @@ type IMTypingChannel interface {
 	NotifyTyping(ctx context.Context, peerID, replyToMsgID string, seconds int) error
 }
 
+// IMCommand 描述网关内置且可同步到 IM 平台（如指令面板/快捷命令列表）的斜杠指令元数据。
+type IMCommand struct {
+	Command     string
+	Description string
+}
+
+// IMCommandRegistrar 是 IMChannel 的可选扩展接口，用于在监听模式启动时将网关斜杠指令同步到平台侧。
+type IMCommandRegistrar interface {
+	SyncCommands(ctx context.Context, commands []IMCommand) error
+}
+
+var builtinIMCommands = []IMCommand{
+	{Command: "/stop", Description: "中断当前运行并清空排队"},
+	{Command: "/reload", Description: "重载当前 Agent 配置"},
+	{Command: "/reload all", Description: "重载全部 Agent 配置"},
+	{Command: "/help", Description: "查看可用指令"},
+}
+
+func formatIMHelpText() string {
+	lines := make([]string, 0, len(builtinIMCommands)+1)
+	lines = append(lines, "可用指令:")
+	for _, cmd := range builtinIMCommands {
+		lines = append(lines, fmt.Sprintf("%s - %s", cmd.Command, cmd.Description))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // ChannelBinding 描述单个 IM 渠道实例到目标 Agent 与白名单用户的绑定关系。
 type ChannelBinding struct {
 	Channel    IMChannel
@@ -343,6 +370,17 @@ func (m *imManager) run(ctx context.Context) error {
 				cancel()
 			}
 		}(id, bc.ch)
+		if reg, ok := bc.ch.(IMCommandRegistrar); ok {
+			wg.Add(1)
+			go func(channelID string, r IMCommandRegistrar) {
+				defer wg.Done()
+				syncCtx, syncCancel := context.WithTimeout(runCtx, imSendTimeout)
+				defer syncCancel()
+				if err := r.SyncCommands(syncCtx, slices.Clone(builtinIMCommands)); err != nil && runCtx.Err() == nil {
+					log.Default.Warnf("im command sync failed: channel=%s err=%v", channelID, err)
+				}
+			}(id, reg)
+		}
 	}
 
 	var firstErr error
@@ -547,11 +585,11 @@ func (m *imManager) handleSlashCommand(
 		return false
 	}
 	switch strings.ToLower(fields[0]) {
-	case "/help":
+	case "/help", "/", "/?":
 		if len(fields) != 1 {
 			return false
 		}
-		m.sendText(ctx, bc.ch, binding, "可用指令:\n/stop - 中断当前运行并清空排队\n/reload - 重载当前 Agent 配置\n/reload all - 重载全部 Agent 配置\n/help - 查看帮助")
+		m.sendText(ctx, bc.ch, binding, formatIMHelpText())
 		return true
 
 	case "/stop":

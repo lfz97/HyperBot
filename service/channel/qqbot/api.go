@@ -345,6 +345,184 @@ func (c *Channel) NotifyTyping(ctx context.Context, peerID, replyToMsgID string,
 	return err
 }
 
+const (
+	qqCommandPanelScope  = "c2c"
+	qqCommandPanelTarget = "all"
+	qqCommandPanelRemark = "hyperbot:c2c"
+	maxQQPanelItems      = 20
+	maxQQPanelNameWidth  = 14
+	maxQQPanelDescWidth  = 30
+	maxQQPanelListPages  = 20
+)
+
+type qqPanelItem struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+	Desc string `json:"desc,omitempty"`
+}
+
+type qqPanel struct {
+	Items   []qqPanelItem `json:"items"`
+	Remark  string        `json:"remark,omitempty"`
+	Version int           `json:"version,omitempty"`
+}
+
+type qqPanelRecord struct {
+	PanelID    string  `json:"panel_id"`
+	Scope      string  `json:"scope"`
+	TargetType string  `json:"target_type"`
+	Panel      qqPanel `json:"panel"`
+	Version    int     `json:"version"`
+}
+
+type qqListPanelsResponse struct {
+	Records    []qqPanelRecord `json:"records"`
+	NextCursor string          `json:"next_cursor"`
+	IsEnd      bool            `json:"is_end"`
+}
+
+type qqCreatePanelResponse struct {
+	PanelID string `json:"panel_id"`
+}
+
+func truncateQQWidth(s string, maxWidth int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxWidth <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	width := 0
+	for _, r := range s {
+		rw := 1
+		if r > 0x7f {
+			rw = 2
+		}
+		if width+rw > maxWidth {
+			break
+		}
+		b.WriteRune(r)
+		width += rw
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func buildQQPanelItems(commands []gateway.IMCommand) []qqPanelItem {
+	items := make([]qqPanelItem, 0, min(len(commands), maxQQPanelItems))
+	for _, cmd := range commands {
+		if len(items) >= maxQQPanelItems {
+			break
+		}
+		rawCmd := strings.TrimSpace(cmd.Command)
+		if rawCmd == "" {
+			continue
+		}
+		name := truncateQQWidth(rawCmd, maxQQPanelNameWidth)
+		if name == "" {
+			continue
+		}
+		items = append(items, qqPanelItem{
+			Type: "command",
+			Name: name,
+			Desc: truncateQQWidth(cmd.Description, maxQQPanelDescWidth),
+		})
+	}
+	return items
+}
+
+func qqPanelItemsEqual(a, b []qqPanelItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if strings.TrimSpace(a[i].Type) != strings.TrimSpace(b[i].Type) ||
+			strings.TrimSpace(a[i].Name) != strings.TrimSpace(b[i].Name) ||
+			strings.TrimSpace(a[i].Desc) != strings.TrimSpace(b[i].Desc) {
+			return false
+		}
+	}
+	return true
+}
+
+// SyncCommands 将网关内置斜杠指令同步到 QQ 单聊全局指令面板（/v2/panels）。
+// 按 remark 认领自有面板，内容一致则跳过；变更时递增 version 触发客户端刷新，绝不覆盖自定义菜单（/v2/menu）。
+func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand) error {
+	items := buildQQPanelItems(commands)
+	if len(items) == 0 {
+		return nil
+	}
+
+	var existing *qqPanelRecord
+	cursor := ""
+	for page := 0; page < maxQQPanelListPages; page++ {
+		path := "/v2/panels?scope=" + url.QueryEscape(qqCommandPanelScope) + "&limit=50"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		var resp qqListPanelsResponse
+		if err := c.doAPIJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+			return fmt.Errorf("list command panels: %w", err)
+		}
+		for i := range resp.Records {
+			rec := &resp.Records[i]
+			if strings.TrimSpace(rec.Panel.Remark) == qqCommandPanelRemark &&
+				(rec.TargetType == "" || rec.TargetType == qqCommandPanelTarget) {
+				found := *rec
+				existing = &found
+				break
+			}
+		}
+		if existing != nil || resp.IsEnd {
+			break
+		}
+		nextCursor := strings.TrimSpace(resp.NextCursor)
+		if nextCursor == "" || nextCursor == cursor {
+			break
+		}
+		cursor = nextCursor
+	}
+
+	if existing == nil {
+		var created qqCreatePanelResponse
+		body := map[string]any{
+			"scope":       qqCommandPanelScope,
+			"target_type": qqCommandPanelTarget,
+			"panel": qqPanel{
+				Items:   items,
+				Remark:  qqCommandPanelRemark,
+				Version: 1,
+			},
+		}
+		if err := c.doAPIJSON(ctx, http.MethodPost, "/v2/panels", body, &created); err != nil {
+			return fmt.Errorf("create command panel: %w", err)
+		}
+		c.logf("qqbot[%s]: created c2c command panel (id=%s, commands=%d)", c.id, created.PanelID, len(items))
+		return nil
+	}
+
+	if qqPanelItemsEqual(existing.Panel.Items, items) {
+		c.logf("qqbot[%s]: c2c command panel up to date (id=%s, commands=%d)", c.id, existing.PanelID, len(items))
+		return nil
+	}
+
+	nextVersion := max(existing.Version, existing.Panel.Version) + 1
+	if nextVersion < 1 {
+		nextVersion = 1
+	}
+	updateBody := map[string]any{
+		"panel": qqPanel{
+			Items:   items,
+			Remark:  qqCommandPanelRemark,
+			Version: nextVersion,
+		},
+	}
+	updatePath := "/v2/panels/" + url.PathEscape(existing.PanelID)
+	if err := c.doAPIJSON(ctx, http.MethodPut, updatePath, updateBody, nil); err != nil {
+		return fmt.Errorf("update command panel %q: %w", existing.PanelID, err)
+	}
+	c.logf("qqbot[%s]: updated c2c command panel (id=%s, version=%d, commands=%d)", c.id, existing.PanelID, nextVersion, len(items))
+	return nil
+}
+
 func splitTextChunks(text string, maxRunes int) []string {
 	text = strings.TrimSpace(text)
 	if text == "" {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,10 +79,54 @@ type IMChannelConfig struct {
 	Enabled    bool     `json:"enabled"`
 	AppID      string   `json:"app_id,omitempty"`
 	AppSecret  string   `json:"app_secret,omitempty"`
+	BotToken   string   `json:"bot_token,omitempty"`
+	Proxy      string   `json:"proxy,omitempty"`
 	AllowUsers []string `json:"allow_users,omitempty"`
 }
 
-// RuntimeID 返回渠道在运行时的稳定主键（如 "qq:<app_id>"）；缺少有效账号标识或类型不支持时返回空串。
+func isSecretEnvRef(raw string) bool {
+	s := strings.TrimSpace(raw)
+	return strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") && envVarNamePattern.MatchString(s[2:len(s)-1])
+}
+
+func extractTelegramBotID(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return ""
+	}
+	id, secret, ok := strings.Cut(token, ":")
+	if !ok || id == "" || secret == "" {
+		return ""
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return ""
+		}
+	}
+	return id
+}
+
+func validateIMProxyURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return fmt.Errorf("proxy URL %q must use http, https, socks5, or socks5h scheme", raw)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("proxy URL %q must include a host", raw)
+	}
+	return nil
+}
+
+// RuntimeID 返回渠道在运行时的稳定主键（如 "qq:<app_id>"、"telegram:<bot_id>"）；缺少有效账号标识或类型不支持时返回空串。
 func (c IMChannelConfig) RuntimeID() string {
 	switch strings.ToLower(strings.TrimSpace(c.Type)) {
 	case api.IMPlatformQQ:
@@ -90,16 +135,30 @@ func (c IMChannelConfig) RuntimeID() string {
 			return ""
 		}
 		return api.IMPlatformQQ + ":" + appID
+	case api.IMPlatformTelegram:
+		botID := extractTelegramBotID(ResolveSecret(c.BotToken))
+		if botID == "" {
+			return ""
+		}
+		return api.IMPlatformTelegram + ":" + botID
 	default:
 		return ""
 	}
 }
 
-// DisplayAccount 返回用于脱敏摘要展示的平台账号标识。
+// DisplayAccount 返回用于脱敏摘要展示的平台账号标识（永不暴露密钥）。
 func (c IMChannelConfig) DisplayAccount() string {
 	switch strings.ToLower(strings.TrimSpace(c.Type)) {
 	case api.IMPlatformQQ:
 		return strings.TrimSpace(c.AppID)
+	case api.IMPlatformTelegram:
+		if botID := extractTelegramBotID(ResolveSecret(c.BotToken)); botID != "" {
+			return botID
+		}
+		if isSecretEnvRef(c.BotToken) {
+			return strings.TrimSpace(c.BotToken)
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -280,6 +339,8 @@ func (c *GatewayConfig) Normalize() {
 		ch.Type = strings.ToLower(strings.TrimSpace(ch.Type))
 		ch.AppID = strings.TrimSpace(ch.AppID)
 		ch.AppSecret = strings.TrimSpace(ch.AppSecret)
+		ch.BotToken = strings.TrimSpace(ch.BotToken)
+		ch.Proxy = strings.TrimSpace(ch.Proxy)
 		if len(ch.AllowUsers) > 0 {
 			cleaned := make([]string, 0, len(ch.AllowUsers))
 			for _, u := range ch.AllowUsers {
@@ -341,15 +402,29 @@ func (c *GatewayConfig) Validate() error {
 					return fmt.Errorf("channels[%q]: app_secret is required", name)
 				}
 			}
+		case api.IMPlatformTelegram:
+			if ch.BotToken != "" && !isSecretEnvRef(ch.BotToken) && extractTelegramBotID(ch.BotToken) == "" {
+				return fmt.Errorf("channels[%q]: bot_token must be <bot_id>:<secret> or ${ENV_VAR}", name)
+			}
+			if err := validateIMProxyURL(ch.Proxy); err != nil {
+				return fmt.Errorf("channels[%q]: %w", name, err)
+			}
+			if ch.Enabled && ch.BotToken == "" {
+				return fmt.Errorf("channels[%q]: bot_token is required", name)
+			}
 		default:
 			return fmt.Errorf("channels[%q]: unsupported type %q", name, ch.Type)
 		}
 		if rid := ch.RuntimeID(); rid != "" {
 			if prev, dup := seenRuntimeID[rid]; dup {
-				if ch.Type == api.IMPlatformQQ {
+				switch ch.Type {
+				case api.IMPlatformQQ:
 					return fmt.Errorf("channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
+				case api.IMPlatformTelegram:
+					return fmt.Errorf("channels[%q]: duplicate bot_token %q (already used by %q)", name, ch.DisplayAccount(), prev)
+				default:
+					return fmt.Errorf("channels[%q]: duplicate runtime id %q (already used by %q)", name, rid, prev)
 				}
-				return fmt.Errorf("channels[%q]: duplicate runtime id %q (already used by %q)", name, rid, prev)
 			}
 			seenRuntimeID[rid] = name
 		}

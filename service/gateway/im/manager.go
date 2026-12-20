@@ -559,8 +559,22 @@ func (m *Manager) handleSlashCommand(
 	return false, ""
 }
 
+func (m *Manager) channelFetcher(channelID string) AttachmentFetcher {
+	bc := m.channels[channelID]
+	if bc == nil {
+		return nil
+	}
+	fetcher, _ := bc.ch.(AttachmentFetcher)
+	return fetcher
+}
+
 func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 	var parts []string
+	fetcher := m.channelFetcher(msg.ChannelID)
+	canFetch := func(att InboundAttachment) bool {
+		return strings.TrimSpace(att.URL) != "" || (fetcher != nil && strings.TrimSpace(att.FileID) != "")
+	}
+
 	if msg.Quote != nil {
 		if qText := strings.TrimSpace(msg.Quote.Text); qText != "" {
 			parts = append(parts, "[Quoted: "+qText+"]")
@@ -592,12 +606,12 @@ func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 				qDir = m.inboxDir
 			}
 			for i, qatt := range msg.Quote.Attachments {
-				if strings.TrimSpace(qatt.URL) != "" {
+				if canFetch(qatt) {
 					fixedName := ""
 					if useFixed {
 						fixedName = fmt.Sprintf("%02d-%s", i+1, sanitizeAttachmentName(qatt.Filename, i))
 					}
-					savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, qatt, i, qDir, fixedName, m.retryBase)
+					savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, fetcher, qatt, i, qDir, fixedName, m.retryBase)
 					if err != nil {
 						log.Default.Warnf("im quoted attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
 						parts = append(parts, fmt.Sprintf("[Quoted attachment download failed (%s): %v]", sanitizeAttachmentName(qatt.Filename, i), err))
@@ -624,12 +638,12 @@ func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 		directDir = m.inboxDir
 	}
 	for i, att := range msg.Attachments {
-		if strings.TrimSpace(att.URL) != "" {
+		if canFetch(att) {
 			fixedName := ""
 			if useDirectFixed {
 				fixedName = fmt.Sprintf("%02d-%s", i+1, sanitizeAttachmentName(att.Filename, i))
 			}
-			savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, att, i, directDir, fixedName, m.retryBase)
+			savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, fetcher, att, i, directDir, fixedName, m.retryBase)
 			if err != nil {
 				log.Default.Warnf("im attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
 				parts = append(parts, fmt.Sprintf("[Attachment download failed (%s): %v]", sanitizeAttachmentName(att.Filename, i), err))

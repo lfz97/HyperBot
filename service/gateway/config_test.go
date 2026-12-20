@@ -712,8 +712,8 @@ func TestGatewayIMChannelConfigCRUD(t *testing.T) {
 		t.Fatalf("ensureAgent main: %v", err)
 	}
 
-	// 1. IMTypes 含 qq；初始渠道池为空。
-	if types := gw.IMTypes(); len(types) != 1 || types[0].Type != api.IMPlatformQQ {
+	// 1. IMTypes 含 qq 与 telegram；初始渠道池为空。
+	if types := gw.IMTypes(); len(types) != 2 || types[0].Type != api.IMPlatformQQ || types[1].Type != api.IMPlatformTelegram {
 		t.Fatalf("IMTypes() = %+v", types)
 	}
 	if list := gw.IMChannels("main"); len(list) != 0 {
@@ -723,13 +723,17 @@ func TestGatewayIMChannelConfigCRUD(t *testing.T) {
 		t.Fatal("missing channel must return ok=false")
 	}
 
-	// 2. 非法字段校验失败不落盘。
+	// 2. 非法字段校验失败不落盘（含 QQ 与 Telegram）。
 	for _, bad := range []map[string]string{
 		{"type": "irc", "enabled": "true"},
 		{"type": "qq", "enabled": "true", "app_id": "", "app_secret": "sec"},
 		{"type": "qq", "enabled": "true", "app_id": "bad id", "app_secret": "sec"},
 		{"type": "qq", "enabled": "true", "app_id": "102000001", "app_secret": ""},
 		{"type": "qq", "enabled": "maybe", "app_id": "102000001", "app_secret": "sec"},
+		{"type": "telegram", "enabled": "true", "bot_token": ""},
+		{"type": "telegram", "enabled": "true", "bot_token": "not-a-valid-token"},
+		{"type": "telegram", "enabled": "true", "bot_token": "123456:bad token"},
+		{"type": "telegram", "enabled": "true", "bot_token": "123456:ABC", "proxy": "ftp://proxy:21"},
 	} {
 		if err := gw.SaveIMChannel("main", "", bad, true); err == nil {
 			t.Fatalf("expected error for invalid IM fields %+v", bad)
@@ -829,5 +833,64 @@ func TestGatewayIMChannelConfigCRUD(t *testing.T) {
 	}
 	if mainEng.shutdowns != 0 {
 		t.Fatalf("IM operations must not shutdown running TUI engine, got %d", mainEng.shutdowns)
+	}
+}
+
+func TestTelegramIMChannelConfigAndCRUD(t *testing.T) {
+	t.Setenv("TEST_TG_ENV_TOKEN", "777888999:env-secret-value")
+
+	// RuntimeID / DisplayAccount（明文、${ENV_VAR} 已设置、${ENV_VAR} 未设置）
+	lit := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "123456:secret-part"}
+	if lit.RuntimeID() != "telegram:123456" || lit.DisplayAccount() != "123456" {
+		t.Fatalf("literal TG identity = (%q, %q)", lit.RuntimeID(), lit.DisplayAccount())
+	}
+	envSet := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "${TEST_TG_ENV_TOKEN}"}
+	if envSet.RuntimeID() != "telegram:777888999" || envSet.DisplayAccount() != "777888999" {
+		t.Fatalf("env-set TG identity = (%q, %q)", envSet.RuntimeID(), envSet.DisplayAccount())
+	}
+	envMiss := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "${MISSING_TG_ENV_TOKEN}"}
+	if envMiss.RuntimeID() != "" || envMiss.DisplayAccount() != "${MISSING_TG_ENV_TOKEN}" {
+		t.Fatalf("env-miss TG identity = (%q, %q)", envMiss.RuntimeID(), envMiss.DisplayAccount())
+	}
+
+	cfg := multiAgentIMTestConfig()
+	store, _ := newTestConfigStore(t, cfg)
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(_ string, _ EngineOptions) Engine {
+			return newFakeEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// 空名新增 Telegram 渠道自动命名 tg-<bot_id>，支持 proxy 且不暴露 secret。
+	if err := gw.SaveIMChannel("main", "", map[string]string{
+		api.IMFieldType:       api.IMPlatformTelegram,
+		api.IMFieldEnabled:    "true",
+		api.IMFieldBotToken:   "${TEST_TG_ENV_TOKEN}",
+		api.IMFieldProxy:      "socks5h://127.0.0.1:1080",
+		api.IMFieldAllowUsers: "42, 43",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel(tg auto): %v", err)
+	}
+	list := gw.IMChannels("main")
+	if len(list) != 1 || list[0].Name != "tg-777888999" || list[0].Type != api.IMPlatformTelegram || list[0].Account != "777888999" || !list[0].Current {
+		t.Fatalf("unexpected IMChannels after TG add: %+v", list)
+	}
+	fields, ok := gw.IMChannelFields("tg-777888999")
+	if !ok || fields[api.IMFieldBotToken] != "${TEST_TG_ENV_TOKEN}" || fields[api.IMFieldProxy] != "socks5h://127.0.0.1:1080" {
+		t.Fatalf("unexpected TG IMChannelFields: (%+v, %v)", fields, ok)
+	}
+
+	// 重复 bot_token（同 bot_id）应被拒绝。
+	if err := gw.SaveIMChannel("ops", "tg-dup", map[string]string{
+		api.IMFieldType:     api.IMPlatformTelegram,
+		api.IMFieldEnabled:  "true",
+		api.IMFieldBotToken: "777888999:another-secret",
+	}, true); err == nil || !strings.Contains(err.Error(), "tg-777888999") {
+		t.Fatalf("duplicate telegram bot_token err = %v", err)
 	}
 }

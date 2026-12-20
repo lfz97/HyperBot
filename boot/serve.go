@@ -13,6 +13,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/channel/qqbot"
+	"HyperBot/service/channel/telegram"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
@@ -108,21 +109,44 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 		if !chCfg.Enabled {
 			continue
 		}
-		runtimeID := chCfg.RuntimeID()
-		if runtimeID == "" {
-			return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
-		}
 		switch chCfg.Type {
 		case api.IMPlatformQQ:
 			secret := gateway.ResolveSecret(chCfg.AppSecret)
 			if secret == "" {
 				return nil, fmt.Errorf("channels[%q]: app_secret resolved to empty value", chName)
 			}
+			runtimeID := chCfg.RuntimeID()
+			if runtimeID == "" {
+				return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
+			}
 			ch, err := qqbot.New(qqbot.Config{
 				ID:        runtimeID,
 				AppID:     chCfg.AppID,
 				AppSecret: secret,
 				Logger:    logf,
+			})
+			if err != nil {
+				return nil, err
+			}
+			bindings = append(bindings, im.Binding{
+				Channel:    ch,
+				AgentID:    agentID,
+				AllowUsers: chCfg.AllowUsers,
+			})
+		case api.IMPlatformTelegram:
+			token := gateway.ResolveSecret(chCfg.BotToken)
+			if token == "" {
+				return nil, fmt.Errorf("channels[%q]: bot_token resolved to empty value", chName)
+			}
+			runtimeID := chCfg.RuntimeID()
+			if runtimeID == "" {
+				return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
+			}
+			ch, err := telegram.New(telegram.Config{
+				ID:       runtimeID,
+				BotToken: token,
+				Proxy:    chCfg.Proxy,
+				Logger:   logf,
 			})
 			if err != nil {
 				return nil, err

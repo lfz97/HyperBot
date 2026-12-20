@@ -32,9 +32,18 @@ var (
 		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
 	}
 
+	// imTelegramFieldSpecs 定义 Telegram Bot 配置表单字段顺序。
+	imTelegramFieldSpecs = []configFieldSpec{
+		{api.IMFieldBotToken, "Bot Token", "123456:ABC... or ${TELEGRAM_BOT_TOKEN}", nil},
+		{api.IMFieldProxy, "Proxy", "optional: http:// or socks5:// (empty=env)", nil},
+		{api.IMFieldAllowUsers, "Allow Users", "user_id1, user_id2 (empty=reply id, *=all)", nil},
+		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
+	}
+
 	// imFieldSpecsByType 按 IM 类型映射专属表单字段，方便后续接入更多渠道时即插即用。
 	imFieldSpecsByType = map[string][]configFieldSpec{
-		api.IMPlatformQQ: imQQFieldSpecs,
+		api.IMPlatformQQ:       imQQFieldSpecs,
+		api.IMPlatformTelegram: imTelegramFieldSpecs,
 	}
 )
 

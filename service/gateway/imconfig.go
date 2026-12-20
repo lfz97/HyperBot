@@ -18,6 +18,7 @@ var errIMChannelNotFound = errors.New("im channel not found")
 
 var supportedIMTypes = []api.IMTypeSpec{
 	{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
+	{Type: api.IMPlatformTelegram, DisplayName: "Telegram"},
 }
 
 func parseIMAllowUsersInput(raw string) []string {
@@ -47,13 +48,20 @@ func parseIMAllowUsersInput(raw string) []string {
 }
 
 func formatIMChannelFields(ch IMChannelConfig) map[string]string {
-	return map[string]string{
+	fields := map[string]string{
 		api.IMFieldType:       ch.Type,
 		api.IMFieldEnabled:    strconv.FormatBool(ch.Enabled),
-		api.IMFieldAppID:      ch.AppID,
-		api.IMFieldAppSecret:  ch.AppSecret,
 		api.IMFieldAllowUsers: strings.Join(ch.AllowUsers, ", "),
 	}
+	switch ch.Type {
+	case api.IMPlatformQQ:
+		fields[api.IMFieldAppID] = ch.AppID
+		fields[api.IMFieldAppSecret] = ch.AppSecret
+	case api.IMPlatformTelegram:
+		fields[api.IMFieldBotToken] = ch.BotToken
+		fields[api.IMFieldProxy] = ch.Proxy
+	}
+	return fields
 }
 
 func parseIMEnabledField(vals map[string]string) (bool, error) {
@@ -97,6 +105,28 @@ func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
 			AppSecret:  appSecret,
 			AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
 		}, nil
+	case api.IMPlatformTelegram:
+		botToken := strings.TrimSpace(vals[api.IMFieldBotToken])
+		if botToken == "" {
+			return IMChannelConfig{}, fmt.Errorf("im bot_token is required")
+		}
+		if strings.ContainsAny(botToken, " \t\r\n") {
+			return IMChannelConfig{}, fmt.Errorf("im bot_token must not contain whitespace")
+		}
+		if !isSecretEnvRef(botToken) && extractTelegramBotID(botToken) == "" {
+			return IMChannelConfig{}, fmt.Errorf("im bot_token must be <bot_id>:<secret> or ${ENV_VAR}")
+		}
+		proxy := strings.TrimSpace(vals[api.IMFieldProxy])
+		if err := validateIMProxyURL(proxy); err != nil {
+			return IMChannelConfig{}, err
+		}
+		return IMChannelConfig{
+			Type:       imType,
+			Enabled:    enabled,
+			BotToken:   botToken,
+			Proxy:      proxy,
+			AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
+		}, nil
 	default:
 		return IMChannelConfig{}, fmt.Errorf("unsupported IM type %q", imType)
 	}
@@ -123,6 +153,12 @@ func deriveIMChannelName(ch IMChannelConfig, existing map[string]IMChannelConfig
 			base = "qq-" + seg
 		} else {
 			base = "qq-bot"
+		}
+	case api.IMPlatformTelegram:
+		if seg := sanitizeChannelNameSegment(extractTelegramBotID(ResolveSecret(ch.BotToken))); seg != "" {
+			base = "tg-" + seg
+		} else {
+			base = "tg-bot"
 		}
 	default:
 		if seg := sanitizeChannelNameSegment(ch.Type); seg != "" {

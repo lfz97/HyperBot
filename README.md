@@ -182,9 +182,9 @@ grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
 
 > 启用后对话内容会上报 Langfuse 服务器；敏感对话建议只使用自部署实例。
 
-### 4. IM 渠道监听模式（可选，QQ 官方 Bot）
+### 4. IM 渠道监听模式（可选，QQ 官方 Bot / Telegram Bot）
 
-默认不开启任何 IM 渠道（`./HyperBot` 仍为纯 TUI 模式，不会下发 IM 工具或提示词）。如需接入 QQ 官方机器人，在 `.hyperbot/gateway.json` 中配置命名渠道池 `channels` 与绑定映射 `im_bindings`（`agent_id -> channel_name`，单个 Agent 唯一绑定一个渠道；密钥支持字面量或 `${ENV_VAR}` 环境变量引用；运行时会话主键仍为 `qq:<app_id>:<user_openid>`，重命名渠道别名不丢历史）：
+默认不开启任何 IM 渠道（`./HyperBot` 仍为纯 TUI 模式，不会下发 IM 工具或提示词）。如需接入 QQ 官方机器人或 Telegram 机器人，在 `.hyperbot/gateway.json` 中配置命名渠道池 `channels` 与绑定映射 `im_bindings`（`agent_id -> channel_name`，单个 Agent 唯一绑定一个渠道；密钥支持字面量或 `${ENV_VAR}` 环境变量引用；运行时会话主键分别为 `qq:<app_id>:<user_openid>` 与 `telegram:<bot_id>:<user_id>`，重命名渠道别名不丢历史）：
 
 ```json
 {
@@ -195,6 +195,13 @@ grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
       "app_id": "your-app-id",
       "app_secret": "${QQBOT_APP_SECRET}",
       "allow_users": ["YOUR_USER_OPENID"]
+    },
+    "tg-main": {
+      "type": "telegram",
+      "enabled": true,
+      "bot_token": "${TELEGRAM_BOT_TOKEN}",
+      "proxy": "",
+      "allow_users": ["YOUR_TELEGRAM_USER_ID"]
     }
   },
   "im_bindings": {
@@ -210,10 +217,13 @@ grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
 ```
 
 - **动态装配**：仅监听模式且仅对 `im_bindings` 中明确绑定的启用渠道目标 Agent 注入 `im_send` 工具与 `# IM Channel Context` 提示词；TUI 模式与未绑定 Agent 保持完全干净。
-- **回复策略**：QQ 适配器基于 `ProgramCX/GoQQBot` SDK 实现。Agent 可通过 `im_send` 主动发送文本、本地图片或附件，优先使用分片 multipart 上传（不再受 5 MB 直传上限限制；仅在分片接口不支持且文件不超过 5 MB 时回退 base64 直传）；本轮成功调用 `im_send` 后不再重复兜底；未调用或执行失败时，由网关自动回发最终答复或错误摘要。QQ 文本消息默认以 Markdown（`msg_type=2`）发送，遇平台权限或语法拒绝时自动降级为纯文本（`msg_type=0`）重发（出站不附加引用灰条，避免手机/Mac QQ 对 Markdown+引用重复渲染正文）。入站 IM 消息自动附带本机接收时间戳 `[IM YYYY-MM-DD HH:MM:SS]`，配合 `# IM Channel Context` 提示词与尾部 `[STATUS]` 的 `TIMENOW`，长任务超过约 60 秒时由 Agent 通过 `im_send` 主动告知用户进度；运行中收到追加/插队消息时立即回复“消息已入队，请稍等。”。
-- **内置私聊指令**：支持 `/goal <目标>`（写入当前会话 active goal 并立即启动执行，支持多行、引用消息与附带附件）、`/stop`（中断并清空排队）、`/reload`（仅重载当前绑定 Agent）与 `/help`（`/`、`/?` 同样返回指令清单）；`./HyperBot serve` 启动时会自动通过可选接口 `im.CommandRegistrar` 将内置指令同步到 QQ 单聊指令面板（`/v2/panels`，仅维护自有 `hyperbot:c2c` 面板，失败仅告警不影响收发），其余 `/...` 指令与文件路径透传给 Agent。
+- **回复策略**：
+  - **QQ Bot**：基于 `ProgramCX/GoQQBot` SDK 实现。Agent 可通过 `im_send` 主动发送文本、本地图片或附件，优先使用分片 multipart 上传（不再受 5 MB 直传上限限制；仅在分片接口不支持且文件不超过 5 MB 时回退 base64 直传）。文本消息默认以 Markdown（`msg_type=2`）发送，遇平台权限或语法拒绝时自动降级为纯文本（`msg_type=0`）重发（出站不附加引用灰条，避免手机/Mac QQ 对 Markdown+引用重复渲染正文）。
+  - **Telegram Bot**：基于 Go 标准库 HTTP 长轮询（`getUpdates`）与 Bot API 实现，零新增外部依赖，支持可选 `proxy`（`http` / `https` / `socks5` / `socks5h`，留空走环境代理）。文本消息将常见 Markdown 转换为 Telegram HTML 发送并按 UTF-16 长度安全分片，遇 HTML 解析错误（HTTP 400）自动降级为纯文本重发；附件通过流式 multipart 上传（`sendPhoto` 失败自动回退 `sendDocument`），支持 `sendChatAction` 输入状态提示，且所有错误与日志自动脱敏 `bot_token`。
+  - **通用行为**：本轮成功调用 `im_send` 后不再重复兜底；未调用或执行失败时，由网关自动回发最终答复或错误摘要。入站 IM 消息自动附带本机接收时间戳 `[IM YYYY-MM-DD HH:MM:SS]`，配合 `# IM Channel Context` 提示词与尾部 `[STATUS]` 的 `TIMENOW`，长任务超过约 60 秒时由 Agent 通过 `im_send` 主动告知用户进度；运行中收到追加/插队消息时立即回复“消息已入队，请稍等。”。
+- **内置私聊指令**：支持 `/goal <目标>`（写入当前会话 active goal 并立即启动执行，支持多行、引用消息与附带附件）、`/stop`（中断并清空排队）、`/reload`（仅重载当前绑定 Agent）与 `/help`（`/`、`/?` 同样返回指令清单）；`./HyperBot serve` 启动时会自动通过可选接口 `im.CommandRegistrar` 将内置指令同步到平台指令面板（QQ 单聊 `/v2/panels` 自有 `hyperbot:c2c` 面板，Telegram `setMyCommands`，失败仅告警不影响收发），其余 `/...` 指令与文件路径透传给 Agent（Telegram 会自动剥离命令后缀 `@<bot_username>`）。
 - **TUI 可视化配置**：在 TUI 中输入 `/im`（或 `/im <name>` 直接绑定）即可管理命名渠道池与当前 Agent 的绑定关系（`Enter` 绑定/切换、`e` 编辑、`d` 删除未绑定渠道、`+ Add channel` 新增并支持切换 `IM Type` 动态切换专属字段且名称留空自动生成、`× Unbind IM channel` 仅解绑不删配置），无需手动编辑 `gateway.json`。
-- **鉴权与会话隔离**：`allow_users` 默认拒绝（fail-closed）；留空时给机器人发任意消息会直接回复你的用户标识（QQ 为 `user_openid`，其他平台为 `user_id`），填入 `gateway.json` 对应渠道的 `allow_users` 保存后下一条消息自动热生效（无需重启；配置 `["*"]` 可显式放行全部用户，新增/停用/解绑渠道或修改 `app_id`/`app_secret`/绑定关系仍需重启 `serve`）。每个（渠道、Bot、用户）固定使用单一连续会话，直接以 `<platform>:<account>:<user_id>`（如 `qq:<app_id>:<user_openid>`）作为 `UserID` 与 `SessionID` 落入 `session.db` / `memory.db`（无额外会话状态文件）。入站附件采用无 20 MB 上限的流式下载（写入临时文件校验长度后原子重命名，支持重试），引用消息的文本与附件会被独立提取并通过 `output/im_inbox/refs/` 磁盘索引复用（含出站本地文件 `origin.txt` 指针零拷贝复用，原文件删除时自动回退 HTTP 下载）。
+- **鉴权与会话隔离**：`allow_users` 默认拒绝（fail-closed）；留空时给机器人发任意消息会直接回复你的用户标识（QQ 为 `user_openid`，Telegram 等其他平台为 `user_id`），填入 `gateway.json` 对应渠道的 `allow_users` 保存后下一条消息自动热生效（无需重启；配置 `["*"]` 可显式放行全部用户，新增/停用/解绑渠道或修改凭据/`proxy`/绑定关系仍需重启 `serve`）。每个（渠道、Bot、用户）固定使用单一连续会话，直接以 `<platform>:<account>:<user_id>`（如 `qq:<app_id>:<user_openid>`、`telegram:<bot_id>:<user_id>`）作为 `UserID` 与 `SessionID` 落入 `session.db` / `memory.db`（无额外会话状态文件）。入站附件支持无 20 MB 本地限流的流式下载（Telegram 通过 `im.AttachmentFetcher` 调用 `getFile` 下载且不把 `bot_token` 暴露到附件元数据，平台返回 4xx 如 Bot API 20 MB 上限时标记为不可重试错误并立即失败）；引用消息的文本与附件会被独立提取并通过 `output/im_inbox/refs/` 磁盘索引复用（含出站本地文件 `origin.txt` 指针零拷贝复用，原文件删除时自动回退远端下载）。
 
 ## 状态栏附加（Status Block）
 

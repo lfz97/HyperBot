@@ -112,7 +112,8 @@ const (
 
 // IM 平台标识与共享表单字段键，供 gateway/ConfigStore 与 tui/imPage 对齐。
 const (
-	IMPlatformQQ = "qq"
+	IMPlatformQQ       = "qq"
+	IMPlatformTelegram = "telegram"
 )
 
 const (
@@ -121,6 +122,8 @@ const (
 	IMFieldEnabled    = "enabled"
 	IMFieldAppID      = "app_id"
 	IMFieldAppSecret  = "app_secret"
+	IMFieldBotToken   = "bot_token"
+	IMFieldProxy      = "proxy"
 	IMFieldAllowUsers = "allow_users"
 )
 

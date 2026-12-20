@@ -186,21 +186,6 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 }
 
 func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
-	// 临时注册第二个平台以验证切换 IM Type 时动态重排专属字段并保留已填草稿。
-	origSpecs := imFieldSpecsByType["telegram"]
-	imFieldSpecsByType["telegram"] = []configFieldSpec{
-		{"bot_token", "Bot Token", "123456:ABC...", nil},
-		{api.IMFieldAllowUsers, "Allow Users", "user_id1, user_id2", nil},
-		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
-	}
-	t.Cleanup(func() {
-		if origSpecs == nil {
-			delete(imFieldSpecsByType, "telegram")
-		} else {
-			imFieldSpecsByType["telegram"] = origSpecs
-		}
-	})
-
 	fv := &fakeView{}
 	tu := NewTui(fv, WithUserID("uid-test"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
@@ -208,7 +193,7 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 
 	types := []api.IMTypeSpec{
 		{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
-		{Type: "telegram", DisplayName: "Telegram"},
+		{Type: api.IMPlatformTelegram, DisplayName: "Telegram"},
 	}
 	tu.imPage.openAdd("main", types, false)
 
@@ -225,14 +210,14 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> Allow Users
 	typeStr("u1, u2")
 
-	// 回到 IM Type，按 Right 切换到 telegram
+	// 回到 IM Type，按 Right 切换到内置 telegram
 	tu.imPage.focus = tu.imPage.typeFieldIndex()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	if tu.imPage.currentType != "telegram" || len(tu.imPage.fields) != 5 {
+	if tu.imPage.currentType != api.IMPlatformTelegram || len(tu.imPage.fields) != 6 {
 		t.Fatalf("after switching to telegram: type=%q fields=%d", tu.imPage.currentType, len(tu.imPage.fields))
 	}
-	if tu.imPage.fields[2].key != "bot_token" {
-		t.Fatalf("telegram field[2] = %q, want bot_token", tu.imPage.fields[2].key)
+	if tu.imPage.fields[2].key != api.IMFieldBotToken || tu.imPage.fields[3].key != api.IMFieldProxy {
+		t.Fatalf("telegram fields[2..3] = (%q, %q), want (bot_token, proxy)", tu.imPage.fields[2].key, tu.imPage.fields[3].key)
 	}
 	if vals := tu.imPage.values(); vals[api.IMFieldName] != "my-bot" || vals[api.IMFieldAllowUsers] != "u1, u2" {
 		t.Fatalf("shared draft lost after type switch: %+v", vals)

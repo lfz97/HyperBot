@@ -2,12 +2,17 @@ package im
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"HyperBot/service/api"
 )
+
+// ErrPermanentDownload 标识不可重试的入站附件下载错误（例如 4xx 或 Telegram 20 MB 官方下载上限）。
+var ErrPermanentDownload = errors.New("permanent attachment download error")
 
 const (
 	ChatTypeC2C        = "c2c"
@@ -24,6 +29,7 @@ const (
 // InboundAttachment 描述入站 IM 消息携带的单个附件元数据。
 type InboundAttachment struct {
 	URL          string
+	FileID       string
 	Filename     string
 	ContentType  string
 	Size         int64
@@ -91,6 +97,11 @@ type Command struct {
 // CommandRegistrar 是 Channel 的可选扩展接口，用于在监听模式启动时将网关斜杠指令同步到平台侧。
 type CommandRegistrar interface {
 	SyncCommands(ctx context.Context, commands []Command) error
+}
+
+// AttachmentFetcher 是 Channel 的可选扩展接口，供需要鉴权、独立代理或两阶段取链（如 Telegram getFile）的平台直接打开入站附件流。
+type AttachmentFetcher interface {
+	FetchAttachment(ctx context.Context, att InboundAttachment) (body io.ReadCloser, contentLength int64, err error)
 }
 
 // Binding 描述单个 IM 渠道实例到目标 Agent 与白名单用户的绑定关系。

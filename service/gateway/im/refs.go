@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -155,18 +156,23 @@ func recordOutboundFileRef(inboxDir, channelID, refID, filePath string) error {
 func downloadAttachmentStreaming(
 	ctx context.Context,
 	client *http.Client,
+	fetcher AttachmentFetcher,
 	att InboundAttachment,
 	idx int,
 	targetDir string,
 	fixedName string,
 	retryBase time.Duration,
 ) (string, int64, error) {
-	rawURL := strings.TrimSpace(att.URL)
-	if strings.HasPrefix(rawURL, "//") {
-		rawURL = "https:" + rawURL
-	}
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		return "", 0, fmt.Errorf("unsupported attachment URL scheme")
+	useFetcher := fetcher != nil && strings.TrimSpace(att.FileID) != ""
+	var rawURL string
+	if !useFetcher {
+		rawURL = strings.TrimSpace(att.URL)
+		if strings.HasPrefix(rawURL, "//") {
+			rawURL = "https:" + rawURL
+		}
+		if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+			return "", 0, fmt.Errorf("unsupported attachment URL scheme")
+		}
 	}
 
 	if fixedName != "" {
@@ -183,7 +189,7 @@ func downloadAttachmentStreaming(
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return "", 0, err
 	}
-	if client == nil {
+	if !useFetcher && client == nil {
 		client = newDownloadHTTPClient()
 	}
 	if retryBase <= 0 {
@@ -202,7 +208,15 @@ func downloadAttachmentStreaming(
 
 	var lastErr error
 	for attempt := 0; attempt < attachmentMaxAttempts; attempt++ {
-		absPath, written, retriable, err := downloadAttachmentOnce(ctx, client, rawURL, targetDir, finalPath, fixedName)
+		var absPath string
+		var written int64
+		var retriable bool
+		var err error
+		if useFetcher {
+			absPath, written, retriable, err = downloadAttachmentOnce(ctx, client, fetcher, att, rawURL, targetDir, finalPath, fixedName)
+		} else {
+			absPath, written, retriable, err = downloadAttachmentOnce(ctx, client, nil, att, rawURL, targetDir, finalPath, fixedName)
+		}
 		if err == nil {
 			return absPath, written, nil
 		}
@@ -224,24 +238,42 @@ func downloadAttachmentStreaming(
 func downloadAttachmentOnce(
 	ctx context.Context,
 	client *http.Client,
+	fetcher AttachmentFetcher,
+	att InboundAttachment,
 	rawURL string,
 	targetDir string,
 	finalPath string,
 	fixedName string,
 ) (absPath string, written int64, retriable bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", 0, false, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", 0, ctx.Err() == nil, err
-	}
-	defer resp.Body.Close()
+	var body io.ReadCloser
+	var contentLength int64
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		retriable = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return "", 0, retriable, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if fetcher != nil {
+		body, contentLength, err = fetcher.FetchAttachment(ctx, att)
+		if err != nil {
+			return "", 0, !errors.Is(err, ErrPermanentDownload) && ctx.Err() == nil, err
+		}
+		if body == nil {
+			return "", 0, false, fmt.Errorf("attachment fetcher returned nil body")
+		}
+		defer body.Close()
+	} else {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return "", 0, false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", 0, ctx.Err() == nil, err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			retriable = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+			return "", 0, retriable, fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		body = resp.Body
+		contentLength = resp.ContentLength
 	}
 
 	tmp, err := os.CreateTemp(targetDir, ".tmp-*")
@@ -256,7 +288,7 @@ func downloadAttachmentOnce(
 		}
 	}()
 
-	written, copyErr := io.Copy(tmp, resp.Body)
+	written, copyErr := io.Copy(tmp, body)
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		return "", 0, ctx.Err() == nil, copyErr
@@ -264,8 +296,8 @@ func downloadAttachmentOnce(
 	if closeErr != nil {
 		return "", 0, false, closeErr
 	}
-	if resp.ContentLength >= 0 && written != resp.ContentLength {
-		return "", 0, ctx.Err() == nil, fmt.Errorf("incomplete download: got %d bytes, want %d", written, resp.ContentLength)
+	if contentLength >= 0 && written != contentLength {
+		return "", 0, ctx.Err() == nil, fmt.Errorf("incomplete download: got %d bytes, want %d", written, contentLength)
 	}
 
 	if err := os.Rename(tmpPath, finalPath); err != nil {

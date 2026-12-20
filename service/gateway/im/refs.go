@@ -1,4 +1,4 @@
-package gateway
+package im
 
 import (
 	"context"
@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	imRefsSubdir            = "refs"
-	imOriginPointerFile     = "origin.txt"
-	imAttachmentMaxAttempts = 3
-	imAttachmentRetryBase   = 500 * time.Millisecond
+	refsSubdir            = "refs"
+	originPointerFile     = "origin.txt"
+	attachmentMaxAttempts = 3
+	attachmentRetryBase   = 500 * time.Millisecond
 )
 
 type localRefFile struct {
@@ -28,7 +28,14 @@ type localRefFile struct {
 	Size int64
 }
 
-func newIMDownloadHTTPClient() *http.Client {
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func newDownloadHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
@@ -44,7 +51,8 @@ func newIMDownloadHTTPClient() *http.Client {
 	}
 }
 
-func refDirPath(inboxDir, channelID, refID string) string {
+// RefDirPath 返回指定渠道与平台引用 ID 对应的本地磁盘索引目录。
+func RefDirPath(inboxDir, channelID, refID string) string {
 	inboxDir = strings.TrimSpace(inboxDir)
 	channelID = strings.TrimSpace(channelID)
 	refID = strings.TrimSpace(refID)
@@ -52,11 +60,11 @@ func refDirPath(inboxDir, channelID, refID string) string {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(channelID + "\x00" + refID))
-	return filepath.Join(inboxDir, imRefsSubdir, hex.EncodeToString(sum[:8]))
+	return filepath.Join(inboxDir, refsSubdir, hex.EncodeToString(sum[:8]))
 }
 
 func lookupLocalRefFiles(inboxDir, channelID, refID string) []localRefFile {
-	dir := refDirPath(inboxDir, channelID, refID)
+	dir := RefDirPath(inboxDir, channelID, refID)
 	if dir == "" {
 		return nil
 	}
@@ -71,7 +79,7 @@ func lookupLocalRefFiles(inboxDir, channelID, refID string) []localRefFile {
 			continue
 		}
 		fullPath := filepath.Join(dir, name)
-		if name == imOriginPointerFile {
+		if name == originPointerFile {
 			data, err := os.ReadFile(fullPath)
 			if err != nil {
 				continue
@@ -107,7 +115,7 @@ func lookupLocalRefFiles(inboxDir, channelID, refID string) []localRefFile {
 }
 
 func recordOutboundFileRef(inboxDir, channelID, refID, filePath string) error {
-	dir := refDirPath(inboxDir, channelID, refID)
+	dir := RefDirPath(inboxDir, channelID, refID)
 	filePath = strings.TrimSpace(filePath)
 	if dir == "" || filePath == "" {
 		return nil
@@ -137,7 +145,7 @@ func recordOutboundFileRef(inboxDir, channelID, refID, filePath string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, imOriginPointerFile)); err != nil {
+	if err := os.Rename(tmpPath, filepath.Join(dir, originPointerFile)); err != nil {
 		return err
 	}
 	renamed = true
@@ -176,10 +184,10 @@ func downloadAttachmentStreaming(
 		return "", 0, err
 	}
 	if client == nil {
-		client = newIMDownloadHTTPClient()
+		client = newDownloadHTTPClient()
 	}
 	if retryBase <= 0 {
-		retryBase = imAttachmentRetryBase
+		retryBase = attachmentRetryBase
 	}
 
 	fileName := fixedName
@@ -193,13 +201,13 @@ func downloadAttachmentStreaming(
 	finalPath := filepath.Join(targetDir, fileName)
 
 	var lastErr error
-	for attempt := 0; attempt < imAttachmentMaxAttempts; attempt++ {
+	for attempt := 0; attempt < attachmentMaxAttempts; attempt++ {
 		absPath, written, retriable, err := downloadAttachmentOnce(ctx, client, rawURL, targetDir, finalPath, fixedName)
 		if err == nil {
 			return absPath, written, nil
 		}
 		lastErr = err
-		if !retriable || attempt+1 >= imAttachmentMaxAttempts || ctx.Err() != nil {
+		if !retriable || attempt+1 >= attachmentMaxAttempts || ctx.Err() != nil {
 			break
 		}
 		timer := time.NewTimer(retryBase << attempt)
@@ -278,4 +286,25 @@ func downloadAttachmentOnce(
 		abs = p
 	}
 	return abs, written, false, nil
+}
+
+func sanitizeAttachmentName(raw string, idx int) string {
+	name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
+	if name == "" || name == "." || name == "/" || name == ".." {
+		return fmt.Sprintf("attachment_%d", idx+1)
+	}
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	cleaned := strings.Trim(b.String(), "._")
+	if cleaned == "" {
+		return fmt.Sprintf("attachment_%d", idx+1)
+	}
+	return cleaned
 }

@@ -1,4 +1,4 @@
-package gateway
+package im
 
 import (
 	"context"
@@ -14,36 +14,30 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
-// IMSendToolName 是监听模式下动态注入给已绑定 IM 渠道的主 Agent 的出站发送工具名。
-const IMSendToolName = "im_send"
-
-type imSendRequest struct {
+type sendRequest struct {
 	Text      string `json:"text,omitempty" jsonschema:"description=Text message to send to the current IM chat."`
 	FilePath  string `json:"file_path,omitempty" jsonschema:"description=Optional absolute local file path (image, audio, video, or document) to upload and send to the current IM chat."`
 	MediaType string `json:"media_type,omitempty" jsonschema:"description=Optional media type for file_path. Defaults to auto.,enum=auto,enum=image,enum=video,enum=voice,enum=file"`
 }
 
-func (g *Gateway) imTools(agentID string) []tool.Tool {
-	if len(g.imChannelsForAgent(agentID)) == 0 {
+// Tools 返回绑定到指定 Agent 的 IM 出站工具；未绑定时返回 nil。
+func (m *Manager) Tools(agentID string) []tool.Tool {
+	if m == nil || len(m.ChannelsForAgent(agentID)) == 0 {
 		return nil
 	}
 	return []tool.Tool{
 		function.NewFunctionTool(
-			func(ctx context.Context, req imSendRequest) (map[string]string, error) {
-				return g.handleIMSendTool(ctx, agentID, req)
+			func(ctx context.Context, req sendRequest) (map[string]string, error) {
+				return m.handleSendTool(ctx, agentID, req)
 			},
-			function.WithName(IMSendToolName),
+			function.WithName(SendToolName),
 			function.WithDescription("Send a text message and/or local file/image attachment to the current IM conversation. Target chat and user are inferred from the active invocation context. Use this tool for sending replies, images, documents, or interim progress updates. Once im_send succeeds in a turn, the turn's final assistant text will not be re-sent as a fallback."),
 			function.WithConcurrencySafe(false),
 		),
 	}
 }
 
-func (g *Gateway) handleIMSendTool(ctx context.Context, agentID string, req imSendRequest) (map[string]string, error) {
-	mgr := g.imManager()
-	if mgr == nil {
-		return nil, fmt.Errorf("IM channels are not active in this mode")
-	}
+func (m *Manager) handleSendTool(ctx context.Context, agentID string, req sendRequest) (map[string]string, error) {
 	inv, ok := agent.InvocationFromContext(ctx)
 	if !ok || inv == nil || inv.Session == nil {
 		return nil, fmt.Errorf("no active session invocation context")
@@ -53,14 +47,14 @@ func (g *Gateway) handleIMSendTool(ctx context.Context, agentID string, req imSe
 		UserID:    inv.Session.UserID,
 		SessionID: inv.Session.ID,
 	}).Normalize()
-	return mgr.sendFromTool(ctx, key, inv.RunOptions.RequestID, req)
+	return m.sendFromTool(ctx, key, inv.RunOptions.RequestID, req)
 }
 
-func (m *imManager) sendFromTool(
+func (m *Manager) sendFromTool(
 	ctx context.Context,
 	key api.SessionKey,
 	reqID string,
-	req imSendRequest,
+	req sendRequest,
 ) (map[string]string, error) {
 	text := strings.TrimSpace(req.Text)
 	filePath := strings.TrimSpace(req.FilePath)
@@ -90,9 +84,9 @@ func (m *imManager) sendFromTool(
 		return nil, fmt.Errorf("current session is not bound to an active IM conversation; output plain text directly instead")
 	}
 
-	timeout := imSendTimeout
+	timeout := sendTimeout
 	if filePath != "" {
-		timeout = imMediaSendTimeout
+		timeout = mediaSendTimeout
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -112,7 +106,7 @@ func (m *imManager) sendFromTool(
 		m.mu.Lock()
 		tracker := m.turns[reqID]
 		if tracker == nil {
-			tracker = &imTurnTracker{Key: key}
+			tracker = &turnTracker{Key: key}
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
@@ -138,14 +132,15 @@ func (m *imManager) sendFromTool(
 	}, nil
 }
 
-func imChannelContext(channels []string) string {
+// ChannelContext 生成注入给已绑定 IM 渠道的主 Agent 系统提示词段落。
+func ChannelContext(channels []string) string {
 	var sb strings.Builder
 	sb.WriteString("# IM Channel Context\n\n")
 	sb.WriteString("This agent is bound to active IM channel(s): `" + strings.Join(channels, "`, `") + "`.\n\n")
-	sb.WriteString("- Use `" + IMSendToolName + "` to reply to the current IM chat with text, local images, or file attachments (including multi-message progress updates).\n")
-	sb.WriteString("- Once `" + IMSendToolName + "` succeeds during a turn, the turn's final assistant text will not be re-sent as a fallback, so do not repeat the same message outside the tool.\n")
-	sb.WriteString("- If you do not call `" + IMSendToolName + "` during a turn, your final assistant message will be delivered as a fallback.\n")
-	sb.WriteString("- Each inbound IM message is prefixed with its local arrival time `[IM YYYY-MM-DD HH:MM:SS]`. Compare it with `TIMENOW` in the tail `[STATUS]` block: if a task is still running after ~60 seconds with no reply sent yet, call `" + IMSendToolName + "` once to briefly update the user so they are not left waiting (and remember to also send the final answer via `" + IMSendToolName + "` when done, since the fallback is disabled after `" + IMSendToolName + "` succeeds in a turn).\n")
+	sb.WriteString("- Use `" + SendToolName + "` to reply to the current IM chat with text, local images, or file attachments (including multi-message progress updates).\n")
+	sb.WriteString("- Once `" + SendToolName + "` succeeds during a turn, the turn's final assistant text will not be re-sent as a fallback, so do not repeat the same message outside the tool.\n")
+	sb.WriteString("- If you do not call `" + SendToolName + "` during a turn, your final assistant message will be delivered as a fallback.\n")
+	sb.WriteString("- Each inbound IM message is prefixed with its local arrival time `[IM YYYY-MM-DD HH:MM:SS]`. Compare it with `TIMENOW` in the tail `[STATUS]` block: if a task is still running after ~60 seconds with no reply sent yet, call `" + SendToolName + "` once to briefly update the user so they are not left waiting (and remember to also send the final answer via `" + SendToolName + "` when done, since the fallback is disabled after `" + SendToolName + "` succeeds in a turn).\n")
 	sb.WriteString("- Keep messages concise and friendly for mobile chat screens.\n")
 	return sb.String()
 }

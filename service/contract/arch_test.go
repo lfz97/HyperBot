@@ -71,6 +71,9 @@ func TestLayerImportBoundaries(t *testing.T) {
 				t.Errorf("%s: service/channel must not import %q", file, imp)
 			}
 		}
+		if imp == "HyperBot/service/gateway" {
+			t.Errorf("%s: service/channel must import HyperBot/service/gateway/im rather than HyperBot/service/gateway", file)
+		}
 	})
 
 	checkPackageImports(t, filepath.Join("..", "engine"), func(file, imp string) {

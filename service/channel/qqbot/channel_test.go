@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/gateway"
+	"HyperBot/service/gateway/im"
 
 	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
 	qqconfig "github.com/ProgramCX/GoQQBot/pkg/config"
@@ -180,8 +180,8 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 
 	// 1. 首次 401 自动刷 token + msg_id 被 40034128 拒绝后降级主动重发一次
 	ch.limiter.observeInbound("in-1", time.Now())
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType:     gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType:     im.ChatTypeC2C,
 		PeerID:       "u1",
 		ReplyToMsgID: "in-1",
 		Text:         "hello",
@@ -208,8 +208,8 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 
 	// 2. 长文本自动拆分：不携带 message_reference，且捕获 ext_info.ref_idx
 	longText := strings.Repeat("a", 1500) + "\n" + strings.Repeat("b", 1200)
-	res, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	res, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u1",
 		Text:     longText,
 	})
@@ -244,8 +244,8 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	}
 	wantMD5 := md5.Sum(bigData)
 	wantSHA1 := sha1.Sum(bigData)
-	mediaRes, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	mediaRes, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u1",
 		FilePath: bigPath,
 		Text:     "caption text",
@@ -307,8 +307,8 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err := os.WriteFile(imgPath, rawImg, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u1",
 		FilePath: imgPath,
 	}); err != nil {
@@ -328,8 +328,8 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u1",
 		FilePath: emptyPath,
 	}); err == nil {
@@ -396,8 +396,8 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	}
 
 	// 1. 正常发送走 msg_type=2 + markdown.content，且不包含顶层 content
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u-md",
 		Text:     "**bold** title",
 	}); err != nil {
@@ -419,8 +419,8 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 
 	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0 并递增 msg_seq (1 -> 2)，均不携带 message_reference
 	ch.limiter.observeInbound("in-md-1", time.Now())
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType:     gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType:     im.ChatTypeC2C,
 		PeerID:       "u-md",
 		ReplyToMsgID: "in-md-1",
 		Text:         "# heading",
@@ -451,8 +451,8 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	mu.Unlock()
 
 	// 3. 非 markdown 错误（40034006 内容违规）不降级重试，直接返回错误
-	if _, err := ch.Send(context.Background(), gateway.OutboundMessage{
-		ChatType: gateway.ChatTypeC2C,
+	if _, err := ch.Send(context.Background(), im.OutboundMessage{
+		ChatType: im.ChatTypeC2C,
 		PeerID:   "u-md",
 		Text:     "blocked text",
 	}); err == nil {
@@ -638,7 +638,7 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- chReady.Start(ctx, func(context.Context, gateway.InboundMessage) {})
+		done <- chReady.Start(ctx, func(context.Context, im.InboundMessage) {})
 	}()
 
 	select {
@@ -678,7 +678,7 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 
 	authCtx, authCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer authCancel()
-	startErr := chAuth.Start(authCtx, func(context.Context, gateway.InboundMessage) {})
+	startErr := chAuth.Start(authCtx, func(context.Context, im.InboundMessage) {})
 	if startErr == nil || !strings.Contains(startErr.Error(), "100016") {
 		t.Fatalf("expected terminal 100016 auth error, got %v", startErr)
 	}
@@ -801,7 +801,7 @@ func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
 		t.Fatalf("truncateQQWidth mixed = %q, want %q", got, "a一二")
 	}
 
-	cmdsV1 := []gateway.IMCommand{
+	cmdsV1 := []im.Command{
 		{Command: "/stop", Description: "中断当前运行并清空排队"},
 		{Command: "/reload", Description: "重载当前 Agent 配置"},
 		{Command: "/reload all", Description: "重载全部 Agent 配置"},
@@ -841,7 +841,7 @@ func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {
 	mu.Unlock()
 
 	// 3. 指令变更后同步：调用 PUT /v2/panels/{panel_id} 并包裹 {"panel": ...} 且递增 version=2
-	cmdsV2 := append(append([]gateway.IMCommand(nil), cmdsV1...), gateway.IMCommand{Command: "/ping", Description: "连通性测试"})
+	cmdsV2 := append(append([]im.Command(nil), cmdsV1...), im.Command{Command: "/ping", Description: "连通性测试"})
 	if err := ch.SyncCommands(context.Background(), cmdsV2); err != nil {
 		t.Fatalf("third SyncCommands: %v", err)
 	}

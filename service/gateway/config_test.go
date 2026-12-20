@@ -598,6 +598,23 @@ func TestChannelsConfigAndResolveSecret(t *testing.T) {
 		t.Fatal("Clone must deep-copy channels AllowUsers and im_bindings")
 	}
 
+	// 验证 RuntimeID 与 DisplayAccount 的跨平台归一化行为
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: " 102000001 "}).RuntimeID(); got != "qq:102000001" {
+		t.Fatalf("QQ RuntimeID = %q, want qq:102000001", got)
+	}
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: "   "}).RuntimeID(); got != "" {
+		t.Fatalf("empty QQ RuntimeID = %q, want empty", got)
+	}
+	if got := (IMChannelConfig{Type: "irc", AppID: "x"}).RuntimeID(); got != "" {
+		t.Fatalf("unsupported type RuntimeID = %q, want empty", got)
+	}
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: " 102000001 "}).DisplayAccount(); got != "102000001" {
+		t.Fatalf("QQ DisplayAccount = %q, want 102000001", got)
+	}
+	if got := (IMChannelConfig{Type: "irc", AppID: "x"}).DisplayAccount(); got != "" {
+		t.Fatalf("unsupported type DisplayAccount = %q, want empty", got)
+	}
+
 	// 校验非法场景
 	badCases := []struct {
 		name string

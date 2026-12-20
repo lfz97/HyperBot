@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"HyperBot/service/gateway"
+	"HyperBot/service/gateway/im"
 
 	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
 	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
@@ -45,9 +45,9 @@ type Channel struct {
 }
 
 var (
-	_ gateway.IMChannel          = (*Channel)(nil)
-	_ gateway.IMTypingChannel    = (*Channel)(nil)
-	_ gateway.IMCommandRegistrar = (*Channel)(nil)
+	_ im.Channel          = (*Channel)(nil)
+	_ im.TypingChannel    = (*Channel)(nil)
+	_ im.CommandRegistrar = (*Channel)(nil)
 )
 
 // New 构造并校验一个 QQ 官方 Bot 渠道实例。
@@ -166,12 +166,12 @@ func (t *baseURLRewriteTransport) RoundTrip(req *http.Request) (*http.Response, 
 }
 
 // Start 运行 GoQQBot WebSocket 接收主循环并自动重连，直至 ctx 取消或遇到不可恢复错误。
-func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, gateway.InboundMessage)) error {
+func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.InboundMessage)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if onMessage == nil {
-		onMessage = func(context.Context, gateway.InboundMessage) {}
+		onMessage = func(context.Context, im.InboundMessage) {}
 	}
 
 	botCfg := qqconfig.Config{
@@ -265,34 +265,34 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, gat
 	return err
 }
 
-func (c *Channel) convertC2CReceived(rec *qqmsg.Received) (gateway.InboundMessage, bool) {
+func (c *Channel) convertC2CReceived(rec *qqmsg.Received) (im.InboundMessage, bool) {
 	if rec == nil || rec.Author.Bot {
-		return gateway.InboundMessage{}, false
+		return im.InboundMessage{}, false
 	}
 	peerID := strings.TrimSpace(rec.SenderID())
 	if peerID == "" {
-		return gateway.InboundMessage{}, false
+		return im.InboundMessage{}, false
 	}
 
 	refID := strings.TrimSpace(rec.MessageScene.MessageIndex())
 	quotedRefID := strings.TrimSpace(rec.MessageScene.ReferencedIndex())
 
 	var qTexts []string
-	var qAtts []gateway.InboundAttachment
+	var qAtts []im.InboundAttachment
 	if len(rec.MsgElements) > 0 {
 		collectQuotedElements(rec.MsgElements, 1, &quotedRefID, &qTexts, &qAtts)
 	}
 
-	var quote *gateway.InboundQuote
+	var quote *im.InboundQuote
 	if quotedRefID != "" || len(qTexts) > 0 || len(qAtts) > 0 {
-		quote = &gateway.InboundQuote{
+		quote = &im.InboundQuote{
 			RefID:       quotedRefID,
 			Text:        strings.Join(qTexts, "\n"),
 			Attachments: qAtts,
 		}
 	}
 
-	var atts []gateway.InboundAttachment
+	var atts []im.InboundAttachment
 	for _, a := range rec.Attachments {
 		atts = append(atts, convertQQAttachment(a))
 	}
@@ -302,10 +302,10 @@ func (c *Channel) convertC2CReceived(rec *qqmsg.Received) (gateway.InboundMessag
 		ts = parsed
 	}
 
-	return gateway.InboundMessage{
+	return im.InboundMessage{
 		ChannelID:   c.id,
 		Platform:    PlatformName,
-		ChatType:    gateway.ChatTypeC2C,
+		ChatType:    im.ChatTypeC2C,
 		PeerID:      peerID,
 		SenderID:    peerID,
 		MessageID:   strings.TrimSpace(rec.ID),
@@ -322,7 +322,7 @@ func collectQuotedElements(
 	depth int,
 	refID *string,
 	texts *[]string,
-	atts *[]gateway.InboundAttachment,
+	atts *[]im.InboundAttachment,
 ) {
 	if depth > maxQuoteElementDepth {
 		return
@@ -349,12 +349,12 @@ func collectQuotedElements(
 	}
 }
 
-func convertQQAttachment(a qqmsg.ReceivedAttachment) gateway.InboundAttachment {
+func convertQQAttachment(a qqmsg.ReceivedAttachment) im.InboundAttachment {
 	attURL := strings.TrimSpace(a.URL)
 	if attURL == "" {
 		attURL = strings.TrimSpace(a.VoiceWAVURL)
 	}
-	return gateway.InboundAttachment{
+	return im.InboundAttachment{
 		URL:          attURL,
 		Filename:     a.Filename,
 		ContentType:  string(a.ContentType),

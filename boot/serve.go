@@ -17,6 +17,7 @@ import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
+	"HyperBot/service/gateway/im"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
@@ -93,11 +94,11 @@ func BootServe() error {
 	return gw.RunChannels(ctx)
 }
 
-func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any)) ([]gateway.ChannelBinding, error) {
+func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any)) ([]im.Binding, error) {
 	if cfg == nil {
 		return nil, nil
 	}
-	var bindings []gateway.ChannelBinding
+	var bindings []im.Binding
 	for _, agentID := range slices.Sorted(maps.Keys(cfg.IMBindings)) {
 		chName := strings.TrimSpace(cfg.IMBindings[agentID])
 		chCfg, ok := cfg.Channels[chName]
@@ -107,6 +108,10 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 		if !chCfg.Enabled {
 			continue
 		}
+		runtimeID := chCfg.RuntimeID()
+		if runtimeID == "" {
+			return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
+		}
 		switch chCfg.Type {
 		case api.IMPlatformQQ:
 			secret := gateway.ResolveSecret(chCfg.AppSecret)
@@ -114,7 +119,7 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 				return nil, fmt.Errorf("channels[%q]: app_secret resolved to empty value", chName)
 			}
 			ch, err := qqbot.New(qqbot.Config{
-				ID:        "qq:" + chCfg.AppID,
+				ID:        runtimeID,
 				AppID:     chCfg.AppID,
 				AppSecret: secret,
 				Logger:    logf,
@@ -122,7 +127,7 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 			if err != nil {
 				return nil, err
 			}
-			bindings = append(bindings, gateway.ChannelBinding{
+			bindings = append(bindings, im.Binding{
 				Channel:    ch,
 				AgentID:    agentID,
 				AllowUsers: chCfg.AllowUsers,

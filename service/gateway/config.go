@@ -81,6 +81,30 @@ type IMChannelConfig struct {
 	AllowUsers []string `json:"allow_users,omitempty"`
 }
 
+// RuntimeID 返回渠道在运行时的稳定主键（如 "qq:<app_id>"）；缺少有效账号标识或类型不支持时返回空串。
+func (c IMChannelConfig) RuntimeID() string {
+	switch strings.ToLower(strings.TrimSpace(c.Type)) {
+	case api.IMPlatformQQ:
+		appID := strings.TrimSpace(c.AppID)
+		if appID == "" {
+			return ""
+		}
+		return api.IMPlatformQQ + ":" + appID
+	default:
+		return ""
+	}
+}
+
+// DisplayAccount 返回用于脱敏摘要展示的平台账号标识。
+func (c IMChannelConfig) DisplayAccount() string {
+	switch strings.ToLower(strings.TrimSpace(c.Type)) {
+	case api.IMPlatformQQ:
+		return strings.TrimSpace(c.AppID)
+	default:
+		return ""
+	}
+}
+
 // GatewayConfig 描述 gateway.json 的宿主级配置模型与从 agents/ 扫描得到的 Agent 映射。
 type GatewayConfig struct {
 	Observability config.Observability       `json:"observability"`
@@ -298,7 +322,7 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
-	seenQQAppID := make(map[string]string, len(c.Channels))
+	seenRuntimeID := make(map[string]string, len(c.Channels))
 	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
 		if err := ValidateIMChannelName(name); err != nil {
 			return fmt.Errorf("channels[%q]: %w", name, err)
@@ -306,14 +330,8 @@ func (c *GatewayConfig) Validate() error {
 		ch := c.Channels[name]
 		switch ch.Type {
 		case api.IMPlatformQQ:
-			if ch.AppID != "" {
-				if strings.ContainsAny(ch.AppID, " \t\r\n") {
-					return fmt.Errorf("channels[%q]: app_id must not contain whitespace", name)
-				}
-				if prev, dup := seenQQAppID[ch.AppID]; dup {
-					return fmt.Errorf("channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
-				}
-				seenQQAppID[ch.AppID] = name
+			if ch.AppID != "" && strings.ContainsAny(ch.AppID, " \t\r\n") {
+				return fmt.Errorf("channels[%q]: app_id must not contain whitespace", name)
 			}
 			if ch.Enabled {
 				if ch.AppID == "" {
@@ -325,6 +343,15 @@ func (c *GatewayConfig) Validate() error {
 			}
 		default:
 			return fmt.Errorf("channels[%q]: unsupported type %q", name, ch.Type)
+		}
+		if rid := ch.RuntimeID(); rid != "" {
+			if prev, dup := seenRuntimeID[rid]; dup {
+				if ch.Type == api.IMPlatformQQ {
+					return fmt.Errorf("channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
+				}
+				return fmt.Errorf("channels[%q]: duplicate runtime id %q (already used by %q)", name, rid, prev)
+			}
+			seenRuntimeID[rid] = name
 		}
 	}
 

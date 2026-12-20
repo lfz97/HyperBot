@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/gateway/im"
 )
 
 const turnShutdownTimeout = 2 * time.Second
@@ -48,7 +49,7 @@ type Gateway struct {
 
 	bootState    string
 	globalNotice noticeSlot
-	im           *imManager
+	im           *im.Manager
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -335,7 +336,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 		startErr = err
 	} else {
 		if chans := g.imChannelsForAgent(agentID); len(chans) > 0 {
-			engCfg.AgentPrompt = capRunes(engCfg.AgentPrompt+"\n\n"+imChannelContext(chans), agentPromptMaxRunes)
+			engCfg.AgentPrompt = capRunes(engCfg.AgentPrompt+"\n\n"+im.ChannelContext(chans), agentPromptMaxRunes)
 		}
 		eng = g.newEngine(agentID)
 		if eng == nil {

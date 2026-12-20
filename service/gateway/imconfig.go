@@ -11,6 +11,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
+	"HyperBot/service/gateway/im"
 )
 
 var errIMChannelNotFound = errors.New("im channel not found")
@@ -209,13 +210,16 @@ func (s *ConfigStore) saveIMChannel(agentID, name string, vals map[string]string
 		}
 	}
 
-	if next.Type == api.IMPlatformQQ {
+	if rid := next.RuntimeID(); rid != "" {
 		for otherName, other := range cfg.Channels {
-			if otherName == name || other.Type != api.IMPlatformQQ {
+			if otherName == name {
 				continue
 			}
-			if other.AppID == next.AppID {
-				return nil, "", "", fmt.Errorf("app_id %q is already used by channel %q", next.AppID, otherName)
+			if other.RuntimeID() == rid {
+				if next.Type == api.IMPlatformQQ {
+					return nil, "", "", fmt.Errorf("app_id %q is already used by channel %q", next.AppID, otherName)
+				}
+				return nil, "", "", fmt.Errorf("channel identity %q is already used by channel %q", rid, otherName)
 			}
 		}
 	}
@@ -407,19 +411,17 @@ func (g *Gateway) IMChannels(agentID string) []api.IMChannelSummary {
 	out := make([]api.IMChannelSummary, 0, len(names))
 	for _, name := range names {
 		ch := cfg.Channels[name]
-		allow, allowAll := parseAllowUsers(ch.AllowUsers)
+		allow, allowAll := im.ParseAllowUsers(ch.AllowUsers)
 		boundAgent := owner[name]
 		summary := api.IMChannelSummary{
 			Name:            name,
 			Type:            ch.Type,
 			Enabled:         ch.Enabled,
+			Account:         ch.DisplayAccount(),
 			AllowUsersCount: len(allow),
 			AllowAll:        allowAll,
 			BoundAgent:      boundAgent,
 			Current:         agentID != "" && boundAgent == agentID,
-		}
-		if ch.Type == api.IMPlatformQQ {
-			summary.Account = ch.AppID
 		}
 		out = append(out, summary)
 	}

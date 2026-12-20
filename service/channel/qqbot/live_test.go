@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/gateway"
+	"HyperBot/service/gateway/im"
 )
 
 func TestLiveQQBotHandshake(t *testing.T) {
@@ -37,7 +37,7 @@ func TestLiveQQBotHandshake(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- ch.Start(ctx, func(context.Context, gateway.InboundMessage) {})
+		done <- ch.Start(ctx, func(context.Context, im.InboundMessage) {})
 	}()
 
 	select {

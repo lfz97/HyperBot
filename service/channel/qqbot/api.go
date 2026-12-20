@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strings"
 
-	"HyperBot/service/gateway"
+	"HyperBot/service/gateway/im"
 
 	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
 	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
@@ -249,27 +249,27 @@ func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chun
 }
 
 // Send 向 QQ 单聊目标发送文本（默认 Markdown，被拒时降级纯文本）和/或本地富媒体文件（必要时自动按长度分片）。
-func (c *Channel) Send(ctx context.Context, msg gateway.OutboundMessage) (gateway.SendResult, error) {
+func (c *Channel) Send(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
 	chatType := strings.TrimSpace(msg.ChatType)
-	if chatType != "" && chatType != gateway.ChatTypeC2C {
-		return gateway.SendResult{}, fmt.Errorf("qqbot currently supports c2c only, got %q", chatType)
+	if chatType != "" && chatType != im.ChatTypeC2C {
+		return im.SendResult{}, fmt.Errorf("qqbot currently supports c2c only, got %q", chatType)
 	}
 	peerID := strings.TrimSpace(msg.PeerID)
 	if peerID == "" {
-		return gateway.SendResult{}, fmt.Errorf("peer_id is required")
+		return im.SendResult{}, fmt.Errorf("peer_id is required")
 	}
 	text := strings.TrimSpace(msg.Text)
 	filePath := strings.TrimSpace(msg.FilePath)
 	if text == "" && filePath == "" {
-		return gateway.SendResult{}, fmt.Errorf("outbound message requires text or file_path")
+		return im.SendResult{}, fmt.Errorf("outbound message requires text or file_path")
 	}
 
-	var result gateway.SendResult
+	var result im.SendResult
 
 	if filePath != "" {
 		fileInfo, err := c.uploadC2CMedia(ctx, peerID, filePath, msg.MediaType)
 		if err != nil {
-			return gateway.SendResult{}, err
+			return im.SendResult{}, err
 		}
 		// GoQQBot Outgoing.Build forbids combining content with msg_type=7 (media), so text is always sent separately.
 		res, err := c.sendC2COutgoing(ctx, peerID, msg.ReplyToMsgID, qqmsg.Media(fileInfo))
@@ -343,7 +343,7 @@ func truncateQQWidth(s string, maxWidth int) string {
 	return strings.TrimSpace(b.String())
 }
 
-func buildQQPanelItems(commands []gateway.IMCommand) []qqrobot.PanelItem {
+func buildQQPanelItems(commands []im.Command) []qqrobot.PanelItem {
 	items := make([]qqrobot.PanelItem, 0, min(len(commands), maxQQPanelItems))
 	for _, cmd := range commands {
 		if len(items) >= maxQQPanelItems {
@@ -382,7 +382,7 @@ func qqPanelItemsEqual(a, b []qqrobot.PanelItem) bool {
 
 // SyncCommands 将网关内置斜杠指令同步到 QQ 单聊全局指令面板（/v2/panels）。
 // 按 remark 认领自有面板，内容一致则跳过；变更时递增 version 触发客户端刷新，绝不覆盖自定义菜单（/v2/menu）。
-func (c *Channel) SyncCommands(ctx context.Context, commands []gateway.IMCommand) error {
+func (c *Channel) SyncCommands(ctx context.Context, commands []im.Command) error {
 	items := buildQQPanelItems(commands)
 	if len(items) == 0 {
 		return nil

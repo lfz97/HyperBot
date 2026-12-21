@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,7 +13,6 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/gateway/im"
 )
 
 const turnShutdownTimeout = 2 * time.Second
@@ -49,7 +49,7 @@ type Gateway struct {
 
 	bootState    string
 	globalNotice noticeSlot
-	im           *im.Manager
+	bus          *eventBus
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -66,9 +66,9 @@ type agentSlot struct {
 	startFailed bool // 抑制 StartupInfo 每 30ms 轮询失败重入
 }
 
-// newEngine 为每个主 Agent 注入宿主工具（监听模式下含按 Agent 绑定的 IM 工具）与内置运维技能，再经工厂构造实例。
+// newEngine 为每个主 Agent 注入宿主工具与通用出站发送工具及内置运维技能，再经工厂构造实例。
 func (g *Gateway) newEngine(agentID string) Engine {
-	tools := append(g.hostTools(agentID), g.imTools(agentID)...)
+	tools := append(g.hostTools(agentID), g.outboundTools(agentID)...)
 	return g.factory(agentID, EngineOptions{
 		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
@@ -98,9 +98,66 @@ func New(opts Options) *Gateway {
 		rooms:           make(map[api.SessionKey]*sessionRoom),
 		bootState:       api.BootBooting,
 		globalNotice:    noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
+		bus:             newEventBus(),
 	}
 	g.hub = newEventHub(g)
 	return g
+}
+
+func (g *Gateway) publishEvent(ev api.GatewayEvent) {
+	if g.bus != nil {
+		g.bus.Publish(ev)
+	}
+}
+
+// HasAgent 判断指定 Agent 是否已在当前目录配置中注册。
+func (g *Gateway) HasAgent(agentID string) bool {
+	return g.hasConfiguredAgent(strings.TrimSpace(agentID))
+}
+
+// SubscribeEvents 注册统一网关事件监听器，返回幂等注销函数。
+func (g *Gateway) SubscribeEvents(handler func(context.Context, api.GatewayEvent)) func() {
+	return g.bus.SubscribeEvents(handler)
+}
+
+// SubscribeStream 订阅网关实时事件流（供 SSE 等长连接消费），返回只读通道与幂等注销函数。
+func (g *Gateway) SubscribeStream(buf int) (<-chan api.GatewayEvent, func()) {
+	return g.bus.SubscribeStream(buf)
+}
+
+// RegisterOutboundHandler 注册渠道无关的出站消息处理器（如 IM Adapter），返回幂等注销函数。
+func (g *Gateway) RegisterOutboundHandler(handler func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+	return g.bus.RegisterOutboundHandler(handler)
+}
+
+// SessionSnapshot 原子返回指定会话房间的水合只读快照。
+func (g *Gateway) SessionSnapshot(key api.SessionKey) api.SessionSnapshot {
+	key = key.Normalize()
+	g.mu.Lock()
+	room := g.rooms[key]
+	global := toAPINotice(g.globalNotice.current)
+	g.mu.Unlock()
+	if room == nil {
+		return api.SessionSnapshot{
+			Notice:       global,
+			GlobalNotice: global,
+		}
+	}
+	room.mu.Lock()
+	snap := api.SessionSnapshot{
+		Version:      room.version,
+		Records:      slices.Clone(room.records),
+		RunState:     api.RunState{Running: room.activeReqID != ""},
+		Notice:       toAPINotice(room.notice.current),
+		GlobalNotice: global,
+		Todos:        room.todosSnapshotLocked(),
+		Queued:       slices.Clone(room.queued),
+	}
+	room.mu.Unlock()
+	if global.SetAt.After(snap.Notice.SetAt) {
+		snap.Notice = global
+	}
+	return snap
 }
 
 func (g *Gateway) nextVersion() uint64 {
@@ -123,7 +180,13 @@ func (g *Gateway) Init() error {
 			g.applyGlobalNoticeLocked(n)
 		}
 		g.bootState = api.BootConfigNeeded
+		hasNotice := len(g.initialNotices) > 0
+		notice := toAPINotice(g.globalNotice.current)
 		g.mu.Unlock()
+		if hasNotice {
+			g.publishEvent(api.GatewayEvent{Type: api.EventNotice, Notice: &notice})
+		}
+		g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
 		return nil
 	}
 	notices := append([]engine.Notice(nil), g.initialNotices...)
@@ -166,7 +229,13 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 		g.applyGlobalNoticeLocked(n)
 	}
 	g.bootState = api.BootReady
+	hasNotice := len(notices) > 0
+	lastNotice := toAPINotice(g.globalNotice.current)
 	g.mu.Unlock()
+	if hasNotice {
+		g.publishEvent(api.GatewayEvent{Type: api.EventNotice, Notice: &lastNotice})
+	}
+	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
 	return nil
 }
 
@@ -219,6 +288,7 @@ func (g *Gateway) Close() {
 		for _, eng := range allEngines {
 			eng.Shutdown()
 		}
+		g.bus.Close()
 	})
 }
 
@@ -335,9 +405,6 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	if err != nil {
 		startErr = err
 	} else {
-		if chans := g.imChannelsForAgent(agentID); len(chans) > 0 {
-			engCfg.AgentPrompt = capRunes(engCfg.AgentPrompt+"\n\n"+im.ChannelContext(chans), agentPromptMaxRunes)
-		}
 		eng = g.newEngine(agentID)
 		if eng == nil {
 			startErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)
@@ -354,6 +421,8 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	}
 
 	var discard Engine
+	var publishNotices []api.Notice
+	var publishCatalog bool
 	g.mu.Lock()
 	if startErr != nil {
 		slot.startErr = startErr
@@ -363,11 +432,13 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 			if !g.hasConfiguredAgentLocked(agentID) {
 				delete(g.agents, agentID)
 			} else if notifyOnErr && !g.closing {
-				g.applyGlobalNoticeLocked(engine.Notice{
+				n := engine.Notice{
 					Kind:   engine.NoticeWarning,
 					Code:   api.NoticeCodeAgentStartFailed,
 					Params: map[string]string{"id": agentID, "err": startErr.Error()},
-				})
+				}
+				g.applyGlobalNoticeLocked(n)
+				publishNotices = append(publishNotices, toAPINotice(g.globalNotice.current))
 			}
 		}
 	} else if g.closing || g.agents[agentID] != slot || !g.hasConfiguredAgentLocked(agentID) {
@@ -382,12 +453,22 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 		slot.info = info
 		slot.startFailed = false
 		slot.starting = nil
+		publishCatalog = true
 		for _, n := range notices {
 			g.applyGlobalNoticeLocked(n)
+			publishNotices = append(publishNotices, toAPINotice(g.globalNotice.current))
 		}
 	}
 	close(done)
 	g.mu.Unlock()
+
+	if publishCatalog {
+		g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
+	}
+	for i := range publishNotices {
+		n := publishNotices[i]
+		g.publishEvent(api.GatewayEvent{Type: api.EventNotice, Notice: &n})
+	}
 
 	if discard != nil {
 		discard.SetSink(nil)
@@ -443,9 +524,17 @@ func (g *Gateway) applyGlobalNoticeLocked(n engine.Notice) {
 
 // setGlobalNotice 写入进程级通知槽位（无会话归属的启动/配置通知）。
 func (g *Gateway) setGlobalNotice(n engine.Notice) {
+	if n.SetAt.IsZero() {
+		n.SetAt = time.Now()
+	}
 	g.mu.Lock()
 	g.applyGlobalNoticeLocked(n)
+	applied := toAPINotice(g.globalNotice.current)
 	g.mu.Unlock()
+	g.publishEvent(api.GatewayEvent{
+		Type:   api.EventNotice,
+		Notice: &applied,
+	})
 }
 
 // noticeForKey 把通知投递到目标房间（调用方须已归一化 key）；无会话键时落全局槽位。
@@ -457,5 +546,14 @@ func (g *Gateway) noticeForKey(key api.SessionKey, n engine.Notice) {
 		g.setGlobalNotice(n)
 		return
 	}
-	g.getOrCreateRoom(key).applyNotice(n)
+	room := g.getOrCreateRoom(key)
+	room.mu.Lock()
+	room.applyNoticeLocked(n)
+	applied := toAPINotice(room.notice.current)
+	room.mu.Unlock()
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventNotice,
+		SessionKey: key,
+		Notice:     &applied,
+	})
 }

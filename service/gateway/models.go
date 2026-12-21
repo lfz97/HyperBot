@@ -120,6 +120,7 @@ func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []strin
 		}
 		g.mu.Unlock()
 	}
+	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
 	return firstErr
 }
 

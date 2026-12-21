@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/gateway/im"
+	"HyperBot/service/adapter/im"
 
 	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
 	qqconfig "github.com/ProgramCX/GoQQBot/pkg/config"

@@ -3,36 +3,60 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"HyperBot/boot"
 )
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: HyperBot [serve]")
-	fmt.Fprintln(os.Stderr, "  (no args)   Start interactive TUI mode")
-	fmt.Fprintln(os.Stderr, "  serve       Start headless IM channel listener mode (aliases: -serve, --serve)")
-	fmt.Fprintln(os.Stderr, "  -h, --help  Show this help message")
+	fmt.Fprintln(os.Stderr, "Usage: HyperBot [serve [--addr <host:port>]]")
+	fmt.Fprintln(os.Stderr, "  (no args)               Attach interactive TUI client to running HyperBot serve daemon")
+	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
+	fmt.Fprintln(os.Stderr, "  -h, --help              Show this help message")
+}
+
+func parseServeArgs(args []string) (boot.ServeOptions, error) {
+	var opts boot.ServeOptions
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--addr" || arg == "-addr":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("%s requires a value", arg)
+			}
+			opts.Addr = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--addr="):
+			opts.Addr = strings.TrimSpace(strings.TrimPrefix(arg, "--addr="))
+		case strings.HasPrefix(arg, "-addr="):
+			opts.Addr = strings.TrimSpace(strings.TrimPrefix(arg, "-addr="))
+		case arg == "-h" || arg == "--help" || arg == "help":
+			printUsage()
+			os.Exit(0)
+		default:
+			return opts, fmt.Errorf("unknown serve argument %q", arg)
+		}
+	}
+	return opts, nil
 }
 
 func main() {
 	var err error
-	switch len(os.Args) {
-	case 1:
+	args := os.Args[1:]
+	switch {
+	case len(args) == 0:
 		err = boot.Boot()
-	case 2:
-		switch os.Args[1] {
-		case "serve", "-serve", "--serve":
-			err = boot.BootServe()
-		case "help", "-h", "--help":
-			printUsage()
-			return
-		default:
-			fmt.Fprintf(os.Stderr, "hyperbot: unknown argument %q\n", os.Args[1])
-			printUsage()
-			os.Exit(2)
+	case args[0] == "serve" || args[0] == "-serve" || args[0] == "--serve":
+		var opts boot.ServeOptions
+		opts, err = parseServeArgs(args[1:])
+		if err == nil {
+			err = boot.BootServe(opts)
 		}
+	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
+		printUsage()
+		return
 	default:
-		fmt.Fprintln(os.Stderr, "hyperbot: too many arguments")
+		fmt.Fprintf(os.Stderr, "hyperbot: unknown arguments %q\n", strings.Join(args, " "))
 		printUsage()
 		os.Exit(2)
 	}

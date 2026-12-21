@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,10 +16,13 @@ import (
 )
 
 type turnLaunch struct {
-	reqID  string
-	ctx    context.Context
-	cancel context.CancelFunc
-	prompt string
+	reqID          string
+	ctx            context.Context
+	cancel         context.CancelFunc
+	prompt         string
+	userRec        api.Record
+	userVer        uint64
+	todosDismissed bool
 }
 
 // startTurnLocked 在持有 g.mu 与 room.mu 的情况下登记新一轮运行、追加用户消息并隐藏已完成清单。
@@ -27,24 +31,48 @@ func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
-	room.appendRecordLocked(engine.Record{Type: engine.RecUser, Text: prompt}, g.nextVersion())
-	room.requestTodoDismissLocked()
+	rec := engine.Record{Type: engine.RecUser, Text: prompt}
+	ver := g.nextVersion()
+	room.appendRecordLocked(rec, ver)
+	dismissed := room.requestTodoDismissLocked()
 	return turnLaunch{
-		reqID:  reqID,
-		ctx:    turnCtx,
-		cancel: turnCancel,
-		prompt: prompt,
+		reqID:          reqID,
+		ctx:            turnCtx,
+		cancel:         turnCancel,
+		prompt:         prompt,
+		userRec:        toAPIRecord(rec),
+		userVer:        ver,
+		todosDismissed: dismissed,
 	}
+}
+
+func (g *Gateway) publishTurnLaunch(key api.SessionKey, launch turnLaunch) {
+	rec := launch.userRec
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventRecord,
+		SessionKey: key,
+		RequestID:  launch.reqID,
+		Version:    launch.userVer,
+		Record:     &rec,
+	})
+	if launch.todosDismissed {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventTodo,
+			SessionKey: key,
+			RequestID:  launch.reqID,
+		})
+	}
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventRoomState,
+		SessionKey: key,
+		RequestID:  launch.reqID,
+		RoomState:  &api.RoomState{Running: true},
+	})
 }
 
 // Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
 // 同一会话同时只允许一个在途运行；不同会话与不同 Agent 可完全并发。
-func (g *Gateway) Submit(key api.SessionKey, line string) (string, bool) {
-	reqID, _, ok := g.submit(key, line)
-	return reqID, ok
-}
-
-func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued bool, ok bool) {
+func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued bool, ok bool) {
 	if strings.TrimSpace(line) == "" {
 		return "", false, false
 	}
@@ -76,13 +104,26 @@ func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued 
 				Code:   api.NoticeCodeQueueFull,
 				Params: map[string]string{"max": strconv.Itoa(maxQueuedInputs)},
 			})
+			applied := toAPINotice(room.notice.current)
 			room.mu.Unlock()
 			g.mu.Unlock()
+			g.publishEvent(api.GatewayEvent{
+				Type:       api.EventNotice,
+				SessionKey: key,
+				Notice:     &applied,
+			})
 			return "", false, false
 		}
 		reqID = room.activeReqID
+		queuedSnap := slices.Clone(room.queued)
 		room.mu.Unlock()
 		g.mu.Unlock()
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  reqID,
+			RoomState:  &api.RoomState{Running: true, Queued: queuedSnap},
+		})
 		return reqID, true, true
 	}
 
@@ -97,6 +138,7 @@ func (g *Gateway) submit(key api.SessionKey, line string) (reqID string, queued 
 	room.mu.Unlock()
 	g.mu.Unlock()
 
+	g.publishTurnLaunch(key, launch)
 	go g.runSessionLoop(key, room, launch)
 
 	return launch.reqID, false, true
@@ -153,11 +195,17 @@ func (g *Gateway) finishTurnStep(
 ) (turnLaunch, bool) {
 	var next turnLaunch
 	var continuing bool
+	var matchedReq bool
+	var errRec *api.Record
+	var errVer uint64
+	var cancelNotice *api.Notice
+	var queuedSnap []string
 
 	g.mu.Lock()
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
 	if room.activeReqID == reqID {
+		matchedReq = true
 		if tryContinue {
 			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID)
 		}
@@ -169,17 +217,56 @@ func (g *Gateway) finishTurnStep(
 					Kind:  api.NoticeCancelled,
 					SetAt: time.Now(),
 				})
+				n := toAPINotice(room.notice.current)
+				cancelNotice = &n
 			} else if errText != "" {
-				room.appendRecordLocked(engine.Record{
+				rec := engine.Record{
 					Type: engine.RecError,
 					Text: errText,
-				}, g.nextVersion())
+				}
+				errVer = g.nextVersion()
+				room.appendRecordLocked(rec, errVer)
+				ar := toAPIRecord(rec)
+				errRec = &ar
 			}
+			queuedSnap = slices.Clone(room.queued)
 		}
 	}
 	room.mu.Unlock()
 	g.mu.Unlock()
-	g.notifyIMTurnFinish(key, reqID, cancelled, errText)
+
+	if errRec != nil {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRecord,
+			SessionKey: key,
+			RequestID:  reqID,
+			Version:    errVer,
+			Record:     errRec,
+		})
+	}
+	if cancelNotice != nil {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventNotice,
+			SessionKey: key,
+			Notice:     cancelNotice,
+		})
+	}
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventTurnFinish,
+		SessionKey: key,
+		RequestID:  reqID,
+		TurnFinish: &api.TurnFinish{Cancelled: cancelled, ErrText: errText},
+	})
+	if continuing {
+		g.publishTurnLaunch(key, next)
+	} else if matchedReq {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  reqID,
+			RoomState:  &api.RoomState{Running: false, Queued: queuedSnap},
+		})
+	}
 	return next, continuing
 }
 
@@ -215,6 +302,15 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	room.mu.Unlock()
 	g.mu.Unlock()
 
+	if len(recalled) > 0 {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  reqID,
+			RoomState:  &api.RoomState{Running: reqID != ""},
+		})
+	}
+
 	if reqID == "" {
 		return recalled, false
 	}
@@ -227,25 +323,48 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 
 // PopLastQueued 弹出指定会话待发队列中的最后一条消息。
 func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
-	room := g.room(key)
+	key = key.Normalize()
+	room := g.roomNormalized(key)
 	if room == nil {
 		return "", false
 	}
 	room.mu.Lock()
 	text, ok := room.popLastQueuedLocked()
+	var running bool
+	var queuedSnap []string
+	if ok {
+		running = room.activeReqID != ""
+		queuedSnap = slices.Clone(room.queued)
+	}
 	room.mu.Unlock()
+	if ok {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RoomState:  &api.RoomState{Running: running, Queued: queuedSnap},
+		})
+	}
 	return text, ok
 }
 
 // DrainQueued 取出并清空指定会话待发队列中的全部消息。
 func (g *Gateway) DrainQueued(key api.SessionKey) []string {
-	room := g.room(key)
+	key = key.Normalize()
+	room := g.roomNormalized(key)
 	if room == nil {
 		return nil
 	}
 	room.mu.Lock()
 	items := room.drainQueuedLocked()
+	running := room.activeReqID != ""
 	room.mu.Unlock()
+	if len(items) > 0 {
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RoomState:  &api.RoomState{Running: running},
+		})
+	}
 	return items
 }
 
@@ -320,7 +439,7 @@ func (g *Gateway) endSessionOp(room *sessionRoom) {
 
 // SubmitInput 在目标会话空闲时提交用户输入并异步启动一轮对话。
 func (g *Gateway) SubmitInput(key api.SessionKey, line string) bool {
-	_, ok := g.Submit(key, line)
+	_, _, ok := g.Submit(key, line)
 	return ok
 }
 
@@ -352,7 +471,23 @@ func (g *Gateway) resetSessionRoom(key api.SessionKey, busyCode string, apply fu
 
 	room.mu.Lock()
 	apply(room)
+	ver := room.version
+	running := room.activeReqID != ""
+	queuedSnap := slices.Clone(room.queued)
+	notice := toAPINotice(room.notice.current)
 	room.mu.Unlock()
+
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventRoomState,
+		SessionKey: key,
+		Version:    ver,
+		RoomState:  &api.RoomState{Running: running, Queued: queuedSnap, Reset: true},
+	})
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventNotice,
+		SessionKey: key,
+		Notice:     &notice,
+	})
 	return true
 }
 
@@ -388,28 +523,57 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 	}
 	defer g.endSessionOp(room)
 
+	appendCheckoutErr := func(restoreErr error) {
+		rec := engine.Record{
+			Type: engine.RecError,
+			Text: "failed to restore session: " + restoreErr.Error(),
+		}
+		ver := g.nextVersion()
+		room.appendRecord(rec, ver)
+		ar := toAPIRecord(rec)
+		g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRecord,
+			SessionKey: key,
+			Version:    ver,
+			Record:     &ar,
+		})
+	}
+
 	eng, err := g.ensureAgent(context.Background(), key.AgentID)
 	if err != nil {
-		room.appendRecord(engine.Record{
-			Type: engine.RecError,
-			Text: "failed to restore session: " + err.Error(),
-		}, g.nextVersion())
+		appendCheckoutErr(err)
 		return err
 	}
 	snap, err := eng.LoadSession(context.Background(), key.UserID, key.SessionID)
 	if err != nil {
-		room.appendRecord(engine.Record{
-			Type: engine.RecError,
-			Text: "failed to restore session: " + err.Error(),
-		}, g.nextVersion())
+		appendCheckoutErr(err)
 		return err
 	}
-	room.hydrate(snap.Records, snap.Todos, g.nextVersion())
-	room.applyNotice(engine.Notice{
+	ver := g.nextVersion()
+	room.hydrate(snap.Records, snap.Todos, ver)
+	n := engine.Notice{
 		Kind:   engine.NoticeSuccess,
 		Code:   api.NoticeCodeResumed,
 		Params: map[string]string{"id": shortID(key.SessionID)},
 		SetAt:  time.Now(),
+	}
+	room.applyNotice(n)
+	an := toAPINotice(n)
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventRoomState,
+		SessionKey: key,
+		Version:    ver,
+		RoomState:  &api.RoomState{Running: false, Reset: true},
+	})
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventTodo,
+		SessionKey: key,
+		Todos:      toAPITodos(snap.Todos),
+	})
+	g.publishEvent(api.GatewayEvent{
+		Type:       api.EventNotice,
+		SessionKey: key,
+		Notice:     &an,
 	})
 	return nil
 }

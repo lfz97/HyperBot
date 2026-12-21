@@ -1,19 +1,44 @@
 package boot
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
 	"path/filepath"
+	"time"
 
-	"HyperBot/service/engine"
-	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/observability"
+	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
 	"HyperBot/service/tui"
-
-	"trpc.group/trpc-go/trpc-agent-go/log"
 )
 
-// Boot 按单向依赖顺序装配进程环境、配置存储、多 Agent 网关与 TUI，Init 失败直接返回错误。
+func discoverHealthyDaemon(configDir string, hc *http.Client) (daemon.DaemonInfo, error) {
+	daemonPath := filepath.Join(configDir, daemon.DefaultDaemonFile)
+	info, err := daemon.ReadDaemonInfo(daemonPath)
+	if err != nil {
+		return daemon.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
+	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := daemon.ProbeHealth(probeCtx, info, hc); err != nil {
+		return daemon.DaemonInfo{}, fmt.Errorf("HyperBot serve is not reachable at %s (%v). Please start or restart: HyperBot serve", info.Addr, err)
+	}
+	return info, nil
+}
+
+// Boot 以严格纯客户端模式启动 TUI，通过 .hyperbot/daemon.json 附着到常驻 HyperBot serve 进程。
 func Boot() error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("failed to get executable directory: %w", err)
+	}
+	configDir := filepath.Join(filepath.Dir(exePath), gateway.DefaultConfigFolder)
+	info, err := discoverHealthyDaemon(configDir, nil)
+	if err != nil {
+		return err
+	}
+
 	env, err := PrepareProcessEnv()
 	if err != nil {
 		return err
@@ -25,39 +50,13 @@ func Boot() error {
 		return err
 	}
 
-	var ob observability.ObserverService
-	defer func() {
-		if ob != nil {
-			if stopErr := ob.Stop(); stopErr != nil {
-				log.Default.Warnf("observability shutdown: %v", stopErr)
-			}
-		}
-	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: env.ConfigPath,
-		ConfigDir:  env.ConfigDir,
-		WorkDir:    env.CWD,
-		OutputDir:  env.OutputDir,
-	})
+	remote := daemon.NewRemoteClient(info.Addr, info.Token)
+	remote.Start(ctx)
+	defer remote.Close()
 
-	gw := gateway.New(gateway.Options{
-		Store:          store,
-		InitialNotices: env.Notices,
-		OnObservability: func(obs config.Observability) []engine.Notice {
-			if ob != nil {
-				return nil
-			}
-			var notices []engine.Notice
-			ob, notices = StartObservability(obs)
-			return notices
-		},
-	})
-	defer gw.Close()
-
-	if err := gw.Init(); err != nil {
-		return err
-	}
-	tui.NewTui(gw, tui.WithUserID(tuiCfg.UserID)).Run()
+	tui.NewTui(remote, tui.WithUserID(tuiCfg.UserID)).Run()
 	return nil
 }

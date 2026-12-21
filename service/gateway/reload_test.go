@@ -193,7 +193,7 @@ func TestReloadRejectedWhileTargetAgentBusy(t *testing.T) {
 	}
 
 	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-sr", SessionID: "s-reload"}
-	reqID, ok := gw.Submit(key, "hi")
+	reqID, _, ok := gw.Submit(key, "hi")
 	if !ok {
 		t.Fatal("Submit failed")
 	}
@@ -400,7 +400,7 @@ func TestReloadAndModelPresetBusyScopeIsolation(t *testing.T) {
 	mustEnsureAgent(t, gw, "ops")
 
 	mainKey := api.SessionKey{AgentID: "main", UserID: "uid-iso", SessionID: "s-main"}
-	if _, ok := gw.Submit(mainKey, "hold main"); !ok {
+	if _, _, ok := gw.Submit(mainKey, "hold main"); !ok {
 		t.Fatal("Submit on main failed")
 	}
 	<-entered

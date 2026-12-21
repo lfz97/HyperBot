@@ -31,12 +31,12 @@ HyperBot is a TUI AI agent chatbot built on [trpc-agent-go](https://github.com/t
 ### Layer Structure
 
 ```
-cmd/main.go → boot.Boot() → service/engine + service/gateway + service/tui (+ service/api, service/contract)
-    ├── boot/                (进程级启动编排: env.go PrepareProcessEnv 目录/日志重定向 + StartObservability; boot.go LoadOrCreateConfig 读取/创建 tui.json + ConfigStore + gateway.New + gw.Init() + NewTui(gw, WithUserID(tuiCfg.UserID)).Run()，按 LIFO defer gw.Close → ob.Stop → env.Close 停机)
+cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/daemon + service/gateway + service/engine + service/tui (+ service/api, service/contract)
+    ├── boot/                (进程级启动编排: env.go PrepareProcessEnv 目录/日志重定向 + StartObservability; serve.go 启动常驻 Daemon (ConfigStore + Gateway + daemon.Server HTTP/SSE + .hyperbot/daemon.json + 可选 IM Adapter via adapter_port.go); boot.go 严格纯客户端模式探活 daemon.json 并用 daemon.RemoteClient 启动 TUI)
     │
-    ├── service/api/         (跨界共享契约层: api.go 定义零外部依赖的类型化 DTO、api.Client 接口、Boot*/Rec*/Notice*/NoticeCode*/ModelField* 常量)
+    ├── service/api/         (跨界共享契约层: api.go 定义零外部依赖的类型化 DTO、api.Client 接口、GatewayEvent/SessionSnapshot/OutboundMessage 与 Boot*/Rec*/Event*/Notice* 常量)
     │
-    ├── service/contract/    (跨层契约测试: arch_test.go 锁定导入边界与 Engine/API NoticeCode 对齐; mappers_test.go 校验 TUI toolmappers 与真实工具 schema)
+    ├── service/contract/    (跨层契约测试: arch_test.go 锁定全层单向 DAG 导入边界与 Engine/API NoticeCode 对齐; mappers_test.go 校验 TUI toolmappers 与真实工具 schema)
     │
     ├── service/engine/      (纯配置注入的多实例执行内核: 零配置文件 I/O、零配置校验、零 UI 依赖，经 4 方法 EngineSink 回调向消费方发射带 EventScope 的事件与快照；存储主键用稳定 AgentID，AgentName 仅展示)
     │   ├── engineCore.go    (Engine/runtimeState 定义与门面、New/WithHostTools/Start/UpdateModel/StartGoal/Shutdown、prepareSessionCall、runtimeInfo；基础设施在 Start 一次性装配)
@@ -63,7 +63,7 @@ cmd/main.go → boot.Boot() → service/engine + service/gateway + service/tui (
     │       ├── functions/   (package functions: file.go CRUD, read.go 行/字节分页, grep.go 正则窗口匹配, filesystem.go, view.go, imagecompress.go, workdir.go, todo.go)
     │       └── toolsets/    (mcp.go SSE/streamable_http/stdin MCP; localexec/ 绑定 workDir/outputDir 的命令执行 5 工具，deliver*/落盘 GC 在 tooloutput.go)
     │
-    ├── service/gateway/     (配置管理、多 Agent 宿主编排、无状态会话分发与 UI 读模型层: 依赖 service/api 与 service/engine)
+    ├── service/gateway/     (纯 I/O 多 Agent 会话调度内核: 依赖 service/api 与 service/engine，零 IM/渠道/Daemon/TUI 依赖)
     │   ├── engine.go        (消费方定义的 Engine 最小接口、EngineOptions{HostTools, BuiltinSkills} 与 EngineFactory；默认工厂透传两者)
     │   ├── agents.go        (目录式 Agent 包约定扫描 scanAgentsDir、ID/清单规范化与校验、忽略告警组装 agentIgnoredNotice 与 writePersonaSeed)
     │   ├── config.go        (GatewayConfig 宿主配置（模型预设 pool/observability，无 default_agent）、DefaultGatewayConfig 与 Validate/ResolveAgentConfig)
@@ -71,15 +71,26 @@ cmd/main.go → boot.Boot() → service/engine + service/gateway + service/tui (
     │   ├── modelfields.go   (config.Model 与 map[string]string 表单字段编解码)
     │   ├── persona.go       (SOUL.md/AGENTS.md/USER.md/WORKER.md 分层拼装 + 未初始化 Agent 引导信号 + 16000/32000 rune 预算 + 全主 Agent 宿主语境 hostContext（含私有技能默认约束）)
     │   ├── skills.go + builtinskills/ (embed hostBuiltinSkills，对所有主 Agent 注入精简版 hyperbot-guide)
-    │   ├── hosttools.go     (hostToolset 封装 5 个宿主工具: gateway_list_agents(脱敏无baseurl)/gateway_add_agent(仅写 agents/<id>/agent.json 与可选 SOUL/AGENTS/WORKER 并登记目录，按需惰性启动)/mcp_*(仅校验写盘 agents/<id>/agent.json 与更新 catalog，由用户执行 /reload 生效); 绝不改写 gateway.json)
+    │   ├── hosttools.go     (hostToolset 封装 5 个宿主工具: gateway_list_agents/gateway_add_agent/mcp_*; 绝不改写 gateway.json)
+    │   ├── eventbus.go      (统一网关事件总线: 序列号递增的 EventRecord/EventTodo/EventNotice/EventRoomState/EventTurnFinish/EventCatalog 广播与渠道无关 OutboundHandler 路由)
+    │   ├── outbound.go      (渠道无关通用消息工具 send_message：通过 eventBus 广播 EventOutbound 交由外围适配器认领，并写入 RecOutbound 记录)
     │   ├── room.go          (sessionRoom 按 api.SessionKey{AgentID, UserID, SessionID} 隔离的内存房间：records/notice(noticeSlot)/todo 快照与互斥)
-    │   ├── hub.go           (eventHub：按 agentID 适配 EngineSink 并按 api.SessionKey 路由事件到房间或全局通知槽位)
-    │   ├── gateway.go       (Gateway 生命周期管理 Init/Close、ensureAgent 惰性启动、房间查表与全局通知槽位 noticeSlot)
+    │   ├── hub.go           (eventHub：按 agentID 适配 EngineSink 并按 api.SessionKey 路由事件到房间与 eventBus)
+    │   ├── gateway.go       (Gateway 生命周期管理 Init/Close、ensureAgent 惰性启动、SubscribeEvents/SubscribeStream/RegisterOutboundHandler 与 SessionSnapshot)
     │   ├── reload.go        (Reload 与 loadAgents 目录登记及直连驱逐回收)
     │   ├── models.go        (SwitchModel/SaveModelPreset/UpdateConfig(仅首启)/CreateAgent 与模型预设更新逻辑)
-    │   ├── session.go       (无焦点态会话分发：Submit/InterruptKey/NewSession/ClearRecords/CheckoutSession/ListSessionsFor/StartGoal)
-    │   ├── client.go        (实现 api.Client 的类型化读模型投影与 api.SessionKey 规范化: Bootstrap/StartupInfo/RunState/Records/Notice/Todo/Queued/ListResumeItems(allWorkspaces bool) 与 Version 未开房返 0)
-    │   └── agents_test.go + config_test.go + persona_test.go + hosttools_test.go + integration_persona_test.go + skills_test.go + testhelpers_test.go + lifecycle_test.go + session_test.go + reload_test.go (目录约定/配置/人设/宿主工具/内置技能与多 Agent/并发/集成单测)
+    │   ├── session.go       (无焦点态会话分发：Submit/InterruptAndDrainQueued/NewSession/ClearRecords/CheckoutSession/ListSessionsFor/StartGoal)
+    │   ├── client.go        (实现 api.Client 的类型化读模型投影与 api.SessionKey 规范化)
+    │   └── *_test.go        (目录约定/配置/人设/宿主工具/eventbus/outbound/多 Agent/并发/集成单测)
+    │
+    ├── service/adapter/     (外围平权适配器契约与实现层: 零 gateway/engine/daemon/tui 依赖)
+    │   ├── adapter.go       (Adapter/Port/RunAll 统一抽象：只通过 api.SessionKey 与 GatewayEvent/OutboundHandler 交互)
+    │   └── im/              (IM Bridge 适配器: manager.go 订阅事件流并认领 EventOutbound; bindings.go 持久化 reply_bindings.json（刻意不存 ReplyToMsgID）; refs.go 附件流式下载与引用缓存)
+    │
+    ├── service/daemon/      (本机 HTTP REST + SSE 控制面与纯客户端代理层: 零 gateway/engine/adapter/tui 依赖)
+    │   ├── state.go         (daemon.json 0600 原子读写/token 校验清理/NewDirectHTTPClient 禁用代理直连与 ProbeHealth)
+    │   ├── server.go        (Bearer 鉴权 HTTP REST + `/v1/events` SSE 推送服务)
+    │   └── client.go        (RemoteClient 实现 api.Client：本地房间镜像缓存 + 后台 SSE 增量同步与断线重水合)
     │
     ├── service/tui/         (bubbletea v2 界面，零 trpc-agent-go 依赖，通过 service/api.Client 与 service/gateway 交互；自己持有 (agentID,userID,sessionID) 三元组)
     │   ├── config.go        (tui.json 客户端配置读写 LoadOrCreateConfig：持久化客户端 userid)
@@ -120,19 +131,14 @@ cmd/main.go → boot.Boot() → service/engine + service/gateway + service/tui (
 
 高度分配（`recalcComponentSize`）：可用上限 `maxHeight` = 总高 - `ta.View()` 高(含边框,动态 1→5 行) - bottom 1 行 - todo 行数(`lipgloss.Height`)，最小 1；`viewport` 实际高 = `min(maxHeight, max(1, t.vp.TotalLineCount()+1))`——未满一屏时输入框紧跟内容往下长（消掉首屏中间大空白），满屏后自动锁定在 `maxHeight` 吸底滚动；无清单时 todo 不占行（`draw` 里空串不进 JoinVertical）。
 
-**Startup Flow**: `main()` → `boot.Boot()`:
-- `boot.PrepareProcessEnv()` + `defer env.Close()` — 检查并初始化 `<ExeDir>/.hyperbot/`、`skills/` 与日志重定向（不写半成品 `gateway.json`）
-- `tui.LoadOrCreateConfig(filepath.Join(env.ConfigDir, tui.DefaultConfigFile))` — 加载或首次生成客户端 `<ExeDir>/.hyperbot/tui.json`（含 `"userid"` UUID，文件损坏直接报错不覆盖，不从旧 `gateway.json` 自动迁移）
-- `gateway.NewConfigStore(...)` + `gateway.New(Options{Store, EngineFactory: ..., InitialNotices, OnObservability})`（`EngineFactory` 透传 `EngineOptions{HostTools, BuiltinSkills}` 至 `engine.WithHostTools` / `engine.WithBuiltinSkills`；同时设置进程级 Langfuse `defer ob.Stop()` 钩子）+ `defer gw.Close()`（LIFO 顺序确保先 `gw.Close()` 停全部在途 turn 与 Engine，再 `ob.Stop()` flush span，最后 `env.Close()` 关日志文件）
-- `gw.Init()` — **同步**调用 `store.Bootstrap()` 一次性探测读取 `gateway.json` 并单次扫描 `agents/<id>/agent.json`：
-  - 若文件缺失或核心模型字段不完整/仍是模板占位 key（`Bootstrap` 自动保留已填草稿供首次配置页预填）：不启动任何 Agent，Gateway 置 `BootConfigNeeded`；TUI pull 链看到 `config` 态后经 `api.Client.ConfigState("")` 打开 7 项首次配置页
-  - 若文件存在且核心模型字段完整有效：`store.Bootstrap()` 校验目录并保留损坏 manifest 的 `agent_ignored` 告警（不自动生成 `"main"` 包）；随后 `Init()` 调用 `loadAgents(...)` **仅完成目录登记与进程级可观测性初始化、置 `BootReady`，不预先启动任何 `Engine`（0 次急加载）**。Gateway 不持有 UI 选择状态，TUI 启动后直接按 `bs.Agents` 数量路由：`0` 个时弹出空白画布创建页填名调用 `Gateway.CreateAgent(name)` 创建并进入；`1` 个时直接进入；`>=2` 个时弹出空白画布选择器（所有 Agent 平权无 `"main"` 默认焦点偏置）——各 Agent 仅在首次切换/`StartupInfo` 异步预热/`Submit`/`/resume`/`/goal` 时经 `ensureAgent` 单飞惰性启动；**不预建会话房间**。返回 error 时 `Boot()` 原样返回，`main()` 打印到 stderr 后 `os.Exit(1)`
-- 配置提交与重载：
+**Startup Flow**: 严格 C/S 双进程模式（单二进制按参数分工）：
+- **`HyperBot serve [--addr <host:port>]` → `boot.BootServe()`**：启动唯一常驻 Daemon。依次初始化 `PrepareProcessEnv()` → 检查是否已有健康 `daemon.json` 防重复启动 → `ConfigStore` + `Gateway`（支持在 `BootConfigNeeded` 或 0 个 IM 渠道下启动，以便先用 TUI 完成首启配置或无 IM 纯终端使用）→ 在 `BootReady` 且存在启用并绑定的渠道时挂载 `im.Manager` Adapter（经 `gatewayAdapterPort` 适配 `adapter.Port`）→ 启动 `daemon.Server`（本机 HTTP REST + `/v1/events` SSE + Bearer Token）并 `0600` 原子写入 `<ExeDir>/.hyperbot/daemon.json` → `adapter.RunAll(...)` 常驻运行；收到中断信号按 LIFO 顺序依次清理 `daemon.json`、`gw.Close()`、`ob.Stop()`、`env.Close()`。
+- **`HyperBot`（无参数）→ `boot.Boot()`**：严格纯 TUI 客户端。先探测 `<ExeDir>/.hyperbot/daemon.json` 并 `/v1/healthz` 探活（未启动或不可达直接报错提示先运行 `HyperBot serve`，绝不隐式回退内嵌网关）→ `PrepareProcessEnv()` 重定向日志并加载 `tui.json`（`userid`）→ 创建 `daemon.RemoteClient` 启动后台 SSE 镜像同步 → 运行 `tui.NewTui(remote, tui.WithUserID(tuiCfg.UserID)).Run()`；支持多终端同时附着、随时关闭重连。
+- 配置提交与重载（经 Gateway 处理，TUI 通过 HTTP+SSE 实时同步）：
   - 首次配置（`BootConfigNeeded`）：`gw.UpdateConfig("", vals)` 顺序调用 `store.saveModelPreset(preset, vals, presetSaveUpsert)`（校验拒绝空/占位 key，绝不自动生成 `agent.json`）与 `loadAgents(...)`（仅登记目录、初始化观测并置 `BootReady`，不阻塞等待 `Engine.Start`）；运行期再调用 `UpdateConfig` 直接拒绝并提示使用 `/model`
   - 运行期模型变更（`/model`，`BootReady`）：
     - 切换预设（`SwitchModel`）：检查当前 Agent 空闲，原子写回 `agents/<id>/agent.json`，再经 `applyModelUpdateLocked` 对已启动的 `Engine` 调 `UpdateModel` 原地热换（不重建 Runner、不杀 MCP 子进程、不丢 `localexec` 作业）；
     - 新增/编辑预设（`SaveModelPreset`）：新增时校验预设别名不重名并写入 `gateway.json`，同时自动把当前 Agent 切换到新预设并原地热换；编辑时校验引用该预设的全部 Agent 空闲，更新 `gateway.json`（保留 `auth_header` 等扩展字段）并对全部受影响已启动 Agent 原地热换；TUI 在 `/model` 运行中提前拦截为 `busy_model`，成功后递增 `bannerGen` 刷新横幅
-- `tui.NewTui(gw, tui.WithUserID(tuiCfg.UserID)).Run()` — 主 goroutine 上跑 `tea.Program.Run()`，阻塞到 `tea.Quit`（`/exit` 退出后经 `defer` 停机）；pull 链由 `Init()` 返回的 `pullCmd` 起链，纯 cmd 续链、不依赖 program 引用
 
 **Agent Creation Flow**: `Engine.Start(ctx, cfg)` 的 `initWithConfig()` 一次性建立全部常驻基础设施（SQLite 会话/记忆库、工作区文件工具与独立 `localexec`、技能仓库、MCP toolset、以及经 `NewRunnerWithAgentFactory` 构造的 `Runner` + `taskrun.Manager`），最后调用 `applyModel(cfg.Model)` 构造主 `mainAgent` / `worker` 两个 `*llmagent.LLMAgent` 并写入原子指针。运行期 `/model` 切换或编辑预设时调用 `Engine.UpdateModel(m)` 复用同一个 `applyModel(m)` 在进程内纯内存热换 `LLMAgent` 与 `r.config.Model`（不重建 `Runner`、不杀已连上的 MCP 子进程、不断 SQLite / `localexec` / `taskrun`）；而涉及磁盘重扫或外部资源回收的变更（人设、技能、`mcp_*` 写盘后的 MCP、Agent 目录增删）统一由 Gateway 显式 `/reload` / `/reload all` 校验空闲后直接驱逐关闭旧 `Engine`，下次使用时重新惰性 `Start`。
 

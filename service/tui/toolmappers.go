@@ -21,6 +21,7 @@ var paramMappers = []ToolMapper{
 	// todo_write 入参为整份清单数组，In 留空仅展示返回的 nudge 文案。
 	{Name: "todo_write", In: []string{}, Out: []string{"message"}},
 	{Name: "view_image", In: []string{"Path"}, Out: []string{"Path", "Format", "Note", "Failed"}},
+	{Name: "send_message", In: []string{"text", "file_path", "media_type"}, Out: []string{"status", "channel", "message_id"}},
 
 	// 本地命令。
 	{Name: "command_run", In: []string{"Process", "Args"}, Out: []string{"Status", "ExitCode", "Id", "Output", "Message", "Error", "OutputFile", "TotalBytes", "Note"}},

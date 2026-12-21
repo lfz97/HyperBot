@@ -115,6 +115,7 @@ func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
 	}
 	g.catalog = cfg.Clone()
 	g.mu.Unlock()
+	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
 	return nil
 }
 
@@ -157,6 +158,7 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 	g.mu.Unlock()
 
 	shutdownEngines(toShutdown)
+	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
 	return nil
 }
 

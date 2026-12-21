@@ -10,26 +10,45 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/channel/qqbot"
 	"HyperBot/service/channel/telegram"
+	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
-	"HyperBot/service/gateway/im"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
 
-// BootServe 以无 TUI 的常驻监听模式启动多 Agent 网关与 gateway.json 中启用的 IM 渠道。
-func BootServe() error {
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的监听配置。
+type ServeOptions struct {
+	Addr string
+}
+
+// BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。
+// 允许在 BootConfigNeeded 或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
+func BootServe(opts ServeOptions) error {
 	env, err := PrepareProcessEnv()
 	if err != nil {
 		return err
 	}
 	defer env.Close()
+
+	daemonPath := filepath.Join(env.ConfigDir, daemon.DefaultDaemonFile)
+	if existing, err := daemon.ReadDaemonInfo(daemonPath); err == nil {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
+		probeErr := daemon.ProbeHealth(probeCtx, existing, nil)
+		probeCancel()
+		if probeErr == nil {
+			return fmt.Errorf("HyperBot serve is already running (pid=%d, addr=%s)", existing.PID, existing.Addr)
+		}
+	}
 
 	var ob observability.ObserverService
 	defer func() {
@@ -64,35 +83,98 @@ func BootServe() error {
 	if err := gw.Init(); err != nil {
 		return err
 	}
-	if bs := gw.Bootstrap(); bs.State != api.BootReady {
-		return fmt.Errorf("gateway is not configured yet (state=%q); run HyperBot without arguments to initialize %s first", bs.State, env.ConfigPath)
+
+	bs := gw.Bootstrap()
+	var bindings []im.Binding
+	var adapters []adapter.Adapter
+	if bs.State == api.BootReady {
+		cfg := store.Snapshot()
+		bindings, err = buildChannelBindings(cfg, func(format string, args ...any) {
+			log.Default.Infof(format, args...)
+		})
+		if err != nil {
+			return err
+		}
+		if len(bindings) > 0 {
+			mgr, err := im.NewManager(im.ManagerOptions{
+				Port:            newGatewayAdapterPort(gw),
+				Bindings:        bindings,
+				ConfigPath:      env.ConfigPath,
+				InboxDir:        filepath.Join(env.OutputDir, im.DefaultInboxFolder),
+				ParseAllowUsers: parseIMAllowUsersConfig,
+			})
+			if err != nil {
+				return err
+			}
+			adapters = append(adapters, mgr)
+		}
 	}
 
-	cfg := store.Snapshot()
-	bindings, err := buildChannelBindings(cfg, func(format string, args ...any) {
-		log.Default.Infof(format, args...)
-	})
+	token, err := daemon.GenerateToken()
 	if err != nil {
-		return err
-	}
-	if len(bindings) == 0 {
-		return fmt.Errorf("no enabled and bound IM channels configured in %s", env.ConfigPath)
-	}
-	if err := gw.AttachChannels(bindings); err != nil {
 		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logPath := filepath.Join(env.ConfigDir, gateway.DefaultLogFile)
-	fmt.Fprintf(os.Stderr, "HyperBot serve mode started (%d IM channel(s)):\n", len(bindings))
-	for _, b := range bindings {
-		fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
-	}
-	fmt.Fprintf(os.Stderr, "Logs: %s\nPress Ctrl+C to stop.\n", logPath)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
-	return gw.RunChannels(ctx)
+	srv := daemon.NewServer(gw, token)
+	boundAddr, srvErrCh, err := srv.ListenAndServe(runCtx, opts.Addr)
+	if err != nil {
+		return fmt.Errorf("start daemon HTTP server: %w", err)
+	}
+
+	if err := daemon.WriteDaemonInfo(daemonPath, daemon.DaemonInfo{
+		PID:       os.Getpid(),
+		Addr:      boundAddr,
+		Token:     token,
+		StartedAt: time.Now().UTC(),
+	}); err != nil {
+		cancelRun()
+		<-srvErrCh
+		return err
+	}
+	defer func() {
+		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, token)
+	}()
+
+	logPath := filepath.Join(env.ConfigDir, gateway.DefaultLogFile)
+	fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, addr=%s)\n", bs.State, boundAddr)
+	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
+	if len(bindings) > 0 {
+		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))
+		for _, b := range bindings {
+			fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "IM adapters: none (headless daemon ready for TUI clients)")
+	}
+	fmt.Fprintf(os.Stderr, "Logs: %s\nRun 'HyperBot' in another terminal to attach TUI. Press Ctrl+C to stop.\n", logPath)
+
+	adapterErrCh := make(chan error, 1)
+	go func() {
+		adapterErrCh <- adapter.RunAll(runCtx, adapters...)
+	}()
+
+	var runErr error
+	select {
+	case err := <-srvErrCh:
+		runErr = err
+		cancelRun()
+		if aErr := <-adapterErrCh; runErr == nil && aErr != nil {
+			runErr = aErr
+		}
+	case err := <-adapterErrCh:
+		runErr = err
+		cancelRun()
+		if sErr := <-srvErrCh; runErr == nil && sErr != nil {
+			runErr = sErr
+		}
+	}
+	return runErr
 }
 
 func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any)) ([]im.Binding, error) {

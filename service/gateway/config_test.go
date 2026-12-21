@@ -690,6 +690,15 @@ func TestChannelsConfigAndResolveSecret(t *testing.T) {
 	}
 }
 
+func multiAgentIMTestConfig() *GatewayConfig {
+	cfg := newTestGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
+	return cfg
+}
+
 func TestGatewayIMChannelConfigCRUD(t *testing.T) {
 	cfg := multiAgentIMTestConfig()
 	cfg.Observability = config.Observability{Service: "langfuse", Host: "http://lf.local", Enabled: false}

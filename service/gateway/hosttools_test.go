@@ -175,7 +175,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 5 || revOpts.BuiltinSkills == nil {
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 6 || revOpts.BuiltinSkills == nil {
 		t.Fatalf("new agent engine must also receive host tools and builtin skills: %+v", revOpts)
 	}
 
@@ -327,7 +327,7 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 	}
 
 	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-rebuild", SessionID: "chat-rebuild"}
-	if _, ok := gw.Submit(key, "long task"); !ok {
+	if _, _, ok := gw.Submit(key, "long task"); !ok {
 		t.Fatal("Submit failed")
 	}
 	select {

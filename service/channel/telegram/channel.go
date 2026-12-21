@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"HyperBot/service/gateway/im"
+	"HyperBot/service/adapter/im"
 )
 
 const (

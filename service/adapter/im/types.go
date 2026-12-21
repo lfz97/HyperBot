@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/api"
+	"HyperBot/service/adapter"
 )
 
 // ErrPermanentDownload 标识不可重试的入站附件下载错误（例如 4xx 或 Telegram 20 MB 官方下载上限）。
@@ -18,9 +18,6 @@ const (
 	ChatTypeC2C        = "c2c"
 	ChatTypeGroup      = "group"
 	DefaultInboxFolder = "im_inbox"
-
-	// SendToolName 是监听模式下动态注入给已绑定 IM 渠道的主 Agent 的出站发送工具名。
-	SendToolName = "im_send"
 
 	// QueuedNoticeText 是运行中收到追加/插队消息时的即时回执文案。
 	QueuedNoticeText = "消息已入队，请稍等。"
@@ -111,21 +108,13 @@ type Binding struct {
 	AllowUsers []string
 }
 
-// Host 定义 IM 编排器对宿主 Gateway 所需的最小运行时接口。
-type Host interface {
-	Submit(key api.SessionKey, prompt string) (reqID string, queued bool, ok bool)
-	StartGoal(key api.SessionKey, objective string) error
-	InterruptAndDrainQueued(key api.SessionKey) (recalled []string, interrupted bool)
-	Reload(agentID string) error
-}
-
-// ManagerOptions 描述构造 IM 运行时编排器 Manager 所需的依赖与配置。
+// ManagerOptions 描述构造 IM 运行时适配器 Manager 所需的依赖与配置。
 type ManagerOptions struct {
-	Host            Host
-	HasAgent        func(agentID string) bool
+	Port            adapter.Port
 	Bindings        []Binding
 	ConfigPath      string
 	InboxDir        string
+	BindingsPath    string
 	ParseAllowUsers func(data []byte) (map[string][]string, error)
 	HTTPClient      *http.Client
 	RetryBase       time.Duration

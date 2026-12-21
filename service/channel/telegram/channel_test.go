@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/gateway/im"
+	"HyperBot/service/adapter/im"
 )
 
 func TestMarkdownToTelegramHTML(t *testing.T) {

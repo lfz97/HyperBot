@@ -12,13 +12,29 @@ const (
 )
 
 const (
-	RecDelta   = "delta"
-	RecMessage = "message"
-	RecUser    = "user"
-	RecWarn    = "warn"
-	RecError   = "error"
-	RecSummary = "summary"
-	RecSlash   = "slash"
+	RecDelta    = "delta"
+	RecMessage  = "message"
+	RecUser     = "user"
+	RecOutbound = "outbound"
+	RecWarn     = "warn"
+	RecError    = "error"
+	RecSummary  = "summary"
+	RecSlash    = "slash"
+)
+
+// SendMessageToolName 是网关提供给主 Agent 的渠道无关通用消息发送工具名。
+const SendMessageToolName = "send_message"
+
+const (
+	EventRecord        = "record"
+	EventDiscardDeltas = "discard_deltas"
+	EventTodo          = "todo"
+	EventNotice        = "notice"
+	EventSteerConsumed = "steer_consumed"
+	EventOutbound      = "outbound"
+	EventTurnFinish    = "turn_finish"
+	EventRoomState     = "room_state"
+	EventCatalog       = "catalog"
 )
 
 const (
@@ -270,6 +286,59 @@ type Record struct {
 	Msg  *Message `json:"msg,omitempty"`
 	Text string   `json:"text,omitempty"`
 	Cmd  string   `json:"cmd,omitempty"`
+}
+
+// OutboundMessage 描述 Agent 通过通用 send_message 工具发出的渠道无关出站载荷。
+type OutboundMessage struct {
+	Text      string `json:"text,omitempty"`
+	FilePath  string `json:"filePath,omitempty"`
+	MediaType string `json:"mediaType,omitempty"`
+}
+
+// OutboundResult 描述出站适配器处理 EventOutbound 后的回执。
+type OutboundResult struct {
+	Handled   bool   `json:"handled"`
+	Channel   string `json:"channel,omitempty"`
+	MessageID string `json:"messageId,omitempty"`
+}
+
+// TurnFinish 描述单轮对话结束时的事件载荷。
+type TurnFinish struct {
+	Cancelled bool   `json:"cancelled,omitempty"`
+	ErrText   string `json:"errText,omitempty"`
+}
+
+// RoomState 描述会话房间在事件流中广播的运行状态与排队快照。
+type RoomState struct {
+	Running bool     `json:"running"`
+	Queued  []string `json:"queued,omitempty"`
+	Reset   bool     `json:"reset,omitempty"`
+}
+
+// SessionSnapshot 描述客户端首次水合或重连同步单个会话房间所需的完整只读快照。
+type SessionSnapshot struct {
+	Version      uint64     `json:"version"`
+	Records      []Record   `json:"records,omitempty"`
+	RunState     RunState   `json:"runState"`
+	Notice       Notice     `json:"notice"`
+	GlobalNotice Notice     `json:"globalNotice"`
+	Todos        []TodoItem `json:"todos,omitempty"`
+	Queued       []string   `json:"queued,omitempty"`
+}
+
+// GatewayEvent 描述网关向所有订阅者（TUI SSE / IM Adapter 等）广播的标准事件。
+type GatewayEvent struct {
+	Seq        uint64           `json:"seq"`
+	Type       string           `json:"type"`
+	SessionKey SessionKey       `json:"sessionKey,omitempty"`
+	RequestID  string           `json:"requestId,omitempty"`
+	Version    uint64           `json:"version,omitempty"`
+	Record     *Record          `json:"record,omitempty"`
+	Todos      []TodoItem       `json:"todos,omitempty"`
+	Notice     *Notice          `json:"notice,omitempty"`
+	Outbound   *OutboundMessage `json:"outbound,omitempty"`
+	TurnFinish *TurnFinish      `json:"turnFinish,omitempty"`
+	RoomState  *RoomState       `json:"roomState,omitempty"`
 }
 
 // Client 定义 UI 客户端消费网关状态与提交交互操作的共享纯 Go 契约。

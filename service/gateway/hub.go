@@ -55,8 +55,16 @@ func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) 
 	}
 	key := a.scopeToKey(scope)
 	if key.SessionID != "" {
-		a.hub.g.getOrCreateRoom(key).appendRecord(rec, a.hub.g.nextVersion())
-		a.hub.g.notifyIMRecord(key, scope.RequestID, rec)
+		ver := a.hub.g.nextVersion()
+		a.hub.g.getOrCreateRoom(key).appendRecord(rec, ver)
+		apiRec := toAPIRecord(rec)
+		a.hub.g.publishEvent(api.GatewayEvent{
+			Type:       api.EventRecord,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+			Version:    ver,
+			Record:     &apiRec,
+		})
 	}
 }
 
@@ -69,7 +77,15 @@ func (a *agentSinkAdapter) OnDiscardDeltas(scope engine.EventScope) {
 		return
 	}
 	if room := a.hub.g.room(key); room != nil {
-		room.discardTrailingDeltas(a.hub.g.nextVersion())
+		ver := a.hub.g.nextVersion()
+		if room.discardTrailingDeltas(ver) {
+			a.hub.g.publishEvent(api.GatewayEvent{
+				Type:       api.EventDiscardDeltas,
+				SessionKey: key,
+				RequestID:  scope.RequestID,
+				Version:    ver,
+			})
+		}
 	}
 }
 
@@ -82,19 +98,19 @@ func (a *agentSinkAdapter) OnTodoSnapshot(scope engine.EventScope, items []todo.
 		return
 	}
 	a.hub.g.getOrCreateRoom(key).storeTodo(items)
+	a.hub.g.publishEvent(api.GatewayEvent{
+		Type:       api.EventTodo,
+		SessionKey: key,
+		RequestID:  scope.RequestID,
+		Todos:      toAPITodos(items),
+	})
 }
 
 func (a *agentSinkAdapter) OnNotice(scope engine.EventScope, n engine.Notice) {
 	if a.hub.isInactive() {
 		return
 	}
-	key := a.scopeToKey(scope)
-	if key.SessionID == "" {
-		// 无会话归属的通知落进程级槽位，客户端建房间时继承
-		a.hub.g.setGlobalNotice(n)
-	} else {
-		a.hub.g.getOrCreateRoom(key).applyNotice(n)
-	}
+	a.hub.g.noticeForKey(a.scopeToKey(scope), n)
 }
 
 func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
@@ -130,7 +146,11 @@ func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
 	room.mu.Unlock()
-	a.hub.g.notifyIMSteerConsumed(key, scope.RequestID)
+	a.hub.g.publishEvent(api.GatewayEvent{
+		Type:       api.EventSteerConsumed,
+		SessionKey: key,
+		RequestID:  scope.RequestID,
+	})
 }
 
 func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {

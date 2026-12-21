@@ -67,20 +67,30 @@ func waitMsg(t *testing.T, ch *fakeChannel) OutboundMessage {
 	}
 }
 
-type fakeHost struct {
+type fakePort struct {
 	submitted chan string
 }
 
-func (h *fakeHost) Submit(_ api.SessionKey, prompt string) (string, bool, bool) {
-	h.submitted <- prompt
+func (p *fakePort) HasAgent(agentID string) bool {
+	return agentID == "main" || agentID == "ops"
+}
+
+func (p *fakePort) Submit(_ api.SessionKey, prompt string) (string, bool, bool) {
+	p.submitted <- prompt
 	return "req-1", false, true
 }
 
-func (h *fakeHost) StartGoal(api.SessionKey, string) error { return nil }
-func (h *fakeHost) InterruptAndDrainQueued(api.SessionKey) ([]string, bool) {
+func (p *fakePort) StartGoal(api.SessionKey, string) error { return nil }
+func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool) {
 	return nil, false
 }
-func (h *fakeHost) Reload(string) error { return nil }
+func (p *fakePort) Reload(string) error { return nil }
+func (p *fakePort) SubscribeEvents(func(context.Context, api.GatewayEvent)) func() {
+	return func() {}
+}
+func (p *fakePort) RegisterOutboundHandler(func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+	return func() {}
+}
 
 func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "gateway.json")
@@ -88,15 +98,12 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		t.Fatal(err)
 	}
 
-	host := &fakeHost{submitted: make(chan string, 4)}
+	port := &fakePort{submitted: make(chan string, 4)}
 	tg := newFakeChannel("telegram:999001", "telegram")
 	qq := newFakeChannel("qq:102000001", api.IMPlatformQQ)
 
 	mgr, err := NewManager(ManagerOptions{
-		Host: host,
-		HasAgent: func(agentID string) bool {
-			return agentID == "main" || agentID == "ops"
-		},
+		Port: port,
 		Bindings: []Binding{
 			{Channel: tg, AgentID: "main", AllowUsers: nil},
 			{Channel: qq, AgentID: "ops", AllowUsers: nil},
@@ -146,7 +153,7 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 
 	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m2", Text: "hi again"})
 	select {
-	case prompt := <-host.submitted:
+	case prompt := <-port.submitted:
 		if !strings.Contains(prompt, "hi again") {
 			t.Fatalf("unexpected submitted prompt: %q", prompt)
 		}

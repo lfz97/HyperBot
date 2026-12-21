@@ -357,7 +357,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	freshEng.mu.Unlock()
 
 	freshKey := api.SessionKey{AgentID: "fresh", UserID: "uid-hotdir", SessionID: "s-fresh"}
-	if _, ok := gw.Submit(freshKey, "busy fresh"); !ok {
+	if _, _, ok := gw.Submit(freshKey, "busy fresh"); !ok {
 		t.Fatal("Submit fresh failed")
 	}
 	select {

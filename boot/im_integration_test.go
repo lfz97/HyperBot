@@ -1,0 +1,851 @@
+package boot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/im"
+	"HyperBot/service/api"
+	"HyperBot/service/daemon"
+	"HyperBot/service/engine"
+	"HyperBot/service/engine/config"
+	"HyperBot/service/gateway"
+
+	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
+	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
+)
+
+type stubGatewayEngine struct {
+	mu           sync.Mutex
+	sink         engine.EngineSink
+	startInfo    engine.RuntimeInfo
+	startedCfgs  []*config.Config
+	goals        map[string]string
+	runHandler   func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome
+	cancelledIDs []string
+	shutdowns    int
+}
+
+func newStubGatewayEngine() *stubGatewayEngine {
+	return &stubGatewayEngine{
+		goals: make(map[string]string),
+		startInfo: engine.RuntimeInfo{
+			Model:         "test-model",
+			ContextWindow: 64000,
+			Endpoint:      "api.example.com",
+			CWD:           "/tmp/ws",
+			Tools:         6,
+		},
+	}
+}
+
+func (f *stubGatewayEngine) SetSink(s engine.EngineSink) {
+	f.mu.Lock()
+	f.sink = s
+	f.mu.Unlock()
+}
+
+func (f *stubGatewayEngine) Start(_ context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+	f.mu.Lock()
+	f.startedCfgs = append(f.startedCfgs, cfg.Clone())
+	info := f.startInfo
+	f.mu.Unlock()
+	return info, nil, nil
+}
+
+func (f *stubGatewayEngine) UpdateModel(m config.Model) (engine.RuntimeInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	info := f.startInfo
+	info.Model = m.Model
+	info.ContextWindow = m.ContextWindow
+	f.startInfo = info
+	return info, nil
+}
+
+func (f *stubGatewayEngine) RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome {
+	f.mu.Lock()
+	handler := f.runHandler
+	sink := f.sink
+	f.mu.Unlock()
+	if handler != nil {
+		return handler(ctx, req, sink)
+	}
+	return engine.TurnOutcomeCompleted
+}
+
+func (f *stubGatewayEngine) Cancel(requestID string) bool {
+	f.mu.Lock()
+	f.cancelledIDs = append(f.cancelledIDs, requestID)
+	f.mu.Unlock()
+	return true
+}
+
+func (f *stubGatewayEngine) StartGoal(_ context.Context, userID, sessionID, objective string) error {
+	f.mu.Lock()
+	f.goals[userID+"|"+sessionID] = objective
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *stubGatewayEngine) ListSessions(context.Context, string) ([]engine.SessionMeta, error) {
+	return nil, nil
+}
+
+func (f *stubGatewayEngine) LoadSession(_ context.Context, _, id string) (*engine.SessionSnapshot, error) {
+	return nil, errors.New("not found: " + id)
+}
+
+func (f *stubGatewayEngine) SkillItems() []engine.SkillItem { return nil }
+
+func (f *stubGatewayEngine) Shutdown() {
+	f.mu.Lock()
+	f.shutdowns++
+	f.mu.Unlock()
+}
+
+func newIntegrationGateway(
+	t *testing.T,
+	extraChannels map[string]gateway.IMChannelConfig,
+	extraBindings map[string]string,
+	engines map[string]*stubGatewayEngine,
+) (*gateway.Gateway, string, string, map[string][]tool.Tool) {
+	t.Helper()
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
+	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
+	outDir := filepath.Join(root, gateway.DefaultOutputFolder)
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := gateway.DefaultGatewayConfig()
+	m := cfg.Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[gateway.DefaultModelPreset] = m
+	cfg.Channels = extraChannels
+	cfg.IMBindings = extraBindings
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for id, ag := range map[string]gateway.AgentConfig{
+		"main": {Name: "MainBot", Model: gateway.DefaultModelPreset},
+		"ops":  {Name: "OpsBot", Model: gateway.DefaultModelPreset},
+	} {
+		dir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		agBytes, _ := json.MarshalIndent(ag, "", "  ")
+		if err := os.WriteFile(filepath.Join(dir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigPath: cfgPath,
+		ConfigDir:  cfgDir,
+		WorkDir:    filepath.Join(root, "ws"),
+		OutputDir:  outDir,
+	})
+	var mu sync.Mutex
+	seenTools := make(map[string][]tool.Tool)
+	gw := gateway.New(gateway.Options{
+		Store: store,
+		EngineFactory: func(agentID string, opts gateway.EngineOptions) gateway.Engine {
+			mu.Lock()
+			seenTools[agentID] = opts.HostTools
+			mu.Unlock()
+			if eng := engines[agentID]; eng != nil {
+				return eng
+			}
+			return newStubGatewayEngine()
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("gw.Init: %v", err)
+	}
+	return gw, cfgPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools
+}
+
+type fakeIMChannel struct {
+	id       string
+	platform string
+
+	mu     sync.Mutex
+	sent   []im.OutboundMessage
+	typing int
+	sendCh chan im.OutboundMessage
+	emit   func(context.Context, im.InboundMessage)
+	ready  chan struct{}
+}
+
+func newFakeIMChannel(id string) *fakeIMChannel {
+	return &fakeIMChannel{
+		id:       id,
+		platform: api.IMPlatformQQ,
+		sendCh:   make(chan im.OutboundMessage, 16),
+		ready:    make(chan struct{}),
+	}
+}
+
+func (f *fakeIMChannel) ID() string       { return f.id }
+func (f *fakeIMChannel) Platform() string { return f.platform }
+
+func (f *fakeIMChannel) Start(ctx context.Context, onMessage func(context.Context, im.InboundMessage)) error {
+	f.mu.Lock()
+	f.emit = onMessage
+	f.mu.Unlock()
+	select {
+	case <-f.ready:
+	default:
+		close(f.ready)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func (f *fakeIMChannel) Send(_ context.Context, msg im.OutboundMessage) (im.SendResult, error) {
+	f.mu.Lock()
+	f.sent = append(f.sent, msg)
+	n := len(f.sent)
+	f.mu.Unlock()
+	f.sendCh <- msg
+	seq := strconv.Itoa(n)
+	res := im.SendResult{
+		MessageID: "out-" + seq,
+		RefID:     "ref-out-" + seq,
+	}
+	if strings.TrimSpace(msg.FilePath) != "" {
+		res.MediaRefID = "ref-media-" + seq
+	}
+	return res, nil
+}
+
+func (f *fakeIMChannel) NotifyTyping(_ context.Context, _, _ string, _ int) error {
+	f.mu.Lock()
+	f.typing++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeIMChannel) typingCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.typing
+}
+
+func (f *fakeIMChannel) pushInbound(t *testing.T, msg im.InboundMessage) {
+	t.Helper()
+	<-f.ready
+	f.mu.Lock()
+	emit := f.emit
+	f.mu.Unlock()
+	if emit == nil {
+		t.Fatal("channel not started")
+	}
+	emit(context.Background(), msg)
+}
+
+func waitOutbound(t *testing.T, ch *fakeIMChannel) im.OutboundMessage {
+	t.Helper()
+	select {
+	case msg := <-ch.sendCh:
+		return msg
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for outbound IM message")
+		return im.OutboundMessage{}
+	}
+}
+
+func findTool(tools []tool.Tool, name string) (tool.Tool, bool) {
+	for _, tl := range tools {
+		if d := tl.Declaration(); d != nil && d.Name == name {
+			return tl, true
+		}
+	}
+	return nil, false
+}
+
+func startIMAdapter(t *testing.T, gw *gateway.Gateway, opts im.ManagerOptions) (*im.Manager, func() error) {
+	t.Helper()
+	opts.Port = newGatewayAdapterPort(gw)
+	if opts.ParseAllowUsers == nil {
+		opts.ParseAllowUsers = parseIMAllowUsersConfig
+	}
+	mgr, err := im.NewManager(opts)
+	if err != nil {
+		t.Fatalf("im.NewManager: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- adapter.RunAll(runCtx, mgr)
+	}()
+	var once sync.Once
+	var stopErr error
+	stop := func() error {
+		once.Do(func() {
+			cancel()
+			stopErr = <-done
+		})
+		return stopErr
+	}
+	t.Cleanup(func() { _ = stop() })
+	return mgr, stop
+}
+
+func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
+	const attPayload = "hello-attachment"
+	attHC := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(attPayload)),
+			Header:        http.Header{"Content-Type": []string{"image/png"}},
+			Body:          io.NopCloser(strings.NewReader(attPayload)),
+			Request:       r,
+		}, nil
+	})}
+
+	mainEng := newStubGatewayEngine()
+	opsEng := newStubGatewayEngine()
+	gw, cfgPath, inboxDir, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
+		"main": mainEng,
+		"ops":  opsEng,
+	})
+	cfgDir := filepath.Dir(cfgPath)
+
+	ch := newFakeIMChannel("qq:102000001")
+	_, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
+		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		ConfigPath: cfgPath,
+		InboxDir:   inboxDir,
+		HTTPClient: attHC,
+	})
+
+	prompts := make(chan string, 16)
+	modeMu := sync.Mutex{}
+	mode := "fallback"
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		prompts <- req.Prompt
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		modeMu.Lock()
+		m := mode
+		modeMu.Unlock()
+
+		switch m {
+		case "fallback":
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg: &model.Message{
+					Role:      model.RoleAssistant,
+					Content:   "checking...",
+					ToolCalls: []model.ToolCall{{ID: "tc1"}},
+				},
+			})
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleTool, Content: `{"ok":true}`},
+			})
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "final answer"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case "tool_send":
+			tl, ok := findTool(seenTools["main"], api.SendMessageToolName)
+			if !ok {
+				t.Errorf("%s tool missing", api.SendMessageToolName)
+				return engine.TurnOutcomeFailed
+			}
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			args, _ := json.Marshal(map[string]string{"text": "sent via tool"})
+			if _, err := tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), args); err != nil {
+				t.Errorf("send_message failed: %v", err)
+				return engine.TurnOutcomeFailed
+			}
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "should not duplicate"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case "fail":
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecError,
+				Text: "upstream 401 unauthorized",
+			})
+			return engine.TurnOutcomeFailed
+
+		case "block":
+			<-ctx.Done()
+			return engine.TurnOutcomeCancelled
+
+		case "queue":
+			if strings.Contains(req.Prompt, "q-first") {
+				sink.OnRecord(scope, engine.Record{
+					Type: engine.RecMessage,
+					Msg:  &model.Message{Role: model.RoleAssistant, Content: "reply-first"},
+				})
+				time.Sleep(120 * time.Millisecond)
+			} else {
+				sink.OnRecord(scope, engine.Record{
+					Type: engine.RecMessage,
+					Msg:  &model.Message{Role: model.RoleAssistant, Content: "reply-second"},
+				})
+			}
+			return engine.TurnOutcomeCompleted
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	// 1. 白名单拦截 + 去重 + 兜底回复。
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "stranger", SenderID: "stranger", MessageID: "m-deny", Text: "hi"})
+	denyOut := waitOutbound(t, ch)
+	if denyOut.PeerID != "stranger" || denyOut.ReplyToMsgID != "m-deny" || !strings.Contains(denyOut.Text, "stranger") {
+		t.Fatalf("unexpected allow_users rejection reply = %+v", denyOut)
+	}
+	if len(prompts) != 0 {
+		t.Fatal("non-allowlisted sender must not invoke engine")
+	}
+
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello"})
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-1", Text: "hello dup"})
+	gotPrompt := <-prompts
+	if !strings.HasPrefix(gotPrompt, "[IM ") || !strings.HasSuffix(gotPrompt, "] hello") {
+		t.Fatalf("prompt = %q, want [IM <timestamp>] hello", gotPrompt)
+	}
+	if strings.Contains(mainEng.startedCfgs[0].AgentPrompt, "# IM Channel Context") {
+		t.Fatal("gateway must remain channel-agnostic and not inject IM Channel Context")
+	}
+	out1 := waitOutbound(t, ch)
+	if out1.Text != "final answer" || out1.ReplyToMsgID != "m-1" {
+		t.Fatalf("fallback outbound = %+v", out1)
+	}
+	select {
+	case extra := <-ch.sendCh:
+		t.Fatalf("unexpected duplicate outbound: %+v", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 2. 渠道无关 send_message 发送成功后，IM 适配器认领并抑制兜底重复发送。
+	modeMu.Lock()
+	mode = "tool_send"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-2", Text: "use tool"})
+	<-prompts
+	out2 := waitOutbound(t, ch)
+	if out2.Text != "sent via tool" {
+		t.Fatalf("tool outbound = %+v", out2)
+	}
+	select {
+	case extra := <-ch.sendCh:
+		t.Fatalf("fallback must be suppressed after send_message: %+v", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 3. TurnOutcomeFailed 错误兜底回发。
+	modeMu.Lock()
+	mode = "fail"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-3", Text: "boom"})
+	<-prompts
+	out3 := waitOutbound(t, ch)
+	if !strings.Contains(out3.Text, "upstream 401 unauthorized") {
+		t.Fatalf("failure outbound = %+v", out3)
+	}
+
+	// 4. 附件下载 + 语音 ASR。
+	modeMu.Lock()
+	mode = "fallback"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000001",
+		PeerID:    "owner-openid",
+		SenderID:  "owner-openid",
+		MessageID: "m-4",
+		Text:      "look",
+		Attachments: []im.InboundAttachment{
+			{URL: "http://att.local/pic.png", Filename: "../pic.png", ContentType: "image/png"},
+			{ASRReferText: "voice words"},
+		},
+	})
+	attPrompt := <-prompts
+	if !strings.Contains(attPrompt, "Attachment saved locally:") || !strings.Contains(attPrompt, "pic.png") || !strings.Contains(attPrompt, "[Voice transcript: voice words]") {
+		t.Fatalf("unexpected attachment prompt: %q", attPrompt)
+	}
+	_ = waitOutbound(t, ch)
+
+	// 5. 排队续跑。
+	modeMu.Lock()
+	mode = "queue"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5a", Text: "q-first"})
+	<-prompts
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-5b", Text: "q-second"})
+	qAck := waitOutbound(t, ch)
+	if qAck.Text != im.QueuedNoticeText || qAck.ReplyToMsgID != "m-5b" {
+		t.Fatalf("queued ack = %+v", qAck)
+	}
+	<-prompts
+	qOut1 := waitOutbound(t, ch)
+	qOut2 := waitOutbound(t, ch)
+	if qOut1.Text != "reply-first" || qOut2.Text != "reply-second" {
+		t.Fatalf("queued replies = %q, %q", qOut1.Text, qOut2.Text)
+	}
+
+	// 6. 内置指令：/help, /reload, /stop。
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-help", Text: "/help"})
+	if help := waitOutbound(t, ch); strings.Contains(help.Text, "/new") || !strings.Contains(help.Text, "/stop") || !strings.Contains(help.Text, "/reload") {
+		t.Fatalf("help reply = %+v", help)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "im_sessions.json")); !os.IsNotExist(err) {
+		t.Fatalf("im_sessions.json must not be created, stat err=%v", err)
+	}
+
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-reload", Text: "/reload"})
+	if reloadReply := waitOutbound(t, ch); !strings.Contains(reloadReply.Text, "已重载") {
+		t.Fatalf("/reload reply = %+v", reloadReply)
+	}
+
+	modeMu.Lock()
+	mode = "block"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-blk", Text: "wait"})
+	<-prompts
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-stop", Text: "/stop"})
+	if stopReply := waitOutbound(t, ch); !strings.Contains(stopReply.Text, "中断") {
+		t.Fatalf("/stop reply = %+v", stopReply)
+	}
+
+	// 7. 非 IM 会话（如 TUI）调 send_message：正常写入 RecOutbound 且绝不误投到 IM 渠道。
+	tl, _ := findTool(seenTools["main"], api.SendMessageToolName)
+	tuiKey := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "tui-sess"}
+	nonIMInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: tuiKey.UserID, ID: tuiKey.SessionID}))
+	resAny, err := tl.(tool.CallableTool).Call(agent.NewInvocationContext(context.Background(), nonIMInv), []byte(`{"text":"tui message"}`))
+	if err != nil {
+		t.Fatalf("send_message from TUI session failed: %v", err)
+	}
+	if resAny.(map[string]string)["status"] != "sent" {
+		t.Fatalf("tui send_message result = %+v", resAny)
+	}
+	if recs := gw.Records(tuiKey); len(recs) != 1 || recs[0].Type != api.RecOutbound || recs[0].Text != "tui message" {
+		t.Fatalf("tui records = %+v", recs)
+	}
+	select {
+	case leaked := <-ch.sendCh:
+		t.Fatalf("non-IM send_message leaked to IM channel: %+v", leaked)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	if err := stopIM(); err != nil {
+		t.Fatalf("RunAll exit error: %v", err)
+	}
+}
+
+func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
+	// 1. EventSteerConsumed 重置 SentByTool + NotifyTyping + 时间戳。
+	mainEng := newStubGatewayEngine()
+	gw, cfgPath, inboxDir, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+
+	ch := newFakeIMChannel("qq:main")
+	mgr, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
+		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		ConfigPath: cfgPath,
+		InboxDir:   inboxDir,
+		Now:        func() time.Time { return time.Date(2026, 12, 19, 17, 38, 5, 0, time.Local) },
+	})
+	_ = mgr
+
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		if req.Prompt != "[IM 2026-12-19 17:38:05] start task" {
+			t.Errorf("prompt = %q", req.Prompt)
+		}
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		tl, _ := findTool(seenTools["main"], api.SendMessageToolName)
+		inv := agent.NewInvocation(
+			agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+			agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+		)
+		_, _ = tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), []byte(`{"text":"interim update"}`))
+		sink.OnRecord(scope, engine.Record{Type: engine.RecMessage, Msg: &model.Message{Role: model.RoleAssistant, Content: "old answer"}})
+		sink.(engine.SteerSink).OnSteerConsumed(scope)
+		sink.OnRecord(scope, engine.Record{Type: engine.RecMessage, Msg: &model.Message{Role: model.RoleAssistant, Content: "follow-up answer"}})
+		return engine.TurnOutcomeCompleted
+	}
+
+	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:main", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-steer", Text: "start task"})
+	out1 := waitOutbound(t, ch)
+	out2 := waitOutbound(t, ch)
+	if out1.Text != "interim update" || out2.Text != "follow-up answer" {
+		t.Fatalf("unexpected outbound sequence: first=%q second=%q", out1.Text, out2.Text)
+	}
+	if ch.typingCount() == 0 {
+		// NotifyTyping runs in a goroutine; wait briefly if needed.
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) && ch.typingCount() == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if ch.typingCount() != 1 {
+		t.Fatalf("typingCount = %d, want 1", ch.typingCount())
+	}
+	if err := stopIM(); err != nil {
+		t.Fatalf("RunAll exit: %v", err)
+	}
+
+	// 2. Quote 缓存复用 + 出站 origin.txt 指针 + /goal 附件命令（全内存 HTTP 客户端，无 TCP 依赖）。
+	const quotePayload = "redownloaded-report"
+	var hits atomic.Int32
+	quoteHC := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: int64(len(quotePayload)),
+			Header:        http.Header{"Content-Type": []string{"text/plain"}},
+			Body:          io.NopCloser(strings.NewReader(quotePayload)),
+			Request:       r,
+		}, nil
+	})}
+	origPath := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(origPath, []byte("original-report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	qEng := newStubGatewayEngine()
+	qGW, qCfgPath, qInboxDir, qTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
+	qCh := newFakeIMChannel("qq:origin-ref")
+	_, stopQ := startIMAdapter(t, qGW, im.ManagerOptions{
+		Bindings:   []im.Binding{{Channel: qCh, AgentID: "main", AllowUsers: []string{"u1"}}},
+		ConfigPath: qCfgPath,
+		InboxDir:   qInboxDir,
+		HTTPClient: quoteHC,
+		Now:        func() time.Time { return time.Date(2026, 12, 19, 18, 0, 0, 0, time.Local) },
+	})
+
+	qPrompts := make(chan string, 8)
+	qEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		qPrompts <- req.Prompt
+		if strings.Contains(req.Prompt, "send report") {
+			tl, _ := findTool(qTools["main"], api.SendMessageToolName)
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			args, _ := json.Marshal(map[string]string{"text": "here is report", "file_path": origPath})
+			_, _ = tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), args)
+			return engine.TurnOutcomeCompleted
+		}
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "ack"},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	qCh.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:origin-ref", PeerID: "u1", SenderID: "u1", MessageID: "m-send-1", RefID: "ref-send-1", Text: "send report",
+	})
+	<-qPrompts
+	sent := waitOutbound(t, qCh)
+	if sent.FilePath != origPath {
+		t.Fatalf("sent outbound = %+v, want %q", sent, origPath)
+	}
+	qKey := api.SessionKey{AgentID: "main", UserID: "qq:origin-ref:u1", SessionID: "qq:origin-ref:u1"}
+	deadline := time.Now().Add(2 * time.Second)
+	for qGW.RunState(qKey).Running && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// 引用 MediaRefID 零 HTTP 下载。
+	qCh.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:origin-ref", PeerID: "u1", SenderID: "u1", MessageID: "m-q-orig", Text: "/goal check report",
+		Quote: &im.InboundQuote{
+			RefID: "ref-media-1",
+			Attachments: []im.InboundAttachment{{URL: "http://att.local/report.txt", Filename: "report.txt", ContentType: "text/plain"}},
+		},
+	})
+	qPrompt1 := <-qPrompts
+	_ = waitOutbound(t, qCh)
+	if hits.Load() != 0 || !strings.Contains(qPrompt1, "[Quoted attachment (local): "+origPath) {
+		t.Fatalf("origin pointer quote hits=%d prompt=%q", hits.Load(), qPrompt1)
+	}
+	qEng.mu.Lock()
+	goalObj := qEng.goals["qq:origin-ref:u1|qq:origin-ref:u1"]
+	qEng.mu.Unlock()
+	if goalObj != "check report" {
+		t.Fatalf("goal = %q, want check report", goalObj)
+	}
+
+	// 删除原文件后引用 -> 自动回退到 HTTP 下载。
+	_ = os.Remove(origPath)
+	qCh.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:origin-ref", PeerID: "u1", SenderID: "u1", MessageID: "m-q-del", Text: "recheck",
+		Quote: &im.InboundQuote{
+			RefID: "ref-media-1",
+			Attachments: []im.InboundAttachment{{URL: "http://att.local/report.txt", Filename: "report.txt", ContentType: "text/plain"}},
+		},
+	})
+	qPrompt2 := <-qPrompts
+	_ = waitOutbound(t, qCh)
+	if hits.Load() != 1 || !strings.Contains(qPrompt2, "[Quoted attachment saved locally: ") {
+		t.Fatalf("deleted origin fallback hits=%d prompt=%q", hits.Load(), qPrompt2)
+	}
+
+	if err := stopQ(); err != nil {
+		t.Fatalf("qDone exit: %v", err)
+	}
+}
+
+type fakeSSEResponseWriter struct {
+	header      http.Header
+	status      int
+	pw          *io.PipeWriter
+	headerOnce  sync.Once
+	headerReady chan struct{}
+}
+
+func (w *fakeSSEResponseWriter) Header() http.Header { return w.header }
+func (w *fakeSSEResponseWriter) WriteHeader(code int) {
+	w.headerOnce.Do(func() {
+		w.status = code
+		close(w.headerReady)
+	})
+}
+func (w *fakeSSEResponseWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return w.pw.Write(p)
+}
+func (w *fakeSSEResponseWriter) Flush() { w.WriteHeader(http.StatusOK) }
+
+func newHandlerHTTPClient(h http.Handler) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/events" {
+			pr, pw := io.Pipe()
+			w := &fakeSSEResponseWriter{
+				header:      make(http.Header),
+				status:      http.StatusOK,
+				pw:          pw,
+				headerReady: make(chan struct{}),
+			}
+			go func() {
+				defer pw.Close()
+				h.ServeHTTP(w, r)
+			}()
+			go func() {
+				<-r.Context().Done()
+				_ = pr.Close()
+				_ = pw.Close()
+			}()
+			select {
+			case <-w.headerReady:
+				return &http.Response{
+					StatusCode: w.status,
+					Status:     http.StatusText(w.status),
+					Header:     w.header.Clone(),
+					Body:       pr,
+					Request:    r,
+				}, nil
+			case <-r.Context().Done():
+				_ = pr.Close()
+				return nil, r.Context().Err()
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	})}
+}
+
+func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
+	mainEng := newStubGatewayEngine()
+	gw, _, _, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		sink.OnTodoSnapshot(scope, []todo.Item{{Content: "run check", Status: todo.StatusInProgress}})
+		tl, _ := findTool(seenTools["main"], api.SendMessageToolName)
+		inv := agent.NewInvocation(
+			agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+			agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+		)
+		_, _ = tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), []byte(`{"text":"interim progress"}`))
+		sink.OnRecord(scope, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "done: " + req.Prompt},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	const token = "e2e-token"
+	srv := daemon.NewServer(gw, token)
+	hc := newHandlerHTTPClient(srv.Handler())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	term1 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc))
+	term2 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc))
+	term1.Start(ctx)
+	term2.Start(ctx)
+	defer term1.Close()
+	defer term2.Close()
+
+	if err := term1.WaitStreamReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := term2.WaitStreamReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	key := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "shared-term"}
+	_ = term2.Records(key) // 提前水合 term2 房间，模拟双终端同时观察同一会话。
+
+	if !term1.SubmitInput(key, "hello daemon") {
+		t.Fatal("term1 SubmitInput failed")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r1 := term1.Records(key)
+		r2 := term2.Records(key)
+		todos := term2.Todo(key)
+		if len(r1) == 3 && len(r2) == 3 && !term2.RunState(key).Running && len(todos) == 1 {
+			if r2[0].Type != api.RecUser || r2[1].Type != api.RecOutbound || r2[1].Text != "interim progress" ||
+				r2[2].Type != api.RecMessage || r2[2].Msg.Content != "done: hello daemon" {
+				t.Fatalf("unexpected mirrored records in term2: %+v", r2)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for dual terminal sync: r1=%+v r2=%+v running=%v",
+		term1.Records(key), term2.Records(key), term2.RunState(key).Running)
+}

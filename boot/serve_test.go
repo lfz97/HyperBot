@@ -1,10 +1,17 @@
 package boot
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
 )
 
@@ -87,5 +94,81 @@ func TestBuildChannelBindings(t *testing.T) {
 	badRef.IMBindings["main"] = "missing"
 	if _, err := buildChannelBindings(badRef, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
 		t.Fatalf("expected unknown channel error, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return fn(r)
+}
+
+func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
+	cfgDir := t.TempDir()
+
+	// 1. daemon.json 不存在 -> 严格报错提示先启动 HyperBot serve。
+	if _, err := discoverHealthyDaemon(cfgDir, nil); err == nil || !strings.Contains(err.Error(), "HyperBot serve") {
+		t.Fatalf("missing daemon.json err = %v, want HyperBot serve hint", err)
+	}
+
+	// 2. daemon.json 存在但指向的 Daemon 不可达 -> 拒绝回退内嵌并提示启动 HyperBot serve。
+	daemonPath := filepath.Join(cfgDir, daemon.DefaultDaemonFile)
+	if err := daemon.WriteDaemonInfo(daemonPath, daemon.DaemonInfo{
+		PID:       99999,
+		Addr:      "127.0.0.1:19999",
+		Token:     "tok-1",
+		StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failHC := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+	})}
+	if _, err := discoverHealthyDaemon(cfgDir, failHC); err == nil || !strings.Contains(err.Error(), "HyperBot serve") {
+		t.Fatalf("unhealthy daemon err = %v, want HyperBot serve hint", err)
+	}
+
+	// 3. 当 Daemon 健康时正常返回发现信息。
+	srv := daemon.NewServer(nil, "tok-1")
+	okHC := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	})}
+	info, err := discoverHealthyDaemon(cfgDir, okHC)
+	if err != nil || info.Addr != "127.0.0.1:19999" || info.Token != "tok-1" {
+		t.Fatalf("healthy discover = (%+v, %v)", info, err)
+	}
+}
+
+func TestHeadlessServeSupportsBootConfigNeededAndZeroIMAdapters(t *testing.T) {
+	// 1. 首启未配置状态 (BootConfigNeeded)：Gateway.Init 不得失败，且零适配器下 adapter.RunAll 可常驻运行并随 ctx 退出。
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, ".hyperbot")
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigDir:  cfgDir,
+		ConfigPath: filepath.Join(cfgDir, gateway.DefaultConfigFile),
+		WorkDir:    root,
+		OutputDir:  filepath.Join(root, "output"),
+	})
+	gw := gateway.New(gateway.Options{Store: store})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init in unconfigured dir: %v", err)
+	}
+	if bs := gw.Bootstrap(); bs.State != api.BootConfigNeeded {
+		t.Fatalf("Bootstrap().State = %q, want %q", bs.State, api.BootConfigNeeded)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- adapter.RunAll(ctx)
+	}()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("adapter.RunAll with 0 adapters failed: %v", err)
 	}
 }

@@ -493,17 +493,17 @@ func TestGatewayMultiSessionConcurrencyAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}, "hi s1"); !ok {
+	if _, _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}, "hi s1"); !ok {
 		t.Fatal("Submit s1 failed")
 	}
-	if _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s2"}, "hi s2"); !ok {
+	if _, _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s2"}, "hi s2"); !ok {
 		t.Fatal("Submit s2 failed")
 	}
 	<-s1Entered
 	<-s2Entered
 
 	// 同会话运行中提交进入 s1 队列（不并发起第二轮、也不串入 s2）
-	if _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}, "queued s1"); !ok {
+	if _, _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}, "queued s1"); !ok {
 		t.Fatal("concurrent submit on s1 must queue")
 	}
 	if q1 := gw.Queued(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s1"}); len(q1) != 1 || q1[0] != "queued s1" {
@@ -560,10 +560,10 @@ func TestGatewayMultiUserIsolationOnSameAgent(t *testing.T) {
 
 	keyA := api.SessionKey{AgentID: "main", UserID: "user-A", SessionID: "same-channel"}
 	keyB := api.SessionKey{AgentID: "main", UserID: "user-B", SessionID: "same-channel"}
-	if _, ok := gw.Submit(keyA, "hi A"); !ok {
+	if _, _, ok := gw.Submit(keyA, "hi A"); !ok {
 		t.Fatal("Submit A failed")
 	}
-	if _, ok := gw.Submit(keyB, "hi B"); !ok {
+	if _, _, ok := gw.Submit(keyB, "hi B"); !ok {
 		t.Fatal("Submit B failed")
 	}
 	waitKeyIdle(t, gw, keyA)
@@ -707,7 +707,7 @@ func TestGatewayRejectsEmptyUserID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if reqID, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "  ", SessionID: "s-1"}, "hi"); ok || reqID != "" {
+	if reqID, _, ok := gw.Submit(api.SessionKey{AgentID: testAgentID, UserID: "  ", SessionID: "s-1"}, "hi"); ok || reqID != "" {
 		t.Fatalf("Submit with empty userID = (%q, %v), want rejected", reqID, ok)
 	}
 	if _, ok := gw.InterruptAndDrainQueued(api.SessionKey{AgentID: testAgentID, UserID: "", SessionID: "s-1"}); ok {

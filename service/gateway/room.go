@@ -69,7 +69,7 @@ func (r *sessionRoom) appendRecordLocked(rec engine.Record, nextVer uint64) {
 	r.version = nextVer
 }
 
-func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) {
+func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	trimmed := len(r.records)
@@ -77,10 +77,11 @@ func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) {
 		trimmed--
 	}
 	if trimmed == len(r.records) {
-		return
+		return false
 	}
 	r.records = r.records[:trimmed]
 	r.version = nextVer
+	return true
 }
 
 func (r *sessionRoom) clearRecordsLocked(nextVer uint64) {
@@ -117,20 +118,26 @@ func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
 }
 
 // requestTodoDismissLocked 在用户提交新输入时将“全部完成”的清单快照标记为隐藏。
-// 只影响展示策略，不触碰持久化会话状态。
-func (r *sessionRoom) requestTodoDismissLocked() {
-	if allTodosCompleted(r.todos) {
+// 只影响展示策略，不触碰持久化会话状态；返回本次是否新触发了隐藏状态切换。
+func (r *sessionRoom) requestTodoDismissLocked() bool {
+	if !r.todoDismissed && allTodosCompleted(r.todos) {
 		r.todoDismissed = true
+		return true
 	}
+	return false
+}
+
+func (r *sessionRoom) todosSnapshotLocked() []api.TodoItem {
+	if len(r.todos) == 0 || r.todoDismissed {
+		return nil
+	}
+	return toAPITodos(r.todos)
 }
 
 func (r *sessionRoom) todosSnapshot() []api.TodoItem {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.todos) == 0 || r.todoDismissed {
-		return nil
-	}
-	return toAPITodos(r.todos)
+	return r.todosSnapshotLocked()
 }
 
 func allTodosCompleted(items []todo.Item) bool {

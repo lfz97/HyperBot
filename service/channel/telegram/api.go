@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"HyperBot/service/gateway/im"
+	"HyperBot/service/adapter/im"
 )
 
 type apiError struct {

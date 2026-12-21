@@ -50,7 +50,13 @@ func TestLayerImportBoundaries(t *testing.T) {
 	})
 
 	checkPackageImports(t, filepath.Join("..", "tui"), func(file, imp string) {
-		for _, forbidden := range []string{"HyperBot/service/gateway", "HyperBot/service/engine", "trpc.group/"} {
+		for _, forbidden := range []string{
+			"HyperBot/service/gateway",
+			"HyperBot/service/engine",
+			"HyperBot/service/adapter",
+			"HyperBot/service/daemon",
+			"trpc.group/",
+		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/tui must not import %q", file, imp)
 			}
@@ -58,26 +64,70 @@ func TestLayerImportBoundaries(t *testing.T) {
 	})
 
 	checkPackageImports(t, filepath.Join("..", "gateway"), func(file, imp string) {
-		for _, forbidden := range []string{"HyperBot/service/tui", "HyperBot/service/channel"} {
+		for _, forbidden := range []string{
+			"HyperBot/service/tui",
+			"HyperBot/service/channel",
+			"HyperBot/service/adapter",
+			"HyperBot/service/daemon",
+		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/gateway must not import %q", file, imp)
 			}
 		}
 	})
 
+	checkPackageImports(t, filepath.Join("..", "adapter"), func(file, imp string) {
+		for _, forbidden := range []string{
+			"HyperBot/service/gateway",
+			"HyperBot/service/engine",
+			"HyperBot/service/tui",
+			"HyperBot/service/channel",
+			"HyperBot/service/daemon",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/adapter must not import %q", file, imp)
+			}
+		}
+	})
+
 	checkPackageImports(t, filepath.Join("..", "channel"), func(file, imp string) {
-		for _, forbidden := range []string{"HyperBot/service/tui", "HyperBot/service/engine"} {
+		for _, forbidden := range []string{
+			"HyperBot/service/tui",
+			"HyperBot/service/engine",
+			"HyperBot/service/gateway",
+			"HyperBot/service/daemon",
+		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/channel must not import %q", file, imp)
 			}
 		}
-		if imp == "HyperBot/service/gateway" {
-			t.Errorf("%s: service/channel must import HyperBot/service/gateway/im rather than HyperBot/service/gateway", file)
+		if imp == "HyperBot/service/gateway/im" {
+			t.Errorf("%s: service/channel must import HyperBot/service/adapter/im rather than HyperBot/service/gateway/im", file)
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "daemon"), func(file, imp string) {
+		for _, forbidden := range []string{
+			"HyperBot/service/gateway",
+			"HyperBot/service/engine",
+			"HyperBot/service/tui",
+			"HyperBot/service/adapter",
+			"HyperBot/service/channel",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/daemon must not import %q", file, imp)
+			}
 		}
 	})
 
 	checkPackageImports(t, filepath.Join("..", "engine"), func(file, imp string) {
-		for _, forbidden := range []string{"HyperBot/service/gateway", "HyperBot/service/tui", "HyperBot/service/api"} {
+		for _, forbidden := range []string{
+			"HyperBot/service/gateway",
+			"HyperBot/service/tui",
+			"HyperBot/service/api",
+			"HyperBot/service/adapter",
+			"HyperBot/service/daemon",
+		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/engine must not import %q", file, imp)
 			}

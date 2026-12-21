@@ -386,10 +386,10 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 
 	keyMain := api.SessionKey{AgentID: "main", UserID: "alice", SessionID: "chat-1"}
 	keyOps := api.SessionKey{AgentID: "ops", UserID: "bob", SessionID: "chat-1"}
-	if _, ok := gw.Submit(keyMain, "hello main"); !ok {
+	if _, _, ok := gw.Submit(keyMain, "hello main"); !ok {
 		t.Fatal("Submit main failed")
 	}
-	if _, ok := gw.Submit(keyOps, "hello ops"); !ok {
+	if _, _, ok := gw.Submit(keyOps, "hello ops"); !ok {
 		t.Fatal("Submit ops failed")
 	}
 
@@ -413,11 +413,11 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	optsMu.Lock()
 	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
 	optsMu.Unlock()
-	if len(mainOpts.HostTools) != 5 || mainOpts.BuiltinSkills == nil {
-		t.Fatalf("main options = %+v, want 5 host tools and non-nil BuiltinSkills", mainOpts)
+	if len(mainOpts.HostTools) != 6 || mainOpts.BuiltinSkills == nil {
+		t.Fatalf("main options = %+v, want 6 host tools and non-nil BuiltinSkills", mainOpts)
 	}
-	if len(opsOpts.HostTools) != 5 || opsOpts.BuiltinSkills == nil {
-		t.Fatalf("ops options = %+v, want 5 host tools and non-nil BuiltinSkills", opsOpts)
+	if len(opsOpts.HostTools) != 6 || opsOpts.BuiltinSkills == nil {
+		t.Fatalf("ops options = %+v, want 6 host tools and non-nil BuiltinSkills", opsOpts)
 	}
 
 	recsMain := gw.room(keyMain).recordsSnapshot()
@@ -505,7 +505,7 @@ func TestBootstrapReportsAgentRunningState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := gw.Submit(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "s-run"}, "long task"); !ok {
+	if _, _, ok := gw.Submit(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "s-run"}, "long task"); !ok {
 		t.Fatal("Submit ops failed")
 	}
 	select {
@@ -744,7 +744,7 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 	brokenShouldFail = false
 	hookMu.Unlock()
 	brokenKey := api.SessionKey{AgentID: "broken", UserID: "u1", SessionID: "s-b2"}
-	if _, ok := gw.Submit(brokenKey, "retry broken"); !ok {
+	if _, _, ok := gw.Submit(brokenKey, "retry broken"); !ok {
 		t.Fatal("Submit(broken) failed")
 	}
 	waitKeyIdle(t, gw, brokenKey)
@@ -761,7 +761,7 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			key := api.SessionKey{AgentID: "ops", UserID: "u1", SessionID: fmt.Sprintf("ops-s-%d", idx)}
-			if _, ok := gw.Submit(key, "hi ops"); !ok {
+			if _, _, ok := gw.Submit(key, "hi ops"); !ok {
 				errs <- fmt.Errorf("Submit ops %d returned false", idx)
 				return
 			}
@@ -842,7 +842,7 @@ func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
 
 		key1 := api.SessionKey{AgentID: testAgentID, UserID: "u1", SessionID: "s-cancel"}
 		key2 := api.SessionKey{AgentID: testAgentID, UserID: "u2", SessionID: "s-keep"}
-		if _, ok := gw.Submit(key1, "cancel during cold start"); !ok {
+		if _, _, ok := gw.Submit(key1, "cancel during cold start"); !ok {
 			t.Fatal("Submit(key1) failed")
 		}
 		select {
@@ -861,7 +861,7 @@ func TestGatewayLazyStartCancelledDuringSlowStartAndClose(t *testing.T) {
 		}
 
 		// 同时发起 key2 请求复用同一个 in-flight 启动，放行后 key2 正常完成
-		if _, ok := gw.Submit(key2, "continue"); !ok {
+		if _, _, ok := gw.Submit(key2, "continue"); !ok {
 			t.Fatal("Submit(key2) failed")
 		}
 		close(releaseStart)

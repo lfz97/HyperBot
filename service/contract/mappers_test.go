@@ -16,10 +16,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// taskrun 工具需要服务实例才能构造，契约测试只校验名称存在性，跳过 schema。
+// taskrun 与 gateway send_message 工具需要运行时实例才能构造，契约测试只校验名称存在性，跳过 schema。
 var schemaExempt = map[string]bool{
 	"start_task_run": true, "list_task_runs": true, "get_task_run": true,
 	"cancel_task_run": true, "wait_task_run": true, "read_task_run_transcript": true,
+	"send_message": true,
 }
 
 func realTools() []tool.Tool {

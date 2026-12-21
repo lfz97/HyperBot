@@ -15,11 +15,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-	"HyperBot/service/engine"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
-	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
 const (
@@ -76,19 +75,21 @@ type turnTracker struct {
 	SentByTool    bool
 }
 
-// Manager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、回邮表与兜底回复状态。
-// 锁序约束：allowRefreshMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Host、渠道网络发送、HTTP 下载或触盘 I/O。
+// Manager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、持久化回邮表与兜底回复状态。
+// 锁序约束：allowRefreshMu / bindingsMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Port、渠道网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
-	host            Host
+	port            adapter.Port
 	channels        map[string]*boundChannel
 	boundAgents     map[string][]string
 	configPath      string
 	inboxDir        string
+	bindingsPath    string
 	parseAllowUsers func(data []byte) (map[string][]string, error)
 	httpClient      *http.Client
 	retryBase       time.Duration
 
 	allowRefreshMu sync.Mutex
+	bindingsMu     sync.Mutex
 	hasConfigStat  bool
 	lastConfigMod  time.Time
 	lastConfigSize int64
@@ -101,10 +102,10 @@ type Manager struct {
 	dedupeSet     map[string]struct{}
 }
 
-// NewManager 构造并校验一个跨平台 IM 运行时编排器。
+// NewManager 构造并校验一个跨平台 IM 适配器实例。
 func NewManager(opts ManagerOptions) (*Manager, error) {
-	if opts.Host == nil {
-		return nil, fmt.Errorf("IM manager requires a non-nil host")
+	if opts.Port == nil {
+		return nil, fmt.Errorf("IM manager requires a non-nil adapter port")
 	}
 	if len(opts.Bindings) == 0 {
 		return nil, fmt.Errorf("at least one IM channel binding is required")
@@ -127,7 +128,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if agentID == "" {
 			return nil, fmt.Errorf("IM channel %q: agent id is required", chID)
 		}
-		if opts.HasAgent == nil || !opts.HasAgent(agentID) {
+		if !opts.Port.HasAgent(agentID) {
 			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
 		}
 		allow, allowAll := ParseAllowUsers(b.AllowUsers)
@@ -160,9 +161,14 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		}
 	}
 
-	inboxDir := strings.TrimSpace(opts.InboxDir)
+	rawInboxDir := strings.TrimSpace(opts.InboxDir)
+	inboxDir := rawInboxDir
 	if inboxDir == "" {
 		inboxDir = filepath.Join(os.TempDir(), "hyperbot-im-inbox")
+	}
+	bindingsPath := strings.TrimSpace(opts.BindingsPath)
+	if bindingsPath == "" && rawInboxDir != "" {
+		bindingsPath = filepath.Join(rawInboxDir, defaultBindingsFile)
 	}
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
@@ -177,12 +183,13 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		nowFn = time.Now
 	}
 
-	return &Manager{
-		host:            opts.Host,
+	m := &Manager{
+		port:            opts.Port,
 		channels:        channels,
 		boundAgents:     boundAgents,
 		configPath:      configPath,
 		inboxDir:        inboxDir,
+		bindingsPath:    bindingsPath,
 		parseAllowUsers: opts.ParseAllowUsers,
 		httpClient:      httpClient,
 		retryBase:       retryBase,
@@ -193,7 +200,27 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		replyBindings:   make(map[api.SessionKey]replyBinding),
 		turns:           make(map[string]*turnTracker),
 		dedupeSet:       make(map[string]struct{}),
-	}, nil
+	}
+	m.loadPersistedBindings()
+	return m, nil
+}
+
+var _ adapter.Adapter = (*Manager)(nil)
+
+// Name 返回适配器名称。
+func (m *Manager) Name() string { return "im" }
+
+// Attach 将 IM 适配器订阅到 Port 的事件与出站管道，返回幂等注销函数。
+func (m *Manager) Attach() func() {
+	unsubEv := m.port.SubscribeEvents(m.handleEvent)
+	unsubOut := m.port.RegisterOutboundHandler(m.handleOutbound)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			unsubOut()
+			unsubEv()
+		})
+	}
 }
 
 // ChannelsForAgent 返回绑定到指定 Agent 的运行时渠道 ID 列表副本。
@@ -232,11 +259,14 @@ func (m *Manager) nowTime() time.Time {
 	return time.Now()
 }
 
-// Run 启动全部已挂载渠道的监听循环并异步同步内置指令，阻塞至 ctx 取消或任一渠道返回致命错误。
+// Run 挂载事件监听与出站处理器并启动全部已挂载渠道的长连接循环，阻塞至 ctx 取消或任一渠道返回致命错误。
 func (m *Manager) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	detach := m.Attach()
+	defer detach()
+
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -432,8 +462,18 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	}).Normalize()
 
 	m.mu.Lock()
+	prev, existed := m.replyBindings[key]
+	routeChanged := !existed ||
+		prev.ChannelID != binding.ChannelID ||
+		prev.ChatType != binding.ChatType ||
+		prev.PeerID != binding.PeerID
 	m.replyBindings[key] = binding
 	m.mu.Unlock()
+	if routeChanged {
+		if err := m.persistBindings(); err != nil {
+			log.Default.Warnf("im persist reply bindings failed: %v", err)
+		}
+	}
 
 	trimmedText := strings.TrimSpace(msg.Text)
 	if strings.HasPrefix(trimmedText, "/") {
@@ -451,7 +491,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	_, queued, ok := m.host.Submit(key, prompt)
+	_, queued, ok := m.port.Submit(key, prompt)
 	if !ok {
 		m.sendText(ctx, bc.ch, binding, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
@@ -502,7 +542,7 @@ func (m *Manager) handleSlashCommand(
 			m.sendText(ctx, bc.ch, binding, "用法: /goal <目标>")
 			return true, ""
 		}
-		if err := m.host.StartGoal(key, objective); err != nil {
+		if err := m.port.StartGoal(key, objective); err != nil {
 			if err.Error() == "agent is running" {
 				m.sendText(ctx, bc.ch, binding, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
 			} else {
@@ -531,7 +571,7 @@ func (m *Manager) handleSlashCommand(
 		if len(fields) != 1 {
 			return false, ""
 		}
-		recalled, interrupted := m.host.InterruptAndDrainQueued(key)
+		recalled, interrupted := m.port.InterruptAndDrainQueued(key)
 		switch {
 		case interrupted && len(recalled) > 0:
 			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
@@ -549,7 +589,7 @@ func (m *Manager) handleSlashCommand(
 			m.sendText(ctx, bc.ch, binding, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
 			return true, ""
 		}
-		if err := m.host.Reload(key.AgentID); err != nil {
+		if err := m.port.Reload(key.AgentID); err != nil {
 			m.sendText(ctx, bc.ch, binding, "重载失败: "+err.Error())
 			return true, ""
 		}
@@ -682,12 +722,97 @@ func (m *Manager) sendText(ctx context.Context, ch Channel, binding replyBinding
 	}
 }
 
-// OnRecord 记录单轮运行中的助手最终答复与错误信息，用于兜底回发。
-func (m *Manager) OnRecord(key api.SessionKey, reqID string, rec engine.Record) {
+func (m *Manager) handleEvent(_ context.Context, ev api.GatewayEvent) {
+	switch ev.Type {
+	case api.EventRecord:
+		if ev.Record != nil {
+			m.onRecord(ev.SessionKey, ev.RequestID, *ev.Record)
+		}
+	case api.EventSteerConsumed:
+		m.onSteerConsumed(ev.SessionKey, ev.RequestID)
+	case api.EventTurnFinish:
+		if ev.TurnFinish != nil {
+			m.onTurnFinish(ev.SessionKey, ev.RequestID, ev.TurnFinish.Cancelled, ev.TurnFinish.ErrText)
+		}
+	}
+}
+
+func (m *Manager) handleOutbound(ctx context.Context, ev api.GatewayEvent) (api.OutboundResult, error) {
+	if ev.Type != api.EventOutbound || ev.Outbound == nil {
+		return api.OutboundResult{Handled: false}, nil
+	}
+	key := ev.SessionKey.Normalize()
+	reqID := strings.TrimSpace(ev.RequestID)
+
+	m.mu.Lock()
+	binding, ok := m.replyBindings[key]
+	var bc *boundChannel
+	if ok {
+		bc = m.channels[binding.ChannelID]
+	}
+	m.mu.Unlock()
+	if !ok || bc == nil {
+		return api.OutboundResult{Handled: false}, nil
+	}
+
+	text := strings.TrimSpace(ev.Outbound.Text)
+	filePath := strings.TrimSpace(ev.Outbound.FilePath)
+	mediaType := strings.ToLower(strings.TrimSpace(ev.Outbound.MediaType))
+
+	timeout := sendTimeout
+	if filePath != "" {
+		timeout = mediaSendTimeout
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := bc.ch.Send(sendCtx, OutboundMessage{
+		ChatType:     binding.ChatType,
+		PeerID:       binding.PeerID,
+		ReplyToMsgID: binding.ReplyToMsgID,
+		Text:         text,
+		FilePath:     filePath,
+		MediaType:    mediaType,
+	})
+	if err != nil {
+		return api.OutboundResult{}, fmt.Errorf("send to IM channel %q: %w", binding.ChannelID, err)
+	}
+
+	if reqID != "" {
+		m.mu.Lock()
+		tracker := m.turns[reqID]
+		if tracker == nil {
+			tracker = &turnTracker{Key: key}
+			m.turns[reqID] = tracker
+		}
+		tracker.SentByTool = true
+		m.mu.Unlock()
+	}
+
+	if filePath != "" {
+		mediaRef := strings.TrimSpace(res.MediaRefID)
+		if mediaRef == "" {
+			mediaRef = strings.TrimSpace(res.RefID)
+		}
+		if mediaRef != "" {
+			if err := recordOutboundFileRef(m.inboxDir, binding.ChannelID, mediaRef, filePath); err != nil {
+				log.Default.Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v", binding.ChannelID, mediaRef, err)
+			}
+		}
+	}
+
+	return api.OutboundResult{
+		Handled:   true,
+		Channel:   binding.ChannelID,
+		MessageID: res.MessageID,
+	}, nil
+}
+
+func (m *Manager) onRecord(key api.SessionKey, reqID string, rec api.Record) {
 	reqID = strings.TrimSpace(reqID)
 	if reqID == "" {
 		return
 	}
+	key = key.Normalize()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, bound := m.replyBindings[key]; !bound {
@@ -698,24 +823,24 @@ func (m *Manager) OnRecord(key api.SessionKey, reqID string, rec engine.Record) 
 		tracker = &turnTracker{Key: key}
 		m.turns[reqID] = tracker
 	}
-	if rec.Type == engine.RecMessage && rec.Msg != nil && rec.Msg.Role == model.RoleAssistant && len(rec.Msg.ToolCalls) == 0 {
+	if rec.Type == api.RecMessage && rec.Msg != nil && rec.Msg.Role == "assistant" && len(rec.Msg.ToolCalls) == 0 {
 		if txt := strings.TrimSpace(rec.Msg.Content); txt != "" {
 			tracker.LastFinalText = txt
 		}
 	}
-	if rec.Type == engine.RecError {
+	if rec.Type == api.RecError {
 		if txt := strings.TrimSpace(rec.Text); txt != "" {
 			tracker.LastErrorText = txt
 		}
 	}
 }
 
-// OnSteerConsumed 在 steer 插队消息被消费后重置当前轮次的工具已发送标记与缓存文本。
-func (m *Manager) OnSteerConsumed(key api.SessionKey, reqID string) {
+func (m *Manager) onSteerConsumed(key api.SessionKey, reqID string) {
 	reqID = strings.TrimSpace(reqID)
 	if reqID == "" {
 		return
 	}
+	key = key.Normalize()
 	m.mu.Lock()
 	if tracker := m.turns[reqID]; tracker != nil && tracker.Key == key {
 		tracker.SentByTool = false
@@ -724,9 +849,9 @@ func (m *Manager) OnSteerConsumed(key api.SessionKey, reqID string) {
 	m.mu.Unlock()
 }
 
-// OnTurnFinish 在轮次结束时按需回发兜底文本或错误摘要。
-func (m *Manager) OnTurnFinish(key api.SessionKey, reqID string, cancelled bool, errText string) {
+func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool, errText string) {
 	reqID = strings.TrimSpace(reqID)
+	key = key.Normalize()
 
 	m.mu.Lock()
 	tracker := m.turns[reqID]

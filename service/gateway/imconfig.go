@@ -11,7 +11,6 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
-	"HyperBot/service/gateway/im"
 )
 
 var errIMChannelNotFound = errors.New("im channel not found")
@@ -447,14 +446,14 @@ func (g *Gateway) IMChannels(agentID string) []api.IMChannelSummary {
 	out := make([]api.IMChannelSummary, 0, len(names))
 	for _, name := range names {
 		ch := cfg.Channels[name]
-		allow, allowAll := im.ParseAllowUsers(ch.AllowUsers)
+		allowCount, allowAll := countAllowUsers(ch.AllowUsers)
 		boundAgent := owner[name]
 		summary := api.IMChannelSummary{
 			Name:            name,
 			Type:            ch.Type,
 			Enabled:         ch.Enabled,
 			Account:         ch.DisplayAccount(),
-			AllowUsersCount: len(allow),
+			AllowUsersCount: allowCount,
 			AllowAll:        allowAll,
 			BoundAgent:      boundAgent,
 			Current:         agentID != "" && boundAgent == agentID,
@@ -462,6 +461,23 @@ func (g *Gateway) IMChannels(agentID string) []api.IMChannelSummary {
 		out = append(out, summary)
 	}
 	return out
+}
+
+func countAllowUsers(list []string) (int, bool) {
+	seen := make(map[string]struct{}, len(list))
+	allowAll := false
+	for _, u := range list {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if u == "*" {
+			allowAll = true
+			continue
+		}
+		seen[u] = struct{}{}
+	}
+	return len(seen), allowAll
 }
 
 // IMChannelFields 返回指定命名 IM 渠道的可编辑表单字段（供 /im 编辑浮层预填）。

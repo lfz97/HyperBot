@@ -13,26 +13,30 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"HyperBot/service/api"
 )
 
 const (
-	defaultRequestTimeout  = 15 * time.Second
-	bootstrapCacheTTL      = 250 * time.Millisecond
-	sseReconnectInitDelay  = 100 * time.Millisecond
-	sseReconnectMaxDelay   = 2 * time.Second
+	defaultRequestTimeout     = 15 * time.Second
+	defaultSSELivenessTimeout = 3 * sseKeepaliveInterval // 45s：超过 3 个服务端心跳周期无任何数据即判定半开断链并重连
+	bootstrapCacheTTL         = 250 * time.Millisecond
+	sseReconnectInitDelay     = 100 * time.Millisecond
+	sseReconnectMaxDelay      = 2 * time.Second
+	maxHydrateAttempts        = 3
 )
 
 type cachedRoom struct {
-	hydrated bool
-	version  uint64
-	records  []api.Record
-	running  bool
-	notice   api.Notice
-	todos    []api.TodoItem
-	queued   []string
+	hydrated   bool
+	seq        uint64 // 已完整反映到本房间所有字段的最新事件/快照序列号
+	maxSeenSeq uint64 // SSE 上针对本房间观察到的最大 Seq（含未水合窗口），用于检测快照落后
+	records    []api.Record
+	running    bool
+	notice     api.Notice
+	todos      []api.TodoItem
+	queued     []string
 }
 
 // ClientOption 配置 RemoteClient。
@@ -50,18 +54,39 @@ func WithHTTPClient(hc *http.Client) ClientOption {
 	}
 }
 
+// WithUserID 绑定客户端用户标识，使服务端 SSE 事件流仅推送全局事件与该 userID 归属会话的事件。
+func WithUserID(userID string) ClientOption {
+	return func(c *RemoteClient) {
+		c.userID = strings.TrimSpace(userID)
+	}
+}
+
+// WithSSELivenessTimeout 设置 SSE 流活性看门狗超时（超过该时长未收到任何事件或心跳即主动断开重连）。
+func WithSSELivenessTimeout(d time.Duration) ClientOption {
+	return func(c *RemoteClient) {
+		if d > 0 {
+			c.sseReadTimeout = d
+		}
+	}
+}
+
 // RemoteClient 通过 HTTP REST + SSE 实现 api.Client，供纯客户端 TUI 连接常驻 Daemon。
-// TUI 30ms 高频轮询的房间只读方法全部命中内存镜像缓存；SSE 流实时推送增量事件，断线重连时自动标记重水合。
+// TUI 30ms 高频轮询的房间只读方法全部命中内存镜像缓存；SSE 流按 userID 过滤并按单调 Seq 实时推送增量事件，
+// 断线重连、心跳超时或收到服务端缓冲溢出触发的 EventResync 时自动标记重水合，消除丢包与旧快照回写竞态。
 type RemoteClient struct {
-	baseURL      string
-	token        string
-	httpClient   *http.Client
-	streamClient *http.Client
+	baseURL        string
+	token          string
+	userID         string
+	sseReadTimeout time.Duration
+	httpClient     *http.Client
+	streamClient   *http.Client
 
 	mu             sync.Mutex
 	rooms          map[api.SessionKey]*cachedRoom
 	globalNotice   api.Notice
+	globalSeq      uint64
 	globalHydrated bool
+	resyncSeq      uint64
 	bootstrap      api.BootstrapState
 	bootstrapAt    time.Time
 	bootstrapValid bool
@@ -176,8 +201,24 @@ func (c *RemoteClient) runEventLoop(ctx context.Context) {
 }
 
 func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/events", nil)
+	eventsURL := c.baseURL + "/v1/events"
+	if c.userID != "" {
+		q := url.Values{}
+		q.Set("userId", c.userID)
+		eventsURL += "?" + q.Encode()
+	}
+
+	timeout := c.sseReadTimeout
+	if timeout <= 0 {
+		timeout = defaultSSELivenessTimeout
+	}
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+
+	handshakeTimer := time.AfterFunc(timeout, reqCancel)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, eventsURL, nil)
 	if err != nil {
+		handshakeTimer.Stop()
 		return false, err
 	}
 	if c.token != "" {
@@ -186,14 +227,51 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 	req.Header.Set("Accept", "text/event-stream")
 
 	resp, err := c.streamClient.Do(req)
+	handshakeTimer.Stop()
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
+	var closeBodyOnce sync.Once
+	closeBody := func() {
+		closeBodyOnce.Do(func() { _ = resp.Body.Close() })
+	}
+	defer closeBody()
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("SSE HTTP %d", resp.StatusCode)
 	}
 	c.signalStreamReady()
+
+	var timedOut atomic.Bool
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+	watchDone := make(chan struct{})
+	watchExited := make(chan struct{})
+	go func() {
+		defer close(watchExited)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-watchDone:
+				return
+			case <-reqCtx.Done():
+				return
+			case <-timer.C:
+				idle := time.Since(time.Unix(0, lastActivity.Load()))
+				if idle >= timeout {
+					timedOut.Store(true)
+					reqCancel()
+					closeBody()
+					return
+				}
+				timer.Reset(timeout - idle)
+			}
+		}
+	}()
+	defer func() {
+		close(watchDone)
+		<-watchExited
+	}()
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -211,6 +289,7 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 	}
 
 	for scanner.Scan() {
+		lastActivity.Store(time.Now().UnixNano())
 		line := strings.TrimSuffix(scanner.Text(), "\r")
 		if line == "" {
 			flushEvent()
@@ -224,16 +303,27 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 		}
 	}
 	flushEvent()
+	if timedOut.Load() {
+		return true, errors.New("SSE heartbeat timeout")
+	}
 	return true, scanner.Err()
+}
+
+func (c *RemoteClient) markAllUnhydratedLocked() {
+	for _, r := range c.rooms {
+		r.hydrated = false
+		r.seq = 0
+		r.maxSeenSeq = 0
+	}
+	c.globalHydrated = false
+	c.globalSeq = 0
+	c.bootstrapValid = false
 }
 
 func (c *RemoteClient) markAllUnhydrated() {
 	c.mu.Lock()
-	for _, r := range c.rooms {
-		r.hydrated = false
-	}
-	c.globalHydrated = false
-	c.bootstrapValid = false
+	c.markAllUnhydratedLocked()
+	c.resyncSeq = 0
 	c.mu.Unlock()
 }
 
@@ -259,6 +349,15 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 	defer c.mu.Unlock()
 
 	switch ev.Type {
+	case api.EventResync:
+		// 服务端该连接缓冲溢出并已排空旧事件：作废全部房间与全局水合标记以触发快照自愈，
+		// 同时记录 resyncSeq 防止并发在途的旧快照在 EventResync 后错误置位 hydrated。
+		c.markAllUnhydratedLocked()
+		if ev.Seq > c.resyncSeq {
+			c.resyncSeq = ev.Seq
+		}
+		return
+
 	case api.EventCatalog:
 		c.bootstrapValid = false
 
@@ -268,40 +367,62 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 		}
 		n := *ev.Notice
 		if key.SessionID == "" {
-			c.globalNotice = n
+			if ev.Seq == 0 || ev.Seq > c.globalSeq {
+				c.globalNotice = n
+				if ev.Seq > c.globalSeq {
+					c.globalSeq = ev.Seq
+				}
+			}
 			return
 		}
 		r := c.getOrCreateRoomLocked(key)
+		if ev.Seq > r.maxSeenSeq {
+			r.maxSeenSeq = ev.Seq
+		}
+		if ev.Seq > 0 && ev.Seq <= r.seq {
+			return
+		}
 		r.notice = n
+		if r.hydrated && ev.Seq > r.seq {
+			r.seq = ev.Seq
+		}
 
 	case api.EventRecord:
 		if key.SessionID == "" || ev.Record == nil {
 			return
 		}
 		r := c.getOrCreateRoomLocked(key)
+		if ev.Seq > r.maxSeenSeq {
+			r.maxSeenSeq = ev.Seq
+		}
 		if !r.hydrated {
 			return
 		}
-		if ev.Version > r.version {
-			r.records = append(r.records, *ev.Record)
-			r.version = ev.Version
+		if ev.Seq > 0 && ev.Seq <= r.seq {
+			return
+		}
+		r.records, _ = api.AppendRecord(r.records, *ev.Record)
+		if ev.Seq > r.seq {
+			r.seq = ev.Seq
 		}
 
 	case api.EventDiscardDeltas:
 		if key.SessionID == "" {
 			return
 		}
-		r := c.rooms[key]
-		if r == nil || !r.hydrated {
+		r := c.getOrCreateRoomLocked(key)
+		if ev.Seq > r.maxSeenSeq {
+			r.maxSeenSeq = ev.Seq
+		}
+		if !r.hydrated {
 			return
 		}
-		trimmed := len(r.records)
-		for trimmed > 0 && r.records[trimmed-1].Type == api.RecDelta {
-			trimmed--
+		if ev.Seq > 0 && ev.Seq <= r.seq {
+			return
 		}
-		r.records = r.records[:trimmed]
-		if ev.Version > r.version {
-			r.version = ev.Version
+		r.records, _ = api.DiscardTrailingDeltas(r.records)
+		if ev.Seq > r.seq {
+			r.seq = ev.Seq
 		}
 
 	case api.EventTodo:
@@ -309,16 +430,31 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 			return
 		}
 		r := c.getOrCreateRoomLocked(key)
+		if ev.Seq > r.maxSeenSeq {
+			r.maxSeenSeq = ev.Seq
+		}
 		if !r.hydrated {
 			return
 		}
+		if ev.Seq > 0 && ev.Seq <= r.seq {
+			return
+		}
 		r.todos = slices.Clone(ev.Todos)
+		if ev.Seq > r.seq {
+			r.seq = ev.Seq
+		}
 
 	case api.EventRoomState:
 		if key.SessionID == "" || ev.RoomState == nil {
 			return
 		}
 		r := c.getOrCreateRoomLocked(key)
+		if ev.Seq > r.maxSeenSeq {
+			r.maxSeenSeq = ev.Seq
+		}
+		if ev.Seq > 0 && ev.Seq <= r.seq {
+			return
+		}
 		if ev.RoomState.Reset {
 			// 重置/恢复会改写整份记录列表，标记待重新水合以确保与服务端一致。
 			r.hydrated = false
@@ -328,6 +464,9 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 		}
 		r.running = ev.RoomState.Running
 		r.queued = slices.Clone(ev.RoomState.Queued)
+		if r.hydrated && ev.Seq > r.seq {
+			r.seq = ev.Seq
+		}
 	}
 }
 
@@ -343,36 +482,61 @@ func (c *RemoteClient) ensureRoom(key api.SessionKey) *cachedRoom {
 	if hydrated {
 		return r
 	}
-	return c.refreshRoomSnapshot(key, false)
+	return c.refreshRoomSnapshot(key)
 }
 
-func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey, force bool) *cachedRoom {
+func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 	key = key.Normalize()
 	if !key.Valid() {
 		return nil
 	}
-	var snap api.SessionSnapshot
-	if err := c.doJSON(http.MethodPost, "/v1/session/snapshot", keyRequest{Key: key}, &snap); err != nil {
-		return nil
-	}
+	var lastRoom *cachedRoom
+	for attempt := 0; attempt < maxHydrateAttempts; attempt++ {
+		var snap api.SessionSnapshot
+		if err := c.doJSON(http.MethodPost, "/v1/session/snapshot", keyRequest{Key: key}, &snap); err != nil {
+			return lastRoom
+		}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if snap.GlobalNotice.SetAt.After(c.globalNotice.SetAt) {
-		c.globalNotice = snap.GlobalNotice
+		c.mu.Lock()
+		if snap.Seq > c.globalSeq || (snap.Seq == c.globalSeq && snap.GlobalNotice.SetAt.After(c.globalNotice.SetAt)) {
+			c.globalNotice = snap.GlobalNotice
+			if snap.Seq > c.globalSeq {
+				c.globalSeq = snap.Seq
+			}
+		}
+		if snap.Seq >= c.resyncSeq {
+			c.globalHydrated = true
+		}
+
+		r := c.getOrCreateRoomLocked(key)
+		lastRoom = r
+		// 已水合且本地已应用相同或更新 Seq 的 SSE 状态时，丢弃旧快照以防覆盖最新的 running/queued/todos。
+		if r.hydrated && snap.Seq > 0 && snap.Seq <= r.seq {
+			c.mu.Unlock()
+			return r
+		}
+		minRequiredSeq := r.maxSeenSeq
+		if c.resyncSeq > minRequiredSeq {
+			minRequiredSeq = c.resyncSeq
+		}
+		// 若未水合窗口内已观察到更新的 SSE 事件或 EventResync，先应用较新快照但不置 hydrated，重试拉取对齐。
+		missedNewerSSE := !r.hydrated && minRequiredSeq > snap.Seq
+		if !missedNewerSSE || snap.Seq >= r.seq {
+			r.records = slices.Clone(snap.Records)
+			r.seq = snap.Seq
+			r.running = snap.RunState.Running
+			r.notice = snap.Notice
+			r.todos = slices.Clone(snap.Todos)
+			r.queued = slices.Clone(snap.Queued)
+		}
+		if !missedNewerSSE {
+			r.hydrated = true
+			c.mu.Unlock()
+			return r
+		}
+		c.mu.Unlock()
 	}
-	c.globalHydrated = true
-	r := c.getOrCreateRoomLocked(key)
-	if force || !r.hydrated || snap.Version >= r.version {
-		r.records = slices.Clone(snap.Records)
-		r.version = snap.Version
-		r.running = snap.RunState.Running
-		r.notice = snap.Notice
-		r.todos = slices.Clone(snap.Todos)
-		r.queued = slices.Clone(snap.Queued)
-		r.hydrated = true
-	}
-	return r
+	return lastRoom
 }
 
 func (c *RemoteClient) refreshGlobalNotice() {
@@ -381,10 +545,15 @@ func (c *RemoteClient) refreshGlobalNotice() {
 		return
 	}
 	c.mu.Lock()
-	if snap.GlobalNotice.SetAt.After(c.globalNotice.SetAt) {
+	if snap.Seq > c.globalSeq || (snap.Seq == c.globalSeq && snap.GlobalNotice.SetAt.After(c.globalNotice.SetAt)) {
 		c.globalNotice = snap.GlobalNotice
+		if snap.Seq > c.globalSeq {
+			c.globalSeq = snap.Seq
+		}
 	}
-	c.globalHydrated = true
+	if snap.Seq >= c.resyncSeq {
+		c.globalHydrated = true
+	}
 	c.mu.Unlock()
 }
 
@@ -419,18 +588,6 @@ func (c *RemoteClient) Bootstrap() api.BootstrapState {
 	c.bootstrapValid = true
 	c.mu.Unlock()
 	return bs
-}
-
-func (c *RemoteClient) Version(key api.SessionKey) uint64 {
-	if c.ensureRoom(key) == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if r := c.rooms[key.Normalize()]; r != nil {
-		return r.version
-	}
-	return 0
 }
 
 func (c *RemoteClient) Records(key api.SessionKey) []api.Record {
@@ -526,7 +683,7 @@ func (c *RemoteClient) SubmitInput(key api.SessionKey, line string) bool {
 	if err := c.doJSON(http.MethodPost, "/v1/session/submit", submitRequest{Key: key, Line: line}, &resp); err != nil {
 		return false
 	}
-	c.refreshRoomSnapshot(key, false)
+	c.refreshRoomSnapshot(key)
 	c.invalidateBootstrap()
 	return resp.OK
 }
@@ -536,9 +693,7 @@ func (c *RemoteClient) PopLastQueued(key api.SessionKey) (string, bool) {
 	if err := c.doJSON(http.MethodPost, "/v1/session/queue/pop", keyRequest{Key: key}, &resp); err != nil {
 		return "", false
 	}
-	if resp.OK {
-		c.refreshRoomSnapshot(key, false)
-	}
+	c.refreshRoomSnapshot(key)
 	return resp.Text, resp.OK
 }
 
@@ -548,7 +703,7 @@ func (c *RemoteClient) DrainQueued(key api.SessionKey) []string {
 		return nil
 	}
 	if len(resp.Items) > 0 {
-		c.refreshRoomSnapshot(key, false)
+		c.refreshRoomSnapshot(key)
 	}
 	return resp.Items
 }
@@ -558,7 +713,7 @@ func (c *RemoteClient) InterruptAndDrainQueued(key api.SessionKey) ([]string, bo
 	if err := c.doJSON(http.MethodPost, "/v1/session/interrupt", keyRequest{Key: key}, &resp); err != nil {
 		return nil, false
 	}
-	c.refreshRoomSnapshot(key, false)
+	c.refreshRoomSnapshot(key)
 	c.invalidateBootstrap()
 	return resp.Recalled, resp.Interrupted
 }
@@ -568,7 +723,7 @@ func (c *RemoteClient) NewSession(key api.SessionKey) bool {
 	if err := c.doJSON(http.MethodPost, "/v1/session/new", keyRequest{Key: key}, &resp); err != nil {
 		return false
 	}
-	c.refreshRoomSnapshot(key, true)
+	c.refreshRoomSnapshot(key)
 	return resp.OK
 }
 
@@ -577,7 +732,7 @@ func (c *RemoteClient) ClearRecords(key api.SessionKey) bool {
 	if err := c.doJSON(http.MethodPost, "/v1/session/clear", keyRequest{Key: key}, &resp); err != nil {
 		return false
 	}
-	c.refreshRoomSnapshot(key, true)
+	c.refreshRoomSnapshot(key)
 	return resp.OK
 }
 
@@ -593,9 +748,14 @@ func (c *RemoteClient) ListResumeItems(key api.SessionKey, allWorkspaces bool) [
 		norm := key.Normalize()
 		c.mu.Lock()
 		if norm.SessionID == "" {
-			c.globalNotice = resp.Notice
+			if resp.Notice.SetAt.After(c.globalNotice.SetAt) {
+				c.globalNotice = resp.Notice
+			}
 		} else {
-			c.getOrCreateRoomLocked(norm).notice = resp.Notice
+			r := c.getOrCreateRoomLocked(norm)
+			if resp.Notice.SetAt.After(r.notice.SetAt) {
+				r.notice = resp.Notice
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -605,7 +765,7 @@ func (c *RemoteClient) ListResumeItems(key api.SessionKey, allWorkspaces bool) [
 func (c *RemoteClient) CheckoutSession(key api.SessionKey) error {
 	err := c.doJSON(http.MethodPost, "/v1/session/checkout", keyRequest{Key: key}, nil)
 	if key.Normalize().Valid() {
-		c.refreshRoomSnapshot(key, true)
+		c.refreshRoomSnapshot(key)
 	} else {
 		c.refreshGlobalNotice()
 	}
@@ -615,7 +775,7 @@ func (c *RemoteClient) CheckoutSession(key api.SessionKey) error {
 func (c *RemoteClient) StartGoal(key api.SessionKey, objective string) error {
 	err := c.doJSON(http.MethodPost, "/v1/session/goal", goalRequest{Key: key, Objective: objective}, nil)
 	if key.Normalize().Valid() {
-		c.refreshRoomSnapshot(key, false)
+		c.refreshRoomSnapshot(key)
 	} else {
 		c.refreshGlobalNotice()
 	}

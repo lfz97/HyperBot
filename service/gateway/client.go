@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
@@ -154,15 +155,6 @@ func (g *Gateway) Bootstrap() api.BootstrapState {
 	return bs
 }
 
-// Version 返回目标会话日志的单调递增版本号（未建房间返回 0，不受其它后台会话自增干扰）。
-func (g *Gateway) Version(key api.SessionKey) uint64 {
-	room := g.room(key)
-	if room == nil {
-		return 0
-	}
-	return room.versionSnapshot()
-}
-
 // Records 返回目标会话全部消息日志的拷贝。
 func (g *Gateway) Records(key api.SessionKey) []api.Record {
 	room := g.room(key)
@@ -299,16 +291,56 @@ func (g *Gateway) SkillItems(agentID string) []api.SkillItem {
 	return out
 }
 
-// ListResumeItems 返回指定 Agent 与用户下可恢复会话列表；
+// ListResumeItems 返回指定 Agent 与用户下可恢复及运行中的会话列表；
+// 内存中正在运行的房间置顶并标 Running=true（即便尚未落盘），随后按时间降序排列持久化历史；
 // allWorkspaces 为 false 时按当前工作目录过滤；为 true 时返回该 Agent+User 的全部交互历史。
 func (g *Gateway) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.ResumeItem {
 	key = key.Normalize()
+	if key.AgentID == "" || key.UserID == "" {
+		return nil
+	}
+
+	curWorkDir := g.currentWorkDir(key.AgentID)
 	workspaceFilter := ""
 	if !allWorkspaces {
-		workspaceFilter = g.currentWorkDir(key.AgentID)
+		workspaceFilter = curWorkDir
 	}
+
+	type activeRoomMeta struct {
+		id        string
+		title     string
+		updatedAt time.Time
+	}
+	var activeRooms []activeRoomMeta
+	g.mu.Lock()
+	for rk, room := range g.rooms {
+		if rk.AgentID != key.AgentID || rk.UserID != key.UserID || rk.SessionID == "" {
+			continue
+		}
+		room.mu.Lock()
+		running := room.activeReqID != ""
+		if running {
+			activeRooms = append(activeRooms, activeRoomMeta{
+				id:        rk.SessionID,
+				title:     room.firstUserTextLocked(),
+				updatedAt: room.lastActive,
+			})
+		}
+		room.mu.Unlock()
+	}
+	g.mu.Unlock()
+	slices.SortFunc(activeRooms, func(a, b activeRoomMeta) int {
+		if a.updatedAt.After(b.updatedAt) {
+			return -1
+		}
+		if a.updatedAt.Before(b.updatedAt) {
+			return 1
+		}
+		return strings.Compare(a.id, b.id)
+	})
+
 	metas, err := g.listSessionsNormalized(context.Background(), key.AgentID, key.UserID, workspaceFilter)
-	if err != nil {
+	if err != nil && len(activeRooms) == 0 {
 		if !errors.Is(err, engine.ErrEngineNotReady) {
 			g.noticeForKey(key, engine.Notice{
 				Kind:   engine.NoticeWarning,
@@ -319,8 +351,45 @@ func (g *Gateway) ListResumeItems(key api.SessionKey, allWorkspaces bool) []api.
 		return nil
 	}
 
-	items := make([]api.ResumeItem, 0, len(metas))
+	metaByID := make(map[string]engine.SessionMeta, len(metas))
 	for _, m := range metas {
+		metaByID[m.ID] = m
+	}
+
+	items := make([]api.ResumeItem, 0, len(activeRooms)+len(metas))
+	seen := make(map[string]bool, len(activeRooms))
+	for _, ar := range activeRooms {
+		seen[ar.id] = true
+		titleRaw := ar.title
+		updatedAt := ar.updatedAt
+		ws := curWorkDir
+		if pm, ok := metaByID[ar.id]; ok {
+			if strings.TrimSpace(pm.FirstText) != "" {
+				titleRaw = pm.FirstText
+			}
+			if pm.UpdatedAt.After(updatedAt) {
+				updatedAt = pm.UpdatedAt
+			}
+			if strings.TrimSpace(pm.Workspace) != "" {
+				ws = pm.Workspace
+			}
+		}
+		if updatedAt.IsZero() {
+			updatedAt = time.Now()
+		}
+		items = append(items, api.ResumeItem{
+			ID:        ar.id,
+			Title:     formatResumeTitle(titleRaw),
+			UpdatedAt: updatedAt.Local().Format("01-02 15:04"),
+			Current:   ar.id == key.SessionID,
+			Running:   true,
+			Workspace: ws,
+		})
+	}
+	for _, m := range metas {
+		if seen[m.ID] {
+			continue
+		}
 		items = append(items, api.ResumeItem{
 			ID:        m.ID,
 			Title:     formatResumeTitle(m.FirstText),

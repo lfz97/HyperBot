@@ -89,7 +89,7 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 	}
 
 	// 3. 适配器认领：ToolFilter 放行，调用返回 channel 与 message_id，发射 EventOutbound 且不写 RecOutbound。
-	stream, unsub := gw.SubscribeStream(16)
+	stream, unsub := gw.SubscribeStream("", 16)
 	defer unsub()
 
 	absFile := filepath.Join(t.TempDir(), "report.pdf")
@@ -146,14 +146,17 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 		t.Fatalf("failed send_message polluted records: %d", got)
 	}
 
-	// 5. SessionSnapshot 原子反映 Todo 与最新 Notice（且无伪造 RecOutbound）。
+	// 5. SessionSnapshot 原子反映 Seq、Todo 与最新 Notice（且无伪造 RecOutbound）。
 	engines["main"].currentSink().OnTodoSnapshot(engine.EventScope{UserID: key.UserID, SessionID: key.SessionID}, []todo.Item{
 		{Content: "step 1", Status: todo.StatusInProgress},
 	})
 	gw.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: api.NoticeCodeConfigReloaded})
 
 	snap := gw.SessionSnapshot(key)
-	if snap.Version == 0 || len(snap.Records) != 0 || len(snap.Todos) != 1 || snap.Notice.Code != api.NoticeCodeConfigReloaded {
+	if snap.Seq == 0 || len(snap.Records) != 0 || len(snap.Todos) != 1 || snap.Notice.Code != api.NoticeCodeConfigReloaded {
 		t.Fatalf("unexpected SessionSnapshot: %+v", snap)
+	}
+	if desc := tl.Declaration().Description; !strings.Contains(desc, "fallback") || !strings.Contains(desc, "final answer") {
+		t.Fatalf("send_message description must warn about disabled fallback and sending final answer: %q", desc)
 	}
 }

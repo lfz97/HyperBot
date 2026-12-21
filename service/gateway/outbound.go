@@ -26,7 +26,7 @@ func (g *Gateway) outboundTools(agentID string) []tool.Tool {
 				return g.handleSendMessage(ctx, agentID, req)
 			},
 			function.WithName(api.SendMessageToolName),
-			function.WithDescription("Send a text message and/or local file attachment to the current conversation. Target user and session are inferred from the active invocation context. Use this tool for sending interim progress updates, images, files, or multi-part replies. Once send_message succeeds for a message during a turn, do not repeat the same content verbatim in your final assistant message."),
+			function.WithDescription("Send a text message and/or local file attachment to the current conversation. Target user and session are inferred from the active invocation context. Use this tool for sending replies, interim progress updates, images, files, or multi-part messages. Important: once send_message succeeds during a turn, automatic fallback delivery of your final assistant message is disabled for that turn — so if you send an interim progress update or attachment via send_message, you must also send your final answer via send_message when done (and do not repeat already-sent content verbatim in your final assistant message). If a task runs longer than ~60 seconds with no reply sent yet, send a brief progress update via send_message."),
 			function.WithConcurrencySafe(false),
 		),
 	}

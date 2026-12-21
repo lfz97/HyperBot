@@ -53,7 +53,7 @@ func Boot() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	remote := daemon.NewRemoteClient(info.Addr, info.Token)
+	remote := daemon.NewRemoteClient(info.Addr, info.Token, daemon.WithUserID(tuiCfg.UserID))
 	remote.Start(ctx)
 	defer remote.Close()
 

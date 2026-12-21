@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,12 +33,11 @@ func (s *noticeSlot) apply(n engine.Notice) {
 }
 
 // sessionRoom 持有单个会话的纯内存运行态与展示投影（不读写持久化存储）。
-// 锁序约束：任何同时持有 Gateway.mu 与 sessionRoom.mu 的路径必须先锁 Gateway.mu，再锁 sessionRoom.mu。
+// 锁序约束：任何同时持有 Gateway.mu、sessionRoom.mu 与 eventBus.mu 的路径必须遵循 Gateway.mu -> sessionRoom.mu -> eventBus.mu。
 type sessionRoom struct {
 	mu sync.Mutex
 
 	records       []api.Record
-	version       uint64
 	notice        noticeSlot
 	todos         []todo.Item
 	todoDismissed bool
@@ -48,54 +48,58 @@ type sessionRoom struct {
 	activeReqID  string
 	activeCancel context.CancelFunc
 	sessionOp    bool
+	lastActive   time.Time
 }
 
-func newSessionRoom(ver uint64) *sessionRoom {
+func newSessionRoom() *sessionRoom {
 	return &sessionRoom{
-		version: ver,
-		records: []api.Record{},
-		notice:  noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
+		records:    []api.Record{},
+		notice:     noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
+		lastActive: time.Now(),
 	}
 }
 
-func (r *sessionRoom) appendRecord(rec engine.Record, nextVer uint64) {
-	r.mu.Lock()
-	r.appendRecordLocked(rec, nextVer)
-	r.mu.Unlock()
-}
-
-func (r *sessionRoom) appendRecordLocked(rec engine.Record, nextVer uint64) {
-	r.records = append(r.records, toAPIRecord(rec))
-	r.version = nextVer
-}
-
-func (r *sessionRoom) discardTrailingDeltas(nextVer uint64) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	trimmed := len(r.records)
-	for trimmed > 0 && r.records[trimmed-1].Type == api.RecDelta {
-		trimmed--
+func (r *sessionRoom) touchLocked(now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
 	}
-	if trimmed == len(r.records) {
-		return false
-	}
-	r.records = r.records[:trimmed]
-	r.version = nextVer
-	return true
+	r.lastActive = now
 }
 
-func (r *sessionRoom) clearRecordsLocked(nextVer uint64) {
+func (r *sessionRoom) firstUserTextLocked() string {
+	for _, rec := range r.records {
+		if rec.Type != api.RecUser {
+			continue
+		}
+		if text := strings.TrimSpace(rec.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func (r *sessionRoom) appendRecordLocked(rec engine.Record) api.Record {
+	ar := toAPIRecord(rec)
+	r.records, ar = api.AppendRecord(r.records, ar)
+	r.lastActive = time.Now()
+	return ar
+}
+
+func (r *sessionRoom) discardTrailingDeltasLocked() bool {
+	var trimmed bool
+	r.records, trimmed = api.DiscardTrailingDeltas(r.records)
+	if trimmed {
+		r.lastActive = time.Now()
+	}
+	return trimmed
+}
+
+func (r *sessionRoom) clearRecordsLocked() {
 	r.records = []api.Record{}
-	r.version = nextVer
+	r.lastActive = time.Now()
 }
 
-func (r *sessionRoom) hydrate(records []engine.Record, todos []todo.Item, nextVer uint64) {
-	r.mu.Lock()
-	r.hydrateLocked(records, todos, nextVer)
-	r.mu.Unlock()
-}
-
-func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item, nextVer uint64) {
+func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item) {
 	cp := make([]api.Record, len(records))
 	for i, rec := range records {
 		cp[i] = toAPIRecord(rec)
@@ -103,18 +107,13 @@ func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item, 
 	r.records = cp
 	r.storeTodoLocked(todos)
 	r.clearQueuedLocked()
-	r.version = nextVer
-}
-
-func (r *sessionRoom) storeTodo(items []todo.Item) {
-	r.mu.Lock()
-	r.storeTodoLocked(items)
-	r.mu.Unlock()
+	r.lastActive = time.Now()
 }
 
 func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
 	r.todos = slices.Clone(items)
 	r.todoDismissed = false
+	r.lastActive = time.Now()
 }
 
 // requestTodoDismissLocked 在用户提交新输入时将“全部完成”的清单快照标记为隐藏。
@@ -122,6 +121,7 @@ func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
 func (r *sessionRoom) requestTodoDismissLocked() bool {
 	if !r.todoDismissed && allTodosCompleted(r.todos) {
 		r.todoDismissed = true
+		r.lastActive = time.Now()
 		return true
 	}
 	return false
@@ -152,26 +152,15 @@ func allTodosCompleted(items []todo.Item) bool {
 	return true
 }
 
-func (r *sessionRoom) applyNotice(n engine.Notice) {
-	r.mu.Lock()
-	r.applyNoticeLocked(n)
-	r.mu.Unlock()
-}
-
 func (r *sessionRoom) applyNoticeLocked(n engine.Notice) {
 	r.notice.apply(n)
+	r.lastActive = time.Now()
 }
 
 func (r *sessionRoom) recordsSnapshot() []api.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.records)
-}
-
-func (r *sessionRoom) versionSnapshot() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.version
 }
 
 func (r *sessionRoom) noticeSnapshot() engine.Notice {
@@ -192,6 +181,7 @@ func (r *sessionRoom) enqueueQueuedLocked(line string) bool {
 		return false
 	}
 	r.queued = append(r.queued, line)
+	r.lastActive = time.Now()
 	return true
 }
 
@@ -203,6 +193,7 @@ func (r *sessionRoom) popLastQueuedLocked() (string, bool) {
 	}
 	text := r.queued[n-1]
 	r.queued = r.queued[:n-1]
+	r.lastActive = time.Now()
 	return text, true
 }
 
@@ -213,6 +204,7 @@ func (r *sessionRoom) drainQueuedLocked() []string {
 	}
 	out := slices.Clone(r.queued)
 	r.queued = nil
+	r.lastActive = time.Now()
 	return out
 }
 
@@ -224,6 +216,7 @@ func (r *sessionRoom) drainQueuedToInflightLocked() []string {
 	out := slices.Clone(r.queued)
 	r.inflightSteer = append(r.inflightSteer, out...)
 	r.queued = nil
+	r.lastActive = time.Now()
 	return out
 }
 
@@ -232,16 +225,18 @@ func (r *sessionRoom) clearInflightSteerLocked() {
 	r.inflightSteer = nil
 }
 
-// restoreInflightSteerLocked 将未确认消费的 inflightSteer 放回队头（须持有 r.mu）。
-func (r *sessionRoom) restoreInflightSteerLocked() {
+// restoreInflightSteerLocked 将未确认消费的 inflightSteer 放回队头（须持有 r.mu），返回是否有消息被恢复。
+func (r *sessionRoom) restoreInflightSteerLocked() bool {
 	if len(r.inflightSteer) == 0 {
-		return
+		return false
 	}
 	restored := make([]string, 0, len(r.inflightSteer)+len(r.queued))
 	restored = append(restored, r.inflightSteer...)
 	restored = append(restored, r.queued...)
 	r.queued = restored
 	r.inflightSteer = nil
+	r.lastActive = time.Now()
+	return true
 }
 
 // clearQueuedLocked 清空待发队列及在途 steer 备份（须持有 r.mu）。

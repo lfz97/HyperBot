@@ -114,8 +114,11 @@ func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
 		return fmt.Errorf("gateway is closing")
 	}
 	g.catalog = cfg.Clone()
+	dispatch := g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog})
 	g.mu.Unlock()
-	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
+	if dispatch != nil {
+		dispatch()
+	}
 	return nil
 }
 
@@ -155,10 +158,13 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		return !stillValid || evictAll || evict[id]
 	})
 	g.catalog = cfg.Clone()
+	dispatch := g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog})
 	g.mu.Unlock()
 
 	shutdownEngines(toShutdown)
-	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
+	if dispatch != nil {
+		dispatch()
+	}
 	return nil
 }
 

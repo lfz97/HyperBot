@@ -35,6 +35,7 @@ const (
 	EventTurnFinish    = "turn_finish"
 	EventRoomState     = "room_state"
 	EventCatalog       = "catalog"
+	EventResync        = "resync"
 )
 
 const (
@@ -189,12 +190,13 @@ type StartupInfo struct {
 	Session       string `json:"session"`
 }
 
-// ResumeItem 描述会话恢复列表中的单个历史会话条目。
+// ResumeItem 描述会话恢复列表中的单个历史或运行中会话条目。
 type ResumeItem struct {
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	UpdatedAt string `json:"updatedAt"`
 	Current   bool   `json:"current"`
+	Running   bool   `json:"running,omitempty"`
 	Workspace string `json:"workspace"`
 }
 
@@ -288,6 +290,59 @@ type Record struct {
 	Cmd  string   `json:"cmd,omitempty"`
 }
 
+// AppendRecord 追加单条时间线记录，并在定稿 RecMessage 到达时压平末尾同角色的流式 RecDelta 碎片，
+// 避免长对话或常驻 Daemon 中 RecDelta 无限堆积。若模型仅在流式 delta 中提供 ReasoningContent 而定稿为空，
+// 压平前会自动合并补全到定稿消息（不原地修改调用方传入的指针）。
+func AppendRecord(records []Record, rec Record) ([]Record, Record) {
+	if rec.Type != RecMessage || rec.Msg == nil {
+		return append(records, rec), rec
+	}
+
+	isTool := rec.Msg.Role == "tool"
+	cut := len(records)
+	for cut > 0 && records[cut-1].Type == RecDelta {
+		deltaMsg := records[cut-1].Msg
+		deltaIsTool := deltaMsg != nil && deltaMsg.Role == "tool"
+		if deltaIsTool != isTool {
+			break
+		}
+		cut--
+	}
+
+	if cut < len(records) {
+		if !isTool && rec.Msg.ReasoningContent == "" {
+			var reasoning strings.Builder
+			for i := cut; i < len(records); i++ {
+				if records[i].Msg != nil && records[i].Msg.ReasoningContent != "" {
+					reasoning.WriteString(records[i].Msg.ReasoningContent)
+				}
+			}
+			if reasoning.Len() > 0 {
+				cloned := *rec.Msg
+				cloned.ReasoningContent = reasoning.String()
+				rec.Msg = &cloned
+			}
+		}
+		clear(records[cut:])
+		records = records[:cut]
+	}
+
+	return append(records, rec), rec
+}
+
+// DiscardTrailingDeltas 裁去时间线末尾全部未定稿的 RecDelta 碎片，返回更新后的切片与是否发生裁剪。
+func DiscardTrailingDeltas(records []Record) ([]Record, bool) {
+	trimmed := len(records)
+	for trimmed > 0 && records[trimmed-1].Type == RecDelta {
+		trimmed--
+	}
+	if trimmed == len(records) {
+		return records, false
+	}
+	clear(records[trimmed:])
+	return records[:trimmed], true
+}
+
 // OutboundMessage 描述 Agent 通过通用 send_message 工具发出的渠道无关出站载荷。
 type OutboundMessage struct {
 	Text      string `json:"text,omitempty"`
@@ -345,7 +400,7 @@ type RoomState struct {
 
 // SessionSnapshot 描述客户端首次水合或重连同步单个会话房间所需的完整只读快照。
 type SessionSnapshot struct {
-	Version      uint64     `json:"version"`
+	Seq          uint64     `json:"seq"`
 	Records      []Record   `json:"records,omitempty"`
 	RunState     RunState   `json:"runState"`
 	Notice       Notice     `json:"notice"`
@@ -360,7 +415,6 @@ type GatewayEvent struct {
 	Type       string           `json:"type"`
 	SessionKey SessionKey       `json:"sessionKey,omitempty"`
 	RequestID  string           `json:"requestId,omitempty"`
-	Version    uint64           `json:"version,omitempty"`
 	Record     *Record          `json:"record,omitempty"`
 	Todos      []TodoItem       `json:"todos,omitempty"`
 	Notice     *Notice          `json:"notice,omitempty"`
@@ -372,7 +426,6 @@ type GatewayEvent struct {
 // Client 定义 UI 客户端消费网关状态与提交交互操作的共享纯 Go 契约。
 type Client interface {
 	Bootstrap() BootstrapState
-	Version(key SessionKey) uint64
 	Records(key SessionKey) []Record
 	RunState(key SessionKey) RunState
 	Notice(key SessionKey) Notice

@@ -127,14 +127,26 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 		t.Fatalf("empty toggled popup must render [all workspaces] and empty hint:\n%s", plain)
 	}
 
-	// 再按 Tab 切回 this workspace
-	e.resumeItems = []api.ResumeItem{{ID: "s-1", Title: "work item", UpdatedAt: "01-02 15:04", Current: false, Workspace: "/ws/main"}}
+	// 再按 Tab 切回 this workspace，并校验 Running=true 条目渲染 · running 标识（选中与未选中均展示）。
+	e.resumeItems = []api.ResumeItem{
+		{ID: "s-run", Title: "active background task", UpdatedAt: "01-02 15:05", Running: true, Workspace: "/ws/main"},
+		{ID: "s-1", Title: "work item", UpdatedAt: "01-02 15:04", Current: false, Workspace: "/ws/main"},
+	}
 	m, cmd = tt.keyMsgHandler(specialKey(tea.KeyTab))
 	tt = m.(*TUI)
 	m, _ = tt.Update(cmd())
 	tt = m.(*TUI)
 	if tt.resume.allWorkspaces || e.resumeAllWorkspaces {
 		t.Fatalf("second tab must restore [this workspace] mode, got all=%v reqAll=%v", tt.resume.allWorkspaces, e.resumeAllWorkspaces)
+	}
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "active background task") || !strings.Contains(plain, "· running") {
+		t.Fatalf("resume popup missing running badge for selected active session:\n%s", plain)
+	}
+	// 下移选中第二项后，第一项未选中态仍应带绿色 · running 标识。
+	m, _ = tt.keyMsgHandler(specialKey(tea.KeyDown))
+	tt = m.(*TUI)
+	if plain := ansi.Strip(tt.resume.View(100, 24)); !strings.Contains(plain, "· running") {
+		t.Fatalf("resume popup missing running badge for unselected active session:\n%s", plain)
 	}
 }
 

@@ -57,8 +57,9 @@ func TestDTOJSONRoundTripAndKeys(t *testing.T) {
 		Title:     "hello",
 		UpdatedAt: "12-11 20:00",
 		Current:   true,
+		Running:   true,
 		Workspace: "/tmp/ws",
-	}, "id", "title", "updatedAt", "current", "workspace")
+	}, "id", "title", "updatedAt", "current", "running", "workspace")
 	assertJSONKeysAndRoundTrip(t, BootstrapState{
 		State:  BootReady,
 		Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default", Running: true}},
@@ -126,5 +127,53 @@ func TestSessionKeyNormalizeAndValid(t *testing.T) {
 	}
 	if (SessionKey{UserID: "u-1", SessionID: "s-1"}).Valid() {
 		t.Fatal("missing AgentID must not be valid")
+	}
+}
+
+func TestAppendRecordCompactsTrailingDeltasAndPreservesReasoning(t *testing.T) {
+	var recs []Record
+	recs, _ = AppendRecord(recs, Record{Type: RecUser, Text: "hi"})
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", ReasoningContent: "step 1 "}})
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", ReasoningContent: "step 2"}})
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", Content: "ans"}})
+
+	// 定稿消息 ReasoningContent 为空时，自动合并末尾 delta 的思考内容并压平所有同角色 delta，且不修改原入参指针。
+	origMsg := &Message{Role: "assistant", Content: "answer"}
+	recs, stored := AppendRecord(recs, Record{Type: RecMessage, Msg: origMsg})
+	if origMsg.ReasoningContent != "" {
+		t.Fatalf("AppendRecord must not mutate input Message pointer: %+v", origMsg)
+	}
+	if len(recs) != 2 || recs[0].Type != RecUser || recs[1].Type != RecMessage {
+		t.Fatalf("compacted records = %+v, want [RecUser RecMessage]", recs)
+	}
+	if stored.Msg.ReasoningContent != "step 1 step 2" || recs[1].Msg.ReasoningContent != "step 1 step 2" {
+		t.Fatalf("merged reasoning = %q, want %q", stored.Msg.ReasoningContent, "step 1 step 2")
+	}
+
+	// 定稿消息自带 ReasoningContent 时，以定稿为准不重复拼接。
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", ReasoningContent: "partial"}})
+	recs, stored = AppendRecord(recs, Record{Type: RecMessage, Msg: &Message{Role: "assistant", ReasoningContent: "authoritative", Content: "ok"}})
+	if len(recs) != 3 || stored.Msg.ReasoningContent != "authoritative" {
+		t.Fatalf("authoritative reasoning records = %+v", recs)
+	}
+
+	// 跨角色保护：assistant 工具调用 delta 后紧跟 tool 定稿消息时，不得误删 assistant delta。
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", ToolCalls: []ToolCallSpec{{ID: "t1"}}}})
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "tool", ToolID: "t1", Content: "part"}})
+	recs, _ = AppendRecord(recs, Record{Type: RecMessage, Msg: &Message{Role: "tool", ToolID: "t1", Content: "full"}})
+	if len(recs) != 5 || recs[3].Type != RecDelta || recs[3].Msg.Role != "assistant" || recs[4].Type != RecMessage || recs[4].Msg.Role != "tool" {
+		t.Fatalf("cross-role delta compaction mismatch: %+v", recs)
+	}
+
+	// DiscardTrailingDeltas 裁去末尾所有 RecDelta。
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", Content: "d1"}})
+	recs, _ = AppendRecord(recs, Record{Type: RecDelta, Msg: &Message{Role: "assistant", Content: "d2"}})
+	var trimmed bool
+	recs, trimmed = DiscardTrailingDeltas(recs)
+	if !trimmed || len(recs) != 5 {
+		t.Fatalf("DiscardTrailingDeltas = (%v, len=%d), want (true, 5)", trimmed, len(recs))
+	}
+	if _, trimmed = DiscardTrailingDeltas(recs); trimmed {
+		t.Fatal("second DiscardTrailingDeltas must report false")
 	}
 }

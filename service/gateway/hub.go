@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"slices"
 	"sync/atomic"
 
 	"HyperBot/service/api"
@@ -54,17 +55,21 @@ func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) 
 		return
 	}
 	key := a.scopeToKey(scope)
-	if key.SessionID != "" {
-		ver := a.hub.g.nextVersion()
-		a.hub.g.getOrCreateRoom(key).appendRecord(rec, ver)
-		apiRec := toAPIRecord(rec)
-		a.hub.g.publishEvent(api.GatewayEvent{
-			Type:       api.EventRecord,
-			SessionKey: key,
-			RequestID:  scope.RequestID,
-			Version:    ver,
-			Record:     &apiRec,
-		})
+	if key.SessionID == "" {
+		return
+	}
+	room := a.hub.g.getOrCreateRoom(key)
+	room.mu.Lock()
+	apiRec := room.appendRecordLocked(rec)
+	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
+		Type:       api.EventRecord,
+		SessionKey: key,
+		RequestID:  scope.RequestID,
+		Record:     &apiRec,
+	})
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
 	}
 }
 
@@ -76,16 +81,22 @@ func (a *agentSinkAdapter) OnDiscardDeltas(scope engine.EventScope) {
 	if key.SessionID == "" {
 		return
 	}
-	if room := a.hub.g.room(key); room != nil {
-		ver := a.hub.g.nextVersion()
-		if room.discardTrailingDeltas(ver) {
-			a.hub.g.publishEvent(api.GatewayEvent{
-				Type:       api.EventDiscardDeltas,
-				SessionKey: key,
-				RequestID:  scope.RequestID,
-				Version:    ver,
-			})
-		}
+	room := a.hub.g.room(key)
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	var dispatch func()
+	if room.discardTrailingDeltasLocked() {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventDiscardDeltas,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
 	}
 }
 
@@ -97,13 +108,19 @@ func (a *agentSinkAdapter) OnTodoSnapshot(scope engine.EventScope, items []todo.
 	if key.SessionID == "" {
 		return
 	}
-	a.hub.g.getOrCreateRoom(key).storeTodo(items)
-	a.hub.g.publishEvent(api.GatewayEvent{
+	room := a.hub.g.getOrCreateRoom(key)
+	room.mu.Lock()
+	room.storeTodoLocked(items)
+	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventTodo,
 		SessionKey: key,
 		RequestID:  scope.RequestID,
 		Todos:      toAPITodos(items),
 	})
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
 }
 
 func (a *agentSinkAdapter) OnNotice(scope engine.EventScope, n engine.Notice) {
@@ -127,7 +144,22 @@ func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
 	}
 	room.mu.Lock()
 	items := room.drainQueuedToInflightLocked()
+	var dispatch func()
+	if len(items) > 0 {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+			RoomState: &api.RoomState{
+				Running: room.activeReqID != "",
+				Queued:  slices.Clone(room.queued),
+			},
+		})
+	}
 	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
 	return items
 }
 
@@ -145,12 +177,15 @@ func (a *agentSinkAdapter) OnSteerConsumed(scope engine.EventScope) {
 	}
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
-	room.mu.Unlock()
-	a.hub.g.publishEvent(api.GatewayEvent{
+	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventSteerConsumed,
 		SessionKey: key,
 		RequestID:  scope.RequestID,
 	})
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
 }
 
 func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
@@ -166,6 +201,20 @@ func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
 		return
 	}
 	room.mu.Lock()
-	room.restoreInflightSteerLocked()
+	var dispatch func()
+	if room.restoreInflightSteerLocked() {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+			RoomState: &api.RoomState{
+				Running: room.activeReqID != "",
+				Queued:  slices.Clone(room.queued),
+			},
+		})
+	}
 	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
 }

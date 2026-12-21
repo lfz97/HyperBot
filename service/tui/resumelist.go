@@ -16,6 +16,7 @@ const (
 	resumeMinTextW = 20
 
 	currentSuffix = "  · current"
+	runningSuffix = "  · running"
 	timeColMinGap = 2
 )
 
@@ -117,20 +118,31 @@ func (r *resumeList) renderItems(textW int) string {
 	}
 	var b strings.Builder
 	for i, it := range r.items {
-		meta := it.UpdatedAt
+		selected := i == r.index
+		baseMeta := it.UpdatedAt
 		// 跨 workspace 列表（/resume all）时标出所属目录，便于区分同名项目历史
 		if r.allWorkspaces && it.Workspace != "" {
-			meta += " · " + filepath.Base(it.Workspace)
+			baseMeta += " · " + filepath.Base(it.Workspace)
 		}
 		if it.Current {
-			meta += currentSuffix
+			baseMeta += currentSuffix
 		}
-		maxTitle := textW - modalRowPrefixW - lipgloss.Width(meta) - timeColMinGap
+		plainMeta := baseMeta
+		styledMeta := baseMeta
+		if it.Running {
+			plainMeta += runningSuffix
+			if selected {
+				styledMeta += runningSuffix
+			} else {
+				styledMeta += "  " + colorText(cSuccess, "· running")
+			}
+		}
+		maxTitle := textW - modalRowPrefixW - lipgloss.Width(plainMeta) - timeColMinGap
 		maxTitle = max(maxTitle, 10)
 		title, usedW := truncateW(it.Title, maxTitle)
 		gap := max(1, maxTitle-usedW)
-		line := title + strings.Repeat(" ", gap) + meta
-		b.WriteString(renderSelectableRow(line, i == r.index) + "\n")
+		line := title + strings.Repeat(" ", gap) + styledMeta
+		b.WriteString(renderSelectableRow(line, selected) + "\n")
 	}
 	return b.String()
 }

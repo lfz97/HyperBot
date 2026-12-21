@@ -226,7 +226,7 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	// 未初始化前 StartGoal 应把 ErrEngineNotReady 映射为 engine_not_ready 通知
 	key := api.SessionKey{AgentID: testAgentID, UserID: "u-smoke", SessionID: "smoke-sid"}
 	gw.mu.Lock()
-	gw.rooms[key] = newSessionRoom(gw.nextVersion())
+	gw.rooms[key] = newSessionRoom()
 	gw.mu.Unlock()
 	v := testView{gw: gw, key: key}
 
@@ -308,9 +308,9 @@ func TestGatewayCloseIsIdempotentDetachesSinkAndCancelsAll(t *testing.T) {
 	if v.SubmitInput("after close") {
 		t.Fatal("SubmitInput after Close must fail")
 	}
-	verBefore := v.Version()
+	recsBefore := len(v.Records())
 	gw.hub.agentSink(testAgentID).OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "s1"}, engine.Record{Type: engine.RecUser, Text: "late"})
-	if v.Version() != verBefore {
+	if len(v.Records()) != recsBefore {
 		t.Fatal("hub.OnRecord after Close must be ignored")
 	}
 }

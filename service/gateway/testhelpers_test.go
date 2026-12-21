@@ -257,9 +257,6 @@ func (v testView) RunState() api.RunState {
 func (v testView) Records() []api.Record {
 	return v.gw.Records(v.key)
 }
-func (v testView) Version() uint64 {
-	return v.gw.Version(v.key)
-}
 func (v testView) Todo() []api.TodoItem {
 	return v.gw.Todo(v.key)
 }

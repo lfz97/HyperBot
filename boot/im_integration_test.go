@@ -829,8 +829,60 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	term1 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc))
-	term2 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc))
+	// 额外建立一条原始 SSE 探针连接（?userId=tui-user），验证线级隔离：其他用户（如 IM）事件绝不下发，全局事件正常送达。
+	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:18789/v1/events?userId=tui-user", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseReq.Header.Set("Authorization", "Bearer "+token)
+	sseResp, err := hc.Do(sseReq)
+	if err != nil {
+		t.Fatalf("raw SSE connect: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	var sseMu sync.Mutex
+	var rawEvents []api.GatewayEvent
+	sseDone := make(chan struct{})
+	defer func() {
+		_ = sseResp.Body.Close()
+		<-sseDone
+	}()
+	go func() {
+		defer close(sseDone)
+		buf := make([]byte, 0, 4096)
+		tmp := make([]byte, 1024)
+		for {
+			n, rerr := sseResp.Body.Read(tmp)
+			if n > 0 {
+				buf = append(buf, tmp[:n]...)
+				for {
+					idx := strings.Index(string(buf), "\n\n")
+					if idx < 0 {
+						break
+					}
+					frame := string(buf[:idx])
+					buf = buf[idx+2:]
+					for _, line := range strings.Split(frame, "\n") {
+						if strings.HasPrefix(line, "data:") {
+							var ev api.GatewayEvent
+							if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev); err == nil {
+								sseMu.Lock()
+								rawEvents = append(rawEvents, ev)
+								sseMu.Unlock()
+							}
+						}
+					}
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	term1 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc), daemon.WithUserID("tui-user"))
+	term2 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc), daemon.WithUserID("tui-user"))
 	term1.Start(ctx)
 	term2.Start(ctx)
 	defer term1.Close()
@@ -846,11 +898,28 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	key := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "shared-term"}
 	_ = term2.Records(key) // 提前水合 term2 房间，模拟双终端同时观察同一会话。
 
+	// 先在后台跑一轮其他用户（如 IM）会话，消耗若干全局 Seq，验证不会泄漏给 tui-user 且不干扰非连续 Seq 同步。
+	imKey := api.SessionKey{AgentID: "main", UserID: "qq:1001:other", SessionID: "qq:1001:other"}
+	if _, _, ok := gw.Submit(imKey, "hello from im"); !ok {
+		t.Fatal("im Submit failed")
+	}
+	imDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(imDeadline) {
+		if len(gw.Records(imKey)) == 2 && !gw.RunState(imKey).Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(gw.Records(imKey)) != 2 || gw.RunState(imKey).Running {
+		t.Fatalf("IM turn did not finish cleanly: recs=%+v running=%v", gw.Records(imKey), gw.RunState(imKey).Running)
+	}
+
 	if !term1.SubmitInput(key, "hello daemon") {
 		t.Fatal("term1 SubmitInput failed")
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
+	synced := false
 	for time.Now().Before(deadline) {
 		r1 := term1.Records(key)
 		r2 := term2.Records(key)
@@ -859,10 +928,52 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 			if r2[0].Type != api.RecUser || r2[1].Type != api.RecMessage || r2[1].Msg.Content != "done: hello daemon" {
 				t.Fatalf("unexpected mirrored records in term2: %+v", r2)
 			}
-			return
+			synced = true
+			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for dual terminal sync: r1=%+v r2=%+v running=%v",
-		term1.Records(key), term2.Records(key), term2.RunState(key).Running)
+	if !synced {
+		t.Fatalf("timed out waiting for dual terminal sync: r1=%+v r2=%+v running=%v",
+			term1.Records(key), term2.Records(key), term2.RunState(key).Running)
+	}
+
+	// 全局 EventCatalog（如 Reload）仍必须送达带 userId 的 SSE 连接。
+	if err := gw.Reload("main"); err != nil {
+		t.Fatalf("gw.Reload: %v", err)
+	}
+	catDeadline := time.Now().Add(2 * time.Second)
+	sawCatalog := false
+	for time.Now().Before(catDeadline) {
+		sseMu.Lock()
+		for _, ev := range rawEvents {
+			if ev.Type == api.EventCatalog {
+				sawCatalog = true
+				break
+			}
+		}
+		sseMu.Unlock()
+		if sawCatalog {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawCatalog {
+		t.Fatal("expected filtered SSE stream to still receive global EventCatalog")
+	}
+
+	sseMu.Lock()
+	defer sseMu.Unlock()
+	var sawTUI bool
+	for _, ev := range rawEvents {
+		if ev.SessionKey.UserID == imKey.UserID {
+			t.Fatalf("other user's event leaked into tui-user SSE stream: %+v", ev)
+		}
+		if ev.SessionKey.UserID == key.UserID {
+			sawTUI = true
+		}
+	}
+	if !sawTUI {
+		t.Fatalf("expected tui-user events in SSE stream, got %+v", rawEvents)
+	}
 }

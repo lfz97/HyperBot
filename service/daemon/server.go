@@ -18,7 +18,10 @@ import (
 	"HyperBot/service/api"
 )
 
-const sseKeepaliveInterval = 15 * time.Second
+const (
+	sseKeepaliveInterval = 15 * time.Second
+	sseStreamBufferSize  = 4096
+)
 
 func init() {
 	gin.SetMode(gin.ReleaseMode)
@@ -28,7 +31,7 @@ func init() {
 type Backend interface {
 	api.Client
 	SessionSnapshot(key api.SessionKey) api.SessionSnapshot
-	SubscribeStream(buf int) (<-chan api.GatewayEvent, func())
+	SubscribeStream(userID string, buf int) (<-chan api.GatewayEvent, func())
 }
 
 // Server 将 Backend 暴露为带 Bearer 鉴权的本机 HTTP REST + SSE 控制面。
@@ -103,13 +106,18 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, <-cha
 	httpSrv := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return ctx
+		},
 	}
 	errCh := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
+		if err := httpSrv.Shutdown(shutCtx); err != nil {
+			_ = httpSrv.Close()
+		}
 	}()
 	go func() {
 		err := httpSrv.Serve(ln)
@@ -146,18 +154,22 @@ func (s *Server) handleHealthz(c *gin.Context) {
 }
 
 func (s *Server) handleEvents(c *gin.Context) {
+	// 必须在写出响应头与 : connected 之前完成订阅，避免客户端连通后立即发起的事件丢失。
+	// userId 为空时接收全部事件，非空时仅接收全局事件与该 userId 归属会话的事件。
+	userID := strings.TrimSpace(c.Query("userId"))
+	ch, unsub := s.backend.SubscribeStream(userID, sseStreamBufferSize)
+	defer unsub()
+
 	h := c.Writer.Header()
 	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
+	h.Set("Cache-Control", "no-cache, no-transform")
 	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
 	c.Writer.WriteHeaderNow()
 
 	_, _ = io.WriteString(c.Writer, ": connected\n\n")
 	c.Writer.Flush()
-
-	ch, unsub := s.backend.SubscribeStream(512)
-	defer unsub()
 
 	ticker := time.NewTicker(sseKeepaliveInterval)
 	defer ticker.Stop()

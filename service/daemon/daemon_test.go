@@ -96,6 +96,11 @@ func newInMemoryHTTPClient(h http.Handler) *http.Client {
 	return &http.Client{Transport: &handlerRoundTripper{handler: h}}
 }
 
+type fakeStreamSub struct {
+	ch     chan api.GatewayEvent
+	userID string
+}
+
 type fakeBackend struct {
 	mu           sync.Mutex
 	bootstrap    api.BootstrapState
@@ -111,13 +116,12 @@ type fakeBackend struct {
 	globalNotice api.Notice
 	rooms        map[api.SessionKey]*fakeRoom
 	seq          uint64
-	streams      map[uint64]chan api.GatewayEvent
+	streams      map[uint64]*fakeStreamSub
 	nextStreamID uint64
 	goalErr      error
 }
 
 type fakeRoom struct {
-	version uint64
 	records []api.Record
 	running bool
 	notice  api.Notice
@@ -146,16 +150,20 @@ func newFakeBackend() *fakeBackend {
 		imFields:    map[string]map[string]string{"qq-main": {api.IMFieldType: api.IMPlatformQQ, api.IMFieldAppID: "1001"}},
 		resumeItems: []api.ResumeItem{{ID: "old-1", Title: "Previous chat", UpdatedAt: "12-21 10:00"}},
 		rooms:       make(map[api.SessionKey]*fakeRoom),
-		streams:     make(map[uint64]chan api.GatewayEvent),
+		streams:     make(map[uint64]*fakeStreamSub),
 	}
 }
 
 func (b *fakeBackend) publishLocked(ev api.GatewayEvent) {
 	b.seq++
 	ev.Seq = b.seq
-	for _, ch := range b.streams {
+	evUser := strings.TrimSpace(ev.SessionKey.UserID)
+	for _, sub := range b.streams {
+		if sub.userID != "" && evUser != "" && evUser != sub.userID {
+			continue
+		}
 		select {
-		case ch <- ev:
+		case sub.ch <- ev:
 		default:
 		}
 	}
@@ -171,7 +179,7 @@ func (b *fakeBackend) roomLocked(key api.SessionKey) *fakeRoom {
 	return r
 }
 
-func (b *fakeBackend) SubscribeStream(buf int) (<-chan api.GatewayEvent, func()) {
+func (b *fakeBackend) SubscribeStream(userID string, buf int) (<-chan api.GatewayEvent, func()) {
 	if buf <= 0 {
 		buf = 64
 	}
@@ -179,15 +187,18 @@ func (b *fakeBackend) SubscribeStream(buf int) (<-chan api.GatewayEvent, func())
 	b.mu.Lock()
 	b.nextStreamID++
 	id := b.nextStreamID
-	b.streams[id] = ch
+	b.streams[id] = &fakeStreamSub{
+		ch:     ch,
+		userID: strings.TrimSpace(userID),
+	}
 	b.mu.Unlock()
 	var once sync.Once
 	return ch, func() {
 		once.Do(func() {
 			b.mu.Lock()
-			if c, ok := b.streams[id]; ok {
+			if sub, ok := b.streams[id]; ok {
 				delete(b.streams, id)
-				close(c)
+				close(sub.ch)
 			}
 			b.mu.Unlock()
 		})
@@ -199,14 +210,14 @@ func (b *fakeBackend) SessionSnapshot(key api.SessionKey) api.SessionSnapshot {
 	defer b.mu.Unlock()
 	r := b.rooms[key.Normalize()]
 	if r == nil {
-		return api.SessionSnapshot{Notice: b.globalNotice, GlobalNotice: b.globalNotice}
+		return api.SessionSnapshot{Seq: b.seq, Notice: b.globalNotice, GlobalNotice: b.globalNotice}
 	}
 	n := r.notice
 	if b.globalNotice.SetAt.After(n.SetAt) {
 		n = b.globalNotice
 	}
 	return api.SessionSnapshot{
-		Version:      r.version,
+		Seq:          b.seq,
 		Records:      append([]api.Record(nil), r.records...),
 		RunState:     api.RunState{Running: r.running},
 		Notice:       n,
@@ -220,10 +231,6 @@ func (b *fakeBackend) Bootstrap() api.BootstrapState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.bootstrap
-}
-
-func (b *fakeBackend) Version(key api.SessionKey) uint64 {
-	return b.SessionSnapshot(key).Version
 }
 
 func (b *fakeBackend) Records(key api.SessionKey) []api.Record {
@@ -277,13 +284,11 @@ func (b *fakeBackend) SubmitInput(key api.SessionKey, line string) bool {
 		return true
 	}
 	r.running = true
-	r.version++
 	rec := api.Record{Type: api.RecUser, Text: line}
 	r.records = append(r.records, rec)
 	b.publishLocked(api.GatewayEvent{
 		Type:       api.EventRecord,
 		SessionKey: key,
-		Version:    r.version,
 		Record:     &rec,
 	})
 	b.publishLocked(api.GatewayEvent{
@@ -299,14 +304,12 @@ func (b *fakeBackend) emitAssistantAndFinish(key api.SessionKey, text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
-	r.version++
 	rec := api.Record{Type: api.RecMessage, Msg: &api.Message{Role: "assistant", Content: text}}
 	r.records = append(r.records, rec)
 	r.running = false
 	b.publishLocked(api.GatewayEvent{
 		Type:       api.EventRecord,
 		SessionKey: key,
-		Version:    r.version,
 		Record:     &rec,
 	})
 	b.publishLocked(api.GatewayEvent{
@@ -370,12 +373,11 @@ func (b *fakeBackend) NewSession(key api.SessionKey) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
-	r.version++
 	r.records = []api.Record{{Type: api.RecSlash, Cmd: "new"}}
 	r.queued = nil
 	r.notice = api.Notice{Kind: api.NoticeNewConversation, SetAt: time.Now()}
 	n := r.notice
-	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, Version: r.version, RoomState: &api.RoomState{Reset: true}})
+	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, RoomState: &api.RoomState{Reset: true}})
 	b.publishLocked(api.GatewayEvent{Type: api.EventNotice, SessionKey: key, Notice: &n})
 	return true
 }
@@ -385,11 +387,10 @@ func (b *fakeBackend) ClearRecords(key api.SessionKey) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
-	r.version++
 	r.records = nil
 	r.notice = api.Notice{Kind: api.NoticeClear, SetAt: time.Now()}
 	n := r.notice
-	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, Version: r.version, RoomState: &api.RoomState{Reset: true}})
+	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, RoomState: &api.RoomState{Reset: true}})
 	b.publishLocked(api.GatewayEvent{Type: api.EventNotice, SessionKey: key, Notice: &n})
 	return true
 }
@@ -410,11 +411,10 @@ func (b *fakeBackend) CheckoutSession(key api.SessionKey) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
-	r.version++
 	r.records = []api.Record{{Type: api.RecUser, Text: "restored from history"}}
 	r.todos = []api.TodoItem{{Content: "restored todo", Status: api.TodoPending}}
 	r.notice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeResumed, SetAt: time.Now()}
-	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, Version: r.version, RoomState: &api.RoomState{Reset: true}})
+	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, RoomState: &api.RoomState{Reset: true}})
 	return nil
 }
 
@@ -892,6 +892,370 @@ func TestGinServerMiddlewareValidationAndRecovery(t *testing.T) {
 	if errResp.Error != "internal server error" {
 		t.Fatalf("panic error = %q, want %q", errResp.Error, "internal server error")
 	}
+}
+
+func TestRemoteClientSeqSyncResyncAndRaceGuards(t *testing.T) {
+	key := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-seq"}
+
+	// 1. 已水合房间上，旧快照不得覆盖 SSE 已推入的更新 running/queued/todos；旧 Seq 的 discard_deltas 也不得误删新 delta。
+	backend := newFakeBackend()
+	srv := NewServer(backend, "tok")
+	hc := newInMemoryHTTPClient(srv.Handler())
+	c := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(hc))
+
+	// 先人工水合房间到 seq=5 (running=true, queued=["q1"])，随后 SSE 推入 seq=6 (running=false, queued=nil) 与 seq=7 (新 delta)。
+	c.applyEvent(api.GatewayEvent{Seq: 1, Type: api.EventCatalog})
+	c.mu.Lock()
+	c.rooms[key] = &cachedRoom{
+		hydrated:   true,
+		seq:        5,
+		maxSeenSeq: 5,
+		running:    true,
+		queued:     []string{"q1"},
+	}
+	c.mu.Unlock()
+
+	c.applyEvent(api.GatewayEvent{
+		Seq:        6,
+		Type:       api.EventRoomState,
+		SessionKey: key,
+		RoomState:  &api.RoomState{Running: false, Queued: nil},
+	})
+	deltaRec := api.Record{Type: api.RecDelta, Msg: &api.Message{Role: "assistant", Content: "fresh-delta"}}
+	c.applyEvent(api.GatewayEvent{
+		Seq:        7,
+		Type:       api.EventRecord,
+		SessionKey: key,
+		Record:     &deltaRec,
+	})
+	// 迟到的旧 Seq EventDiscardDeltas(seq=4) 不得裁切 seq=7 的新 delta。
+	c.applyEvent(api.GatewayEvent{
+		Seq:        4,
+		Type:       api.EventDiscardDeltas,
+		SessionKey: key,
+	})
+	if recs := c.Records(key); len(recs) != 1 || recs[0].Msg.Content != "fresh-delta" {
+		t.Fatalf("stale discard_deltas stripped newer delta: %+v", recs)
+	}
+
+	// 让服务端仍停留在更旧的 seq=5 (running=true, queued=["q1"])，触发 refreshRoomSnapshot 不得回写旧状态。
+	backend.mu.Lock()
+	backend.seq = 5
+	backend.rooms[key] = &fakeRoom{running: true, queued: []string{"q1"}}
+	backend.mu.Unlock()
+	c.refreshRoomSnapshot(key)
+	if c.RunState(key).Running || len(c.Queued(key)) != 0 {
+		t.Fatalf("stale snapshot clobbered newer SSE state: running=%v queued=%v", c.RunState(key).Running, c.Queued(key))
+	}
+
+	// 2. 按 userID 过滤后收到的非连续全局 Seq（例如中间 seq 8..14 属于其他用户）属正常情况，不得误触发重水合；
+	// 同时定稿 RecMessage 到达时应自动压平前面 seq=7 的 RecDelta。
+	msg15 := api.Record{Type: api.RecMessage, Msg: &api.Message{Role: "assistant", Content: "after-other-user"}}
+	c.applyEvent(api.GatewayEvent{
+		Seq:        15,
+		Type:       api.EventRecord,
+		SessionKey: key,
+		Record:     &msg15,
+	})
+	if recs := c.Records(key); len(recs) != 1 || recs[0].Type != api.RecMessage || recs[0].Msg.Content != "after-other-user" {
+		t.Fatalf("non-consecutive filtered Seq must apply incrementally and compact prior delta, got %+v", recs)
+	}
+
+	// 3. 收到服务端缓冲溢出投递的显式 EventResync：自动清空水合标记，下次读取从服务端重新拉齐最新快照。
+	backend.mu.Lock()
+	backend.seq = 20
+	backend.rooms[key] = &fakeRoom{
+		records: []api.Record{{Type: api.RecUser, Text: "recovered-after-resync"}},
+		running: false,
+	}
+	backend.mu.Unlock()
+
+	c.applyEvent(api.GatewayEvent{
+		Seq:  20,
+		Type: api.EventResync,
+	})
+	recs := c.Records(key)
+	if len(recs) != 1 || recs[0].Text != "recovered-after-resync" {
+		t.Fatalf("EventResync must self-heal via snapshot re-hydration, got %+v", recs)
+	}
+
+	// 4. 未水合窗口竞态：首次快照在途时 SSE 先到了更新 Seq 事件或 EventResync，refreshRoomSnapshot 必须重试对齐不丢事件。
+	keyRace := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-race"}
+	var snapCalls int
+	var raceClient *RemoteClient
+	raceHC := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		snapCalls++
+		var snap api.SessionSnapshot
+		switch snapCalls {
+		case 1:
+			// 第 1 次快照拍到 seq=10（空记录），但在响应返回前 SSE 推来了 seq=11 的记录。
+			snap = api.SessionSnapshot{Seq: 10}
+			rec11 := api.Record{Type: api.RecUser, Text: "arrived-mid-hydrate"}
+			raceClient.applyEvent(api.GatewayEvent{
+				Seq:        11,
+				Type:       api.EventRecord,
+				SessionKey: keyRace,
+				Record:     &rec11,
+			})
+		case 2:
+			// 第 2 次快照拍到 seq=11，但返回前又收到更新的 EventResync(seq=15)，仍必须重试。
+			snap = api.SessionSnapshot{
+				Seq:     11,
+				Records: []api.Record{{Type: api.RecUser, Text: "arrived-mid-hydrate"}},
+			}
+			raceClient.applyEvent(api.GatewayEvent{
+				Seq:  15,
+				Type: api.EventResync,
+			})
+		default:
+			// 第 3 次重试拉到 seq=15 的最新快照，完成对齐。
+			snap = api.SessionSnapshot{
+				Seq:     15,
+				Records: []api.Record{{Type: api.RecUser, Text: "aligned-after-resync"}},
+			}
+		}
+		raw, _ := json.Marshal(snap)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(raw)),
+			Request:    r,
+		}, nil
+	}}}
+	raceClient = NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(raceHC))
+	gotRecs := raceClient.Records(keyRace)
+	if snapCalls != 3 || len(gotRecs) != 1 || gotRecs[0].Text != "aligned-after-resync" {
+		t.Fatalf("unhydrated window retry = (calls=%d, recs=%+v), want 3 calls aligned after EventResync", snapCalls, gotRecs)
+	}
+}
+
+func TestDaemonSSEUserIDFilteringIsolation(t *testing.T) {
+	backend := newFakeBackend()
+	const token = "filter-token"
+	srv := NewServer(backend, token)
+	hc := newInMemoryHTTPClient(srv.Handler())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 同用户双终端 c1a/c1b 与另一用户 c2 同时连接。
+	c1a := NewRemoteClient("127.0.0.1:9999", token, WithHTTPClient(hc), WithUserID("u1"))
+	c1b := NewRemoteClient("127.0.0.1:9999", token, WithHTTPClient(hc), WithUserID("u1"))
+	c2 := NewRemoteClient("127.0.0.1:9999", token, WithHTTPClient(hc), WithUserID("u2"))
+	c1a.Start(ctx)
+	c1b.Start(ctx)
+	c2.Start(ctx)
+	defer c1a.Close()
+	defer c1b.Close()
+	defer c2.Close()
+
+	for _, c := range []*RemoteClient{c1a, c1b, c2} {
+		if err := c.WaitStreamReady(ctx); err != nil {
+			t.Fatalf("WaitStreamReady: %v", err)
+		}
+	}
+
+	keyU1 := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-u1"}
+	keyU2 := api.SessionKey{AgentID: "main", UserID: "u2", SessionID: "s-u2"}
+	_ = c1b.Records(keyU1)
+	_ = c2.Records(keyU2)
+
+	// 1. u2 产生事件时，u2 正常收到，但绝不能进入 u1 客户端的房间缓存。
+	if !c2.SubmitInput(keyU2, "secret from u2") {
+		t.Fatal("c2 SubmitInput failed")
+	}
+	backend.emitAssistantAndFinish(keyU2, "reply for u2")
+	waitCond(t, "c2 sees u2 reply", func() bool {
+		r := c2.Records(keyU2)
+		return len(r) == 2 && !c2.RunState(keyU2).Running
+	})
+
+	// 2. 同用户 u1 双终端仍通过过滤后的 SSE 实时同步（且跳过 u2 占用的 Seq 号不受影响）。
+	if !c1a.SubmitInput(keyU1, "hello from u1") {
+		t.Fatal("c1a SubmitInput failed")
+	}
+	backend.emitAssistantAndFinish(keyU1, "reply for u1")
+	waitCond(t, "c1b sees u1 reply via filtered SSE", func() bool {
+		r := c1b.Records(keyU1)
+		return len(r) == 2 && r[1].Msg != nil && r[1].Msg.Content == "reply for u1" && !c1b.RunState(keyU1).Running
+	})
+
+	// 3. 验证双方内存缓存完全隔离：c1a/c1b 不存在 keyU2，c2 不存在 keyU1。
+	for name, c := range map[string]*RemoteClient{"c1a": c1a, "c1b": c1b} {
+		c.mu.Lock()
+		_, leaked := c.rooms[keyU2]
+		c.mu.Unlock()
+		if leaked {
+			t.Fatalf("%s received u2's room event into local cache", name)
+		}
+	}
+	c2.mu.Lock()
+	_, leakedToU2 := c2.rooms[keyU1]
+	c2.mu.Unlock()
+	if leakedToU2 {
+		t.Fatal("c2 received u1's room event into local cache")
+	}
+
+	// 4. 全局 EventCatalog 仍必须广播给所有按 userID 过滤的客户端。
+	if _, err := c1a.CreateAgent("Worker2"); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+	waitCond(t, "c2 receives global EventCatalog and refreshes Bootstrap", func() bool {
+		return len(c2.Bootstrap().Agents) == 2
+	})
+}
+
+type roundTripFuncAdapter struct {
+	fn func(*http.Request) (*http.Response, error)
+}
+
+func (a *roundTripFuncAdapter) RoundTrip(r *http.Request) (*http.Response, error) {
+	return a.fn(r)
+}
+
+func TestServerSSEBaseContextCancelsPromptlyOnShutdown(t *testing.T) {
+	backend := newFakeBackend()
+	srv := NewServer(backend, "tok-shut")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, errCh, err := srv.ListenAndServe(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenAndServe: %v", err)
+	}
+
+	sseClient := NewDirectHTTPClient(0)
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok-shut")
+	resp, err := sseClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE connect: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-cache, no-transform" {
+		t.Fatalf("Cache-Control = %q, want no-cache, no-transform", got)
+	}
+
+	// 验证 SSE 响应头返回时服务端已经完成 SubscribeStream 注册且缓冲大小为 4096。
+	backend.mu.Lock()
+	subCount := len(backend.streams)
+	var subCap int
+	for _, sub := range backend.streams {
+		subCap = cap(sub.ch)
+	}
+	backend.mu.Unlock()
+	if subCount != 1 || subCap != sseStreamBufferSize {
+		t.Fatalf("SSE subscriber = (count=%d, cap=%d), want (1, %d)", subCount, subCap, sseStreamBufferSize)
+	}
+
+	// 取消 ListenAndServe ctx 后，即便未手动关闭 backend stream，SSE 请求也应迅速退出而不卡满 3s 超时。
+	start := time.Now()
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("ListenAndServe exit err = %v", err)
+	}
+	readDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(readDone)
+	}()
+	select {
+	case <-readDone:
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("SSE shutdown took %v, expected immediate BaseContext cancellation", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE connection did not close promptly on server shutdown")
+	}
+}
+
+func TestRemoteClientSSELivenessWatchdogReconnectsOnStall(t *testing.T) {
+	key := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-stall"}
+	var mu sync.Mutex
+	sseAttempts := 0
+	snapSeq := uint64(1)
+	snapText := "before-stall"
+
+	hc := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/events" {
+			mu.Lock()
+			sseAttempts++
+			attempt := sseAttempts
+			if attempt >= 2 {
+				snapSeq = 2
+				snapText = "after-watchdog-reconnect"
+			}
+			mu.Unlock()
+
+			pr, pw := io.Pipe()
+			go func() {
+				defer pw.Close()
+				// 首帧发送 : connected 后刻意静默不发任何心跳，模拟半开 TCP 假死。
+				_, _ = io.WriteString(pw, ": connected\n\n")
+				<-r.Context().Done()
+			}()
+			go func() {
+				<-r.Context().Done()
+				_ = pr.Close()
+			}()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       pr,
+				Request:    r,
+			}, nil
+		}
+		if r.URL.Path == "/v1/session/snapshot" {
+			mu.Lock()
+			snap := api.SessionSnapshot{
+				Seq:     snapSeq,
+				Records: []api.Record{{Type: api.RecUser, Text: snapText}},
+			}
+			mu.Unlock()
+			raw, _ := json.Marshal(snap)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(raw)),
+				Request:    r,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+	}}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(hc), WithSSELivenessTimeout(80*time.Millisecond))
+	c.Start(ctx)
+	defer c.Close()
+
+	if err := c.WaitStreamReady(ctx); err != nil {
+		t.Fatalf("WaitStreamReady: %v", err)
+	}
+	if recs := c.Records(key); len(recs) != 1 || recs[0].Text != "before-stall" {
+		t.Fatalf("initial hydrated records = %+v", recs)
+	}
+
+	// 看门狗在 80ms 无心跳后自动断开并触发重连与水合失效，客户端读取应自愈拉到最新快照。
+	waitCond(t, "watchdog reconnects and re-hydrates after silent SSE stall", func() bool {
+		mu.Lock()
+		attempts := sseAttempts
+		mu.Unlock()
+		if attempts < 2 {
+			return false
+		}
+		recs := c.Records(key)
+		return len(recs) == 1 && recs[0].Text == "after-watchdog-reconnect"
+	})
 }
 
 func waitCond(t *testing.T, desc string, cond func() bool) {

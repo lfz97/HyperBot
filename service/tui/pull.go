@@ -14,8 +14,6 @@ const (
 
 // pullState 保存 pull 链私有状态，仅在串行执行的 pullCmd goroutine 中读写。
 type pullState struct {
-	seenVersion    uint64
-	pending        bool
 	lastCompose    time.Time
 	composedWidth  int             // 0 表示尚未排版，宽度变化时强制重组
 	target         api.SessionKey  // 本帧起始的目标快照，整帧共用避免混会话
@@ -59,31 +57,26 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	st.target = t.currentTarget()
 
 	if t.forceCompose.CompareAndSwap(true, false) { // 点击或重置后绕过节流立即重组
-		st.pending = true
 		st.lastCompose = time.Time{}
 	}
 
 	rs := t.engine.RunState(st.target)
 
-	// 切换 Agent / 会话后作废旧帧缓存与版本号，保证新目标即使版本相同也会立刻重排
+	// 切换 Agent / 会话后作废旧帧缓存，保证新目标立刻重排
 	if st.target != st.lastTarget {
 		st.lastTarget = st.target
 		st.bannerDone = false
-		st.seenVersion = 0
 		st.banner = ""
 		st.lastCompose = time.Time{}
 		st.lastRunning = false
-		st.pending = true
 	}
 	if gen := t.bannerGen.Load(); gen != st.seenBannerGen {
 		st.seenBannerGen = gen
 		st.bannerDone = false
-		st.pending = true
 		st.lastCompose = time.Time{}
 	}
 	if st.lastRunning && !rs.Running {
 		st.bannerDone = false
-		st.pending = true
 		st.lastCompose = time.Time{}
 	}
 	st.lastRunning = rs.Running
@@ -92,20 +85,15 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 			st.bannerDone = true
 			st.bannerInfo = info
 			st.banner = composeBanner(info, w)
-			st.pending = true
+			st.lastCompose = time.Time{}
 		}
 	}
 
-	if ver := t.engine.Version(st.target); ver != st.seenVersion {
-		st.seenVersion = ver
-		st.pending = true
-	}
 	widthChanged := st.composedWidth != w && w > 0
 	if widthChanged && st.bannerDone {
 		st.banner = composeBanner(st.bannerInfo, w)
 	}
-	if (st.pending && time.Since(st.lastCompose) >= composeInterval) || widthChanged {
-		st.pending = false
+	if time.Since(st.lastCompose) >= composeInterval || widthChanged {
 		st.lastCompose = time.Now()
 		st.composedWidth = w
 		st.expandVer = t.expand.version() // 在重组起点采样版本，供 applyFrame 识别旧帧

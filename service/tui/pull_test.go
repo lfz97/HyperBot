@@ -275,9 +275,8 @@ func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
 
 type refreshBannerView struct {
 	*fakeView
-	info     api.StartupInfo
-	running  bool
-	versions map[string]uint64
+	info    api.StartupInfo
+	running bool
 }
 
 func (v *refreshBannerView) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
@@ -290,15 +289,10 @@ func (v *refreshBannerView) RunState(key api.SessionKey) api.RunState {
 	return api.RunState{Running: v.running}
 }
 
-func (v *refreshBannerView) Version(key api.SessionKey) uint64 {
-	return v.versions[key.AgentID]
-}
-
-func TestPullRefreshesBannerOnConfigSaveRunningDoneAndVersionZero(t *testing.T) {
+func TestPullRefreshesBannerOnConfigSaveRunningDoneAndEmptyTarget(t *testing.T) {
 	eng := &refreshBannerView{
 		fakeView: &fakeView{},
 		info:     sampleBannerInfo(),
-		versions: map[string]uint64{"main": 1, "ops": 0},
 	}
 	eng.info.Endpoint = "ep-1"
 	tu := NewTui(eng)
@@ -330,10 +324,10 @@ func TestPullRefreshesBannerOnConfigSaveRunningDoneAndVersionZero(t *testing.T) 
 		t.Fatalf("running->idle must refresh banner mcp count: ok=%v view=%q", ok, ansi.Strip(f3.view))
 	}
 
-	// 切换到 Version()==0 的未建房 Agent 时也必须立即重排，不能残存上一 Agent 画面
+	// 切换到未建房的空白 Agent 时也必须立即重排，不能残存上一 Agent 画面
 	tu.setTarget(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "sess-ops"})
 	f4, ok := tu.pullOnce(140)
 	if !ok || !strings.Contains(ansi.Strip(f4.view), "ops") {
-		t.Fatalf("switching to Version()==0 target must recompose view immediately: ok=%v view=%q", ok, ansi.Strip(f4.view))
+		t.Fatalf("switching to empty target must recompose view immediately: ok=%v view=%q", ok, ansi.Strip(f4.view))
 	}
 }

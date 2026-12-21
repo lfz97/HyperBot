@@ -75,10 +75,6 @@ func (f *fakeView) Bootstrap() api.BootstrapState {
 	}
 	return *f.bootstrap
 }
-func (f *fakeView) Version(key api.SessionKey) uint64 {
-	f.key(key)
-	return 1
-}
 func (f *fakeView) Records(key api.SessionKey) []api.Record {
 	f.key(key)
 	return f.records

@@ -151,7 +151,7 @@ func TestGatewayImmediateInterruptDoesNotDropCancel(t *testing.T) {
 	}
 }
 
-func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
+func TestGatewayNewClearGoalResumeAndMonotonicSeq(t *testing.T) {
 	fe := newFakeEngine()
 	tsOld := time.Date(2026, 12, 10, 8, 30, 0, 0, time.Local)
 	longTitle := strings.Repeat("字", 45) + "\nnext line"
@@ -177,11 +177,11 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 
 	// /new 由客户端生成新会话 ID：新房间只留 /new 记录，旧房间不受影响（切换不阻塞）
 	fe.currentSink().OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "sess-orig"}, engine.Record{Type: engine.RecUser, Text: "old"})
-	vBeforeNew := v.Version()
+	seqBeforeNew := gw.SessionSnapshot(v.key).Seq
 	oldRecs := len(v.Records())
 	v = v.newSession("sess-new")
-	if v.Version() <= vBeforeNew {
-		t.Fatalf("new session version = %d, want > %d", v.Version(), vBeforeNew)
+	if got := gw.SessionSnapshot(v.key).Seq; got <= seqBeforeNew {
+		t.Fatalf("new session seq = %d, want > %d", got, seqBeforeNew)
 	}
 	if recs := v.Records(); len(recs) != 1 || recs[0].Type != api.RecSlash || recs[0].Cmd != "new" {
 		t.Fatalf("records after /new = %+v", recs)
@@ -194,12 +194,12 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 	}
 
 	// 验证 ClearRecords
-	vBeforeClear := v.Version()
+	seqBeforeClear := gw.SessionSnapshot(v.key).Seq
 	if !v.ClearRecords() {
 		t.Fatal("ClearRecords must succeed")
 	}
-	if len(v.Records()) != 0 || v.Version() <= vBeforeClear {
-		t.Fatalf("ClearRecords did not clear/bump version")
+	if len(v.Records()) != 0 || gw.SessionSnapshot(v.key).Seq <= seqBeforeClear {
+		t.Fatalf("ClearRecords did not clear/bump seq")
 	}
 	if n := readNotice(t, v); n.Kind != api.NoticeClear {
 		t.Fatalf("notice = %+v, want cleared", n)
@@ -234,15 +234,15 @@ func TestGatewayNewClearGoalResumeAndMonotonicVersion(t *testing.T) {
 		t.Fatalf("item[1] = %+v, want empty title placeholder", items[1])
 	}
 
-	// 验证 CheckoutSession 跨会话切换：版本号只增不减、水合记录与 todo、更新 StartupInfo
-	vBeforeCheckout := v.Version()
+	// 验证 CheckoutSession 跨会话切换：序列号只增不减、水合记录与 todo、更新 StartupInfo
+	seqBeforeCheckout := gw.SessionSnapshot(v.key).Seq
 	if err := v.CheckoutSession("sess-1234567890"); err != nil {
 		t.Fatalf("CheckoutSession: %v", err)
 	}
 	// 网关无焦点态：客户端自己换键后才读到目标会话
 	v = newTestView(gw, "sess-1234567890")
-	if v.Version() <= vBeforeCheckout {
-		t.Fatalf("version must strictly increase across session checkout: before=%d after=%d", vBeforeCheckout, v.Version())
+	if got := gw.SessionSnapshot(v.key).Seq; got <= seqBeforeCheckout {
+		t.Fatalf("seq must strictly increase across session checkout: before=%d after=%d", seqBeforeCheckout, got)
 	}
 	if len(v.Records()) != 2 {
 		t.Fatalf("replayed records = %d, want 2", len(v.Records()))
@@ -363,8 +363,12 @@ func TestGatewaySessionOpMutualExclusion(t *testing.T) {
 	if err := v.StartGoal("blocked"); err == nil {
 		t.Fatal("StartGoal must be rejected while running")
 	}
-	if err := v.CheckoutSession("target"); err == nil {
-		t.Fatal("CheckoutSession must be rejected while running")
+	// 运行中房间的 CheckoutSession 走只读附着：不调用 LoadSession（否则 fe.loadHook 会二次关闭 enteredLoad），且保留实时记录。
+	if err := v.CheckoutSession("target"); err != nil {
+		t.Fatalf("CheckoutSession on running room must perform read-only attach: %v", err)
+	}
+	if recs := v.Records(); len(recs) != 1 || recs[0].Text != "running" || !v.RunState().Running {
+		t.Fatalf("read-only attach must preserve running room state, got recs=%+v running=%v", recs, v.RunState().Running)
 	}
 	if !gw.NewSession(api.SessionKey{AgentID: v.key.AgentID, UserID: v.key.UserID, SessionID: "sess-while-running"}) {
 		t.Fatal("switching to a new room must stay possible while another turn runs")
@@ -586,9 +590,8 @@ func TestGatewayStartGoalDoesNotDisturbOtherSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	fg := openTestView(gw, "fg-sess")
-	fg.ClearRecords() // 先物化前台房间，版本号才取自房间而非进程计数器
+	fg.ClearRecords()
 	fgRecs := len(fg.Records())
-	fgVersion := fg.Version()
 
 	bgKey := api.SessionKey{AgentID: "main", UserID: "im-u2", SessionID: "bg-sess"}
 	if err := gw.StartGoal(bgKey, "  monitor service health "); err != nil {
@@ -596,9 +599,6 @@ func TestGatewayStartGoalDoesNotDisturbOtherSessions(t *testing.T) {
 	}
 	if got := len(fg.Records()); got != fgRecs {
 		t.Fatalf("background goal disturbed the foreground room: %d records, want %d", got, fgRecs)
-	}
-	if fg.Version() != fgVersion {
-		t.Fatalf("background goal bumped the foreground version: %d -> %d", fgVersion, fg.Version())
 	}
 	if got := fe.goals["im-u2|bg-sess"]; got != "monitor service health" {
 		t.Fatalf("bg goal = %q, want monitor service health", got)
@@ -684,19 +684,22 @@ func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 	}
 }
 
-func TestVersionForNonexistentRoomReturnsZeroAndIgnoresOtherSessions(t *testing.T) {
+func TestSessionSnapshotForNonexistentRoomIsEmptyAndIsolated(t *testing.T) {
 	fe := newFakeEngine()
 	gw, _ := newSingleFakeGateway(t, fe, true)
 	if err := gw.Init(); err != nil {
 		t.Fatal(err)
 	}
 	mustEnsureAgent(t, gw, testAgentID)
-	if got := gw.Version(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "not-opened"}); got != 0 {
-		t.Fatalf("Version of unopened room = %d, want 0", got)
+	unopened := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "not-opened"}
+	snap1 := gw.SessionSnapshot(unopened)
+	if len(snap1.Records) != 0 || snap1.RunState.Running || len(snap1.Queued) != 0 {
+		t.Fatalf("unopened room snapshot = %+v, want empty idle room", snap1)
 	}
 	fe.currentSink().OnRecord(engine.EventScope{UserID: "uid-test", SessionID: "other"}, engine.Record{Type: engine.RecDelta, Text: "x"})
-	if got := gw.Version(api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "not-opened"}); got != 0 {
-		t.Fatalf("Version of unopened room changed after activity elsewhere: %d, want 0", got)
+	snap2 := gw.SessionSnapshot(unopened)
+	if len(snap2.Records) != 0 || snap2.Seq <= snap1.Seq {
+		t.Fatalf("unopened room snapshot after other activity = %+v (prev seq=%d)", snap2, snap1.Seq)
 	}
 }
 
@@ -1089,4 +1092,257 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	if got := vNew.Queued(); len(got) != 0 {
 		t.Fatalf("NewSession must clear queued inputs, got %v", got)
 	}
+}
+
+func TestSteerDrainAndRestoreBroadcastRoomState(t *testing.T) {
+	fe := newFakeEngine()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fe.runHandler = func(_ context.Context, _ engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		close(entered)
+		<-release
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	mustEnsureAgent(t, gw, testAgentID)
+
+	stream, unsub := gw.SubscribeStream("", 32)
+	defer unsub()
+
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-steer-ev"}
+	reqID, queued, ok := gw.Submit(key, "first")
+	if !ok || queued || reqID == "" {
+		t.Fatalf("first Submit = (%q, %v, %v)", reqID, queued, ok)
+	}
+	<-entered
+
+	if _, queued, ok := gw.Submit(key, "steered-msg"); !ok || !queued {
+		t.Fatalf("second Submit = (%v, %v), want queued", queued, ok)
+	}
+
+	// 清空此前已入队的流事件，聚焦 DrainSteer 与 RestoreSteer 广播的 EventRoomState。
+	drainStream := func() []api.GatewayEvent {
+		var out []api.GatewayEvent
+		for {
+			select {
+			case ev := <-stream:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+	_ = drainStream()
+
+	sink := fe.currentSink().(engine.SteerSink)
+	scope := engine.EventScope{UserID: key.UserID, SessionID: key.SessionID, RequestID: reqID}
+
+	// DrainSteer 取出排队输入时必须立即广播 EventRoomState（queued 为空，running=true）。
+	items := sink.DrainSteer(scope)
+	if len(items) != 1 || items[0] != "steered-msg" {
+		t.Fatalf("DrainSteer = %v, want [steered-msg]", items)
+	}
+	evs := drainStream()
+	if len(evs) != 1 || evs[0].Type != api.EventRoomState || evs[0].RoomState == nil || !evs[0].RoomState.Running || len(evs[0].RoomState.Queued) != 0 {
+		t.Fatalf("DrainSteer events = %+v, want single EventRoomState{Running:true, Queued:nil}", evs)
+	}
+
+	// 再次调用空 DrainSteer 不应产生多余事件。
+	if empty := sink.DrainSteer(scope); len(empty) != 0 {
+		t.Fatalf("second DrainSteer = %v, want empty", empty)
+	}
+	if extra := drainStream(); len(extra) != 0 {
+		t.Fatalf("empty DrainSteer emitted unexpected events: %+v", extra)
+	}
+
+	// RestoreSteer 放回未消费输入时必须广播 EventRoomState 恢复 queued 快照。
+	sink.RestoreSteer(scope)
+	evs = drainStream()
+	if len(evs) != 1 || evs[0].Type != api.EventRoomState || evs[0].RoomState == nil || !evs[0].RoomState.Running || len(evs[0].RoomState.Queued) != 1 || evs[0].RoomState.Queued[0] != "steered-msg" {
+		t.Fatalf("RestoreSteer events = %+v, want EventRoomState{Running:true, Queued:[steered-msg]}", evs)
+	}
+
+	// 再次空 RestoreSteer 不发冗余事件；然后消费并收尾。
+	sink.RestoreSteer(scope)
+	if extra := drainStream(); len(extra) != 0 {
+		t.Fatalf("empty RestoreSteer emitted unexpected events: %+v", extra)
+	}
+
+	_ = sink.DrainSteer(scope)
+	sink.OnSteerConsumed(scope)
+	close(release)
+	waitKeyIdle(t, gw, key)
+}
+
+func TestRoomCompactsTrailingDeltasAndEvictsIdleRooms(t *testing.T) {
+	fe := newFakeEngine()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		if req.Prompt == "hold-running" {
+			close(entered)
+			<-release
+			return engine.TurnOutcomeCompleted
+		}
+		sink.OnRecord(scope, engine.Record{Type: engine.RecDelta, Msg: &model.Message{Role: model.RoleAssistant, ReasoningContent: "part-1 "}})
+		sink.OnRecord(scope, engine.Record{Type: engine.RecDelta, Msg: &model.Message{Role: model.RoleAssistant, ReasoningContent: "part-2"}})
+		sink.OnRecord(scope, engine.Record{Type: engine.RecDelta, Msg: &model.Message{Role: model.RoleAssistant, Content: "hello "}})
+		// 定稿消息 ReasoningContent 为空，应自动吸收前面的流式思考并压平全部 RecDelta。
+		sink.OnRecord(scope, engine.Record{Type: engine.RecMessage, Msg: &model.Message{Role: model.RoleAssistant, Content: "hello world"}})
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true, func(o *Options) {
+		o.RoomIdleTTL = 30 * time.Millisecond
+	})
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	stream, unsub := gw.SubscribeStream("uid-test", 32)
+	defer unsub()
+
+	idleKey := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-compact"}
+	if _, _, ok := gw.Submit(idleKey, "ask"); !ok {
+		t.Fatal("Submit idleKey failed")
+	}
+	waitKeyIdle(t, gw, idleKey)
+
+	recs := gw.Records(idleKey)
+	if len(recs) != 2 || recs[0].Type != api.RecUser || recs[1].Type != api.RecMessage {
+		t.Fatalf("records after delta compaction = %+v, want [RecUser RecMessage]", recs)
+	}
+	if recs[1].Msg == nil || recs[1].Msg.Content != "hello world" || recs[1].Msg.ReasoningContent != "part-1 part-2" {
+		t.Fatalf("finalized record = %+v, want merged reasoning and content", recs[1].Msg)
+	}
+
+	// 验证 SSE 广播出去的定稿 EventRecord 也带有补全后的 ReasoningContent。
+	var sawFinal bool
+	for draining := true; draining; {
+		select {
+		case ev := <-stream:
+			if ev.Type == api.EventRecord && ev.Record != nil && ev.Record.Type == api.RecMessage {
+				if ev.Record.Msg == nil || ev.Record.Msg.ReasoningContent != "part-1 part-2" {
+					t.Fatalf("broadcast RecMessage reasoning = %+v", ev.Record.Msg)
+				}
+				sawFinal = true
+			}
+		default:
+			draining = false
+		}
+	}
+	if !sawFinal {
+		t.Fatal("expected normalized RecMessage event on SSE stream")
+	}
+
+	// 启动一个仍在运行中的房间，验证后台清道夫会回收超时空闲房间，但绝不回收运行中房间。
+	runKey := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-running"}
+	if _, _, ok := gw.Submit(runKey, "hold-running"); !ok {
+		t.Fatal("Submit runKey failed")
+	}
+	<-entered
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if gw.room(idleKey) == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gw.room(idleKey) != nil {
+		t.Fatal("expected idle room exceeding RoomIdleTTL to be evicted by background sweeper")
+	}
+	if gw.room(runKey) == nil {
+		t.Fatal("running room must never be evicted while active")
+	}
+
+	close(release)
+	waitKeyIdle(t, gw, runKey)
+}
+
+func TestResumeListsAndAttachesLiveRunningRoom(t *testing.T) {
+	fe := newFakeEngine()
+	fe.startInfo.CWD = "/ws/current"
+	fe.sessions = []engine.SessionMeta{
+		{ID: "hist-1", FirstText: "older persisted chat", UpdatedAt: time.Now().Add(-time.Hour), Workspace: "/ws/current"},
+	}
+	fe.snapshots["hist-1"] = &engine.SessionSnapshot{
+		ID:      "hist-1",
+		Records: []engine.Record{{Type: engine.RecUser, Text: "older persisted chat"}},
+	}
+
+	var enterOnce sync.Once
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+		if req.Prompt == "long running analysis" {
+			sink.OnRecord(scope, engine.Record{Type: engine.RecDelta, Msg: &model.Message{Role: model.RoleAssistant, Content: "working..."}})
+			sink.OnTodoSnapshot(scope, []todo.Item{{Content: "step 1", Status: todo.StatusInProgress}})
+			enterOnce.Do(func() { close(entered) })
+			<-release
+			sink.OnRecord(scope, engine.Record{Type: engine.RecMessage, Msg: &model.Message{Role: model.RoleAssistant, Content: "working... done"}})
+			return engine.TurnOutcomeCompleted
+		}
+		sink.OnRecord(scope, engine.Record{Type: engine.RecMessage, Msg: &model.Message{Role: model.RoleAssistant, Content: "follow-up done"}})
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	gw.store.opts.WorkDir = "/ws/current"
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 后台启动一个尚未落盘到 SQLite 的运行中房间，并排队一条后续输入。
+	liveKey := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-live"}
+	if _, _, ok := gw.Submit(liveKey, "long running analysis"); !ok {
+		t.Fatal("Submit liveKey failed")
+	}
+	<-entered
+	if _, queued, ok := gw.Submit(liveKey, "queued follow-up"); !ok || !queued {
+		t.Fatalf("expected queued follow-up, got (%v, %v)", queued, ok)
+	}
+
+	// 2. 新终端（不同 sessionID）调 ListResumeItems：运行中房间必须置顶且标 Running=true，持久化历史紧随其后。
+	otherKey := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-new-tui"}
+	items := gw.ListResumeItems(otherKey, false)
+	if len(items) != 2 {
+		t.Fatalf("ListResumeItems = %+v, want [s-live, hist-1]", items)
+	}
+	if items[0].ID != "s-live" || !items[0].Running || items[0].Title != "long running analysis" || items[0].Current {
+		t.Fatalf("top resume item = %+v, want running s-live", items[0])
+	}
+	if items[1].ID != "hist-1" || items[1].Running {
+		t.Fatalf("second resume item = %+v, want idle hist-1", items[1])
+	}
+
+	// 3. CheckoutSession 切到运行中房间必须成功（只读附着），不得覆写流式记录、待办与队列。
+	if err := gw.CheckoutSession(liveKey); err != nil {
+		t.Fatalf("CheckoutSession on live running room failed: %v", err)
+	}
+	snap := gw.SessionSnapshot(liveKey)
+	if !snap.RunState.Running || len(snap.Records) != 2 || snap.Records[1].Type != api.RecDelta || len(snap.Todos) != 1 || len(snap.Queued) != 1 {
+		t.Fatalf("live room snapshot altered after CheckoutSession attach: %+v", snap)
+	}
+	if snap.Notice.Code != api.NoticeCodeResumed {
+		t.Fatalf("attach notice = %+v, want resumed", snap.Notice)
+	}
+
+	// 4. 空闲历史房间仍按原路径从 SQLite 水合。
+	histKey := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "hist-1"}
+	if err := gw.CheckoutSession(histKey); err != nil {
+		t.Fatalf("CheckoutSession(hist-1): %v", err)
+	}
+	if recs := gw.Records(histKey); len(recs) != 1 || recs[0].Text != "older persisted chat" {
+		t.Fatalf("hydrated hist-1 records = %+v", recs)
+	}
+
+	close(release)
+	waitKeyIdle(t, gw, liveKey)
 }

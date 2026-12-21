@@ -21,7 +21,6 @@ type turnLaunch struct {
 	cancel         context.CancelFunc
 	prompt         string
 	userRec        api.Record
-	userVer        uint64
 	todosDismissed bool
 }
 
@@ -32,42 +31,39 @@ func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
 	rec := engine.Record{Type: engine.RecUser, Text: prompt}
-	ver := g.nextVersion()
-	room.appendRecordLocked(rec, ver)
+	userRec := room.appendRecordLocked(rec)
 	dismissed := room.requestTodoDismissLocked()
 	return turnLaunch{
 		reqID:          reqID,
 		ctx:            turnCtx,
 		cancel:         turnCancel,
 		prompt:         prompt,
-		userRec:        toAPIRecord(rec),
-		userVer:        ver,
+		userRec:        userRec,
 		todosDismissed: dismissed,
 	}
 }
 
-func (g *Gateway) publishTurnLaunch(key api.SessionKey, launch turnLaunch) {
+func (g *Gateway) enqueueTurnLaunchLocked(batch *eventBatch, key api.SessionKey, launch turnLaunch) {
 	rec := launch.userRec
-	g.publishEvent(api.GatewayEvent{
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRecord,
 		SessionKey: key,
 		RequestID:  launch.reqID,
-		Version:    launch.userVer,
 		Record:     &rec,
-	})
+	}))
 	if launch.todosDismissed {
-		g.publishEvent(api.GatewayEvent{
+		batch.add(g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventTodo,
 			SessionKey: key,
 			RequestID:  launch.reqID,
-		})
+		}))
 	}
-	g.publishEvent(api.GatewayEvent{
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRoomState,
 		SessionKey: key,
 		RequestID:  launch.reqID,
 		RoomState:  &api.RoomState{Running: true},
-	})
+	}))
 }
 
 // Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
@@ -105,25 +101,31 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 				Params: map[string]string{"max": strconv.Itoa(maxQueuedInputs)},
 			})
 			applied := toAPINotice(room.notice.current)
-			room.mu.Unlock()
-			g.mu.Unlock()
-			g.publishEvent(api.GatewayEvent{
+			dispatch := g.enqueueEventLocked(api.GatewayEvent{
 				Type:       api.EventNotice,
 				SessionKey: key,
 				Notice:     &applied,
 			})
+			room.mu.Unlock()
+			g.mu.Unlock()
+			if dispatch != nil {
+				dispatch()
+			}
 			return "", false, false
 		}
 		reqID = room.activeReqID
 		queuedSnap := slices.Clone(room.queued)
-		room.mu.Unlock()
-		g.mu.Unlock()
-		g.publishEvent(api.GatewayEvent{
+		dispatch := g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
 			RoomState:  &api.RoomState{Running: true, Queued: queuedSnap},
 		})
+		room.mu.Unlock()
+		g.mu.Unlock()
+		if dispatch != nil {
+			dispatch()
+		}
 		return reqID, true, true
 	}
 
@@ -134,11 +136,13 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 	}
 	room.clearInflightSteerLocked()
 	launch := g.startTurnLocked(room, prompt)
+	var batch eventBatch
+	g.enqueueTurnLaunchLocked(&batch, key, launch)
 	g.wg.Add(1)
 	room.mu.Unlock()
 	g.mu.Unlock()
 
-	g.publishTurnLaunch(key, launch)
+	batch.dispatch()
 	go g.runSessionLoop(key, room, launch)
 
 	return launch.reqID, false, true
@@ -195,78 +199,66 @@ func (g *Gateway) finishTurnStep(
 ) (turnLaunch, bool) {
 	var next turnLaunch
 	var continuing bool
-	var matchedReq bool
-	var errRec *api.Record
-	var errVer uint64
-	var cancelNotice *api.Notice
-	var queuedSnap []string
+	var batch eventBatch
 
 	g.mu.Lock()
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
-	if room.activeReqID == reqID {
-		matchedReq = true
+	matchedReq := room.activeReqID == reqID
+	if matchedReq {
 		if tryContinue {
 			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID)
 		}
 		if !continuing {
 			room.activeReqID = ""
 			room.activeCancel = nil
+			room.touchLocked(time.Now())
 			if cancelled {
 				room.applyNoticeLocked(engine.Notice{
 					Kind:  api.NoticeCancelled,
 					SetAt: time.Now(),
 				})
 				n := toAPINotice(room.notice.current)
-				cancelNotice = &n
+				batch.add(g.enqueueEventLocked(api.GatewayEvent{
+					Type:       api.EventNotice,
+					SessionKey: key,
+					Notice:     &n,
+				}))
 			} else if errText != "" {
-				rec := engine.Record{
+				ar := room.appendRecordLocked(engine.Record{
 					Type: engine.RecError,
 					Text: errText,
-				}
-				errVer = g.nextVersion()
-				room.appendRecordLocked(rec, errVer)
-				ar := toAPIRecord(rec)
-				errRec = &ar
+				})
+				batch.add(g.enqueueEventLocked(api.GatewayEvent{
+					Type:       api.EventRecord,
+					SessionKey: key,
+					RequestID:  reqID,
+					Record:     &ar,
+				}))
 			}
-			queuedSnap = slices.Clone(room.queued)
 		}
 	}
-	room.mu.Unlock()
-	g.mu.Unlock()
-
-	if errRec != nil {
-		g.publishEvent(api.GatewayEvent{
-			Type:       api.EventRecord,
-			SessionKey: key,
-			RequestID:  reqID,
-			Version:    errVer,
-			Record:     errRec,
-		})
-	}
-	if cancelNotice != nil {
-		g.publishEvent(api.GatewayEvent{
-			Type:       api.EventNotice,
-			SessionKey: key,
-			Notice:     cancelNotice,
-		})
-	}
-	g.publishEvent(api.GatewayEvent{
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventTurnFinish,
 		SessionKey: key,
 		RequestID:  reqID,
 		TurnFinish: &api.TurnFinish{Cancelled: cancelled, ErrText: errText},
-	})
+	}))
 	if continuing {
-		g.publishTurnLaunch(key, next)
+		g.enqueueTurnLaunchLocked(&batch, key, next)
 	} else if matchedReq {
-		g.publishEvent(api.GatewayEvent{
+		queuedSnap := slices.Clone(room.queued)
+		batch.add(g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
 			RoomState:  &api.RoomState{Running: false, Queued: queuedSnap},
-		})
+		}))
 	}
+	room.mu.Unlock()
+	g.mu.Unlock()
+
+	batch.dispatch()
 	return next, continuing
 }
 
@@ -299,16 +291,20 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	reqID := room.activeReqID
 	cancel := room.activeCancel
 	recalled := room.drainQueuedLocked()
-	room.mu.Unlock()
-	g.mu.Unlock()
-
+	var dispatch func()
 	if len(recalled) > 0 {
-		g.publishEvent(api.GatewayEvent{
+		dispatch = g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
 			RoomState:  &api.RoomState{Running: reqID != ""},
 		})
+	}
+	room.mu.Unlock()
+	g.mu.Unlock()
+
+	if dispatch != nil {
+		dispatch()
 	}
 
 	if reqID == "" {
@@ -330,19 +326,20 @@ func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
 	}
 	room.mu.Lock()
 	text, ok := room.popLastQueuedLocked()
-	var running bool
-	var queuedSnap []string
+	var dispatch func()
 	if ok {
-		running = room.activeReqID != ""
-		queuedSnap = slices.Clone(room.queued)
-	}
-	room.mu.Unlock()
-	if ok {
-		g.publishEvent(api.GatewayEvent{
+		dispatch = g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
-			RoomState:  &api.RoomState{Running: running, Queued: queuedSnap},
+			RoomState: &api.RoomState{
+				Running: room.activeReqID != "",
+				Queued:  slices.Clone(room.queued),
+			},
 		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
 	}
 	return text, ok
 }
@@ -356,14 +353,17 @@ func (g *Gateway) DrainQueued(key api.SessionKey) []string {
 	}
 	room.mu.Lock()
 	items := room.drainQueuedLocked()
-	running := room.activeReqID != ""
-	room.mu.Unlock()
+	var dispatch func()
 	if len(items) > 0 {
-		g.publishEvent(api.GatewayEvent{
+		dispatch = g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
-			RoomState:  &api.RoomState{Running: running},
+			RoomState:  &api.RoomState{Running: room.activeReqID != ""},
 		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
 	}
 	return items
 }
@@ -469,40 +469,67 @@ func (g *Gateway) resetSessionRoom(key api.SessionKey, busyCode string, apply fu
 	}
 	defer g.endSessionOp(room)
 
+	var batch eventBatch
 	room.mu.Lock()
 	apply(room)
-	ver := room.version
 	running := room.activeReqID != ""
 	queuedSnap := slices.Clone(room.queued)
 	notice := toAPINotice(room.notice.current)
-	room.mu.Unlock()
-
-	g.publishEvent(api.GatewayEvent{
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRoomState,
 		SessionKey: key,
-		Version:    ver,
 		RoomState:  &api.RoomState{Running: running, Queued: queuedSnap, Reset: true},
-	})
-	g.publishEvent(api.GatewayEvent{
+	}))
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventNotice,
 		SessionKey: key,
 		Notice:     &notice,
-	})
+	}))
+	room.mu.Unlock()
+
+	batch.dispatch()
 	return true
 }
 
 // NewSession 为客户端生成的新会话 ID 建房间，留下 /new 记录与通知。
 func (g *Gateway) NewSession(key api.SessionKey) bool {
 	return g.resetSessionRoom(key, api.NoticeCodeBusyNew, func(room *sessionRoom) {
-		room.clearRecordsLocked(g.nextVersion())
+		room.clearRecordsLocked()
 		room.clearQueuedLocked()
-		room.appendRecordLocked(engine.Record{Type: api.RecSlash, Cmd: "new"}, g.nextVersion())
+		room.appendRecordLocked(engine.Record{Type: api.RecSlash, Cmd: "new"})
 		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeNewConversation, SetAt: time.Now()})
 	})
 }
 
-// CheckoutSession 在 /resume 时从持久化存储加载历史并水合到目标房间；
-// 运行中的房间会被拒绝以防覆盖流式记录。日常切换 Agent 只在客户端换键，不经过此方法。
+func (g *Gateway) beginCheckoutOrAttach(key api.SessionKey) (room *sessionRoom, attachedRunning bool, ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closing {
+		return nil, false, false
+	}
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) {
+		return nil, false, false
+	}
+	room = g.rooms[key]
+	if room == nil {
+		room = g.newRoomLocked(key)
+	}
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	if room.sessionOp {
+		return nil, false, false
+	}
+	if room.activeReqID != "" {
+		return room, true, true
+	}
+	room.sessionOp = true
+	g.wg.Add(1)
+	return room, false, true
+}
+
+// CheckoutSession 在 /resume 时水合或附着目标房间：
+// 若目标房间此刻正在内存中运行，直接只读附着以保留实时流式记录/待办/队列，不从 SQLite 覆写；
+// 若目标房间空闲，则从持久化存储加载历史并水合到目标房间。日常切换 Agent 只在客户端换键，不经过此方法。
 func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 	key, err := requireSessionKey(key)
 	if err != nil {
@@ -516,27 +543,49 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 		})
 		return fmt.Errorf("agent %q not found", key.AgentID)
 	}
-	room, ok := g.beginSessionOp(key)
+	room, attachedRunning, ok := g.beginCheckoutOrAttach(key)
 	if !ok {
 		g.noticeForKey(key, engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeBusyResume})
 		return fmt.Errorf("conversation in progress")
 	}
+	if attachedRunning {
+		room.mu.Lock()
+		n := engine.Notice{
+			Kind:   engine.NoticeSuccess,
+			Code:   api.NoticeCodeResumed,
+			Params: map[string]string{"id": shortID(key.SessionID)},
+			SetAt:  time.Now(),
+		}
+		room.applyNoticeLocked(n)
+		an := toAPINotice(room.notice.current)
+		dispatch := g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventNotice,
+			SessionKey: key,
+			Notice:     &an,
+		})
+		room.mu.Unlock()
+		if dispatch != nil {
+			dispatch()
+		}
+		return nil
+	}
 	defer g.endSessionOp(room)
 
 	appendCheckoutErr := func(restoreErr error) {
-		rec := engine.Record{
+		room.mu.Lock()
+		ar := room.appendRecordLocked(engine.Record{
 			Type: engine.RecError,
 			Text: "failed to restore session: " + restoreErr.Error(),
-		}
-		ver := g.nextVersion()
-		room.appendRecord(rec, ver)
-		ar := toAPIRecord(rec)
-		g.publishEvent(api.GatewayEvent{
+		})
+		dispatch := g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRecord,
 			SessionKey: key,
-			Version:    ver,
 			Record:     &ar,
 		})
+		room.mu.Unlock()
+		if dispatch != nil {
+			dispatch()
+		}
 	}
 
 	eng, err := g.ensureAgent(context.Background(), key.AgentID)
@@ -549,39 +598,41 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 		appendCheckoutErr(err)
 		return err
 	}
-	ver := g.nextVersion()
-	room.hydrate(snap.Records, snap.Todos, ver)
+	var batch eventBatch
+	room.mu.Lock()
+	room.hydrateLocked(snap.Records, snap.Todos)
 	n := engine.Notice{
 		Kind:   engine.NoticeSuccess,
 		Code:   api.NoticeCodeResumed,
 		Params: map[string]string{"id": shortID(key.SessionID)},
 		SetAt:  time.Now(),
 	}
-	room.applyNotice(n)
-	an := toAPINotice(n)
-	g.publishEvent(api.GatewayEvent{
+	room.applyNoticeLocked(n)
+	an := toAPINotice(room.notice.current)
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRoomState,
 		SessionKey: key,
-		Version:    ver,
 		RoomState:  &api.RoomState{Running: false, Reset: true},
-	})
-	g.publishEvent(api.GatewayEvent{
+	}))
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventTodo,
 		SessionKey: key,
 		Todos:      toAPITodos(snap.Todos),
-	})
-	g.publishEvent(api.GatewayEvent{
+	}))
+	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventNotice,
 		SessionKey: key,
 		Notice:     &an,
-	})
+	}))
+	room.mu.Unlock()
+	batch.dispatch()
 	return nil
 }
 
 // ClearRecords 在目标会话空闲时清空其屏幕消息记录并发送清屏通知。
 func (g *Gateway) ClearRecords(key api.SessionKey) bool {
 	return g.resetSessionRoom(key, api.NoticeCodeBusyClear, func(room *sessionRoom) {
-		room.clearRecordsLocked(g.nextVersion())
+		room.clearRecordsLocked()
 		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeClear, SetAt: time.Now()})
 	})
 }

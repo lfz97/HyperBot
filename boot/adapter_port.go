@@ -45,7 +45,7 @@ func (p *gatewayAdapterPort) SubscribeEvents(handler func(context.Context, api.G
 	return p.gw.SubscribeEvents(handler)
 }
 
-func (p *gatewayAdapterPort) RegisterOutboundHandler(handler func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+func (p *gatewayAdapterPort) RegisterOutboundHandler(handler api.OutboundHandler) func() {
 	return p.gw.RegisterOutboundHandler(handler)
 }
 

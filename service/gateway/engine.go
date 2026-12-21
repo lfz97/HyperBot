@@ -29,6 +29,7 @@ type Engine interface {
 type EngineOptions struct {
 	HostTools     []tool.Tool
 	BuiltinSkills skill.Repository
+	ToolFilter    tool.FilterFunc
 }
 
 // EngineFactory 按 agentID 与宿主注入项构造独立 Engine 实例。

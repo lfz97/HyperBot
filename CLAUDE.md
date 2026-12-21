@@ -64,7 +64,7 @@ cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/dae
     │       └── toolsets/    (mcp.go SSE/streamable_http/stdin MCP; localexec/ 绑定 workDir/outputDir 的命令执行 5 工具，deliver*/落盘 GC 在 tooloutput.go)
     │
     ├── service/gateway/     (纯 I/O 多 Agent 会话调度内核: 依赖 service/api 与 service/engine，零 IM/渠道/Daemon/TUI 依赖)
-    │   ├── engine.go        (消费方定义的 Engine 最小接口、EngineOptions{HostTools, BuiltinSkills} 与 EngineFactory；默认工厂透传两者)
+    │   ├── engine.go        (消费方定义的 Engine 最小接口、EngineOptions{HostTools, BuiltinSkills, ToolFilter} 与 EngineFactory；默认工厂透传三者)
     │   ├── agents.go        (目录式 Agent 包约定扫描 scanAgentsDir、ID/清单规范化与校验、忽略告警组装 agentIgnoredNotice 与 writePersonaSeed)
     │   ├── config.go        (GatewayConfig 宿主配置（模型预设 pool/observability，无 default_agent）、DefaultGatewayConfig 与 Validate/ResolveAgentConfig)
     │   ├── store.go         (ConfigStore：Bootstrap 启动探测/显式 Reload/核心模型检查/CreateAgent/PatchAgent/saveModelPreset)
@@ -72,11 +72,11 @@ cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/dae
     │   ├── persona.go       (SOUL.md/AGENTS.md/USER.md/WORKER.md 分层拼装 + 未初始化 Agent 引导信号 + 16000/32000 rune 预算 + 全主 Agent 宿主语境 hostContext（含私有技能默认约束）)
     │   ├── skills.go + builtinskills/ (embed hostBuiltinSkills，对所有主 Agent 注入精简版 hyperbot-guide)
     │   ├── hosttools.go     (hostToolset 封装 5 个宿主工具: gateway_list_agents/gateway_add_agent/mcp_*; 绝不改写 gateway.json)
-    │   ├── eventbus.go      (统一网关事件总线: 序列号递增的 EventRecord/EventTodo/EventNotice/EventRoomState/EventTurnFinish/EventCatalog 广播与渠道无关 OutboundHandler 路由)
-    │   ├── outbound.go      (渠道无关通用消息工具 send_message：通过 eventBus 广播 EventOutbound 交由外围适配器认领，并写入 RecOutbound 记录)
+    │   ├── eventbus.go      (统一网关事件总线: 序列号递增的 EventRecord/EventTodo/EventNotice/EventRoomState/EventTurnFinish/EventCatalog 广播与渠道无关 OutboundHandler{CanDeliver, Deliver} 路由)
+    │   ├── outbound.go      (渠道无关通用消息工具 send_message：按会话 CanDeliver 经 ToolFilter 动态显隐，通过 eventBus 广播 EventOutbound 交由外围适配器认领)
     │   ├── room.go          (sessionRoom 按 api.SessionKey{AgentID, UserID, SessionID} 隔离的内存房间：records/notice(noticeSlot)/todo 快照与互斥)
     │   ├── hub.go           (eventHub：按 agentID 适配 EngineSink 并按 api.SessionKey 路由事件到房间与 eventBus)
-    │   ├── gateway.go       (Gateway 生命周期管理 Init/Close、ensureAgent 惰性启动、SubscribeEvents/SubscribeStream/RegisterOutboundHandler 与 SessionSnapshot)
+    │   ├── gateway.go       (Gateway 生命周期管理 Init/Close、ensureAgent 惰性启动、SubscribeEvents/SubscribeStream/RegisterOutboundHandler/CanDeliver 与 SessionSnapshot)
     │   ├── reload.go        (Reload 与 loadAgents 目录登记及直连驱逐回收)
     │   ├── models.go        (SwitchModel/SaveModelPreset/UpdateConfig(仅首启)/CreateAgent 与模型预设更新逻辑)
     │   ├── session.go       (无焦点态会话分发：Submit/InterruptAndDrainQueued/NewSession/ClearRecords/CheckoutSession/ListSessionsFor/StartGoal)
@@ -85,11 +85,11 @@ cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/dae
     │
     ├── service/adapter/     (外围平权适配器契约与实现层: 零 gateway/engine/daemon/tui 依赖)
     │   ├── adapter.go       (Adapter/Port/RunAll 统一抽象：只通过 api.SessionKey 与 GatewayEvent/OutboundHandler 交互)
-    │   └── im/              (IM Bridge 适配器: manager.go 订阅事件流并认领 EventOutbound; bindings.go 持久化 reply_bindings.json（刻意不存 ReplyToMsgID）; refs.go 附件流式下载与引用缓存)
+    │   └── im/              (IM Bridge 适配器: manager.go 实现 OutboundHandler{CanDeliver, Deliver} 并订阅事件流; bindings.go 持久化 reply_bindings.json（刻意不存 ReplyToMsgID）; refs.go 附件流式下载与引用缓存)
     │
     ├── service/daemon/      (本机 HTTP REST + SSE 控制面与纯客户端代理层: 零 gateway/engine/adapter/tui 依赖)
     │   ├── state.go         (daemon.json 0600 原子读写/token 校验清理/NewDirectHTTPClient 禁用代理直连与 ProbeHealth)
-    │   ├── server.go        (Bearer 鉴权 HTTP REST + `/v1/events` SSE 推送服务)
+    │   ├── server.go        (基于 Gin 的 Bearer 鉴权 HTTP REST + `/v1/events` SSE 推送服务)
     │   └── client.go        (RemoteClient 实现 api.Client：本地房间镜像缓存 + 后台 SSE 增量同步与断线重水合)
     │
     ├── service/tui/         (bubbletea v2 界面，零 trpc-agent-go 依赖，通过 service/api.Client 与 service/gateway 交互；自己持有 (agentID,userID,sessionID) 三元组)

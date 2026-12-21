@@ -9,13 +9,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"HyperBot/service/api"
 )
 
 const sseKeepaliveInterval = 15 * time.Second
+
+func init() {
+	gin.SetMode(gin.ReleaseMode)
+}
 
 // Backend 定义 Daemon HTTP+SSE 控制面所需的后端网关最小契约。
 type Backend interface {
@@ -40,38 +47,43 @@ func NewServer(backend Backend, token string) *Server {
 
 // Handler 返回完整注册了鉴权与路由的 http.Handler。
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/healthz", s.handleHealthz)
-	mux.HandleFunc("GET /v1/events", s.handleEvents)
-	mux.HandleFunc("GET /v1/bootstrap", s.handleBootstrap)
-	mux.HandleFunc("GET /v1/startup-info", s.handleStartupInfo)
-	mux.HandleFunc("GET /v1/skills", s.handleSkills)
-	mux.HandleFunc("GET /v1/config", s.handleGetConfig)
-	mux.HandleFunc("POST /v1/config", s.handleUpdateConfig)
-	mux.HandleFunc("GET /v1/models", s.handleModels)
-	mux.HandleFunc("GET /v1/model-fields", s.handleModelFields)
-	mux.HandleFunc("POST /v1/models/switch", s.handleSwitchModel)
-	mux.HandleFunc("POST /v1/models/save", s.handleSaveModelPreset)
-	mux.HandleFunc("GET /v1/im/types", s.handleIMTypes)
-	mux.HandleFunc("GET /v1/im/channels", s.handleIMChannels)
-	mux.HandleFunc("GET /v1/im/channel-fields", s.handleIMChannelFields)
-	mux.HandleFunc("POST /v1/im/bind", s.handleBindIMChannel)
-	mux.HandleFunc("POST /v1/im/unbind", s.handleUnbindIMChannel)
-	mux.HandleFunc("POST /v1/im/save", s.handleSaveIMChannel)
-	mux.HandleFunc("POST /v1/im/delete", s.handleDeleteIMChannel)
-	mux.HandleFunc("POST /v1/reload", s.handleReload)
-	mux.HandleFunc("POST /v1/agents", s.handleCreateAgent)
-	mux.HandleFunc("POST /v1/session/snapshot", s.handleSessionSnapshot)
-	mux.HandleFunc("POST /v1/session/submit", s.handleSessionSubmit)
-	mux.HandleFunc("POST /v1/session/queue/pop", s.handleQueuePop)
-	mux.HandleFunc("POST /v1/session/queue/drain", s.handleQueueDrain)
-	mux.HandleFunc("POST /v1/session/interrupt", s.handleInterrupt)
-	mux.HandleFunc("POST /v1/session/new", s.handleNewSession)
-	mux.HandleFunc("POST /v1/session/clear", s.handleClearRecords)
-	mux.HandleFunc("POST /v1/session/resume-list", s.handleResumeList)
-	mux.HandleFunc("POST /v1/session/checkout", s.handleCheckout)
-	mux.HandleFunc("POST /v1/session/goal", s.handleStartGoal)
-	return s.authMiddleware(mux)
+	r := gin.New()
+	r.Use(gin.CustomRecoveryWithWriter(os.Stderr, func(c *gin.Context, _ any) {
+		c.AbortWithStatusJSON(http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+	}))
+
+	v1 := r.Group("/v1", s.authMiddleware())
+	v1.GET("/healthz", s.handleHealthz)
+	v1.GET("/events", s.handleEvents)
+	v1.GET("/bootstrap", s.handleBootstrap)
+	v1.GET("/startup-info", s.handleStartupInfo)
+	v1.GET("/skills", s.handleSkills)
+	v1.GET("/config", s.handleGetConfig)
+	v1.POST("/config", s.handleUpdateConfig)
+	v1.GET("/models", s.handleModels)
+	v1.GET("/model-fields", s.handleModelFields)
+	v1.POST("/models/switch", s.handleSwitchModel)
+	v1.POST("/models/save", s.handleSaveModelPreset)
+	v1.GET("/im/types", s.handleIMTypes)
+	v1.GET("/im/channels", s.handleIMChannels)
+	v1.GET("/im/channel-fields", s.handleIMChannelFields)
+	v1.POST("/im/bind", s.handleBindIMChannel)
+	v1.POST("/im/unbind", s.handleUnbindIMChannel)
+	v1.POST("/im/save", s.handleSaveIMChannel)
+	v1.POST("/im/delete", s.handleDeleteIMChannel)
+	v1.POST("/reload", s.handleReload)
+	v1.POST("/agents", s.handleCreateAgent)
+	v1.POST("/session/snapshot", s.handleSessionSnapshot)
+	v1.POST("/session/submit", s.handleSessionSubmit)
+	v1.POST("/session/queue/pop", s.handleQueuePop)
+	v1.POST("/session/queue/drain", s.handleQueueDrain)
+	v1.POST("/session/interrupt", s.handleInterrupt)
+	v1.POST("/session/new", s.handleNewSession)
+	v1.POST("/session/clear", s.handleClearRecords)
+	v1.POST("/session/resume-list", s.handleResumeList)
+	v1.POST("/session/checkout", s.handleCheckout)
+	v1.POST("/session/goal", s.handleStartGoal)
+	return r
 }
 
 // ListenAndServe 在指定地址（默认 DefaultServeAddr）同步监听并在后台运行 HTTP 服务，直到 ctx 取消。
@@ -110,42 +122,39 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, <-cha
 	return ln.Addr().String(), errCh, nil
 }
 
-func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) authMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
 		if s.token != "" {
 			const prefix = "Bearer "
-			auth := r.Header.Get("Authorization")
+			auth := c.GetHeader("Authorization")
 			if !strings.HasPrefix(auth, prefix) {
-				writeError(w, http.StatusUnauthorized, fmt.Errorf("unauthorized"))
+				c.AbortWithStatusJSON(http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
 				return
 			}
 			got := auth[len(prefix):]
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
-				writeError(w, http.StatusUnauthorized, fmt.Errorf("unauthorized"))
+				c.AbortWithStatusJSON(http.StatusUnauthorized, errorResponse{Error: "unauthorized"})
 				return
 			}
 		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, fmt.Errorf("streaming unsupported"))
-		return
+		c.Next()
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
+}
 
-	_, _ = io.WriteString(w, ": connected\n\n")
-	flusher.Flush()
+func (s *Server) handleHealthz(c *gin.Context) {
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleEvents(c *gin.Context) {
+	h := c.Writer.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	c.Status(http.StatusOK)
+	c.Writer.WriteHeaderNow()
+
+	_, _ = io.WriteString(c.Writer, ": connected\n\n")
+	c.Writer.Flush()
 
 	ch, unsub := s.backend.SubscribeStream(512)
 	defer unsub()
@@ -155,7 +164,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-c.Request.Context().Done():
 			return
 		case ev, open := <-ch:
 			if !open {
@@ -165,285 +174,266 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
 				return
 			}
-			flusher.Flush()
+			c.Writer.Flush()
 		case <-ticker.C:
-			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+			if _, err := io.WriteString(c.Writer, ": ping\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
+			c.Writer.Flush()
 		}
 	}
 }
 
-func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.backend.Bootstrap())
+func (s *Server) handleBootstrap(c *gin.Context) {
+	c.JSON(http.StatusOK, s.backend.Bootstrap())
 }
 
-func (s *Server) handleStartupInfo(w http.ResponseWriter, r *http.Request) {
-	agentID := r.URL.Query().Get("agentId")
-	sessionID := r.URL.Query().Get("sessionId")
+func (s *Server) handleStartupInfo(c *gin.Context) {
+	agentID := c.Query("agentId")
+	sessionID := c.Query("sessionId")
 	info, ready := s.backend.StartupInfo(agentID, sessionID)
-	writeJSON(w, http.StatusOK, startupInfoResponse{Ready: ready, Info: info})
+	c.JSON(http.StatusOK, startupInfoResponse{Ready: ready, Info: info})
 }
 
-func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
-	items := s.backend.SkillItems(r.URL.Query().Get("agentId"))
-	writeJSON(w, http.StatusOK, skillsResponse{Items: items})
+func (s *Server) handleSkills(c *gin.Context) {
+	items := s.backend.SkillItems(c.Query("agentId"))
+	c.JSON(http.StatusOK, skillsResponse{Items: items})
 }
 
-func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.backend.ConfigState(r.URL.Query().Get("agentId")))
+func (s *Server) handleGetConfig(c *gin.Context) {
+	c.JSON(http.StatusOK, s.backend.ConfigState(c.Query("agentId")))
 }
 
-func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateConfig(c *gin.Context) {
 	var req agentValsRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.UpdateConfig(req.AgentID, req.Vals); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
-	models := s.backend.Models(r.URL.Query().Get("agentId"))
-	writeJSON(w, http.StatusOK, modelsResponse{Models: models})
+func (s *Server) handleModels(c *gin.Context) {
+	models := s.backend.Models(c.Query("agentId"))
+	c.JSON(http.StatusOK, modelsResponse{Models: models})
 }
 
-func (s *Server) handleModelFields(w http.ResponseWriter, r *http.Request) {
-	fields, found := s.backend.ModelPresetFields(r.URL.Query().Get("preset"))
-	writeJSON(w, http.StatusOK, fieldsResponse{Found: found, Fields: fields})
+func (s *Server) handleModelFields(c *gin.Context) {
+	fields, found := s.backend.ModelPresetFields(c.Query("preset"))
+	c.JSON(http.StatusOK, fieldsResponse{Found: found, Fields: fields})
 }
 
-func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSwitchModel(c *gin.Context) {
 	var req agentPresetRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.SwitchModel(req.AgentID, req.Preset); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleSaveModelPreset(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSaveModelPreset(c *gin.Context) {
 	var req savePresetRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.SaveModelPreset(req.AgentID, req.Preset, req.Vals, req.IsNew); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleIMTypes(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, imTypesResponse{Types: s.backend.IMTypes()})
+func (s *Server) handleIMTypes(c *gin.Context) {
+	c.JSON(http.StatusOK, imTypesResponse{Types: s.backend.IMTypes()})
 }
 
-func (s *Server) handleIMChannels(w http.ResponseWriter, r *http.Request) {
-	channels := s.backend.IMChannels(r.URL.Query().Get("agentId"))
-	writeJSON(w, http.StatusOK, imChannelsResponse{Channels: channels})
+func (s *Server) handleIMChannels(c *gin.Context) {
+	channels := s.backend.IMChannels(c.Query("agentId"))
+	c.JSON(http.StatusOK, imChannelsResponse{Channels: channels})
 }
 
-func (s *Server) handleIMChannelFields(w http.ResponseWriter, r *http.Request) {
-	fields, found := s.backend.IMChannelFields(r.URL.Query().Get("name"))
-	writeJSON(w, http.StatusOK, fieldsResponse{Found: found, Fields: fields})
+func (s *Server) handleIMChannelFields(c *gin.Context) {
+	fields, found := s.backend.IMChannelFields(c.Query("name"))
+	c.JSON(http.StatusOK, fieldsResponse{Found: found, Fields: fields})
 }
 
-func (s *Server) handleBindIMChannel(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleBindIMChannel(c *gin.Context) {
 	var req agentNameRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.BindIMChannel(req.AgentID, req.Name); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleUnbindIMChannel(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUnbindIMChannel(c *gin.Context) {
 	var req agentRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.UnbindIMChannel(req.AgentID); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleSaveIMChannel(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSaveIMChannel(c *gin.Context) {
 	var req saveNamedValsRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.SaveIMChannel(req.AgentID, req.Name, req.Vals, req.IsNew); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleDeleteIMChannel(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteIMChannel(c *gin.Context) {
 	var req nameRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.DeleteIMChannel(req.Name); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleReload(c *gin.Context) {
 	var req agentRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.Reload(req.AgentID); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateAgent(c *gin.Context) {
 	var req nameRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	id, err := s.backend.CreateAgent(req.Name)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, createAgentResponse{ID: id})
+	c.JSON(http.StatusOK, createAgentResponse{ID: id})
 }
 
-func (s *Server) handleSessionSnapshot(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSessionSnapshot(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.backend.SessionSnapshot(req.Key))
+	c.JSON(http.StatusOK, s.backend.SessionSnapshot(req.Key))
 }
 
-func (s *Server) handleSessionSubmit(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSessionSubmit(c *gin.Context) {
 	var req submitRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	ok := s.backend.SubmitInput(req.Key, req.Line)
-	writeJSON(w, http.StatusOK, okResponse{OK: ok})
+	c.JSON(http.StatusOK, okResponse{OK: ok})
 }
 
-func (s *Server) handleQueuePop(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleQueuePop(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	text, ok := s.backend.PopLastQueued(req.Key)
-	writeJSON(w, http.StatusOK, popQueueResponse{Text: text, OK: ok})
+	c.JSON(http.StatusOK, popQueueResponse{Text: text, OK: ok})
 }
 
-func (s *Server) handleQueueDrain(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleQueueDrain(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	items := s.backend.DrainQueued(req.Key)
-	writeJSON(w, http.StatusOK, itemsResponse{Items: items})
+	c.JSON(http.StatusOK, itemsResponse{Items: items})
 }
 
-func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleInterrupt(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	recalled, interrupted := s.backend.InterruptAndDrainQueued(req.Key)
-	writeJSON(w, http.StatusOK, interruptResponse{Recalled: recalled, Interrupted: interrupted})
+	c.JSON(http.StatusOK, interruptResponse{Recalled: recalled, Interrupted: interrupted})
 }
 
-func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleNewSession(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	ok := s.backend.NewSession(req.Key)
-	writeJSON(w, http.StatusOK, okResponse{OK: ok})
+	c.JSON(http.StatusOK, okResponse{OK: ok})
 }
 
-func (s *Server) handleClearRecords(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleClearRecords(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	ok := s.backend.ClearRecords(req.Key)
-	writeJSON(w, http.StatusOK, okResponse{OK: ok})
+	c.JSON(http.StatusOK, okResponse{OK: ok})
 }
 
-func (s *Server) handleResumeList(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleResumeList(c *gin.Context) {
 	var req resumeListRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	items := s.backend.ListResumeItems(req.Key, req.AllWorkspaces)
 	notice := s.backend.Notice(req.Key)
-	writeJSON(w, http.StatusOK, resumeListResponse{Items: items, Notice: notice})
+	c.JSON(http.StatusOK, resumeListResponse{Items: items, Notice: notice})
 }
 
-func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCheckout(c *gin.Context) {
 	var req keyRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.CheckoutSession(req.Key); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleStartGoal(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleStartGoal(c *gin.Context) {
 	var req goalRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !bindJSON(c, &req) {
 		return
 	}
 	if err := s.backend.StartGoal(req.Key, req.Objective); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 type errorResponse struct {
@@ -559,25 +549,19 @@ type imChannelsResponse struct {
 	Channels []api.IMChannelSummary `json:"channels"`
 }
 
-func decodeJSON(r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("invalid JSON request: %w", err)
+func bindJSON(c *gin.Context, dst any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
+	if err := c.ShouldBindJSON(dst); err != nil {
+		writeError(c, http.StatusBadRequest, fmt.Errorf("invalid JSON request: %w", err))
+		return false
 	}
-	return nil
+	return true
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, status int, err error) {
+func writeError(c *gin.Context, status int, err error) {
 	msg := "unknown error"
 	if err != nil {
 		msg = err.Error()
 	}
-	writeJSON(w, status, errorResponse{Error: msg})
+	c.JSON(status, errorResponse{Error: msg})
 }

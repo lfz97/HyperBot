@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"HyperBot/service/api"
-	"HyperBot/service/engine"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -30,6 +29,27 @@ func (g *Gateway) outboundTools(agentID string) []tool.Tool {
 			function.WithDescription("Send a text message and/or local file attachment to the current conversation. Target user and session are inferred from the active invocation context. Use this tool for sending interim progress updates, images, files, or multi-part replies. Once send_message succeeds for a message during a turn, do not repeat the same content verbatim in your final assistant message."),
 			function.WithConcurrencySafe(false),
 		),
+	}
+}
+
+func (g *Gateway) outboundToolFilter(agentID string) tool.FilterFunc {
+	return func(ctx context.Context, tl tool.Tool) bool {
+		if tl == nil {
+			return false
+		}
+		if decl := tl.Declaration(); decl == nil || decl.Name != api.SendMessageToolName {
+			return true
+		}
+		inv, ok := agent.InvocationFromContext(ctx)
+		if !ok || inv == nil || inv.Session == nil {
+			return false
+		}
+		key := (api.SessionKey{
+			AgentID:   agentID,
+			UserID:    inv.Session.UserID,
+			SessionID: inv.Session.ID,
+		}).Normalize()
+		return g.CanDeliver(key)
 	}
 }
 
@@ -74,20 +94,8 @@ func (g *Gateway) handleSendMessage(ctx context.Context, agentID string, req sen
 	if err != nil {
 		return nil, err
 	}
-
-	displayText := formatOutboundRecordText(text, filePath)
-	if key.SessionID != "" {
-		rec := engine.Record{Type: api.RecOutbound, Text: displayText}
-		ver := g.nextVersion()
-		g.getOrCreateRoom(key).appendRecord(rec, ver)
-		apiRec := toAPIRecord(rec)
-		g.publishEvent(api.GatewayEvent{
-			Type:       api.EventRecord,
-			SessionKey: key,
-			RequestID:  reqID,
-			Version:    ver,
-			Record:     &apiRec,
-		})
+	if !res.Handled {
+		return nil, fmt.Errorf("no outbound channel available for current conversation")
 	}
 
 	out := map[string]string{
@@ -100,15 +108,4 @@ func (g *Gateway) handleSendMessage(ctx context.Context, agentID string, req sen
 		out["message_id"] = msgID
 	}
 	return out, nil
-}
-
-func formatOutboundRecordText(text, filePath string) string {
-	switch {
-	case text != "" && filePath != "":
-		return text + "\n[Attachment: " + filePath + "]"
-	case text != "":
-		return text
-	default:
-		return "[Attachment: " + filePath + "]"
-	}
 }

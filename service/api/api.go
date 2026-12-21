@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -12,14 +13,13 @@ const (
 )
 
 const (
-	RecDelta    = "delta"
-	RecMessage  = "message"
-	RecUser     = "user"
-	RecOutbound = "outbound"
-	RecWarn     = "warn"
-	RecError    = "error"
-	RecSummary  = "summary"
-	RecSlash    = "slash"
+	RecDelta   = "delta"
+	RecMessage = "message"
+	RecUser    = "user"
+	RecWarn    = "warn"
+	RecError   = "error"
+	RecSummary = "summary"
+	RecSlash   = "slash"
 )
 
 // SendMessageToolName 是网关提供给主 Agent 的渠道无关通用消息发送工具名。
@@ -300,6 +300,34 @@ type OutboundResult struct {
 	Handled   bool   `json:"handled"`
 	Channel   string `json:"channel,omitempty"`
 	MessageID string `json:"messageId,omitempty"`
+}
+
+// OutboundHandler 定义渠道无关的出站投递能力契约（由 IM 等外部投递适配器实现并向 Gateway 注册）。
+// CanDeliver 必须为纯内存、轻量、无 I/O 且不回调 Gateway 的只读判定，供推理前动态过滤 send_message 工具；
+// Deliver 将 EventOutbound 投递至外部目标，未命中归属会话时返回 OutboundResult{Handled: false}, nil。
+type OutboundHandler interface {
+	CanDeliver(key SessionKey) bool
+	Deliver(ctx context.Context, ev GatewayEvent) (OutboundResult, error)
+}
+
+// OutboundHandlerFunc 用函数字段构造 OutboundHandler，便于轻量适配器与单测使用。
+type OutboundHandlerFunc struct {
+	CanDeliverFunc func(key SessionKey) bool
+	DeliverFunc    func(ctx context.Context, ev GatewayEvent) (OutboundResult, error)
+}
+
+func (f OutboundHandlerFunc) CanDeliver(key SessionKey) bool {
+	if f.CanDeliverFunc == nil {
+		return false
+	}
+	return f.CanDeliverFunc(key)
+}
+
+func (f OutboundHandlerFunc) Deliver(ctx context.Context, ev GatewayEvent) (OutboundResult, error) {
+	if f.DeliverFunc == nil {
+		return OutboundResult{}, nil
+	}
+	return f.DeliverFunc(ctx, ev)
 }
 
 // TurnFinish 描述单轮对话结束时的事件载荷。

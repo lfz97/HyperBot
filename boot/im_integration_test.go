@@ -125,7 +125,7 @@ func newIntegrationGateway(
 	extraChannels map[string]gateway.IMChannelConfig,
 	extraBindings map[string]string,
 	engines map[string]*stubGatewayEngine,
-) (*gateway.Gateway, string, string, map[string][]tool.Tool) {
+) (*gateway.Gateway, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
@@ -171,11 +171,13 @@ func newIntegrationGateway(
 	})
 	var mu sync.Mutex
 	seenTools := make(map[string][]tool.Tool)
+	seenFilters := make(map[string]tool.FilterFunc)
 	gw := gateway.New(gateway.Options{
 		Store: store,
 		EngineFactory: func(agentID string, opts gateway.EngineOptions) gateway.Engine {
 			mu.Lock()
 			seenTools[agentID] = opts.HostTools
+			seenFilters[agentID] = opts.ToolFilter
 			mu.Unlock()
 			if eng := engines[agentID]; eng != nil {
 				return eng
@@ -187,7 +189,7 @@ func newIntegrationGateway(
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)
 	}
-	return gw, cfgPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools
+	return gw, cfgPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools, seenFilters
 }
 
 type fakeIMChannel struct {
@@ -331,7 +333,7 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 
 	mainEng := newStubGatewayEngine()
 	opsEng := newStubGatewayEngine()
-	gw, cfgPath, inboxDir, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
+	gw, cfgPath, inboxDir, seenTools, seenFilters := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
 		"main": mainEng,
 		"ops":  opsEng,
 	})
@@ -544,19 +546,41 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 		t.Fatalf("/stop reply = %+v", stopReply)
 	}
 
-	// 7. 非 IM 会话（如 TUI）调 send_message：正常写入 RecOutbound 且绝不误投到 IM 渠道。
-	tl, _ := findTool(seenTools["main"], api.SendMessageToolName)
+	// 7. 非 IM 会话（如 TUI）：ToolFilter 隐藏 send_message（保留其他宿主工具），CanDeliver 为 false，直接调用报错且不落盘不误投。
+	sendMsgTool, _ := findTool(seenTools["main"], api.SendMessageToolName)
+	otherHostTool, ok := findTool(seenTools["main"], "gateway_list_agents")
+	if !ok {
+		t.Fatal("gateway_list_agents tool missing")
+	}
+	imKey := api.SessionKey{AgentID: "main", UserID: "qq:102000001:owner-openid", SessionID: "qq:102000001:owner-openid"}
+	imInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: imKey.UserID, ID: imKey.SessionID}))
+	imInvCtx := agent.NewInvocationContext(context.Background(), imInv)
 	tuiKey := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "tui-sess"}
-	nonIMInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: tuiKey.UserID, ID: tuiKey.SessionID}))
-	resAny, err := tl.(tool.CallableTool).Call(agent.NewInvocationContext(context.Background(), nonIMInv), []byte(`{"text":"tui message"}`))
-	if err != nil {
-		t.Fatalf("send_message from TUI session failed: %v", err)
+	tuiInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: tuiKey.UserID, ID: tuiKey.SessionID}))
+	tuiInvCtx := agent.NewInvocationContext(context.Background(), tuiInv)
+	if seenFilters["main"] == nil {
+		t.Fatal("main ToolFilter must be non-nil")
 	}
-	if resAny.(map[string]string)["status"] != "sent" {
-		t.Fatalf("tui send_message result = %+v", resAny)
+	if seenFilters["main"](tuiInvCtx, sendMsgTool) {
+		t.Fatal("ToolFilter must hide send_message for TUI session")
 	}
-	if recs := gw.Records(tuiKey); len(recs) != 1 || recs[0].Type != api.RecOutbound || recs[0].Text != "tui message" {
-		t.Fatalf("tui records = %+v", recs)
+	if !seenFilters["main"](tuiInvCtx, otherHostTool) {
+		t.Fatal("ToolFilter must keep other host tools for TUI session")
+	}
+	if !seenFilters["main"](imInvCtx, sendMsgTool) {
+		t.Fatal("ToolFilter must expose send_message for IM session")
+	}
+	if !gw.CanDeliver(imKey) {
+		t.Fatalf("CanDeliver(%+v) = false, want true", imKey)
+	}
+	if gw.CanDeliver(tuiKey) {
+		t.Fatalf("CanDeliver(%+v) = true, want false", tuiKey)
+	}
+	if _, err := sendMsgTool.(tool.CallableTool).Call(tuiInvCtx, []byte(`{"text":"tui message"}`)); err == nil {
+		t.Fatal("send_message from unclaimed TUI session must fail")
+	}
+	if recs := gw.Records(tuiKey); len(recs) != 0 {
+		t.Fatalf("tui records = %+v, want 0", recs)
 	}
 	select {
 	case leaked := <-ch.sendCh:
@@ -572,7 +596,7 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	// 1. EventSteerConsumed 重置 SentByTool + NotifyTyping + 时间戳。
 	mainEng := newStubGatewayEngine()
-	gw, cfgPath, inboxDir, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, cfgPath, inboxDir, seenTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
 	ch := newFakeIMChannel("qq:main")
 	mgr, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
@@ -639,7 +663,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	}
 
 	qEng := newStubGatewayEngine()
-	qGW, qCfgPath, qInboxDir, qTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
+	qGW, qCfgPath, qInboxDir, qTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
 	qCh := newFakeIMChannel("qq:origin-ref")
 	_, stopQ := startIMAdapter(t, qGW, im.ManagerOptions{
 		Bindings:   []im.Binding{{Channel: qCh, AgentID: "main", AllowUsers: []string{"u1"}}},
@@ -786,17 +810,11 @@ func newHandlerHTTPClient(h http.Handler) *http.Client {
 
 func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	mainEng := newStubGatewayEngine()
-	gw, _, _, seenTools := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, _, _, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
-	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
 		sink.OnTodoSnapshot(scope, []todo.Item{{Content: "run check", Status: todo.StatusInProgress}})
-		tl, _ := findTool(seenTools["main"], api.SendMessageToolName)
-		inv := agent.NewInvocation(
-			agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
-			agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
-		)
-		_, _ = tl.(tool.CallableTool).Call(agent.NewInvocationContext(ctx, inv), []byte(`{"text":"interim progress"}`))
 		sink.OnRecord(scope, engine.Record{
 			Type: engine.RecMessage,
 			Msg:  &model.Message{Role: model.RoleAssistant, Content: "done: " + req.Prompt},
@@ -837,9 +855,8 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		r1 := term1.Records(key)
 		r2 := term2.Records(key)
 		todos := term2.Todo(key)
-		if len(r1) == 3 && len(r2) == 3 && !term2.RunState(key).Running && len(todos) == 1 {
-			if r2[0].Type != api.RecUser || r2[1].Type != api.RecOutbound || r2[1].Text != "interim progress" ||
-				r2[2].Type != api.RecMessage || r2[2].Msg.Content != "done: hello daemon" {
+		if len(r1) == 2 && len(r2) == 2 && !term2.RunState(key).Running && len(todos) == 1 {
+			if r2[0].Type != api.RecUser || r2[1].Type != api.RecMessage || r2[1].Msg.Content != "done: hello daemon" {
 				t.Fatalf("unexpected mirrored records in term2: %+v", r2)
 			}
 			return

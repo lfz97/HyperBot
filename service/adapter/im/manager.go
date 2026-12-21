@@ -205,15 +205,34 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return m, nil
 }
 
-var _ adapter.Adapter = (*Manager)(nil)
+var (
+	_ adapter.Adapter     = (*Manager)(nil)
+	_ api.OutboundHandler = (*Manager)(nil)
+)
 
 // Name 返回适配器名称。
 func (m *Manager) Name() string { return "im" }
 
+// CanDeliver 纯内存判定当前是否存在指向 key 且渠道仍存活的回邮绑定，供推理前动态过滤 send_message 工具。
+func (m *Manager) CanDeliver(key api.SessionKey) bool {
+	if m == nil {
+		return false
+	}
+	key = key.Normalize()
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	binding, ok := m.replyBindings[key]
+	hasChan := ok && m.channels[binding.ChannelID] != nil
+	m.mu.Unlock()
+	return hasChan
+}
+
 // Attach 将 IM 适配器订阅到 Port 的事件与出站管道，返回幂等注销函数。
 func (m *Manager) Attach() func() {
 	unsubEv := m.port.SubscribeEvents(m.handleEvent)
-	unsubOut := m.port.RegisterOutboundHandler(m.handleOutbound)
+	unsubOut := m.port.RegisterOutboundHandler(m)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -737,7 +756,7 @@ func (m *Manager) handleEvent(_ context.Context, ev api.GatewayEvent) {
 	}
 }
 
-func (m *Manager) handleOutbound(ctx context.Context, ev api.GatewayEvent) (api.OutboundResult, error) {
+func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.OutboundResult, error) {
 	if ev.Type != api.EventOutbound || ev.Outbound == nil {
 		return api.OutboundResult{Handled: false}, nil
 	}

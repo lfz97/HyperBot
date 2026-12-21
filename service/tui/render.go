@@ -88,15 +88,12 @@ func errView(text string, w int) string { return msgIndent.Render(errText(text, 
 
 func summaryView(text string, w int) string { return msgIndent.Render(summaryText(text, w-msgIndentW)) }
 
-func outboundView(text string, w int) string { return renderBody(text, w) }
-
 // boundaryViews 映射边界记录类型到对应的单块渲染函数。
 var boundaryViews = map[string]func(text string, w int) string{
-	api.RecUser:     userBlock,
-	api.RecOutbound: outboundView,
-	api.RecWarn:     warnView,
-	api.RecError:    errView,
-	api.RecSummary:  summaryView,
+	api.RecUser:    userBlock,
+	api.RecWarn:    warnView,
+	api.RecError:   errView,
+	api.RecSummary: summaryView,
 }
 
 // bufferToolCalls 合并增量或定稿工具调用参数至 toolBuf；定稿消息会覆盖流式片段，避免参数重复拼接。

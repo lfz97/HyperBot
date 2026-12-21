@@ -88,7 +88,7 @@ func (p *fakePort) Reload(string) error { return nil }
 func (p *fakePort) SubscribeEvents(func(context.Context, api.GatewayEvent)) func() {
 	return func() {}
 }
-func (p *fakePort) RegisterOutboundHandler(func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+func (p *fakePort) RegisterOutboundHandler(api.OutboundHandler) func() {
 	return func() {}
 }
 

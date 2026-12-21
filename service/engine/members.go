@@ -26,6 +26,7 @@ type agentRole struct {
 	extraTools  []tool.Tool
 	toolsets    []tool.ToolSet
 	skillRepo   skill.Repository
+	toolFilter  tool.FilterFunc
 	withGoal    bool
 	// 须通过 mainCallbacksWith/workerCallbacksWith 整体装配，避免回调相互覆盖
 	callbacks []llmagent.Option
@@ -74,6 +75,9 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, coun
 	}
 	if role.description != "" {
 		opts = append(opts, llmagent.WithDescription(role.description))
+	}
+	if role.toolFilter != nil {
+		opts = append(opts, llmagent.WithToolFilter(role.toolFilter))
 	}
 	if role.withGoal {
 		// 关闭扩展内置 guidance 注入，防止动态前置消息破坏前缀缓存
@@ -130,6 +134,7 @@ func (r *runtimeState) initMainAgentWith(modelConfig config.Model, counter model
 		extraTools:  extra,
 		toolsets:    r.builtinToolsets,
 		skillRepo:   r.mainSkillRepo(),
+		toolFilter:  r.toolFilter,
 		withGoal:    true,
 		callbacks:   r.mainCallbacksWith(modelConfig, counter),
 	}, modelConfig, counter)

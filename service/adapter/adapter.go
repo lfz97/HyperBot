@@ -10,9 +10,8 @@ import (
 // EventHandler 消费来自 Gateway 的统一异步事件（Record、TurnFinish、Notice 等）。
 type EventHandler func(ctx context.Context, ev api.GatewayEvent)
 
-// OutboundHandler 处理 Agent 经 send_message 发起的渠道无关出站消息。
-// 未命中本适配器归属会话时返回 api.OutboundResult{Handled: false}, nil，交由后续处理器或通用渲染兜底。
-type OutboundHandler func(ctx context.Context, ev api.GatewayEvent) (api.OutboundResult, error)
+// OutboundHandler 处理 Agent 经 send_message 发起的渠道无关出站消息与投递能力判定。
+type OutboundHandler = api.OutboundHandler
 
 // Port 定义适配器与核心 Gateway 交互的最小传输无关契约（同进程直连或远程客户端均可实现）。
 type Port interface {
@@ -22,7 +21,7 @@ type Port interface {
 	InterruptAndDrainQueued(key api.SessionKey) (recalled []string, interrupted bool)
 	Reload(agentID string) error
 	SubscribeEvents(handler func(context.Context, api.GatewayEvent)) func()
-	RegisterOutboundHandler(handler func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func()
+	RegisterOutboundHandler(handler api.OutboundHandler) func()
 }
 
 // Adapter 表示挂载在 HyperBot serve 常驻进程上的平权外围适配器（如 IM Bridge、未来的 Scheduler 等）。

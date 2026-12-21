@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -298,7 +300,7 @@ func (b *fakeBackend) emitAssistantAndFinish(key api.SessionKey, text string) {
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
 	r.version++
-	rec := api.Record{Type: api.RecOutbound, Text: text}
+	rec := api.Record{Type: api.RecMessage, Msg: &api.Message{Role: "assistant", Content: text}}
 	r.records = append(r.records, rec)
 	r.running = false
 	b.publishLocked(api.GatewayEvent{
@@ -665,13 +667,13 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 		return len(c2.Queued(key)) == 0
 	})
 
-	// 服务端发射 RecOutbound 并结束本轮 -> 两个客户端均立刻呈现 RecOutbound 与 Running=false。
+	// 服务端发射助手消息并结束本轮 -> 两个客户端均立刻呈现 RecMessage 与 Running=false。
 	backend.emitAssistantAndFinish(key, "progress update from agent")
-	waitCond(t, "both clients see outbound and idle", func() bool {
+	waitCond(t, "both clients see assistant message and idle", func() bool {
 		r1 := c1.Records(key)
 		r2 := c2.Records(key)
-		return len(r1) == 2 && r1[1].Type == api.RecOutbound && !c1.RunState(key).Running &&
-			len(r2) == 2 && r2[1].Text == "progress update from agent" && !c2.RunState(key).Running
+		return len(r1) == 2 && r1[1].Type == api.RecMessage && r1[1].Msg != nil && r1[1].Msg.Content == "progress update from agent" && !c1.RunState(key).Running &&
+			len(r2) == 2 && r2[1].Type == api.RecMessage && r2[1].Msg != nil && r2[1].Msg.Content == "progress update from agent" && !c2.RunState(key).Running
 	})
 
 	// CheckoutSession 触发 Reset 后，c2 自动重新水合历史与待办。
@@ -787,6 +789,108 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	// 确认 json.Marshal 对 GatewayEvent 兼容。
 	if _, err := json.Marshal(api.GatewayEvent{Type: api.EventCatalog}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type guardTestBackend struct {
+	*fakeBackend
+	bootstrapCalled bool
+	panicBootstrap  bool
+}
+
+func (b *guardTestBackend) Bootstrap() api.BootstrapState {
+	b.bootstrapCalled = true
+	if b.panicBootstrap {
+		panic("boom")
+	}
+	return b.fakeBackend.Bootstrap()
+}
+
+func TestGinServerMiddlewareValidationAndRecovery(t *testing.T) {
+	const token = "secret-daemon-token"
+	backend := &guardTestBackend{fakeBackend: newFakeBackend()}
+	h := NewServer(backend, token).Handler()
+
+	// 1. 未授权请求返回 401 且在进入 backend 前中止。
+	req := httptest.NewRequest(http.MethodGet, "/v1/bootstrap", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", rec.Code)
+	}
+	var errResp errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode 401 JSON: %v", err)
+	}
+	if errResp.Error != "unauthorized" {
+		t.Fatalf("unauthorized error = %q, want %q", errResp.Error, "unauthorized")
+	}
+	if backend.bootstrapCalled {
+		t.Fatal("unauthorized request must abort before hitting backend")
+	}
+
+	// 2. 畸形 JSON POST 返回 400。
+	req = httptest.NewRequest(http.MethodPost, "/v1/session/submit", strings.NewReader("{bad"))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON status = %d, want 400", rec.Code)
+	}
+	errResp = errorResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode 400 malformed JSON: %v", err)
+	}
+	if !strings.HasPrefix(errResp.Error, "invalid JSON request: ") {
+		t.Fatalf("malformed JSON error = %q, want prefix %q", errResp.Error, "invalid JSON request: ")
+	}
+
+	// 3. 超过 4 MiB 的 JSON POST 返回 400。
+	oversized := bytes.NewBufferString(`{"line":"`)
+	oversized.Grow((4 << 20) + 32)
+	oversized.Write(bytes.Repeat([]byte("a"), 4<<20))
+	oversized.WriteString(`"}`)
+	req = httptest.NewRequest(http.MethodPost, "/v1/session/submit", oversized)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized JSON status = %d, want 400", rec.Code)
+	}
+	errResp = errorResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode 400 oversized JSON: %v", err)
+	}
+	if !strings.HasPrefix(errResp.Error, "invalid JSON request: ") {
+		t.Fatalf("oversized JSON error = %q, want prefix %q", errResp.Error, "invalid JSON request: ")
+	}
+
+	// 4. 未知路径返回 404。
+	req = httptest.NewRequest(http.MethodGet, "/v1/does-not-exist", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown path status = %d, want 404", rec.Code)
+	}
+
+	// 5. Backend panic 被 Gin recovery 中间件捕获并返回 500 JSON，不崩溃。
+	backend.panicBootstrap = true
+	req = httptest.NewRequest(http.MethodGet, "/v1/bootstrap", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("panic status = %d, want 500", rec.Code)
+	}
+	errResp = errorResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("decode 500 JSON: %v", err)
+	}
+	if errResp.Error != "internal server error" {
+		t.Fatalf("panic error = %q, want %q", errResp.Error, "internal server error")
 	}
 }
 

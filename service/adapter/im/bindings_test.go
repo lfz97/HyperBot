@@ -129,16 +129,25 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	if hasDeleted {
 		t.Fatal("stale binding for removed channel must not be restored")
 	}
+	if !mgr2.CanDeliver(restoredKey) {
+		t.Fatalf("CanDeliver(%+v) = false, want true", restoredKey)
+	}
+	if mgr2.CanDeliver(staleKey) {
+		t.Fatalf("CanDeliver(%+v) = true, want false", staleKey)
+	}
+	if mgr2.CanDeliver(api.SessionKey{AgentID: "main", UserID: "tui", SessionID: "s1"}) {
+		t.Fatal("CanDeliver(unmatched tui key) = true, want false")
+	}
 
 	// 2a. 主动 send_message (EventOutbound) 命中恢复的绑定，主动发送且不携带过期 ReplyToMsgID。
-	res, err := mgr2.handleOutbound(context.Background(), api.GatewayEvent{
+	res, err := mgr2.Deliver(context.Background(), api.GatewayEvent{
 		Type:       api.EventOutbound,
 		SessionKey: restoredKey,
 		RequestID:  "sched-req-1",
 		Outbound:   &api.OutboundMessage{Text: "morning reminder"},
 	})
 	if err != nil || !res.Handled || res.Channel != "qq:102000099" {
-		t.Fatalf("proactive handleOutbound = (%+v, %v)", res, err)
+		t.Fatalf("proactive Deliver = (%+v, %v)", res, err)
 	}
 	out1 := waitMsg(t, ch2)
 	if out1.Text != "morning reminder" || out1.PeerID != "peer-u1" || out1.ReplyToMsgID != "" {

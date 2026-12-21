@@ -72,6 +72,7 @@ func (g *Gateway) newEngine(agentID string) Engine {
 	return g.factory(agentID, EngineOptions{
 		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
+		ToolFilter:    g.outboundToolFilter(agentID),
 	})
 }
 
@@ -83,6 +84,7 @@ func New(opts Options) *Gateway {
 			return engine.New(
 				engine.WithHostTools(eo.HostTools...),
 				engine.WithBuiltinSkills(eo.BuiltinSkills),
+				engine.WithToolFilter(eo.ToolFilter),
 			)
 		}
 	}
@@ -126,8 +128,13 @@ func (g *Gateway) SubscribeStream(buf int) (<-chan api.GatewayEvent, func()) {
 }
 
 // RegisterOutboundHandler 注册渠道无关的出站消息处理器（如 IM Adapter），返回幂等注销函数。
-func (g *Gateway) RegisterOutboundHandler(handler func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+func (g *Gateway) RegisterOutboundHandler(handler api.OutboundHandler) func() {
 	return g.bus.RegisterOutboundHandler(handler)
+}
+
+// CanDeliver 判断当前是否已注册能够向指定会话投递的出站适配器。
+func (g *Gateway) CanDeliver(key api.SessionKey) bool {
+	return g.bus.CanDeliver(key)
 }
 
 // SessionSnapshot 原子返回指定会话房间的水合只读快照。

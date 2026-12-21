@@ -73,6 +73,7 @@ type runtimeState struct {
 	agentPrompt       string
 	workerExtraPrompt string
 	hostTools         []tool.Tool
+	toolFilter        tool.FilterFunc
 
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository
@@ -110,6 +111,13 @@ type Option func(*Engine)
 func WithHostTools(tools ...tool.Tool) Option {
 	return func(e *Engine) {
 		e.runtime.hostTools = append([]tool.Tool(nil), tools...)
+	}
+}
+
+// WithToolFilter 注入主 agent 的按会话动态工具过滤器（如按出站能力隐藏 send_message），Worker 不受影响。
+func WithToolFilter(filter tool.FilterFunc) Option {
+	return func(e *Engine) {
+		e.runtime.toolFilter = filter
 	}
 }
 

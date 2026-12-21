@@ -15,12 +15,12 @@ type eventHandlerEntry struct {
 }
 
 type outboundHandlerEntry struct {
-	id uint64
-	fn func(context.Context, api.GatewayEvent) (api.OutboundResult, error)
+	id      uint64
+	handler api.OutboundHandler
 }
 
 // eventBus 为 Gateway 提供线程安全的统一事件广播与渠道无关出站路由。
-// 约束：Publish 与 PublishOutbound 在持锁期间仅分配序列号、非阻塞写入 stream 缓冲通道并拷贝处理器列表，
+// 约束：Publish、PublishOutbound 与 CanDeliver 在持锁期间仅分配序列号、非阻塞写入 stream 缓冲通道并拷贝处理器列表，
 // 同步回调函数一律在释放锁后调用，防止回调重入 Gateway 时引发死锁。
 type eventBus struct {
 	seq atomic.Uint64
@@ -102,7 +102,7 @@ func (b *eventBus) SubscribeStream(buf int) (<-chan api.GatewayEvent, func()) {
 	}
 }
 
-func (b *eventBus) RegisterOutboundHandler(handler func(context.Context, api.GatewayEvent) (api.OutboundResult, error)) func() {
+func (b *eventBus) RegisterOutboundHandler(handler api.OutboundHandler) func() {
 	if b == nil || handler == nil {
 		return func() {}
 	}
@@ -113,7 +113,7 @@ func (b *eventBus) RegisterOutboundHandler(handler func(context.Context, api.Gat
 	}
 	b.nextID++
 	id := b.nextID
-	b.outbounds = append(b.outbounds, outboundHandlerEntry{id: id, fn: handler})
+	b.outbounds = append(b.outbounds, outboundHandlerEntry{id: id, handler: handler})
 	b.mu.Unlock()
 
 	var once sync.Once
@@ -129,6 +129,30 @@ func (b *eventBus) RegisterOutboundHandler(handler func(context.Context, api.Gat
 			b.mu.Unlock()
 		})
 	}
+}
+
+func (b *eventBus) CanDeliver(key api.SessionKey) bool {
+	key = key.Normalize()
+	if b == nil || key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
+		return false
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return false
+	}
+	handlers := make([]api.OutboundHandler, len(b.outbounds))
+	for i, entry := range b.outbounds {
+		handlers[i] = entry.handler
+	}
+	b.mu.Unlock()
+
+	for _, h := range handlers {
+		if h.CanDeliver(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *eventBus) Publish(ev api.GatewayEvent) {
@@ -179,14 +203,14 @@ func (b *eventBus) PublishOutbound(ctx context.Context, ev api.GatewayEvent) (ap
 		default:
 		}
 	}
-	handlers := make([]func(context.Context, api.GatewayEvent) (api.OutboundResult, error), len(b.outbounds))
+	handlers := make([]api.OutboundHandler, len(b.outbounds))
 	for i, entry := range b.outbounds {
-		handlers[i] = entry.fn
+		handlers[i] = entry.handler
 	}
 	b.mu.Unlock()
 
-	for _, fn := range handlers {
-		res, err := fn(ctx, ev)
+	for _, h := range handlers {
+		res, err := h.Deliver(ctx, ev)
 		if err != nil {
 			return res, err
 		}

@@ -11,10 +11,10 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/taskrun"
+	"HyperBot/service/logx"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
-	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/session"
@@ -147,6 +147,11 @@ func New(opts ...Option) *Engine {
 	return e
 }
 
+// agentContext 将当前 Engine 的稳定 agentID 写入 ctx，供上下文日志分流至 logs/agents/<agent-id>.log。
+func (r *runtimeState) agentContext(ctx context.Context) context.Context {
+	return logx.WithAgentID(ctx, r.agentID)
+}
+
 // Start 使用注入的配置快照一次性装配常驻基础设施并完成首次模型装配；
 // 结构性变更（MCP/技能/人设等）由上层重建新 Engine，纯模型切换走 UpdateModel 原地热换。
 func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []Notice, error) {
@@ -164,13 +169,22 @@ func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []
 	}
 
 	cloned := cfg.Clone()
+	agentID := strings.TrimSpace(cloned.AgentID)
+	if agentID == "" {
+		agentID = e.runtime.agentID
+	}
+	ctx = logx.WithAgentID(ctx, agentID)
 	notices, err := e.runtime.initWithConfig(ctx, cloned)
 	if err != nil {
+		logx.Agent(agentID).Errorf("engine start failed: %v", err)
 		e.runtime.close()
 		return RuntimeInfo{}, notices, err
 	}
 	e.ready.Store(true)
-	return e.runtime.runtimeInfo(), notices, nil
+	info := e.runtime.runtimeInfo()
+	logx.Agent(e.runtime.agentID).Infof("engine started: model=%s workspace=%s mcp=%d skills=%d",
+		info.Model, info.CWD, info.MCP, info.Skills)
+	return info, notices, nil
 }
 
 // UpdateModel 在进程内纯内存热替换当前 Engine 的模型层：
@@ -184,9 +198,12 @@ func (e *Engine) UpdateModel(m config.Model) (RuntimeInfo, error) {
 	e.runtime.modelMu.Lock()
 	defer e.runtime.modelMu.Unlock()
 	if err := e.runtime.applyModel(m); err != nil {
+		logx.Agent(e.runtime.agentID).Warnf("engine update model failed (model=%s): %v", m.Model, err)
 		return RuntimeInfo{}, err
 	}
-	return e.runtime.runtimeInfo(), nil
+	info := e.runtime.runtimeInfo()
+	logx.Agent(e.runtime.agentID).Infof("engine model hot-swapped: model=%s api_type=%s", m.Model, m.APIType)
+	return info, nil
 }
 
 func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
@@ -285,6 +302,7 @@ func (r *runtimeState) close() {
 // Shutdown 幂等：先取消并等待全部在途 run，再关闭运行时服务。
 func (e *Engine) Shutdown() {
 	e.shutdownOnce.Do(func() {
+		agentLog := logx.Agent(e.runtime.agentID)
 		cancelled := e.runs.beginShutdownAndCancelAll()
 		if r := e.runtime.agentRunner; r != nil {
 			for _, ar := range cancelled {
@@ -292,11 +310,12 @@ func (e *Engine) Shutdown() {
 			}
 		}
 		if !e.runs.wait(turnShutdownTimeout) {
-			log.Default.Warnf("shutdown: in-flight turn did not stop within %s", turnShutdownTimeout)
+			agentLog.Warnf("shutdown: in-flight turn did not stop within %s", turnShutdownTimeout)
 		}
 
 		// 只关不清：回调可能晚于 turn 退出继续读运行时资产。
 		e.runtime.close()
+		agentLog.Infof("engine shutdown complete: cancelled=%d", len(cancelled))
 	})
 }
 
@@ -311,7 +330,7 @@ func (e *Engine) prepareSessionCall(ctx context.Context, userID string) (context
 	if e.runtime.config.Load() == nil || e.runtime.sessionService == nil {
 		return nil, "", ErrEngineNotReady
 	}
-	return ctx, userID, nil
+	return e.runtime.agentContext(ctx), userID, nil
 }
 
 // StartGoal 为指定用户与会话设置活动目标。

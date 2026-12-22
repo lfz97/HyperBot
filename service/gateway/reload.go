@@ -9,6 +9,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
+	"HyperBot/service/logx"
 )
 
 var (
@@ -209,6 +210,7 @@ func (g *Gateway) Reload(agentID string) error {
 
 	cfg, err := g.store.reloadFromDisk(accept)
 	if err != nil {
+		logx.Gateway().Warnf("reload failed: target=%q err=%v", agentID, err)
 		if errors.Is(err, errReloadAgentNotFound) {
 			g.setGlobalNotice(engine.Notice{
 				Kind:   engine.NoticeWarning,
@@ -227,6 +229,7 @@ func (g *Gateway) Reload(agentID string) error {
 
 	_, inNew := cfg.Agents[agentID]
 	if err := g.evictAgentsLocked(cfg, evictIDs, evictAll); err != nil {
+		logx.Gateway().Warnf("reload evict failed: target=%q err=%v", agentID, err)
 		var busyErr *agentsBusyError
 		if errors.As(err, &busyErr) {
 			return g.rejectBusyAgents(api.NoticeCodeBusyReload, "/reload", busyErr.ids)
@@ -238,6 +241,8 @@ func (g *Gateway) Reload(agentID string) error {
 		})
 		return err
 	}
+
+	logx.Gateway().Infof("reload succeeded: target=%q agents=%v warnings=%d", agentID, sortedAgentIDs(cfg.Agents), len(g.store.Warnings()))
 
 	if warnings := g.store.Warnings(); len(warnings) > 0 {
 		g.setGlobalNotice(agentIgnoredNotice(warnings))

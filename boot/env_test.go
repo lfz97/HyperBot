@@ -1,80 +1,158 @@
 package boot
 
 import (
+	"context"
 	stdlog "log"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"HyperBot/service/adapter/im"
+	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/logx"
+	"HyperBot/service/tui"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
 
-func TestPrepareProcessEnvFirstRunCreatesSkillsWithoutConfig(t *testing.T) {
-	const helperEnv = "HYPERBOT_TEST_PREPARE_ENV_FIRST_RUN"
-	if os.Getenv(helperEnv) == "1" {
-		env, err := PrepareProcessEnv()
-		if err != nil {
-			t.Fatalf("PrepareProcessEnv() error = %v", err)
-		}
-		defer env.Close()
-
-		if _, err := os.Stat(env.ConfigPath); !os.IsNotExist(err) {
-			t.Fatalf("首启不得写出半成品 gateway.json，stat err = %v", err)
-		}
-		wantCfg := filepath.Join(env.ExeDir, gateway.DefaultConfigFolder, gateway.DefaultConfigFile)
-		if env.ConfigPath != wantCfg {
-			t.Fatalf("ConfigPath = %q, want %q", env.ConfigPath, wantCfg)
-		}
-		wantSkills := filepath.Join(env.ExeDir, gateway.DefaultConfigFolder, gateway.DefaultSkillsFolder)
-		if env.SkillsDir != wantSkills {
-			t.Fatalf("SkillsDir = %q, want %q", env.SkillsDir, wantSkills)
-		}
-		info, err := os.Stat(env.SkillsDir)
-		if err != nil {
-			t.Fatalf("首启应创建 skills 目录: %v", err)
-		}
-		if !info.IsDir() {
-			t.Fatalf("SkillsDir %q 不是目录", env.SkillsDir)
-		}
-		wantOut := filepath.Join(env.ExeDir, gateway.DefaultOutputFolder)
-		if env.OutputDir != wantOut {
-			t.Fatalf("OutputDir = %q, want %q", env.OutputDir, wantOut)
-		}
-		return
+func TestResolveHomeDirDefaultAndEnvOverride(t *testing.T) {
+	t.Setenv(EnvHomeDir, "")
+	gotDefault, err := ResolveHomeDir()
+	if err != nil {
+		t.Fatalf("ResolveHomeDir() default error = %v", err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	wantDefault := filepath.Join(userHome, gateway.DefaultConfigFolder)
+	if gotDefault != wantDefault {
+		t.Fatalf("default HomeDir = %q, want %q", gotDefault, wantDefault)
 	}
 
-	// 复制测试二进制到临时目录运行子进程，使 os.Executable 指向隔离目录
-	exePath, err := os.Executable()
+	custom := filepath.Join(t.TempDir(), "custom-home")
+	t.Setenv(EnvHomeDir, custom)
+	gotCustom, err := ResolveHomeDir()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ResolveHomeDir() custom error = %v", err)
 	}
-	binary, err := os.ReadFile(exePath)
+	if gotCustom != custom {
+		t.Fatalf("custom HomeDir = %q, want %q", gotCustom, custom)
+	}
+
+	t.Setenv(EnvHomeDir, "~/hyperbot-alt")
+	gotTilde, err := ResolveHomeDir()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ResolveHomeDir() tilde error = %v", err)
 	}
-	exeCopy := filepath.Join(t.TempDir(), filepath.Base(exePath))
-	if err := os.WriteFile(exeCopy, binary, 0o755); err != nil {
-		t.Fatal(err)
+	wantTilde := filepath.Join(userHome, "hyperbot-alt")
+	if gotTilde != wantTilde {
+		t.Fatalf("tilde HomeDir = %q, want %q", gotTilde, wantTilde)
 	}
-	cmd := exec.Command(exeCopy, "-test.run=^TestPrepareProcessEnvFirstRunCreatesSkillsWithoutConfig$")
-	cmd.Env = append(os.Environ(), helperEnv+"=1")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("首启子进程失败: %v\n%s", err, output)
+}
+
+func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".hyperbot")
+	t.Setenv(EnvHomeDir, home)
+	t.Setenv(EnvLogLevel, "debug")
+
+	env, err := PrepareProcessEnvForMode(logx.ModeDaemon)
+	if err != nil {
+		t.Fatalf("PrepareProcessEnvForMode(daemon) error = %v", err)
+	}
+
+	if _, err := os.Stat(env.ConfigPath); !os.IsNotExist(err) {
+		t.Fatalf("首启不得写出半成品 gateway.json，stat err = %v", err)
+	}
+	if env.HomeDir != home || env.ConfigDir != home {
+		t.Fatalf("HomeDir/ConfigDir = (%q, %q), want %q", env.HomeDir, env.ConfigDir, home)
+	}
+	if env.ConfigPath != filepath.Join(home, gateway.DefaultConfigFile) {
+		t.Fatalf("ConfigPath = %q", env.ConfigPath)
+	}
+	if env.ServeCfgPath != filepath.Join(home, daemon.DefaultServeConfigFile) {
+		t.Fatalf("ServeCfgPath = %q", env.ServeCfgPath)
+	}
+	if env.TUICfgPath != filepath.Join(home, tui.DefaultConfigFile) {
+		t.Fatalf("TUICfgPath = %q", env.TUICfgPath)
+	}
+	if env.DaemonInfoPath != filepath.Join(home, gateway.DefaultStateFolder, daemon.DefaultDaemonFile) {
+		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
+	}
+	if env.IMBindingsPath != filepath.Join(home, gateway.DefaultStateFolder, im.DefaultBindingsFile) {
+		t.Fatalf("IMBindingsPath = %q", env.IMBindingsPath)
+	}
+	if env.CacheDir != filepath.Join(home, gateway.DefaultCacheFolder) || env.OutputDir != env.CacheDir {
+		t.Fatalf("CacheDir/OutputDir = (%q, %q)", env.CacheDir, env.OutputDir)
+	}
+	for _, dir := range []string{env.SkillsDir, env.StateDir, env.CacheDir, env.LogsDir} {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected directory %q to exist (err=%v)", dir, err)
+		}
+	}
+
+	// 验证框架全局日志进 daemon.log，而带 agentID 的上下文日志自动分流进 logs/agents/<id>.log。
+	log.Infof("framework-global-line")
+	log.InfofContext(logx.WithAgentID(context.Background(), "alpha"), "agent-alpha-compaction-line")
+	logx.Adapter().Infof("adapter-im-line")
+	env.Close()
+
+	daemonBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.DaemonLogFile))
+	if err != nil {
+		t.Fatalf("read daemon.log: %v", err)
+	}
+	if !strings.Contains(string(daemonBytes), "framework-global-line") {
+		t.Errorf("daemon.log missing framework-global-line:\n%s", string(daemonBytes))
+	}
+	if strings.Contains(string(daemonBytes), "agent-alpha-compaction-line") {
+		t.Errorf("agent-scoped context log must not leak into daemon.log:\n%s", string(daemonBytes))
+	}
+
+	alphaBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.AgentsDirName, "alpha.log"))
+	if err != nil {
+		t.Fatalf("read agents/alpha.log: %v", err)
+	}
+	if !strings.Contains(string(alphaBytes), "agent-alpha-compaction-line") || !strings.Contains(string(alphaBytes), `"agent": "alpha"`) {
+		t.Errorf("agents/alpha.log unexpected:\n%s", string(alphaBytes))
+	}
+
+	adapterBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.AdapterLogFile))
+	if err != nil {
+		t.Fatalf("read adapter.log: %v", err)
+	}
+	if !strings.Contains(string(adapterBytes), "adapter-im-line") {
+		t.Errorf("adapter.log missing adapter-im-line:\n%s", string(adapterBytes))
+	}
+}
+
+func TestPrepareProcessEnvTUIModeIsolatesLogAndSkipsDaemonDirs(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".hyperbot")
+	t.Setenv(EnvHomeDir, home)
+
+	env, err := PrepareProcessEnvForMode(logx.ModeTUI)
+	if err != nil {
+		t.Fatalf("PrepareProcessEnvForMode(tui) error = %v", err)
+	}
+	logx.TUI().Infof("tui-only-line")
+	env.Close()
+
+	if _, err := os.Stat(filepath.Join(env.LogsDir, logx.TUILogFile)); err != nil {
+		t.Fatalf("tui.log missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(env.LogsDir, logx.DaemonLogFile)); !os.IsNotExist(err) {
+		t.Fatalf("TUI mode must not create daemon.log, stat err=%v", err)
+	}
+	if _, err := os.Stat(env.SkillsDir); !os.IsNotExist(err) {
+		t.Fatalf("TUI mode must not create daemon skills dir, stat err=%v", err)
 	}
 }
 
 func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
-	oldDefault, oldContext, oldStd := log.Default, log.ContextDefault, stdlog.Writer()
-	defer func() {
-		log.Default, log.ContextDefault = oldDefault, oldContext
-		stdlog.SetOutput(oldStd)
-	}()
-
 	// 用普通文件作父路径以触发 ENOTDIR，避免 root 下只读目录权限测试失效
 	tmp := t.TempDir()
 	parent := filepath.Join(tmp, "notadir")
@@ -82,11 +160,12 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := &ProcessEnv{ConfigDir: parent}
-	env.redirectFrameworkLog()
+	env := &ProcessEnv{ConfigDir: parent, LogsDir: filepath.Join(parent, gateway.DefaultLogsFolder)}
+	env.redirectFrameworkLog(logx.ModeDaemon)
+	defer env.Close()
 
-	if env.LogFile != nil {
-		t.Fatalf("LogFile 应保持 nil（打开失败时无句柄可持有），got %v", env.LogFile)
+	if env.LogManager == nil || env.LogManager.OpenErr() == nil {
+		t.Fatalf("打开失败时 LogManager.OpenErr() 应非 nil")
 	}
 	if len(env.Notices) != 1 || env.Notices[0].Kind != engine.NoticeWarning || env.Notices[0].Code != "boot_log_unwritable" {
 		t.Fatalf("打开失败应推送 1 条 boot_log_unwritable warning notice，got %+v", env.Notices)

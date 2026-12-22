@@ -1,140 +1,289 @@
 package boot
 
 import (
+	"context"
 	"fmt"
-	"io"
 	stdlog "log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
+	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
+	"HyperBot/service/logx"
+	"HyperBot/service/tui"
 
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
+	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	mcp "trpc.group/trpc-go/trpc-mcp-go"
 )
 
-// ProcessEnv 保存进程级启动目录、日志句柄与非致命启动提示。
+const (
+	// EnvHomeDir 允许通过环境变量覆盖默认的 ~/.hyperbot/ 根目录。
+	EnvHomeDir = "HYPERBOT_HOME"
+	// EnvLogLevel 允许通过环境变量覆盖默认日志级别（debug/info/warn/error）。
+	EnvLogLevel = "HYPERBOT_LOG_LEVEL"
+)
+
+// ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
-	CWD        string
-	ExeDir     string
-	ConfigDir  string
-	ConfigPath string
-	SkillsDir  string
-	OutputDir  string
-	LogFile    *os.File
-	Notices    []engine.Notice
+	CWD            string
+	ExeDir         string
+	HomeDir        string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	ConfigDir      string // 与 HomeDir 一致
+	ConfigPath     string // <HomeDir>/gateway.json
+	ServeCfgPath   string // <HomeDir>/serve.json
+	TUICfgPath     string // <HomeDir>/tui.json
+	SkillsDir      string // <HomeDir>/skills
+	StateDir       string // <HomeDir>/state
+	DaemonInfoPath string // <HomeDir>/state/daemon.json
+	IMBindingsPath string // <HomeDir>/state/im-reply-bindings.json
+	CacheDir       string // <HomeDir>/cache
+	OutputDir      string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
+	LogsDir        string // <HomeDir>/logs
+	LogManager     *logx.Manager
+	Notices        []engine.Notice
+
+	restoreLog func()
 }
 
-// PrepareProcessEnv 初始化可执行文件旁边的配置目录、技能目录并重定向进程全局日志。
+// ResolveHomeDir 解析 HyperBot 单一根目录：优先取 HYPERBOT_HOME 环境变量，默认落至 ~/.hyperbot。
+func ResolveHomeDir() (string, error) {
+	if raw := strings.TrimSpace(os.Getenv(EnvHomeDir)); raw != "" {
+		if raw == "~" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("failed to resolve home directory for %s: %w", EnvHomeDir, err)
+			}
+			return filepath.Clean(home), nil
+		}
+		if strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("failed to resolve home directory for %s: %w", EnvHomeDir, err)
+			}
+			return filepath.Clean(filepath.Join(home, raw[2:])), nil
+		}
+		return filepath.Clean(raw), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve user home directory: %w", err)
+	}
+	return filepath.Join(home, gateway.DefaultConfigFolder), nil
+}
+
+// PrepareProcessEnv 按 Daemon 模式初始化 ~/.hyperbot（或 HYPERBOT_HOME）目录结构并重定向进程日志。
 // 不会自动写入 gateway.json，缺省配置由上层 Gateway 引导创建。
 func PrepareProcessEnv() (*ProcessEnv, error) {
+	return PrepareProcessEnvForMode(logx.ModeDaemon)
+}
+
+// PrepareProcessEnvForMode 按指定进程模式（Daemon / TUI）初始化目录与隔离日志。
+func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
+	if mode != logx.ModeTUI {
+		mode = logx.ModeDaemon
+	}
 	env := &ProcessEnv{}
 
-	exePath, err := os.Executable()
+	homeDir, err := ResolveHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get executable directory: %w", err)
+		return nil, err
 	}
-	env.ExeDir = filepath.Dir(exePath)
+	env.HomeDir = homeDir
+	env.ConfigDir = homeDir
 
-	// Getwd 失败时回退到 ExeDir，保证 CWD 非空
+	if exePath, err := os.Executable(); err == nil {
+		env.ExeDir = filepath.Dir(exePath)
+	}
+	// Getwd 失败时回退到 HomeDir，保证 CWD 非空
 	env.CWD, err = os.Getwd()
 	if err != nil {
-		env.CWD = env.ExeDir
+		env.CWD = env.HomeDir
 	}
 
-	env.ConfigDir = filepath.Join(env.ExeDir, gateway.DefaultConfigFolder)
-	if _, err := os.Stat(env.ConfigDir); err != nil {
+	env.ConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
+	env.ServeCfgPath = filepath.Join(env.HomeDir, daemon.DefaultServeConfigFile)
+	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
+	env.SkillsDir = filepath.Join(env.HomeDir, gateway.DefaultSkillsFolder)
+	env.StateDir = filepath.Join(env.HomeDir, gateway.DefaultStateFolder)
+	env.DaemonInfoPath = filepath.Join(env.StateDir, daemon.DefaultDaemonFile)
+	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
+	env.CacheDir = filepath.Join(env.HomeDir, gateway.DefaultCacheFolder)
+	env.OutputDir = env.CacheDir
+	env.LogsDir = filepath.Join(env.HomeDir, gateway.DefaultLogsFolder)
+
+	if _, err := os.Stat(env.HomeDir); err != nil {
 		if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("failed to check config directory: %w", err)
+			return nil, fmt.Errorf("failed to check home directory: %w", err)
 		}
-		if err := os.MkdirAll(env.ConfigDir, os.ModePerm); err != nil {
-			return nil, fmt.Errorf("failed to create default config directory: %w", err)
+		if err := os.MkdirAll(env.HomeDir, 0o755); err != nil {
+			return nil, fmt.Errorf("failed to create home directory: %w", err)
 		}
-		env.Notices = append(env.Notices, engine.Notice{
-			Kind:  engine.NoticeSuccess,
-			Code:  api.NoticeCodeBootConfigFolderCreated,
-			SetAt: time.Now(),
-		})
+		if mode == logx.ModeDaemon {
+			env.Notices = append(env.Notices, engine.Notice{
+				Kind:  engine.NoticeSuccess,
+				Code:  api.NoticeCodeBootConfigFolderCreated,
+				SetAt: time.Now(),
+			})
+		}
 	}
 
-	// 尽早重定向框架与标准库日志，防止启动期日志污染 TUI 终端
-	env.redirectFrameworkLog()
+	// 尽早重定向框架与标准库日志，防止启动期日志污染 TUI 终端并隔离 Daemon / TUI 日志文件
+	env.redirectFrameworkLog(mode)
 
-	env.SkillsDir = filepath.Join(env.ConfigDir, gateway.DefaultSkillsFolder)
-	if _, err := os.Stat(env.SkillsDir); err != nil {
-		if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("failed to check skills directory: %w", err)
+	if mode == logx.ModeDaemon {
+		if _, err := os.Stat(env.SkillsDir); err != nil {
+			if !os.IsNotExist(err) {
+				env.Close()
+				return nil, fmt.Errorf("failed to check skills directory: %w", err)
+			}
+			if err := os.MkdirAll(env.SkillsDir, 0o755); err != nil {
+				env.Close()
+				return nil, fmt.Errorf("failed to create default skills directory: %w", err)
+			}
+			env.Notices = append(env.Notices, engine.Notice{
+				Kind:  engine.NoticeSuccess,
+				Code:  api.NoticeCodeBootSkillsFolderCreated,
+				SetAt: time.Now(),
+			})
 		}
-		if err := os.MkdirAll(env.SkillsDir, os.ModePerm); err != nil {
-			return nil, fmt.Errorf("failed to create default skills directory: %w", err)
+		if err := os.MkdirAll(env.StateDir, 0o755); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create state directory: %w", err)
 		}
-		env.Notices = append(env.Notices, engine.Notice{
-			Kind:  engine.NoticeSuccess,
-			Code:  api.NoticeCodeBootSkillsFolderCreated,
-			SetAt: time.Now(),
-		})
+		if err := os.MkdirAll(env.CacheDir, 0o755); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create cache directory: %w", err)
+		}
 	}
 
-	env.ConfigPath = filepath.Join(env.ConfigDir, gateway.DefaultConfigFile)
-	env.OutputDir = filepath.Join(env.ExeDir, gateway.DefaultOutputFolder)
 	return env, nil
 }
 
-// Close 安全关闭日志文件句柄。
+// Close 安全还原全局日志钩子并关闭已打开的轮转日志文件。
 func (e *ProcessEnv) Close() {
-	if e == nil || e.LogFile == nil {
+	if e == nil {
 		return
 	}
-	_ = e.LogFile.Close()
-	e.LogFile = nil
+	if e.restoreLog != nil {
+		restore := e.restoreLog
+		e.restoreLog = nil
+		restore()
+	}
+	if e.LogManager != nil {
+		_ = e.LogManager.Close()
+		e.LogManager = nil
+	}
 }
 
-// redirectFrameworkLog 将框架、MCP 及标准库日志重定向至日志文件，打开失败时丢弃以避免污染 TUI。
-func (e *ProcessEnv) redirectFrameworkLog() {
-	logPath := filepath.Join(e.ConfigDir, gateway.DefaultLogFile)
-	sink := zapcore.AddSync(io.Discard)
-	if logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
-		e.LogFile = logFile
-		sink = zapcore.AddSync(logFile)
-	} else {
+// redirectFrameworkLog 安装进程级轮转日志管理器，并将 trpc-agent-go、MCP 及标准库日志路由至对应文件。
+// 打开失败时自动降级到 io.Discard 并推送告警通知，避免污染终端。
+func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
+	logsDir := strings.TrimSpace(e.LogsDir)
+	if logsDir == "" && strings.TrimSpace(e.ConfigDir) != "" {
+		logsDir = filepath.Join(e.ConfigDir, gateway.DefaultLogsFolder)
+		e.LogsDir = logsDir
+	}
+
+	mgr := logx.NewManager(logx.Options{
+		LogsDir: logsDir,
+		Mode:    mode,
+		Level:   os.Getenv(EnvLogLevel),
+	})
+	e.LogManager = mgr
+	if mgr.OpenErr() != nil {
 		e.Notices = append(e.Notices, engine.Notice{
 			Kind:  engine.NoticeWarning,
 			Code:  api.NoticeCodeBootLogUnwritable,
 			SetAt: time.Now(),
 		})
 	}
-	encoderCfg := zapcore.EncoderConfig{
-		TimeKey:        "ts",
-		LevelKey:       "lvl",
-		NameKey:        "name",
-		CallerKey:      "caller",
-		MessageKey:     "message",
-		StacktraceKey:  "stacktrace",
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeLevel:    zapcore.CapitalLevelEncoder,
-		EncodeTime:     zapcore.RFC3339TimeEncoder,
-		EncodeDuration: zapcore.SecondsDurationEncoder,
-		EncodeCaller:   zapcore.ShortCallerEncoder,
+
+	prevMgr := logx.SetDefault(mgr)
+	prevDefault := log.Default
+	prevContextDefault := log.ContextDefault
+	prevDebugCtx := log.DebugContext
+	prevDebugfCtx := log.DebugfContext
+	prevInfoCtx := log.InfoContext
+	prevInfofCtx := log.InfofContext
+	prevWarnCtx := log.WarnContext
+	prevWarnfCtx := log.WarnfContext
+	prevErrorCtx := log.ErrorContext
+	prevErrorfCtx := log.ErrorfContext
+	prevFatalCtx := log.FatalContext
+	prevFatalfCtx := log.FatalfContext
+	prevTracefCtx := log.TracefContext
+	prevStdOut := stdlog.Writer()
+
+	routeCtx := func(ctx context.Context) *zap.SugaredLogger {
+		if id := resolveAgentIDFromContext(ctx); id != "" {
+			return mgr.AgentForFramework(id)
+		}
+		return mgr.Framework()
 	}
-	core := zapcore.NewCore(
-		zapcore.NewConsoleEncoder(encoderCfg),
-		sink,
-		zapcore.DebugLevel,
-	)
-	fileLogger := zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1)).Sugar()
-	log.Default = fileLogger
-	log.ContextDefault = fileLogger
 
-	mcp.SetDefaultLogger(fileLogger)
+	log.Default = mgr.Framework()
+	log.ContextDefault = mgr.Framework()
+	log.DebugContext = func(ctx context.Context, args ...any) { routeCtx(ctx).Debug(args...) }
+	log.DebugfContext = func(ctx context.Context, format string, args ...any) { routeCtx(ctx).Debugf(format, args...) }
+	log.InfoContext = func(ctx context.Context, args ...any) { routeCtx(ctx).Info(args...) }
+	log.InfofContext = func(ctx context.Context, format string, args ...any) { routeCtx(ctx).Infof(format, args...) }
+	log.WarnContext = func(ctx context.Context, args ...any) { routeCtx(ctx).Warn(args...) }
+	log.WarnfContext = func(ctx context.Context, format string, args ...any) { routeCtx(ctx).Warnf(format, args...) }
+	log.ErrorContext = func(ctx context.Context, args ...any) { routeCtx(ctx).Error(args...) }
+	log.ErrorfContext = func(ctx context.Context, format string, args ...any) { routeCtx(ctx).Errorf(format, args...) }
+	log.FatalContext = func(ctx context.Context, args ...any) { routeCtx(ctx).Fatal(args...) }
+	log.FatalfContext = func(ctx context.Context, format string, args ...any) { routeCtx(ctx).Fatalf(format, args...) }
+	log.TracefContext = func(ctx context.Context, format string, args ...any) {
+		if !log.IsTraceEnabled() {
+			return
+		}
+		routeCtx(ctx).Debugf("[TRACE] "+format, args...)
+	}
 
-	stdlog.SetOutput(sink)
+	mcp.SetDefaultLogger(mgr.MCP())
+	stdlog.SetOutput(mgr.StdLogWriter())
+
+	e.restoreLog = func() {
+		logx.SetDefault(prevMgr)
+		log.Default = prevDefault
+		log.ContextDefault = prevContextDefault
+		log.DebugContext = prevDebugCtx
+		log.DebugfContext = prevDebugfCtx
+		log.InfoContext = prevInfoCtx
+		log.InfofContext = prevInfofCtx
+		log.WarnContext = prevWarnCtx
+		log.WarnfContext = prevWarnfCtx
+		log.ErrorContext = prevErrorCtx
+		log.ErrorfContext = prevErrorfCtx
+		log.FatalContext = prevFatalCtx
+		log.FatalfContext = prevFatalfCtx
+		log.TracefContext = prevTracefCtx
+		stdlog.SetOutput(prevStdOut)
+	}
+}
+
+func resolveAgentIDFromContext(ctx context.Context) string {
+	if id := logx.AgentIDFromContext(ctx); id != "" {
+		return id
+	}
+	if ctx == nil {
+		return ""
+	}
+	if inv, ok := agent.InvocationFromContext(ctx); ok && inv != nil {
+		if inv.Session != nil && strings.TrimSpace(inv.Session.AppName) != "" {
+			return strings.TrimSpace(inv.Session.AppName)
+		}
+	}
+	return ""
 }
 
 // StartObservability 在进程级初始化可观测性服务（每进程至多调用一次），失败时软告警降级。

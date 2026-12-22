@@ -24,13 +24,13 @@ const (
 
 var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// ServeConfig 描述持久化于 .hyperbot/serve.json 的常驻 Daemon 监听地址与鉴权令牌配置。
+// ServeConfig 描述持久化于 <HYPERBOT_HOME>/serve.json 的常驻 Daemon 监听地址与鉴权令牌配置。
 type ServeConfig struct {
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
 }
 
-// DaemonInfo 描述运行中的 HyperBot serve 控制面发现元数据（落盘于 .hyperbot/daemon.json）。
+// DaemonInfo 描述运行中的 HyperBot serve 控制面发现元数据（落盘于 <HYPERBOT_HOME>/state/daemon.json）。
 type DaemonInfo struct {
 	PID       int       `json:"pid"`
 	Addr      string    `json:"addr"`

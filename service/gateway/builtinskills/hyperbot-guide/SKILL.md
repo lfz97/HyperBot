@@ -1,6 +1,6 @@
 ---
 name: hyperbot-guide
-description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md / WORKER.md), read-only hyperbot.log troubleshooting, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
+description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md / WORKER.md), read-only logs/ troubleshooting (daemon.log, adapter.log, tui.log, agents/<id>.log), and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
 ---
 
 # HyperBot Host & Runtime Guide
@@ -52,11 +52,13 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
 ## 3. Troubleshooting & TUI Commands
 
 - **Source Repository**: `https://github.com/lfz97/HyperBot`
-- **Read-only log troubleshooting** (inspect `<config_dir>/hyperbot.log` with `read_file` or `grep`):
-  - Check `config_reload_failed` or `agent_ignored` warnings, model/API or Langfuse errors, and MCP connection/timeout failures.
-  - Check context compaction outcomes:
-    `grep "Pre-LLM context compaction result" <config_dir>/hyperbot.log`
+- **Read-only log troubleshooting** (all logs under `<config_dir>/logs/` are size-rotated and can be inspected with `read_file` or `grep`):
+  - `<config_dir>/logs/agents/<agent-id>.log` — per-agent turn lifecycle, `[MEMORY]` recalls, `[MAXTOKENS]` clamping, worker/context framework logs, and context compaction outcomes:
+    `grep "Pre-LLM context compaction result" <config_dir>/logs/agents/<agent-id>.log`
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).
+  - `<config_dir>/logs/daemon.log` — Daemon HTTP/SSE control plane, Gateway reload / `agent_ignored` warnings, Langfuse telemetry, and global MCP logs.
+  - `<config_dir>/logs/adapter.log` — IM adapter (QQ / Telegram) inbound/outbound, allowlist hot-reload, and attachment download logs.
+  - `<config_dir>/logs/tui.log` — TUI client attach/detach and SSE reconnect logs.
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.

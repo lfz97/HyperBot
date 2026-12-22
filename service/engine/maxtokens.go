@@ -41,7 +41,7 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 	if len(req.Messages) > 0 {
 		n, err := cfg.Counter.CountTokensRange(ctx, req.Messages, 0, len(req.Messages))
 		if err != nil {
-			log.Warnf("[MAXTOKENS] message token count failed, skip clamp: %v", err)
+			log.WarnfContext(ctx, "[MAXTOKENS] message token count failed, skip clamp: %v", err)
 			return
 		}
 		inputTokens = n
@@ -51,7 +51,7 @@ func clampMaxTokens(ctx context.Context, req *model.Request, cfg *TokenClampConf
 
 	ceiling := cfg.ContextWindow - inputTokens - clampSummaryReserveTokens - clampBufferTokens
 	if ceiling < clampMinViableTokens {
-		log.Warnf("[MAXTOKENS] input %d near window %d, clamp to floor %d",
+		log.WarnfContext(ctx, "[MAXTOKENS] input %d near window %d, clamp to floor %d",
 			inputTokens, cfg.ContextWindow, clampMinViableTokens)
 		ceiling = clampMinViableTokens
 	} else if cfg.CfgMaxTokens > 0 && ceiling > cfg.CfgMaxTokens {

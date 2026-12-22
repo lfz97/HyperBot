@@ -4,7 +4,7 @@ A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models,
 
 ## Key Features
 
-- **Directory-based multi-agent & stateless Gateway**: each agent lives in its own isolated bundle under `<ExeDir>/.hyperbot/agents/<agent-id>/` with separate manifest, personas, private skills, session DB, and memory DB; agents start lazily on demand with concurrent execution across agents/sessions and instant switching via `/agent`
+- **Directory-based multi-agent & stateless Gateway**: each agent lives in its own isolated bundle under `~/.hyperbot/agents/<agent-id>/` (overrideable via `HYPERBOT_HOME`) with separate manifest, personas, private skills, session DB, and memory DB; agents start lazily on demand with concurrent execution across agents/sessions and instant switching via `/agent`
 - **Layered personas & host self-management**: assembles `SOUL.md` → `AGENTS.md` → `USER.md` (agent-private with global fallback) plus optional `WORKER.md` for background workers; injects a persona bootstrap prompt when uninitialized and equips main agents with `gateway_*` / `mcp_*` host tools (never mutating `gateway.json`)
 - **Model preset pool**: centralized `models` presets in `gateway.json` supporting OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude, with DeepSeek auto-detection, custom `auth_header`, and `reasoning_effort`
 - **MCP integration**: configure SSE / Streamable HTTP / stdio MCP servers per agent in `agent.json` with per-server call `timeout`
@@ -13,7 +13,7 @@ A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models,
 - **Multimodal image reading**: enable `vision` in a model preset to give main agents `view_image` — local images are content-sniffed, auto-compressed within budget, and delivered back into the same turn via the steer queue
 - **Context management**: automatic session summarization + window-scaled tool result compaction, with tail-appended status blocks preserving prefix KV cache hit rates
 - **Long-term memory**: per-agent persistent SQLite memory managed explicitly by main agent memory tools; relevant entries are recalled via dual queries into the request tail on each turn
-- **Skill system**: private `<DataDir>/skills/` overrides shared `.hyperbot/skills/`, stacked over the built-in `hyperbot-guide` host-ops skill
+- **Skill system**: private `<DataDir>/skills/` overrides shared `~/.hyperbot/skills/`, stacked over the built-in `hyperbot-guide` host-ops skill
 - **Real-time streaming**: reasoning and tool calls stream live; thinking and tool blocks collapse to single-line summaries by default (click headers to expand)
 - **Observability**: optional Langfuse integration reporting model/tool traces and context-compaction spans
 
@@ -25,12 +25,13 @@ A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models,
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
-./HyperBot
+./HyperBot serve   # Terminal 1: start resident daemon
+./HyperBot         # Terminal 2: attach interactive TUI client
 ```
 
 First-run startup flow:
-1. Initializes `.hyperbot/`, `.hyperbot/skills/`, `.hyperbot/tui.json` (client `userid` UUID), and `.hyperbot/hyperbot.log` beside the executable.
-2. If `.hyperbot/gateway.json` is missing or its default model settings are incomplete, opens the 7-field configuration form (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`) to write `gateway.json`.
+1. Starting `HyperBot serve` initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `serve.json`; attaching `HyperBot` creates `tui.json` (client `userid` UUID) and isolated `logs/tui.log`.
+2. If `~/.hyperbot/gateway.json` is missing or its default model settings are incomplete, the attached TUI opens the 7-field configuration form (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`) to write `gateway.json`.
 3. Routes based on discovered agents:
    - **0 agents**: opens the agent creation screen (`agents/<id>/agent.json`) and enters chat immediately;
    - **1 agent**: opens directly into that agent;
@@ -55,35 +56,43 @@ First-run startup flow:
 
 ## Deployment & Directory Layout
 
-Single-binary deployment: one executable + the adjacent `.hyperbot/` directory is a complete instance with no external database or runtime dependencies. Session DBs (`session.db`) are stored inside each agent's own directory rather than polluting project working directories.
+Single-root organization: defaults to `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`, log verbosity via `HYPERBOT_LOG_LEVEL`), so upgrading or moving the binary never loses state. Session DBs (`session.db`) are stored inside each agent's own directory rather than polluting project working directories.
 
 ```text
-<ExeDir>/
-├── HyperBot
-├── output/                              # Spilled oversized command outputs
-└── .hyperbot/
-    ├── gateway.json                     # Host settings: models presets + observability
-    ├── tui.json                         # TUI client identity (userid)
-    ├── USER.md                          # Global user profile (fallback when agent lacks USER.md)
-    ├── hyperbot.log                     # Framework, MCP, and debug logs
-    ├── skills/                          # Shared skills (SKILL.md)
-    └── agents/
-        └── <agent-id>/                  # ID must match ^[a-z][a-z0-9_-]{0,31}$
-            ├── agent.json               # Required: name / model / http_mcp / stdin_mcp ({} is valid)
-            ├── SOUL.md                  # Optional: agent persona (falls back to default template)
-            ├── AGENTS.md                # Optional: operating rules
-            ├── USER.md                  # Optional: agent-specific user profile (overrides global)
-            ├── WORKER.md                # Optional: appended to background worker system prompt
-            ├── skills/                  # Optional: private skills (override shared skills/)
-            ├── session.db               # Auto-created SQLite session store
-            └── memory.db                # Auto-created SQLite long-term memory store
+~/.hyperbot/                             # Overrideable via HYPERBOT_HOME
+├── gateway.json                         # Host settings: models presets + channels + im_bindings + observability
+├── serve.json                           # Persistent daemon listen addr & bearer token (0600)
+├── tui.json                             # TUI client identity (userid, 0600)
+├── USER.md                              # Global user profile (fallback when agent lacks USER.md)
+├── skills/                              # Shared skills (SKILL.md)
+├── state/                               # Machine-managed runtime & persistent state
+│   ├── daemon.json                      # Active daemon discovery info (PID / local dial addr / token)
+│   └── im-reply-bindings.json           # Persisted IM session-to-channel reply bindings
+├── cache/                               # Safely purgeable caches & spilled files
+│   ├── tool-outputs/                    # Spilled oversized command outputs (24h auto-GC)
+│   └── im-inbox/                        # Downloaded IM inbound attachments & ref index
+├── logs/                                # Size-rotated logs (10MB × 5 backups per file)
+│   ├── daemon.log                       # Daemon HTTP/SSE, Gateway, framework & global MCP logs
+│   ├── adapter.log                      # IM adapter (QQ / Telegram) logs
+│   ├── tui.log                          # Isolated TUI client logs
+│   └── agents/
+│       └── <agent-id>.log               # Per-agent turns, memory, clamping, compaction & workers
+└── agents/
+    └── <agent-id>/                      # ID must match ^[a-z][a-z0-9_-]{0,31}$
+        ├── agent.json                   # Required: name / model / http_mcp / stdin_mcp ({} is valid)
+        ├── SOUL.md                      # Optional: agent persona (falls back to default template)
+        ├── AGENTS.md                    # Optional: operating rules
+        ├── USER.md                      # Optional: agent-specific user profile (overrides global)
+        ├── WORKER.md                    # Optional: appended to background worker system prompt
+        ├── skills/                      # Optional: private skills (override shared skills/)
+        ├── session.db                   # Auto-created SQLite session store
+        └── memory.db                    # Auto-created SQLite long-term memory store
 ```
 
-Migration only requires copying two items — all agents, memories, and history are preserved:
+Migration only requires copying `~/.hyperbot/` — all agents, memories, and history are preserved:
 
 ```bash
-scp HyperBot user@host:/opt/hyperbot/
-scp -r .hyperbot user@host:/opt/hyperbot/
+scp -r ~/.hyperbot user@host:~/
 ```
 
 ## Configuration

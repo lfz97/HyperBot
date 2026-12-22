@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"HyperBot/service/api"
+	"HyperBot/service/logx"
 )
 
 type eventHandlerEntry struct {
@@ -211,7 +212,8 @@ func drainEventChan(ch chan api.GatewayEvent) {
 	}
 }
 
-func (b *eventBus) pushToStreamsLocked(ev api.GatewayEvent) {
+func (b *eventBus) pushToStreamsLocked(ev api.GatewayEvent) []string {
+	var overflowUsers []string
 	for _, sub := range b.streams {
 		if !sub.accepts(ev) {
 			continue
@@ -226,7 +228,15 @@ func (b *eventBus) pushToStreamsLocked(ev api.GatewayEvent) {
 			case sub.ch <- api.GatewayEvent{Seq: ev.Seq, Type: api.EventResync}:
 			default:
 			}
+			overflowUsers = append(overflowUsers, sub.userID)
 		}
+	}
+	return overflowUsers
+}
+
+func logStreamOverflow(users []string, seq uint64) {
+	for _, user := range users {
+		logx.Gateway().Warnf("sse stream buffer overflow, sent EventResync: user=%q seq=%d", user, seq)
 	}
 }
 
@@ -242,7 +252,7 @@ func (b *eventBus) Enqueue(ev api.GatewayEvent) (uint64, func()) {
 		return 0, nil
 	}
 	ev.Seq = b.seq.Add(1)
-	b.pushToStreamsLocked(ev)
+	overflowUsers := b.pushToStreamsLocked(ev)
 	var handlers []func(context.Context, api.GatewayEvent)
 	if len(b.events) > 0 {
 		handlers = make([]func(context.Context, api.GatewayEvent), len(b.events))
@@ -251,6 +261,7 @@ func (b *eventBus) Enqueue(ev api.GatewayEvent) (uint64, func()) {
 		}
 	}
 	b.mu.Unlock()
+	logStreamOverflow(overflowUsers, ev.Seq)
 
 	if len(handlers) == 0 {
 		return ev.Seq, nil
@@ -283,12 +294,13 @@ func (b *eventBus) PublishOutbound(ctx context.Context, ev api.GatewayEvent) (ap
 		return api.OutboundResult{}, fmt.Errorf("gateway is closing")
 	}
 	ev.Seq = b.seq.Add(1)
-	b.pushToStreamsLocked(ev)
+	overflowUsers := b.pushToStreamsLocked(ev)
 	handlers := make([]api.OutboundHandler, len(b.outbounds))
 	for i, entry := range b.outbounds {
 		handlers[i] = entry.handler
 	}
 	b.mu.Unlock()
+	logStreamOverflow(overflowUsers, ev.Seq)
 
 	for _, h := range handlers {
 		res, err := h.Deliver(ctx, ev)

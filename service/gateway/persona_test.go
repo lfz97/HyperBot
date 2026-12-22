@@ -46,7 +46,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if !strings.HasPrefix(mainCfg.AgentPrompt, "# Agent\nYou are HyperBot, an autonomous agent.") {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
-	for _, want := range []string{"# Host Management Context", DefaultConfigFile, DefaultAgentFile, PersonaWorkerFile, "private `skills/`", "hyperbot-guide", opts.ConfigDir, agentDir(opts.ConfigDir, "main")} {
+	for _, want := range []string{"# Host Management Context", DefaultConfigFile, DefaultAgentFile, PersonaWorkerFile, DefaultLogsFolder + "/", DefaultStateFolder + "/", DefaultCacheFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.ConfigDir, agentDir(opts.ConfigDir, "main")} {
 		if !strings.Contains(mainCfg.AgentPrompt, want) {
 			t.Fatalf("main host context missing %q: %q", want, mainCfg.AgentPrompt)
 		}

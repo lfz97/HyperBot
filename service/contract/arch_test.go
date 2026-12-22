@@ -49,6 +49,12 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
+	checkPackageImports(t, filepath.Join("..", "logx"), func(file, imp string) {
+		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
+			t.Errorf("%s: service/logx must not import internal HyperBot or trpc.group packages, found %q", file, imp)
+		}
+	})
+
 	checkPackageImports(t, filepath.Join("..", "tui"), func(file, imp string) {
 		for _, forbidden := range []string{
 			"HyperBot/service/gateway",

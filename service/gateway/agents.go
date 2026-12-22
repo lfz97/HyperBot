@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/logx"
 )
 
 // agentIDPattern 约束目录式 Agent 的主键：小写字母开头，仅字母/数字/下划线/短横，最长 32。
@@ -212,7 +212,7 @@ func scanAgentsDir(configDir string, models map[string]config.Model) (map[string
 }
 
 func warnLogf(format string, args ...any) {
-	log.Printf("WARN "+format, args...)
+	logx.Gateway().Warnf(format, args...)
 }
 
 func defaultModelPresetFor(models map[string]config.Model) string {

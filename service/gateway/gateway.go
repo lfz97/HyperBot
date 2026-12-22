@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/logx"
 )
 
 const (
@@ -252,6 +253,9 @@ func (g *Gateway) evictIdleRooms(now time.Time) int {
 		}
 	}
 	g.mu.Unlock()
+	if evicted > 0 {
+		logx.Gateway().Infof("evicted idle session rooms: count=%d ttl=%s", evicted, g.roomIdleTTL)
+	}
 	return evicted
 }
 
@@ -263,6 +267,7 @@ func (g *Gateway) Init() error {
 	}
 	res, err := g.store.Bootstrap()
 	if err != nil {
+		logx.Gateway().Errorf("gateway bootstrap failed: %v", err)
 		return err
 	}
 	g.startRoomSweeper()
@@ -280,6 +285,7 @@ func (g *Gateway) Init() error {
 		batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog}))
 		g.mu.Unlock()
 		batch.dispatch()
+		logx.Gateway().Infof("gateway initialized: state=%s", api.BootConfigNeeded)
 		return nil
 	}
 	notices := append([]engine.Notice(nil), g.initialNotices...)
@@ -330,6 +336,7 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog}))
 	g.mu.Unlock()
 	batch.dispatch()
+	logx.Gateway().Infof("gateway ready: agents=%v models=%d", sortedAgentIDs(cfg.Agents), len(cfg.Models))
 	return nil
 }
 
@@ -366,6 +373,8 @@ func (g *Gateway) Close() {
 		}
 		g.mu.Unlock()
 
+		logx.Gateway().Infof("gateway closing: engines=%d active_turns=%d", len(allEngines), len(targets))
+
 		g.hub.close()
 		cancel()
 		for _, eng := range allEngines {
@@ -383,6 +392,7 @@ func (g *Gateway) Close() {
 			eng.Shutdown()
 		}
 		g.bus.Close()
+		logx.Gateway().Infof("gateway closed")
 	})
 }
 
@@ -556,6 +566,13 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	}
 	close(done)
 	g.mu.Unlock()
+
+	if startErr != nil {
+		logx.Gateway().Warnf("lazy start agent failed: agent=%s err=%v", agentID, startErr)
+	} else if discard == nil {
+		logx.Gateway().Infof("lazy start agent ready: agent=%s model=%s mcp=%d skills=%d",
+			agentID, info.Model, info.MCP, info.Skills)
+	}
 
 	batch.dispatch()
 

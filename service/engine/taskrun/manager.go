@@ -23,12 +23,20 @@ type Manager struct {
 // New 创建并启动进程内 taskrun 服务，同时装配带包装的 taskrun 工具集。
 // 必须在 runner 初始化之后调用（inprocess.Service 持有该 runner）。
 func New(r runner.Runner, defaultAgentName string, sess session.Service) (*Manager, error) {
+	return NewWithContext(context.Background(), r, defaultAgentName, sess)
+}
+
+// NewWithContext 允许传入常驻基础上下文（例如携带 agentID 用于按 Agent 日志路由，但不应绑定单轮 turn 取消）。
+func NewWithContext(baseCtx context.Context, r runner.Runner, defaultAgentName string, sess session.Service) (*Manager, error) {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	service, err := inprocess.NewService(r)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize task run service: %w", err)
 	}
-	// 使用 Background ctx，避免单轮 turn 结束时误杀仍在后台运行的 Worker
-	service.Start(context.Background())
+	// 使用常驻上下文而非单轮 turn ctx，避免单轮 turn 结束时误杀仍在后台运行的 Worker
+	service.Start(baseCtx)
 
 	mgr, err := NewWithController(service, defaultAgentName, sess)
 	if err != nil {

@@ -130,7 +130,7 @@ func newIntegrationGateway(
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
 	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
-	outDir := filepath.Join(root, gateway.DefaultOutputFolder)
+	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

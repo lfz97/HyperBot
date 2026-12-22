@@ -51,4 +51,16 @@ func TestLocalExecWorkDirAndOutputDir(t *testing.T) {
 	if !strings.HasPrefix(spilledRes["OutputFile"], wantPrefix) {
 		t.Fatalf("OutputFile = %q, want prefix %q", spilledRes["OutputFile"], wantPrefix)
 	}
+
+	// 验证未注入 outputDir 时回退至 <HYPERBOT_HOME>/cache/tool-outputs
+	homeDir := filepath.Join(t.TempDir(), "hb-home")
+	t.Setenv(envHomeDir, homeDir)
+	fallbackDir, err := spillDirIn("")
+	if err != nil {
+		t.Fatalf("spillDirIn fallback: %v", err)
+	}
+	wantFallback := filepath.Join(homeDir, defaultCacheFolderName, spillDirName)
+	if fallbackDir != wantFallback {
+		t.Fatalf("fallback spillDir = %q, want %q", fallbackDir, wantFallback)
+	}
 }

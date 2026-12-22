@@ -67,8 +67,9 @@ const (
 	DefaultAgentsFolder = "agents"
 	DefaultAgentFile    = "agent.json"
 	DefaultSkillsFolder = "skills"
-	DefaultLogFile      = "hyperbot.log"
-	DefaultOutputFolder = "output"
+	DefaultStateFolder  = "state"
+	DefaultCacheFolder  = "cache"
+	DefaultLogsFolder   = "logs"
 	DefaultModelPreset  = "default"
 	PlaceholderAPIKey   = "your-api-key"
 )

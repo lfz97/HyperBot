@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"HyperBot/service/api"
+	"HyperBot/service/logx"
 )
 
 const (
@@ -181,10 +182,13 @@ func (c *RemoteClient) runEventLoop(ctx context.Context) {
 			delay = sseReconnectInitDelay
 			// 断线重连后清空水合标记，保证后续读取重新拉取最新快照，不丢失断线期间的事件。
 			c.markAllUnhydrated()
-		} else if firstAttempt {
-			firstAttempt = false
+			logx.TUI().Warnf("sse disconnected (will reconnect in %s): addr=%s err=%v", delay, c.baseURL, err)
+		} else {
+			if firstAttempt {
+				firstAttempt = false
+			}
+			logx.TUI().Warnf("sse connect failed (retry in %s): addr=%s err=%v", delay, c.baseURL, err)
 		}
-		_ = err
 
 		timer := time.NewTimer(delay)
 		select {
@@ -239,6 +243,7 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("SSE HTTP %d", resp.StatusCode)
 	}
+	logx.TUI().Infof("sse connected: addr=%s user=%q", c.baseURL, c.userID)
 	c.signalStreamReady()
 
 	var timedOut atomic.Bool
@@ -343,6 +348,9 @@ func (c *RemoteClient) getOrCreateRoomLocked(key api.SessionKey) *cachedRoom {
 }
 
 func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
+	if ev.Type == api.EventResync {
+		logx.TUI().Warnf("sse received EventResync: seq=%d", ev.Seq)
+	}
 	key := ev.SessionKey.Normalize()
 
 	c.mu.Lock()

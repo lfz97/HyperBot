@@ -4,17 +4,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
 	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
+	"HyperBot/service/logx"
 	"HyperBot/service/tui"
 )
 
-func discoverHealthyDaemon(configDir string, hc *http.Client) (daemon.DaemonInfo, error) {
-	daemonPath := filepath.Join(configDir, daemon.DefaultDaemonFile)
+func discoverHealthyDaemon(stateDir string, hc *http.Client) (daemon.DaemonInfo, error) {
+	daemonPath := filepath.Join(stateDir, daemon.DefaultDaemonFile)
 	info, err := daemon.ReadDaemonInfo(daemonPath)
 	if err != nil {
 		return daemon.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
@@ -27,28 +27,29 @@ func discoverHealthyDaemon(configDir string, hc *http.Client) (daemon.DaemonInfo
 	return info, nil
 }
 
-// Boot 以严格纯客户端模式启动 TUI，通过 .hyperbot/daemon.json 附着到常驻 HyperBot serve 进程。
+// Boot 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/state/daemon.json 附着到常驻 HyperBot serve 进程。
 func Boot() error {
-	exePath, err := os.Executable()
+	homeDir, err := ResolveHomeDir()
 	if err != nil {
-		return fmt.Errorf("failed to get executable directory: %w", err)
+		return err
 	}
-	configDir := filepath.Join(filepath.Dir(exePath), gateway.DefaultConfigFolder)
-	info, err := discoverHealthyDaemon(configDir, nil)
+	info, err := discoverHealthyDaemon(filepath.Join(homeDir, gateway.DefaultStateFolder), nil)
 	if err != nil {
 		return err
 	}
 
-	env, err := PrepareProcessEnv()
+	env, err := PrepareProcessEnvForMode(logx.ModeTUI)
 	if err != nil {
 		return err
 	}
 	defer env.Close()
 
-	tuiCfg, err := tui.LoadOrCreateConfig(filepath.Join(env.ConfigDir, tui.DefaultConfigFile))
+	tuiCfg, err := tui.LoadOrCreateConfig(env.TUICfgPath)
 	if err != nil {
 		return err
 	}
+
+	logx.TUI().Infof("tui attaching: daemon=%s user=%s home=%s", info.Addr, tuiCfg.UserID, env.HomeDir)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -58,5 +59,6 @@ func Boot() error {
 	defer remote.Close()
 
 	tui.NewTui(remote, tui.WithUserID(tuiCfg.UserID)).Run()
+	logx.TUI().Infof("tui detached: user=%s", tuiCfg.UserID)
 	return nil
 }

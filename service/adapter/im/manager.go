@@ -17,8 +17,7 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-
-	"trpc.group/trpc-go/trpc-agent-go/log"
+	"HyperBot/service/logx"
 )
 
 const (
@@ -168,7 +167,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 	bindingsPath := strings.TrimSpace(opts.BindingsPath)
 	if bindingsPath == "" && rawInboxDir != "" {
-		bindingsPath = filepath.Join(rawInboxDir, defaultBindingsFile)
+		bindingsPath = filepath.Join(rawInboxDir, DefaultBindingsFile)
 	}
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
@@ -315,7 +314,7 @@ func (m *Manager) Run(ctx context.Context) error {
 				syncCtx, syncCancel := context.WithTimeout(runCtx, sendTimeout)
 				defer syncCancel()
 				if err := r.SyncCommands(syncCtx, slices.Clone(builtinCommands)); err != nil && runCtx.Err() == nil {
-					log.Default.Warnf("im command sync failed: channel=%s err=%v", channelID, err)
+					logx.Adapter().Warnf("im command sync failed: channel=%s err=%v", channelID, err)
 				}
 			}(id, reg)
 		}
@@ -363,12 +362,12 @@ func (m *Manager) refreshAllowUsersIfChanged() {
 
 	data, err := os.ReadFile(m.configPath)
 	if err != nil {
-		log.Default.Warnf("im allow_users hot-reload read failed (%s): %v", m.configPath, err)
+		logx.Adapter().Warnf("im allow_users hot-reload read failed (%s): %v", m.configPath, err)
 		return
 	}
 	parsed, err := m.parseAllowUsers(data)
 	if err != nil {
-		log.Default.Warnf("im allow_users hot-reload skipped (invalid %s): %v", m.configPath, err)
+		logx.Adapter().Warnf("im allow_users hot-reload skipped (invalid %s): %v", m.configPath, err)
 		return
 	}
 
@@ -398,7 +397,7 @@ func (m *Manager) refreshAllowUsersIfChanged() {
 	m.lastConfigMod = info.ModTime()
 	m.lastConfigSize = info.Size()
 	m.hasConfigStat = true
-	log.Default.Infof("im allow_users hot-reloaded from %s", m.configPath)
+	logx.Adapter().Infof("im allow_users hot-reloaded from %s", m.configPath)
 }
 
 func (m *Manager) isSenderAllowed(bc *boundChannel, senderID string) bool {
@@ -462,7 +461,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		if platform == "" {
 			platform = strings.TrimSpace(msg.Platform)
 		}
-		log.Default.Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
+		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
 		m.sendText(ctx, bc.ch, binding, fmt.Sprintf(
 			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 gateway.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
 			senderIDLabel(platform),
@@ -471,7 +470,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	log.Default.Infof("im inbound: channel=%s peer=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
+	logx.Adapter().Infof("im inbound: channel=%s peer=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
 		msg.ChannelID, msg.PeerID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
 
 	key := (api.SessionKey{
@@ -490,7 +489,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	m.mu.Unlock()
 	if routeChanged {
 		if err := m.persistBindings(); err != nil {
-			log.Default.Warnf("im persist reply bindings failed: %v", err)
+			logx.Adapter().Warnf("im persist reply bindings failed: %v", err)
 		}
 	}
 
@@ -528,7 +527,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 			typingCtx, cancel := context.WithTimeout(ctx, typingTimeout)
 			defer cancel()
 			if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, typingSeconds); err != nil {
-				log.Default.Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
+				logx.Adapter().Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
 			}
 		}()
 	}
@@ -672,7 +671,7 @@ func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 					}
 					savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, fetcher, qatt, i, qDir, fixedName, m.retryBase)
 					if err != nil {
-						log.Default.Warnf("im quoted attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
+						logx.Adapter().Warnf("im quoted attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
 						parts = append(parts, fmt.Sprintf("[Quoted attachment download failed (%s): %v]", sanitizeAttachmentName(qatt.Filename, i), err))
 					} else {
 						ct := strings.TrimSpace(qatt.ContentType)
@@ -704,7 +703,7 @@ func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 			}
 			savedPath, size, err := downloadAttachmentStreaming(ctx, m.httpClient, fetcher, att, i, directDir, fixedName, m.retryBase)
 			if err != nil {
-				log.Default.Warnf("im attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
+				logx.Adapter().Warnf("im attachment download failed: channel=%s idx=%d err=%v", msg.ChannelID, i, err)
 				parts = append(parts, fmt.Sprintf("[Attachment download failed (%s): %v]", sanitizeAttachmentName(att.Filename, i), err))
 			} else {
 				ct := strings.TrimSpace(att.ContentType)
@@ -737,7 +736,7 @@ func (m *Manager) sendText(ctx context.Context, ch Channel, binding replyBinding
 		ReplyToMsgID: binding.ReplyToMsgID,
 		Text:         text,
 	}); err != nil {
-		log.Default.Warnf("im send failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
+		logx.Adapter().Warnf("im send failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
 	}
 }
 
@@ -814,7 +813,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 		}
 		if mediaRef != "" {
 			if err := recordOutboundFileRef(m.inboxDir, binding.ChannelID, mediaRef, filePath); err != nil {
-				log.Default.Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v", binding.ChannelID, mediaRef, err)
+				logx.Adapter().Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v", binding.ChannelID, mediaRef, err)
 			}
 		}
 	}
@@ -907,7 +906,7 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 		ReplyToMsgID: binding.ReplyToMsgID,
 		Text:         fallback,
 	}); err != nil {
-		log.Default.Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",
+		logx.Adapter().Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",
 			binding.ChannelID, binding.PeerID, reqID, err)
 	}
 }

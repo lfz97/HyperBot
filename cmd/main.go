@@ -13,6 +13,9 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  (no args)                                 Attach interactive TUI client to running HyperBot serve daemon")
 	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>] [--token <token>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
 	fmt.Fprintln(os.Stderr, "  -h, --help                                Show this help message")
+	fmt.Fprintln(os.Stderr, "Environment:")
+	fmt.Fprintln(os.Stderr, "  HYPERBOT_HOME                             Override data/config root directory (default: ~/.hyperbot)")
+	fmt.Fprintln(os.Stderr, "  HYPERBOT_LOG_LEVEL                        Override log level: debug, info, warn, error (default: debug)")
 }
 
 func parseServeArgs(args []string) (boot.ServeOptions, error) {

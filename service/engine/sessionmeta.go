@@ -104,7 +104,7 @@ func (r *runtimeState) tagInvocationWorker(ctx context.Context, inv *agent.Invoc
 		if err := r.sessionService.UpdateSessionState(ctx, key, session.StateMap{
 			sessionStateWorker: []byte("1"),
 		}); err != nil {
-			log.Warnf("update session state %s failed (app=%s session=%s): %v", sessionStateWorker, key.AppName, key.SessionID, err)
+			log.WarnfContext(ctx, "update session state %s failed (app=%s session=%s): %v", sessionStateWorker, key.AppName, key.SessionID, err)
 		}
 	}
 	inv.Session.SetState(sessionStateWorker, []byte("1"))

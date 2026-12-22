@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"HyperBot/service/api"
-
-	"trpc.group/trpc-go/trpc-agent-go/log"
+	"HyperBot/service/logx"
 )
 
 const (
-	defaultBindingsFile     = "reply_bindings.json"
-	persistedBindingsVer    = 1
+	// DefaultBindingsFile 是 IM 回复路由持久化文件名（位于 <HYPERBOT_HOME>/state/im-reply-bindings.json）。
+	DefaultBindingsFile  = "im-reply-bindings.json"
+	persistedBindingsVer = 1
 )
 
 type persistedBinding struct {
@@ -41,13 +41,13 @@ func (m *Manager) loadPersistedBindings() {
 	data, err := os.ReadFile(m.bindingsPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			log.Default.Warnf("im load persisted bindings failed (%s): %v", m.bindingsPath, err)
+			logx.Adapter().Warnf("im load persisted bindings failed (%s): %v", m.bindingsPath, err)
 		}
 		return
 	}
 	var doc persistedBindingsFile
 	if err := json.Unmarshal(data, &doc); err != nil {
-		log.Default.Warnf("im parse persisted bindings failed (%s): %v", m.bindingsPath, err)
+		logx.Adapter().Warnf("im parse persisted bindings failed (%s): %v", m.bindingsPath, err)
 		return
 	}
 

@@ -18,10 +18,12 @@ const (
 	previewBytes   = 2 << 10 // 2 KB
 	spillDirName   = "tool-outputs"
 	spillMaxAge    = 24 * time.Hour
-	// 与 engine 的 outputDir 保持一致
-	engineOutputDirName = "output"
-	spillExt            = ".output" // GC 只认这个后缀
-	spillTimeLayout     = "20060102-150405"
+	// 与 boot 的 cacheDir 保持一致
+	defaultHomeFolderName  = ".hyperbot"
+	defaultCacheFolderName = "cache"
+	envHomeDir             = "HYPERBOT_HOME"
+	spillExt               = ".output" // GC 只认这个后缀
+	spillTimeLayout        = "20060102-150405"
 )
 
 // gcDirs 记录已完成旧落盘清理的目录，避免重复扫描。
@@ -69,15 +71,17 @@ func deliverSpilledInDir(outputDir string, res map[string]string, data []byte, i
 }
 
 // spillDirIn 解析并确保指定输出根目录下命令输出落盘目录存在。
-// outputDir 为空时回退至可执行文件目录下的 output/tool-outputs。
+// outputDir 为空时回退至 <HYPERBOT_HOME>/cache/tool-outputs（默认 ~/.hyperbot/cache/tool-outputs）。
 func spillDirIn(outputDir string) (string, error) {
 	base := strings.TrimSpace(outputDir)
 	if base == "" {
-		exePath, err := os.Executable()
-		if err != nil {
-			return "", fmt.Errorf("failed to resolve executable path: %w", err)
+		if home := strings.TrimSpace(os.Getenv(envHomeDir)); home != "" {
+			base = filepath.Join(filepath.Clean(home), defaultCacheFolderName)
+		} else if userHome, err := os.UserHomeDir(); err == nil && strings.TrimSpace(userHome) != "" {
+			base = filepath.Join(userHome, defaultHomeFolderName, defaultCacheFolderName)
+		} else {
+			base = filepath.Join(os.TempDir(), "hyperbot-"+defaultCacheFolderName)
 		}
-		base = filepath.Join(filepath.Dir(exePath), engineOutputDirName)
 	}
 	dir := filepath.Join(base, spillDirName)
 	if err := os.MkdirAll(dir, 0755); err != nil {

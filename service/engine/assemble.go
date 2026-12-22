@@ -226,8 +226,9 @@ func (r *runtimeState) newRunner() error {
 	}
 	r.agentRunner = mr
 
-	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner
-	tasks, err := taskrun.New(Runner, workerAgentName, r.sessionService)
+	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner；
+	// 注入 agentID 上下文以便后台 Worker 的框架日志自动分流至对应 Agent 日志文件。
+	tasks, err := taskrun.NewWithContext(r.agentContext(context.Background()), Runner, workerAgentName, r.sessionService)
 	if err != nil {
 		return fmt.Errorf("failed to initialize task run manager: %w", err)
 	}

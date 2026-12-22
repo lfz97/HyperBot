@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **多 Agent 目录包与无状态网关**：每个 Agent 独立打包在 `<ExeDir>/.hyperbot/agents/<agent-id>/`，互不干扰地隔离配置清单、人设、技能、持久化会话库与长期记忆库；按需单飞惰性启动，支持跨 Agent / 跨会话并发运行与 `/agent` 实时无缝切换
+- **多 Agent 目录包与无状态网关**：每个 Agent 独立打包在 `~/.hyperbot/agents/<agent-id>/`（支持 `HYPERBOT_HOME` 覆盖根目录），互不干扰地隔离配置清单、人设、技能、持久化会话库与长期记忆库；按需单飞惰性启动，支持跨 Agent / 跨会话并发运行与 `/agent` 实时无缝切换
 - **分层人设与宿主自管**：按 `SOUL.md`（人设语气）→ `AGENTS.md`（作业规范）→ `USER.md`（私有优先，回落全局）自动拼装人设，支持可选 `WORKER.md` 定制后台 Worker 提示词；新 Agent 缺失人设时自动注入引导信号，主 Agent 内置 `gateway_*` / `mcp_*` 宿主工具以创建新 Agent 或调整自身 MCP 清单（绝不修改 `gateway.json`）
 - **多模型预设池**：在 `gateway.json` 中统一维护多套 OpenAI（GPT、DeepSeek 等）与 Anthropic Claude 模型预设，DeepSeek 自动适配，支持自定义认证头 `auth_header` 与推理强度 `reasoning_effort`
 - **MCP 工具接入**：在每个 Agent 自己的 `agent.json` 中通过 JSON 列表配置 SSE / Streamable HTTP / stdio 三种传输方式的 MCP 服务，支持按服务单独配置 `timeout`
@@ -14,7 +14,7 @@
 - **上下文管理**：会话自动摘要 + 按窗口分级压缩工具结果，状态块尾部注入兼顾前缀 KV 缓存命中率
 - **长期记忆**：按 Agent 隔离的持久化 SQLite 记忆，由主 Agent 通过记忆工具写入；每轮对话按用户输入与推理内容双路检索注入
 - **状态栏附加**：模型调用前把 `[STATUS]` / `[TODO]` / `[MEMORY]` / `[IN-FLIGHT]` / `[GOAL]` 追加到请求尾部，随轮更新且不写入会话历史
-- **技能系统**：支持私有 `<DataDir>/skills/` 与全局 `.hyperbot/skills/` 按优先级叠加，同名技能由 Agent 私有目录覆盖全局共享目录，外加内置 `hyperbot-guide` 宿主操作指引
+- **技能系统**：支持私有 `<DataDir>/skills/` 与全局 `~/.hyperbot/skills/` 按优先级叠加，同名技能由 Agent 私有目录覆盖全局共享目录，外加内置 `hyperbot-guide` 宿主操作指引
 - **实时流式输出**：推理过程与工具调用实时可见；思考/工具块默认折叠为单行摘要，点击块头部展开全文
 - **可观测性**：可选接入 Langfuse，上报模型/工具调用 trace，并把上下文压缩的 summary/rebuild 阶段作为独立 span 呈现
 
@@ -26,12 +26,13 @@
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
-./HyperBot
+./HyperBot serve   # 终端 1：启动常驻 Daemon
+./HyperBot         # 终端 2：附着交互式 TUI 客户端
 ```
 
 首次启动初始化流程：
-1. 自动在可执行文件同级创建 `.hyperbot/`、`.hyperbot/skills/`、`.hyperbot/tui.json`（持久化客户端 `userid`）与日志 `.hyperbot/hyperbot.log`。
-2. 若尚未存在 `.hyperbot/gateway.json`（或核心模型参数未配），自动弹出 7 项模型配置页（`model` / `baseurl` / `apikey` / `apitype` / `contextwindow` / `reasoning_effort` / `vision`），保存后生成 `gateway.json`。
+1. Daemon 启动时自动在 `~/.hyperbot/`（可通过 `HYPERBOT_HOME` 环境变量自定义）下创建 `skills/`、`state/`、`cache/`、`logs/` 与 `serve.json`；TUI 附着时自动生成 `tui.json`（持久化客户端 `userid`）与独立日志 `logs/tui.log`。
+2. 若尚未存在 `~/.hyperbot/gateway.json`（或核心模型参数未配），TUI 附着后自动弹出 7 项模型配置页（`model` / `baseurl` / `apikey` / `apitype` / `contextwindow` / `reasoning_effort` / `vision`），保存后生成 `gateway.json`。
 3. 按已配置 Agent 数量路由首屏：
    - **0 个 Agent**：进入创建引导页，输入名称创建首个 Agent（生成 `agents/<id>/agent.json`）并立即开始对话；
    - **1 个 Agent**：直接进入对话界面；
@@ -56,35 +57,43 @@ go build -o HyperBot ./cmd
 
 ## 部署与目录结构
 
-单文件部署：一个二进制 + 同级 `.hyperbot/` 目录就是完整运行实例，无需外部数据库或运行时依赖，对所在目录仅要求可读写。会话库（`session.db`）不再写入业务项目工作目录。
+单根目录组织：默认位于 `~/.hyperbot/`（可通过环境变量 `HYPERBOT_HOME` 覆盖，日志级别可通过 `HYPERBOT_LOG_LEVEL` 调整），升级或移动二进制文件不丢数据。会话库（`session.db`）不再写入业务项目工作目录。
 
 ```text
-<ExeDir>/
-├── HyperBot
-├── output/                              # 超长命令输出落盘目录（工具自动读取与清理）
-└── .hyperbot/
-    ├── gateway.json                     # 宿主配置：models 模型预设池 + observability
-    ├── tui.json                         # TUI 客户端标识（userid）
-    ├── USER.md                          # 全局用户画像（可选，Agent 无私有 USER.md 时回落读取）
-    ├── hyperbot.log                     # 框架、MCP 与调试日志
-    ├── skills/                          # 全局共享技能（SKILL.md）
-    └── agents/
-        └── <agent-id>/                  # 目录式 Agent 包（ID 须匹配 ^[a-z][a-z0-9_-]{0,31}$）
-            ├── agent.json               # 必需：name / model / http_mcp / stdin_mcp（空 {} 亦有效）
-            ├── SOUL.md                  # 可选：人设语气（缺失时启用内置默认人设）
-            ├── AGENTS.md                # 可选：作业规范
-            ├── USER.md                  # 可选：Agent 私有用户画像（覆盖全局 USER.md）
-            ├── WORKER.md                # 可选：追加到后台 Worker 提示词尾部
-            ├── skills/                  # 可选：私有技能（同名覆盖共享 skills/）
-            ├── session.db               # 自动创建：该 Agent 的 SQLite 会话历史
-            └── memory.db                # 自动创建：该 Agent 的 SQLite 长期记忆
+~/.hyperbot/                             # 可通过 HYPERBOT_HOME 环境变量覆盖
+├── gateway.json                         # 宿主配置：models 模型预设池 + channels + im_bindings + observability
+├── serve.json                           # Daemon 固定监听地址与鉴权 Token（0600）
+├── tui.json                             # TUI 客户端标识（userid，0600）
+├── USER.md                              # 全局用户画像（可选，Agent 无私有 USER.md 时回落读取）
+├── skills/                              # 全局共享技能（SKILL.md）
+├── state/                               # 运行态与机器维护状态（不手改、不可当缓存清理）
+│   ├── daemon.json                      # 常驻 Daemon 发现文件（PID / 本机拨号地址 / Token，退出清理）
+│   └── im-reply-bindings.json           # IM 会话↔渠道回复路由绑定
+├── cache/                               # 可安全清理的落盘缓存
+│   ├── tool-outputs/                    # 超长命令输出落盘目录（24h 自动 GC）
+│   └── im-inbox/                        # IM 入站附件下载与引用索引
+├── logs/                                # 按进程/模块/Agent 隔离的轮转日志（单文件 10MB × 5 份）
+│   ├── daemon.log                       # Daemon HTTP/SSE、Gateway 调度、框架与全局 MCP 日志
+│   ├── adapter.log                      # IM Adapter（QQ / Telegram）日志
+│   ├── tui.log                          # TUI 客户端独立日志
+│   └── agents/
+│       └── <agent-id>.log               # 对应 Agent 的轮次、记忆、钳制、压缩与后台 Worker 日志
+└── agents/
+    └── <agent-id>/                      # 目录式 Agent 包（ID 须匹配 ^[a-z][a-z0-9_-]{0,31}$）
+        ├── agent.json                   # 必需：name / model / http_mcp / stdin_mcp（空 {} 亦有效）
+        ├── SOUL.md                      # 可选：人设语气（缺失时启用内置默认人设）
+        ├── AGENTS.md                    # 可选：作业规范
+        ├── USER.md                      # 可选：Agent 私有用户画像（覆盖全局 USER.md）
+        ├── WORKER.md                    # 可选：追加到后台 Worker 提示词尾部
+        ├── skills/                      # 可选：私有技能（同名覆盖共享 skills/）
+        ├── session.db                   # 自动创建：该 Agent 的 SQLite 会话历史
+        └── memory.db                    # 自动创建：该 Agent 的 SQLite 长期记忆
 ```
 
-迁移只需拷贝二进制与 `.hyperbot/` 目录，所有 Agent、记忆与历史对话完整保留：
+迁移只需拷贝 `~/.hyperbot/` 目录，所有 Agent、记忆与历史对话完整保留：
 
 ```bash
-scp HyperBot user@host:/opt/hyperbot/
-scp -r .hyperbot user@host:/opt/hyperbot/
+scp -r ~/.hyperbot user@host:~/
 ```
 
 ## 配置
@@ -174,10 +183,10 @@ scp -r .hyperbot user@host:/opt/hyperbot/
 - `llmflow.context_compaction.create_summary` — 摘要生成
 - `llmflow.context_compaction.rebuild` — 压缩后请求重建
 
-压缩的最终结果（`success` / `no_update` / `summary_error` / `rebuild_unavailable` / `persistence_error` / `post_count_error`）以结构化日志写入 `.hyperbot/hyperbot.log`，可直接检索：
+压缩的最终结果（`success` / `no_update` / `summary_error` / `rebuild_unavailable` / `persistence_error` / `post_count_error`）以结构化日志写入 `~/.hyperbot/logs/agents/<agent-id>.log`，可直接检索：
 
 ```bash
-grep "Pre-LLM context compaction result" .hyperbot/hyperbot.log
+grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 ```
 
 > 启用后对话内容会上报 Langfuse 服务器；敏感对话建议只使用自部署实例。

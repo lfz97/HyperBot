@@ -67,7 +67,7 @@ func (r *runtimeState) pullAndEnqueueSteer(ctx context.Context, inv *agent.Invoc
 
 	merged := strings.Join(parts, "\n\n")
 	if err := runner.EnqueueUserMessage(r.agentRunner, inv.RunOptions.RequestID, model.NewUserMessage(merged)); err != nil {
-		log.Warnf("pullAndEnqueueSteer failed (reqID=%s): %v", inv.RunOptions.RequestID, err)
+		log.WarnfContext(ctx, "pullAndEnqueueSteer failed (reqID=%s): %v", inv.RunOptions.RequestID, err)
 		r.sink.restoreSteer(scope)
 	}
 }

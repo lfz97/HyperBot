@@ -199,9 +199,9 @@ func hostContext(agentID, name string, p agentPaths) string {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
 	if p.configDir != "" {
-		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
+		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, `serve.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
 	} else {
-		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultLogFile + "`, `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
+		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, `serve.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
 	}
 	if p.dataDir != "" {
 		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, `" + PersonaWorkerFile + "`, private `" + DefaultSkillsFolder + "/`).\n")

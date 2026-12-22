@@ -22,8 +22,7 @@ import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
-
-	"trpc.group/trpc-go/trpc-agent-go/log"
+	"HyperBot/service/logx"
 )
 
 // ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 serve.json）。
@@ -55,13 +54,13 @@ func resolveServeSettings(serveCfgPath string, opts ServeOptions) (addr, token s
 // BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。
 // 允许在 BootConfigNeeded 或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 func BootServe(opts ServeOptions) error {
-	env, err := PrepareProcessEnv()
+	env, err := PrepareProcessEnvForMode(logx.ModeDaemon)
 	if err != nil {
 		return err
 	}
 	defer env.Close()
 
-	daemonPath := filepath.Join(env.ConfigDir, daemon.DefaultDaemonFile)
+	daemonPath := env.DaemonInfoPath
 	if existing, err := daemon.ReadDaemonInfo(daemonPath); err == nil {
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
 		probeErr := daemon.ProbeHealth(probeCtx, existing, nil)
@@ -71,7 +70,7 @@ func BootServe(opts ServeOptions) error {
 		}
 	}
 
-	serveCfgPath := filepath.Join(env.ConfigDir, daemon.DefaultServeConfigFile)
+	serveCfgPath := env.ServeCfgPath
 	listenAddr, token, err := resolveServeSettings(serveCfgPath, opts)
 	if err != nil {
 		return err
@@ -81,7 +80,7 @@ func BootServe(opts ServeOptions) error {
 	defer func() {
 		if ob != nil {
 			if stopErr := ob.Stop(); stopErr != nil {
-				log.Default.Warnf("observability shutdown: %v", stopErr)
+				logx.Daemon().Warnf("observability shutdown: %v", stopErr)
 			}
 		}
 	}()
@@ -117,7 +116,7 @@ func BootServe(opts ServeOptions) error {
 	if bs.State == api.BootReady {
 		cfg := store.Snapshot()
 		bindings, err = buildChannelBindings(cfg, func(format string, args ...any) {
-			log.Default.Infof(format, args...)
+			logx.Adapter().Infof(format, args...)
 		})
 		if err != nil {
 			return err
@@ -127,7 +126,8 @@ func BootServe(opts ServeOptions) error {
 				Port:            newGatewayAdapterPort(gw),
 				Bindings:        bindings,
 				ConfigPath:      env.ConfigPath,
-				InboxDir:        filepath.Join(env.OutputDir, im.DefaultInboxFolder),
+				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
+				BindingsPath:    env.IMBindingsPath,
 				ParseAllowUsers: parseIMAllowUsersConfig,
 			})
 			if err != nil {
@@ -162,15 +162,19 @@ func BootServe(opts ServeOptions) error {
 		return err
 	}
 	defer func() {
+		logx.Daemon().Infof("daemon stopping: pid=%d addr=%s", pid, boundAddr)
 		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logPath := filepath.Join(env.ConfigDir, gateway.DefaultLogFile)
+	logx.Daemon().Infof("daemon started: pid=%d state=%s listen=%s local=%s home=%s adapters=%d",
+		pid, bs.State, boundAddr, localAddr, env.HomeDir, len(bindings))
+
 	if localAddr != boundAddr {
 		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, listen=%s, local=%s)\n", bs.State, boundAddr, localAddr)
 	} else {
 		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, addr=%s)\n", bs.State, boundAddr)
 	}
+	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
 	fmt.Fprintf(os.Stderr, "Serve config: %s\n", serveCfgPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
 	if len(bindings) > 0 {
@@ -181,7 +185,7 @@ func BootServe(opts ServeOptions) error {
 	} else {
 		fmt.Fprintln(os.Stderr, "IM adapters: none (headless daemon ready for TUI clients)")
 	}
-	fmt.Fprintf(os.Stderr, "Logs: %s\nRun 'HyperBot' in another terminal to attach TUI. Press Ctrl+C to stop.\n", logPath)
+	fmt.Fprintf(os.Stderr, "Logs: %s\nRun 'HyperBot' in another terminal to attach TUI. Press Ctrl+C to stop.\n", env.LogsDir)
 
 	adapterErrCh := make(chan error, 1)
 	go func() {

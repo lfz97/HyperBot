@@ -9,18 +9,19 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"HyperBot/service/api"
+	"HyperBot/service/logx"
 )
 
 const (
-	sseKeepaliveInterval = 15 * time.Second
-	sseStreamBufferSize  = 4096
+	sseKeepaliveInterval   = 15 * time.Second
+	sseStreamBufferSize    = 4096
+	slowHTTPRequestLatency = 500 * time.Millisecond
 )
 
 func init() {
@@ -51,7 +52,10 @@ func NewServer(backend Backend, token string) *Server {
 // Handler 返回完整注册了鉴权与路由的 http.Handler。
 func (s *Server) Handler() http.Handler {
 	r := gin.New()
-	r.Use(gin.CustomRecoveryWithWriter(os.Stderr, func(c *gin.Context, _ any) {
+	r.Use(s.accessLogMiddleware())
+	r.Use(gin.CustomRecoveryWithWriter(logx.RecoveryWriter(), func(c *gin.Context, recovered any) {
+		logx.Daemon().Errorf("http panic recovered: method=%s path=%s remote=%s panic=%v",
+			c.Request.Method, c.Request.URL.Path, c.ClientIP(), recovered)
 		c.AbortWithStatusJSON(http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 	}))
 
@@ -87,6 +91,31 @@ func (s *Server) Handler() http.Handler {
 	v1.POST("/session/checkout", s.handleCheckout)
 	v1.POST("/session/goal", s.handleStartGoal)
 	return r
+}
+
+func (s *Server) accessLogMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if path == "/v1/events" {
+			c.Next()
+			return
+		}
+		start := time.Now()
+		c.Next()
+		status := c.Writer.Status()
+		latency := time.Since(start)
+		method := c.Request.Method
+		switch {
+		case status >= http.StatusInternalServerError:
+			logx.Daemon().Errorf("http %s %s status=%d latency=%s remote=%s", method, path, status, latency.Round(time.Millisecond), c.ClientIP())
+		case status >= http.StatusBadRequest:
+			logx.Daemon().Warnf("http %s %s status=%d latency=%s remote=%s", method, path, status, latency.Round(time.Millisecond), c.ClientIP())
+		case latency >= slowHTTPRequestLatency:
+			logx.Daemon().Warnf("http slow %s %s status=%d latency=%s remote=%s", method, path, status, latency.Round(time.Millisecond), c.ClientIP())
+		case method != http.MethodGet && path != "/v1/session/snapshot":
+			logx.Daemon().Infof("http %s %s status=%d latency=%s remote=%s", method, path, status, latency.Round(time.Millisecond), c.ClientIP())
+		}
+	}
 }
 
 // ListenAndServe 在指定地址（默认 DefaultServeAddr）同步监听并在后台运行 HTTP 服务，直到 ctx 取消。
@@ -157,8 +186,17 @@ func (s *Server) handleEvents(c *gin.Context) {
 	// 必须在写出响应头与 : connected 之前完成订阅，避免客户端连通后立即发起的事件丢失。
 	// userId 为空时接收全部事件，非空时仅接收全局事件与该 userId 归属会话的事件。
 	userID := strings.TrimSpace(c.Query("userId"))
+	remote := c.ClientIP()
+	started := time.Now()
 	ch, unsub := s.backend.SubscribeStream(userID, sseStreamBufferSize)
 	defer unsub()
+
+	logx.Daemon().Infof("sse connected: user=%q remote=%s", userID, remote)
+	reason := "done"
+	defer func() {
+		logx.Daemon().Infof("sse disconnected: user=%q remote=%s duration=%s reason=%s",
+			userID, remote, time.Since(started).Round(time.Millisecond), reason)
+	}()
 
 	h := c.Writer.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -177,9 +215,11 @@ func (s *Server) handleEvents(c *gin.Context) {
 	for {
 		select {
 		case <-c.Request.Context().Done():
+			reason = "client_closed"
 			return
 		case ev, open := <-ch:
 			if !open {
+				reason = "bus_closed"
 				return
 			}
 			data, err := json.Marshal(ev)
@@ -187,11 +227,13 @@ func (s *Server) handleEvents(c *gin.Context) {
 				continue
 			}
 			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+				reason = fmt.Sprintf("write_err:%v", err)
 				return
 			}
 			c.Writer.Flush()
 		case <-ticker.C:
 			if _, err := io.WriteString(c.Writer, ": ping\n\n"); err != nil {
+				reason = fmt.Sprintf("ping_err:%v", err)
 				return
 			}
 			c.Writer.Flush()

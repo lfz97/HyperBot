@@ -14,7 +14,7 @@ import (
 
 func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, defaultBindingsFile)
+	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
 	cfgPath := filepath.Join(t.TempDir(), "gateway.json")
 	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)

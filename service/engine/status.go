@@ -95,20 +95,20 @@ func injectMemoryStatus(ctx context.Context, messages []model.Message, status *s
 
 	userEntries, err := search(userQuery)
 	if err != nil {
-		log.Warnf("[MEMORY] turn=%s user search failed: %v", inv.InvocationID, err)
+		log.WarnfContext(ctx, "[MEMORY] turn=%s user search failed: %v", inv.InvocationID, err)
 		return
 	}
 	var reasoningEntries []*agentmemory.Entry
 	if reasoningQuery != "" {
 		reasoningEntries, err = search(reasoningQuery)
 		if err != nil {
-			log.Warnf("[MEMORY] turn=%s reasoning search failed: %v", inv.InvocationID, err)
+			log.WarnfContext(ctx, "[MEMORY] turn=%s reasoning search failed: %v", inv.InvocationID, err)
 			return
 		}
 	}
 
 	block, logLine := renderMemoryEntries(userEntries, reasoningEntries, reasoningQuery != "")
-	log.Infof("[MEMORY] turn=%s user_query=%q reasoning_query=%q %s",
+	log.InfofContext(ctx, "[MEMORY] turn=%s user_query=%q reasoning_query=%q %s",
 		inv.InvocationID, userQuery, reasoningQuery, logLine)
 	appendStatusBlock(status, block)
 }

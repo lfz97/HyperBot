@@ -84,12 +84,25 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
+	checkPackageImports(t, filepath.Join("..", "sysservice"), func(file, imp string) {
+		if imp == "HyperBot/service/fsutil" {
+			return
+		}
+		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
+			t.Errorf("%s: service/sysservice may only import HyperBot/service/fsutil internally, found %q", file, imp)
+		}
+		if strings.HasPrefix(imp, "trpc.group/") {
+			t.Errorf("%s: service/sysservice must not import %q", file, imp)
+		}
+	})
+
 	checkPackageImports(t, filepath.Join("..", "tui"), func(file, imp string) {
 		for _, forbidden := range []string{
 			"HyperBot/service/gateway",
 			"HyperBot/service/engine",
 			"HyperBot/service/adapter",
 			"HyperBot/service/observability",
+			"HyperBot/service/sysservice",
 			"trpc.group/",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
@@ -103,6 +116,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/tui",
 			"HyperBot/service/adapter",
 			"HyperBot/service/observability",
+			"HyperBot/service/sysservice",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/gateway must not import %q", file, imp)
@@ -116,6 +130,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/engine",
 			"HyperBot/service/tui",
 			"HyperBot/service/observability",
+			"HyperBot/service/sysservice",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/adapter must not import %q", file, imp)
@@ -176,6 +191,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/api",
 			"HyperBot/service/adapter",
 			"HyperBot/service/observability",
+			"HyperBot/service/sysservice",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/engine must not import %q", file, imp)

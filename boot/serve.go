@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"HyperBot/service/adapter"
@@ -23,6 +21,7 @@ import (
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
 	"HyperBot/service/observability"
+	"HyperBot/service/sysservice"
 )
 
 // daemonBackend 在进程组合根把核心网关与外围适配器配置存储拼装为 httpapi.Backend，
@@ -40,8 +39,9 @@ var (
 // ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 adapters.json 的 http 段）。
 type ServeOptions struct {
 	EnvOptions
-	Addr  string
-	Token string
+	Addr    string
+	Token   string
+	WorkDir string
 }
 
 func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) (addr, token string, err error) {
@@ -68,7 +68,24 @@ func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) 
 
 // Serve 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE、Scheduler 与可选 IM 适配器）。
 // 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
+// 在 Windows 下会自动识别是否由 SCM 拉起并接入原生服务控制循环。
 func Serve(opts ServeOptions) error {
+	return sysservice.RunInteractiveOrService(sysservice.DefaultWindowsServiceName, func(ctx context.Context, onReady func()) error {
+		return serveWithContext(ctx, opts, onReady)
+	})
+}
+
+func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) error {
+	if wd := strings.TrimSpace(opts.WorkDir); wd != "" {
+		absWD, err := resolveExistingDir(wd)
+		if err != nil {
+			return fmt.Errorf("invalid workdir %q: %w", wd, err)
+		}
+		if err := os.Chdir(absWD); err != nil {
+			return fmt.Errorf("switch working directory to %s: %w", absWD, err)
+		}
+	}
+
 	env, err := PrepareProcessEnvWithOptions(logx.ModeDaemon, opts.EnvOptions)
 	if err != nil {
 		return err
@@ -211,8 +228,9 @@ func Serve(opts ServeOptions) error {
 	}
 	fmt.Fprintf(os.Stderr, "Logs: %s\nRun 'HyperBot' in another terminal to attach TUI. Press Ctrl+C to stop.\n", env.LogsDir)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	if onReady != nil {
+		onReady()
+	}
 	return adapter.RunAll(ctx, adapters...)
 }
 

@@ -27,8 +27,8 @@ func discoverHealthyDaemon(stateDir string, hc *http.Client) (httpapi.DaemonInfo
 	return info, nil
 }
 
-// Boot 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/state/daemon.json 附着到常驻 HyperBot serve 进程。
-func Boot() error {
+// TUI 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/state/daemon.json 附着到常驻 HyperBot serve 进程。
+func TUI() error {
 	homeDir, err := ResolveHomeDir()
 	if err != nil {
 		return err

@@ -24,8 +24,8 @@ const (
 	initAnthropicDefaultCtxWin  = "200000"
 )
 
-// BootInit 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent 与 adapters.json（http + 可选 im）。
-func BootInit() error {
+// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent 与 adapters.json（http + 可选 im）。
+func Init() error {
 	return RunInit(os.Stdin, os.Stdout)
 }
 

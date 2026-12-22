@@ -59,7 +59,7 @@ func main() {
 	args := os.Args[1:]
 	switch {
 	case len(args) == 0:
-		err = boot.Boot()
+		err = boot.TUI()
 	case args[0] == "init" || args[0] == "onboard":
 		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help" || args[1] == "help") {
 			printUsage()
@@ -70,12 +70,12 @@ func main() {
 			printUsage()
 			os.Exit(2)
 		}
-		err = boot.BootInit()
+		err = boot.Init()
 	case args[0] == "serve" || args[0] == "-serve" || args[0] == "--serve":
 		var opts boot.ServeOptions
 		opts, err = parseServeArgs(args[1:])
 		if err == nil {
-			err = boot.BootServe(opts)
+			err = boot.Serve(opts)
 		}
 	case len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help"):
 		printUsage()

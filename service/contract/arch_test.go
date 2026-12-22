@@ -163,10 +163,20 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	// boot 组合根仅引用 service/engine/config DTO，不直接导入执行内核 service/engine。
+	// boot 组合根仅引用 service/engine/config DTO，不直接导入执行内核 service/engine 或 CLI 解析框架。
 	checkPackageImports(t, filepath.Join("..", "..", "boot"), func(file, imp string) {
 		if imp == "HyperBot/service/engine" {
 			t.Errorf("%s: boot must not import runtime package %q directly", file, imp)
+		}
+		if strings.HasPrefix(imp, "github.com/spf13/cobra") || strings.HasPrefix(imp, "github.com/spf13/viper") {
+			t.Errorf("%s: boot must not import CLI framework %q (keep in cmd/)", file, imp)
+		}
+	})
+
+	// service 下各业务包不依赖 CLI 解析框架（cobra/viper 仅归属 cmd/）。
+	checkPackageImports(t, filepath.Join(".."), func(file, imp string) {
+		if strings.HasPrefix(imp, "github.com/spf13/cobra") || strings.HasPrefix(imp, "github.com/spf13/viper") {
+			t.Errorf("%s: service packages must not import CLI framework %q (keep in cmd/)", file, imp)
 		}
 	})
 }

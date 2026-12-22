@@ -190,3 +190,46 @@ func TestStartObservabilityDisabledAndUnsupported(t *testing.T) {
 		t.Fatalf("unsupported observability = (%v, %+v), want obs_unsupported warning", ob, notices)
 	}
 }
+
+func TestEnvOptionsOverrideHomeAndLogLevel(t *testing.T) {
+	envHome := filepath.Join(t.TempDir(), "from-env")
+	cliHome := filepath.Join(t.TempDir(), "from-cli")
+	t.Setenv(EnvHomeDir, envHome)
+	t.Setenv(EnvLogLevel, "debug")
+
+	got, err := ResolveHomeDirWith(cliHome)
+	if err != nil {
+		t.Fatalf("ResolveHomeDirWith() error = %v", err)
+	}
+	if got != cliHome {
+		t.Fatalf("ResolveHomeDirWith = %q, want %q", got, cliHome)
+	}
+
+	env, err := PrepareProcessEnvWithOptions(logx.ModeTUI, EnvOptions{
+		HomeDir:  cliHome,
+		LogLevel: "warn",
+	})
+	if err != nil {
+		t.Fatalf("PrepareProcessEnvWithOptions() error = %v", err)
+	}
+	defer env.Close()
+
+	if env.HomeDir != cliHome {
+		t.Fatalf("env.HomeDir = %q, want %q", env.HomeDir, cliHome)
+	}
+	logx.TUI().Debugf("filtered debug line")
+	logx.TUI().Warnf("visible warn line")
+	env.Close()
+
+	raw, err := os.ReadFile(filepath.Join(cliHome, api.DefaultLogsFolder, logx.TUILogFile))
+	if err != nil {
+		t.Fatalf("read tui.log: %v", err)
+	}
+	content := string(raw)
+	if strings.Contains(content, "filtered debug line") {
+		t.Fatalf("expected debug line to be filtered at warn level, got:\n%s", content)
+	}
+	if !strings.Contains(content, "visible warn line") {
+		t.Fatalf("expected warn line in tui.log, got:\n%s", content)
+	}
+}

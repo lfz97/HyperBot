@@ -25,12 +25,17 @@ const (
 )
 
 // Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent 与 adapters.json（http + 可选 im）。
-func Init() error {
-	return RunInit(os.Stdin, os.Stdout)
+func Init(opts EnvOptions) error {
+	return RunInitWithOptions(os.Stdin, os.Stdout, opts)
 }
 
 // RunInit 使用指定的输入/输出流执行交互式初始化向导，便于 CLI 与单元测试复用。
 func RunInit(in io.Reader, out io.Writer) error {
+	return RunInitWithOptions(in, out, EnvOptions{})
+}
+
+// RunInitWithOptions 使用指定的输入/输出流与环境覆盖项执行交互式初始化向导。
+func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	if in == nil {
 		in = os.Stdin
 	}
@@ -38,7 +43,7 @@ func RunInit(in io.Reader, out io.Writer) error {
 		out = os.Stdout
 	}
 
-	homeDir, err := ResolveHomeDir()
+	homeDir, err := ResolveHomeDirWith(opts.HomeDir)
 	if err != nil {
 		return err
 	}

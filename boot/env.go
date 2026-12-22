@@ -32,6 +32,12 @@ const (
 	EnvLogLevel = "HYPERBOT_LOG_LEVEL"
 )
 
+// EnvOptions 允许 CLI（如 Cobra/Viper）显式覆盖根目录与日志级别；留空字段回退环境变量与默认值。
+type EnvOptions struct {
+	HomeDir  string
+	LogLevel string
+}
+
 // ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
 	CWD             string
@@ -56,7 +62,16 @@ type ProcessEnv struct {
 
 // ResolveHomeDir 解析 HyperBot 单一根目录：优先取 HYPERBOT_HOME 环境变量，默认落至 ~/.hyperbot。
 func ResolveHomeDir() (string, error) {
-	if raw := strings.TrimSpace(os.Getenv(EnvHomeDir)); raw != "" {
+	return ResolveHomeDirWith("")
+}
+
+// ResolveHomeDirWith 解析 HyperBot 单一根目录：优先级为显式 override > HYPERBOT_HOME 环境变量 > ~/.hyperbot。
+func ResolveHomeDirWith(override string) (string, error) {
+	raw := strings.TrimSpace(override)
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv(EnvHomeDir))
+	}
+	if raw != "" {
 		if raw == "~" {
 			home, err := os.UserHomeDir()
 			if err != nil {
@@ -88,12 +103,17 @@ func PrepareProcessEnv() (*ProcessEnv, error) {
 
 // PrepareProcessEnvForMode 按指定进程模式（Daemon / TUI）初始化目录与隔离日志。
 func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
+	return PrepareProcessEnvWithOptions(mode, EnvOptions{})
+}
+
+// PrepareProcessEnvWithOptions 按指定进程模式与可选 CLI 覆盖项初始化目录与隔离日志。
+func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv, error) {
 	if mode != logx.ModeTUI {
 		mode = logx.ModeDaemon
 	}
 	env := &ProcessEnv{}
 
-	homeDir, err := ResolveHomeDir()
+	homeDir, err := ResolveHomeDirWith(opts.HomeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +157,7 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 	}
 
 	// 尽早重定向框架与标准库日志，防止启动期日志污染 TUI 终端并隔离 Daemon / TUI 日志文件
-	env.redirectFrameworkLog(mode)
+	env.redirectFrameworkLogWithLevel(mode, opts.LogLevel)
 
 	if mode == logx.ModeDaemon {
 		if _, err := os.Stat(env.SkillsDir); err != nil {
@@ -187,16 +207,24 @@ func (e *ProcessEnv) Close() {
 // redirectFrameworkLog 安装进程级轮转日志管理器，并将 trpc-agent-go、MCP 及标准库日志路由至对应文件。
 // 打开失败时自动降级到 io.Discard 并推送告警通知，避免污染终端。
 func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
+	e.redirectFrameworkLogWithLevel(mode, "")
+}
+
+func (e *ProcessEnv) redirectFrameworkLogWithLevel(mode logx.Mode, level string) {
 	logsDir := strings.TrimSpace(e.LogsDir)
 	if logsDir == "" && strings.TrimSpace(e.ConfigDir) != "" {
 		logsDir = filepath.Join(e.ConfigDir, api.DefaultLogsFolder)
 		e.LogsDir = logsDir
 	}
+	level = strings.TrimSpace(level)
+	if level == "" {
+		level = os.Getenv(EnvLogLevel)
+	}
 
 	mgr := logx.NewManager(logx.Options{
 		LogsDir: logsDir,
 		Mode:    mode,
-		Level:   os.Getenv(EnvLogLevel),
+		Level:   level,
 	})
 	e.LogManager = mgr
 	if mgr.OpenErr() != nil {

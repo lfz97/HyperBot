@@ -36,8 +36,9 @@ var (
 	_ httpapi.Backend = (*daemonBackend)(nil)
 )
 
-// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 adapters.json 的 http 段）。
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 adapters.json 的 http 段）。
 type ServeOptions struct {
+	EnvOptions
 	Addr  string
 	Token string
 }
@@ -67,7 +68,7 @@ func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) 
 // Serve 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE 与可选 IM 适配器）。
 // 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 func Serve(opts ServeOptions) error {
-	env, err := PrepareProcessEnvForMode(logx.ModeDaemon)
+	env, err := PrepareProcessEnvWithOptions(logx.ModeDaemon, opts.EnvOptions)
 	if err != nil {
 		return err
 	}

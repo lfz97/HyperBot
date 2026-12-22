@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -194,8 +195,8 @@ func (h *hostToolset) listAgents() (listAgentsResult, error) {
 
 func (h *hostToolset) addAgent(req addAgentRequest) (map[string]string, error) {
 	id := strings.TrimSpace(req.ID)
-	if !agentIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("invalid agent id %q: must match %s", id, agentIDPattern.String())
+	if err := api.ValidateAgentID(id); err != nil {
+		return nil, err
 	}
 	preset := strings.TrimSpace(req.Model)
 	if preset == "" {

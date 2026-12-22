@@ -15,12 +15,28 @@ import (
 
 func checkPackageImports(t *testing.T, root string, validate func(file, imp string)) {
 	t.Helper()
+	checkPackageImportsMode(t, root, true, validate)
+}
+
+func checkDirectPackageImports(t *testing.T, root string, validate func(file, imp string)) {
+	t.Helper()
+	checkPackageImportsMode(t, root, false, validate)
+}
+
+func checkPackageImportsMode(t *testing.T, root string, recursive bool, validate func(file, imp string)) {
+	t.Helper()
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+		if d.IsDir() {
+			if !recursive && path != root {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
 			return nil
 		}
 		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
@@ -49,9 +65,22 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
+	checkPackageImports(t, filepath.Join("..", "fsutil"), func(file, imp string) {
+		firstSeg, _, _ := strings.Cut(imp, "/")
+		if strings.Contains(firstSeg, ".") || imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
+			t.Errorf("%s: service/fsutil must depend on Go stdlib only, found %q", file, imp)
+		}
+	})
+
 	checkPackageImports(t, filepath.Join("..", "logx"), func(file, imp string) {
 		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
 			t.Errorf("%s: service/logx must not import internal HyperBot or trpc.group packages, found %q", file, imp)
+		}
+	})
+
+	checkPackageImports(t, filepath.Join("..", "observability"), func(file, imp string) {
+		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
+			t.Errorf("%s: service/observability must not import internal HyperBot packages, found %q", file, imp)
 		}
 	})
 
@@ -60,6 +89,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/gateway",
 			"HyperBot/service/engine",
 			"HyperBot/service/adapter",
+			"HyperBot/service/observability",
 			"trpc.group/",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
@@ -71,8 +101,8 @@ func TestLayerImportBoundaries(t *testing.T) {
 	checkPackageImports(t, filepath.Join("..", "gateway"), func(file, imp string) {
 		for _, forbidden := range []string{
 			"HyperBot/service/tui",
-			"HyperBot/service/channel",
 			"HyperBot/service/adapter",
+			"HyperBot/service/observability",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/gateway must not import %q", file, imp)
@@ -85,7 +115,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/gateway",
 			"HyperBot/service/engine",
 			"HyperBot/service/tui",
-			"HyperBot/service/channel",
+			"HyperBot/service/observability",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/adapter must not import %q", file, imp)
@@ -93,7 +123,14 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	// 适配器子包之间保持水平解耦：im 与 httpapi 互不依赖。
+	// 适配器抽象与配置根包不依赖任何具体协议子包。
+	checkDirectPackageImports(t, filepath.Join("..", "adapter"), func(file, imp string) {
+		if strings.HasPrefix(imp, "HyperBot/service/adapter/") {
+			t.Errorf("%s: service/adapter root must not import subpackage %q", file, imp)
+		}
+	})
+
+	// 适配器子包之间保持水平解耦：im（含各渠道驱动）与 httpapi 互不依赖。
 	checkPackageImports(t, filepath.Join("..", "adapter", "im"), func(file, imp string) {
 		if strings.HasPrefix(imp, "HyperBot/service/adapter/httpapi") {
 			t.Errorf("%s: service/adapter/im must not import %q", file, imp)
@@ -105,19 +142,10 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	checkPackageImports(t, filepath.Join("..", "channel"), func(file, imp string) {
-		for _, forbidden := range []string{
-			"HyperBot/service/tui",
-			"HyperBot/service/engine",
-			"HyperBot/service/gateway",
-			"HyperBot/service/adapter/httpapi",
-		} {
-			if strings.HasPrefix(imp, forbidden) {
-				t.Errorf("%s: service/channel must not import %q", file, imp)
-			}
-		}
-		if imp == "HyperBot/service/gateway/im" {
-			t.Errorf("%s: service/channel must import HyperBot/service/adapter/im rather than HyperBot/service/gateway/im", file)
+	// IM 核心调度层保持 SDK 无关：adapter/im 自身不依赖具体平台驱动子包（qqbot/telegram 等）。
+	checkDirectPackageImports(t, filepath.Join("..", "adapter", "im"), func(file, imp string) {
+		if strings.HasPrefix(imp, "HyperBot/service/adapter/im/") {
+			t.Errorf("%s: service/adapter/im core must not import concrete driver subpackage %q", file, imp)
 		}
 	})
 
@@ -127,10 +155,18 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/tui",
 			"HyperBot/service/api",
 			"HyperBot/service/adapter",
+			"HyperBot/service/observability",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/engine must not import %q", file, imp)
 			}
+		}
+	})
+
+	// boot 组合根仅引用 service/engine/config DTO，不直接导入执行内核 service/engine。
+	checkPackageImports(t, filepath.Join("..", "..", "boot"), func(file, imp string) {
+		if imp == "HyperBot/service/engine" {
+			t.Errorf("%s: boot must not import runtime package %q directly", file, imp)
 		}
 	})
 }

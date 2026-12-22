@@ -8,9 +8,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"HyperBot/service/fsutil"
 )
 
 const (
@@ -43,40 +44,6 @@ func LocalConnectAddr(boundAddr string) string {
 	return net.JoinHostPort("::1", port)
 }
 
-func writeFileAtomic0600(path, tmpPattern string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create daemon dir: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, tmpPattern)
-	if err != nil {
-		return fmt.Errorf("create temp daemon file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	renamed = true
-	return nil
-}
-
 // WriteDaemonInfo 以 0600 权限原子写入 daemon.json。
 func WriteDaemonInfo(path string, info DaemonInfo) error {
 	path = strings.TrimSpace(path)
@@ -94,7 +61,7 @@ func WriteDaemonInfo(path string, info DaemonInfo) error {
 		return fmt.Errorf("marshal daemon info: %w", err)
 	}
 	data = append(data, '\n')
-	return writeFileAtomic0600(path, ".tmp-daemon-*", data)
+	return fsutil.WriteFileAtomic(path, data, 0o600)
 }
 
 // ReadDaemonInfo 读取并校验 daemon.json 内容。

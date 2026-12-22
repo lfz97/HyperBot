@@ -25,8 +25,8 @@ const (
 type Options struct {
 	Store           *ConfigStore
 	EngineFactory   EngineFactory
-	InitialNotices  []engine.Notice
-	OnObservability func(config.Observability) []engine.Notice
+	InitialNotices  []api.Notice
+	OnObservability func(config.Observability) []api.Notice
 	RoomIdleTTL     time.Duration // 空闲 sessionRoom 回收阈值，<=0 默认 DefaultRoomIdleTTL
 }
 
@@ -36,8 +36,8 @@ type Gateway struct {
 	store           *ConfigStore
 	factory         EngineFactory
 	hub             *eventHub
-	initialNotices  []engine.Notice
-	onObservability func(config.Observability) []engine.Notice
+	initialNotices  []api.Notice
+	onObservability func(config.Observability) []api.Notice
 	roomIdleTTL     time.Duration
 
 	closeCtx context.Context
@@ -102,7 +102,7 @@ func New(opts Options) *Gateway {
 	g := &Gateway{
 		store:           opts.Store,
 		factory:         factory,
-		initialNotices:  append([]engine.Notice(nil), opts.InitialNotices...),
+		initialNotices:  append([]api.Notice(nil), opts.InitialNotices...),
 		onObservability: opts.OnObservability,
 		roomIdleTTL:     roomIdleTTL,
 		closeCtx:        closeCtx,
@@ -270,7 +270,10 @@ func (g *Gateway) Init() error {
 		return err
 	}
 	g.startRoomSweeper()
-	notices := append([]engine.Notice(nil), g.initialNotices...)
+	notices := make([]engine.Notice, 0, len(g.initialNotices)+1)
+	for _, n := range g.initialNotices {
+		notices = append(notices, fromAPINotice(n))
+	}
 	if len(res.Warnings) > 0 {
 		notices = append(notices, agentIgnoredNotice(res.Warnings))
 	}
@@ -293,7 +296,9 @@ func shutdownEngines(engines []Engine) {
 func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) error {
 	notices := append([]engine.Notice(nil), baseNotices...)
 	if g.onObservability != nil {
-		notices = append(notices, g.onObservability(cfg.Observability)...)
+		for _, n := range g.onObservability(cfg.Observability) {
+			notices = append(notices, fromAPINotice(n))
+		}
 	}
 
 	var batch eventBatch
@@ -624,14 +629,18 @@ func (g *Gateway) applyGlobalNoticeLocked(n engine.Notice) {
 	g.globalNotice.apply(n)
 }
 
-// PublishNotice 允许外围宿主组件（如适配器配置存储）通过网关全局通知槽位与事件总线广播通知。
-func (g *Gateway) PublishNotice(n api.Notice) {
-	g.setGlobalNotice(engine.Notice{
+func fromAPINotice(n api.Notice) engine.Notice {
+	return engine.Notice{
 		Kind:   n.Kind,
 		Code:   n.Code,
 		Params: maps.Clone(n.Params),
 		SetAt:  n.SetAt,
-	})
+	}
+}
+
+// PublishNotice 允许外围宿主组件（如适配器配置存储）通过网关全局通知槽位与事件总线广播通知。
+func (g *Gateway) PublishNotice(n api.Notice) {
+	g.setGlobalNotice(fromAPINotice(n))
 }
 
 // setGlobalNotice 写入进程级通知槽位（无会话归属的启动/配置通知）。

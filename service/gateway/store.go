@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/fsutil"
 )
 
 // ConfigStore 负责 gateway.json 与 agents/<id>/agent.json 包的加载、校验与原子写回。
@@ -293,8 +295,8 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
 	agentID = strings.TrimSpace(agentID)
-	if !agentIDPattern.MatchString(agentID) {
-		return nil, fmt.Errorf("invalid agent id %q: must match %s", agentID, agentIDPattern.String())
+	if err := api.ValidateAgentID(agentID); err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
@@ -353,8 +355,8 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
 	agentID = strings.TrimSpace(agentID)
-	if !agentIDPattern.MatchString(agentID) {
-		return nil, fmt.Errorf("invalid agent id %q: must match %s", agentID, agentIDPattern.String())
+	if err := api.ValidateAgentID(agentID); err != nil {
+		return nil, err
 	}
 	if mutate == nil {
 		return nil, fmt.Errorf("agent patch function is required")
@@ -417,44 +419,8 @@ func (s *ConfigStore) persistLocked(cfg *GatewayConfig, warnings []string) (*Gat
 	}
 	data = append(data, '\n')
 
-	dir := filepath.Dir(s.opts.ConfigPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("create config directory: %w", err)
-	}
-	if err := writeFileAtomic(s.opts.ConfigPath, data, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(s.opts.ConfigPath, data, 0o600); err != nil {
 		return nil, err
 	}
 	return s.commitCatalogLocked(cfg, warnings), nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".gateway-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp config file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp config file: %w", err)
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp config file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp config file: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("replace config file: %w", err)
-	}
-	cleanup = false
-	return nil
 }

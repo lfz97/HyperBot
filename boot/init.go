@@ -130,7 +130,7 @@ func RunInit(in io.Reader, out io.Writer) error {
 	}
 	if cfg != nil && len(cfg.Agents) > 0 {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
-		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, gateway.DefaultAgentsFolder))
+		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, api.DefaultAgentsFolder))
 	}
 	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersCfgPath, httpCfg.Addr)
 	fmt.Fprintln(out)
@@ -143,10 +143,10 @@ func RunInit(in io.Reader, out io.Writer) error {
 func ensureInitDirectories(homeDir string) error {
 	dirs := []string{
 		homeDir,
-		filepath.Join(homeDir, gateway.DefaultSkillsFolder),
-		filepath.Join(homeDir, gateway.DefaultStateFolder),
-		filepath.Join(homeDir, gateway.DefaultCacheFolder),
-		filepath.Join(homeDir, gateway.DefaultLogsFolder),
+		filepath.Join(homeDir, api.DefaultSkillsFolder),
+		filepath.Join(homeDir, api.DefaultStateFolder),
+		filepath.Join(homeDir, api.DefaultCacheFolder),
+		filepath.Join(homeDir, api.DefaultLogsFolder),
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"HyperBot/service/fsutil"
+
 	"github.com/google/uuid"
 )
 
@@ -125,32 +127,7 @@ func recordOutboundFileRef(inboxDir, channelID, refID, filePath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.WriteString(absPath + "\n"); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, originPointerFile)); err != nil {
-		return err
-	}
-	renamed = true
-	return nil
+	return fsutil.WriteFileAtomic(filepath.Join(dir, originPointerFile), []byte(absPath+"\n"), 0o600)
 }
 
 func downloadAttachmentStreaming(

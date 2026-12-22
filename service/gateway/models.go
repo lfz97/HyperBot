@@ -342,7 +342,7 @@ func deriveAgentID(name string) string {
 	if len(id) > 32 {
 		id = strings.Trim(id[:32], "-_")
 	}
-	if !agentIDPattern.MatchString(id) {
+	if !api.IsValidAgentID(id) {
 		return "agent-" + uuid.NewString()[:8]
 	}
 	return id

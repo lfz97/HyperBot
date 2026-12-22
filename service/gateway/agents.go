@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -14,12 +13,9 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/fsutil"
 	"HyperBot/service/logx"
 )
-
-// agentIDPattern 约束目录式 Agent 的主键：小写字母开头，仅字母/数字/下划线/短横，最长 32。
-// 这条校验同时是路径护栏——agentID 会直接作为 agents/<id> 目录名，必须排除分隔符与 ".."。
-var agentIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func agentDir(configDir, agentID string) string {
 	return filepath.Join(configDir, DefaultAgentsFolder, agentID)
@@ -55,8 +51,8 @@ func NormalizeAgentConfig(ag *AgentConfig) {
 
 // ValidateAgentConfig 校验单个目录式 Agent 的 ID、模型预设引用与 MCP 定义。
 func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]config.Model) error {
-	if !agentIDPattern.MatchString(agentID) {
-		return fmt.Errorf("agent %q: invalid agent id (must match %s)", agentID, agentIDPattern.String())
+	if err := api.ValidateAgentID(agentID); err != nil {
+		return fmt.Errorf("agent %q: %w", agentID, err)
 	}
 	modelPreset := ag.modelPreset()
 	preset, ok := models[modelPreset]
@@ -124,11 +120,7 @@ func writeAgentManifestAtomic(configDir, agentID string, ag AgentConfig) error {
 		return fmt.Errorf("marshal %s: %w", DefaultAgentFile, err)
 	}
 	data = append(data, '\n')
-	dir := agentDir(configDir, agentID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create agent directory: %w", err)
-	}
-	return writeFileAtomic(agentManifestPath(configDir, agentID), data, 0o600)
+	return fsutil.WriteFileAtomic(agentManifestPath(configDir, agentID), data, 0o600)
 }
 
 // writePersonaSeed 把模型给出的人设/规范/Worker 补充提示词落进新 Agent 的数据目录。
@@ -187,8 +179,8 @@ func scanAgentsDir(configDir string, models map[string]config.Model) (map[string
 			warnings = append(warnings, msg)
 			continue
 		}
-		if !agentIDPattern.MatchString(name) {
-			msg := fmt.Sprintf("%s: invalid agent id (must match %s)", name, agentIDPattern.String())
+		if err := api.ValidateAgentID(name); err != nil {
+			msg := fmt.Sprintf("%s: %v", name, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
 			continue

@@ -13,11 +13,10 @@ import (
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
-	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
+	"HyperBot/service/observability"
 	"HyperBot/service/tui"
 
 	"go.uber.org/zap"
@@ -50,7 +49,7 @@ type ProcessEnv struct {
 	OutputDir       string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
 	LogsDir         string // <HomeDir>/logs
 	LogManager      *logx.Manager
-	Notices         []engine.Notice
+	Notices         []api.Notice
 
 	restoreLog func()
 }
@@ -78,7 +77,7 @@ func ResolveHomeDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve user home directory: %w", err)
 	}
-	return filepath.Join(home, gateway.DefaultConfigFolder), nil
+	return filepath.Join(home, api.DefaultConfigFolder), nil
 }
 
 // PrepareProcessEnv 按 Daemon 模式初始化 ~/.hyperbot（或 HYPERBOT_HOME）目录结构并重定向进程日志。
@@ -113,13 +112,13 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 	env.ConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
 	env.AdaptersCfgPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
 	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
-	env.SkillsDir = filepath.Join(env.HomeDir, gateway.DefaultSkillsFolder)
-	env.StateDir = filepath.Join(env.HomeDir, gateway.DefaultStateFolder)
+	env.SkillsDir = filepath.Join(env.HomeDir, api.DefaultSkillsFolder)
+	env.StateDir = filepath.Join(env.HomeDir, api.DefaultStateFolder)
 	env.DaemonInfoPath = filepath.Join(env.StateDir, httpapi.DefaultDaemonFile)
 	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
-	env.CacheDir = filepath.Join(env.HomeDir, gateway.DefaultCacheFolder)
+	env.CacheDir = filepath.Join(env.HomeDir, api.DefaultCacheFolder)
 	env.OutputDir = env.CacheDir
-	env.LogsDir = filepath.Join(env.HomeDir, gateway.DefaultLogsFolder)
+	env.LogsDir = filepath.Join(env.HomeDir, api.DefaultLogsFolder)
 
 	if _, err := os.Stat(env.HomeDir); err != nil {
 		if !os.IsNotExist(err) {
@@ -129,8 +128,8 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 			return nil, fmt.Errorf("failed to create home directory: %w", err)
 		}
 		if mode == logx.ModeDaemon {
-			env.Notices = append(env.Notices, engine.Notice{
-				Kind:  engine.NoticeSuccess,
+			env.Notices = append(env.Notices, api.Notice{
+				Kind:  api.NoticeSuccess,
 				Code:  api.NoticeCodeBootConfigFolderCreated,
 				SetAt: time.Now(),
 			})
@@ -150,8 +149,8 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 				env.Close()
 				return nil, fmt.Errorf("failed to create default skills directory: %w", err)
 			}
-			env.Notices = append(env.Notices, engine.Notice{
-				Kind:  engine.NoticeSuccess,
+			env.Notices = append(env.Notices, api.Notice{
+				Kind:  api.NoticeSuccess,
 				Code:  api.NoticeCodeBootSkillsFolderCreated,
 				SetAt: time.Now(),
 			})
@@ -190,7 +189,7 @@ func (e *ProcessEnv) Close() {
 func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
 	logsDir := strings.TrimSpace(e.LogsDir)
 	if logsDir == "" && strings.TrimSpace(e.ConfigDir) != "" {
-		logsDir = filepath.Join(e.ConfigDir, gateway.DefaultLogsFolder)
+		logsDir = filepath.Join(e.ConfigDir, api.DefaultLogsFolder)
 		e.LogsDir = logsDir
 	}
 
@@ -201,8 +200,8 @@ func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
 	})
 	e.LogManager = mgr
 	if mgr.OpenErr() != nil {
-		e.Notices = append(e.Notices, engine.Notice{
-			Kind:  engine.NoticeWarning,
+		e.Notices = append(e.Notices, api.Notice{
+			Kind:  api.NoticeWarning,
 			Code:  api.NoticeCodeBootLogUnwritable,
 			SetAt: time.Now(),
 		})
@@ -288,29 +287,29 @@ func resolveAgentIDFromContext(ctx context.Context) string {
 }
 
 // StartObservability 在进程级初始化可观测性服务（每进程至多调用一次），失败时软告警降级。
-func StartObservability(obs config.Observability) (observability.ObserverService, []engine.Notice) {
+func StartObservability(obs config.Observability) (observability.ObserverService, []api.Notice) {
 	if !obs.Enabled {
 		return nil, nil
 	}
 	ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
 	if ob == nil {
-		return nil, []engine.Notice{{
-			Kind:   engine.NoticeWarning,
+		return nil, []api.Notice{{
+			Kind:   api.NoticeWarning,
 			Code:   api.NoticeCodeObsUnsupported,
 			Params: map[string]string{"service": obs.Service},
 			SetAt:  time.Now(),
 		}}
 	}
 	if err := ob.Start(); err != nil {
-		return nil, []engine.Notice{{
-			Kind:   engine.NoticeWarning,
+		return nil, []api.Notice{{
+			Kind:   api.NoticeWarning,
 			Code:   api.NoticeCodeObsStartFailed,
 			Params: map[string]string{"err": err.Error()},
 			SetAt:  time.Now(),
 		}}
 	}
-	return ob, []engine.Notice{{
-		Kind:  engine.NoticeSuccess,
+	return ob, []api.Notice{{
+		Kind:  api.NoticeSuccess,
 		Code:  api.NoticeCodeObsEnabled,
 		SetAt: time.Now(),
 	}}

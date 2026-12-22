@@ -25,14 +25,14 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 		SetAt: time.Now(),
 	}}
 	gw, _ := newSingleFakeGateway(t, fe, true, func(o *Options) {
-		o.InitialNotices = []engine.Notice{{
-			Kind:  engine.NoticeSuccess,
+		o.InitialNotices = []api.Notice{{
+			Kind:  api.NoticeSuccess,
 			Code:  "boot_config_folder_created",
 			SetAt: time.Now(),
 		}}
-		o.OnObservability = func(config.Observability) []engine.Notice {
-			return []engine.Notice{{
-				Kind:  engine.NoticeSuccess,
+		o.OnObservability = func(config.Observability) []api.Notice {
+			return []api.Notice{{
+				Kind:  api.NoticeSuccess,
 				Code:  "obs_enabled",
 				SetAt: time.Now(),
 			}}
@@ -70,8 +70,8 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 func TestGatewayInitEmptyConfigAndFirstModelSaveAutoMain(t *testing.T) {
 	fe := newFakeEngine()
 	gw, cfgPath := newSingleFakeGateway(t, fe, false, func(o *Options) {
-		o.InitialNotices = []engine.Notice{{
-			Kind:  engine.NoticeSuccess,
+		o.InitialNotices = []api.Notice{{
+			Kind:  api.NoticeSuccess,
 			Code:  "boot_config_folder_created",
 			SetAt: time.Now(),
 		}}
@@ -562,7 +562,7 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 		t.Fatalf("Init auto-main must stay lazy without starting engine, got %d starts", fe2.startCalls)
 	}
 	id2, err := gw2.CreateAgent("研究助手")
-	if err != nil || !agentIDPattern.MatchString(id2) || !strings.HasPrefix(id2, "agent-") {
+	if err != nil || !api.IsValidAgentID(id2) || !strings.HasPrefix(id2, "agent-") {
 		t.Fatalf("CreateAgent(\"研究助手\") = (%q, %v), want agent-<hex>", id2, err)
 	}
 	if fe2.startCalls != 0 {

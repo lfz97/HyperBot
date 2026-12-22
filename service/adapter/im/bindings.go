@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"HyperBot/service/api"
+	"HyperBot/service/fsutil"
 	"HyperBot/service/logx"
 )
 
@@ -128,36 +128,5 @@ func (m *Manager) persistBindings() error {
 		return fmt.Errorf("marshal persisted bindings: %w", err)
 	}
 	payload = append(payload, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create bindings directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-bindings-*")
-	if err != nil {
-		return fmt.Errorf("create temp bindings file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	renamed = true
-	return nil
+	return fsutil.WriteFileAtomic(path, payload, 0o600)
 }

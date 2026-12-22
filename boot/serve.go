@@ -15,14 +15,13 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
+	"HyperBot/service/adapter/im/qqbot"
+	"HyperBot/service/adapter/im/telegram"
 	"HyperBot/service/api"
-	"HyperBot/service/channel/qqbot"
-	"HyperBot/service/channel/telegram"
-	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
+	"HyperBot/service/observability"
 )
 
 // daemonBackend 在进程组合根把核心网关与外围适配器配置存储拼装为 httpapi.Backend，
@@ -103,11 +102,11 @@ func BootServe(opts ServeOptions) error {
 	gw := gateway.New(gateway.Options{
 		Store:          store,
 		InitialNotices: env.Notices,
-		OnObservability: func(obs config.Observability) []engine.Notice {
+		OnObservability: func(obs config.Observability) []api.Notice {
 			if ob != nil {
 				return nil
 			}
-			var notices []engine.Notice
+			var notices []api.Notice
 			ob, notices = StartObservability(obs)
 			return notices
 		},

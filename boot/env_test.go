@@ -11,7 +11,7 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
-	"HyperBot/service/engine"
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
@@ -161,14 +161,14 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := &ProcessEnv{ConfigDir: parent, LogsDir: filepath.Join(parent, gateway.DefaultLogsFolder)}
+	env := &ProcessEnv{ConfigDir: parent, LogsDir: filepath.Join(parent, api.DefaultLogsFolder)}
 	env.redirectFrameworkLog(logx.ModeDaemon)
 	defer env.Close()
 
 	if env.LogManager == nil || env.LogManager.OpenErr() == nil {
 		t.Fatalf("打开失败时 LogManager.OpenErr() 应非 nil")
 	}
-	if len(env.Notices) != 1 || env.Notices[0].Kind != engine.NoticeWarning || env.Notices[0].Code != "boot_log_unwritable" {
+	if len(env.Notices) != 1 || env.Notices[0].Kind != api.NoticeWarning || env.Notices[0].Code != "boot_log_unwritable" {
 		t.Fatalf("打开失败应推送 1 条 boot_log_unwritable warning notice，got %+v", env.Notices)
 	}
 	if stdlog.Writer() == os.Stderr {
@@ -186,7 +186,7 @@ func TestStartObservabilityDisabledAndUnsupported(t *testing.T) {
 	}
 
 	ob, notices = StartObservability(config.Observability{Enabled: true, Service: "unknown"})
-	if ob != nil || len(notices) != 1 || notices[0].Code != "obs_unsupported" || notices[0].Kind != engine.NoticeWarning {
+	if ob != nil || len(notices) != 1 || notices[0].Code != "obs_unsupported" || notices[0].Kind != api.NoticeWarning {
 		t.Fatalf("unsupported observability = (%v, %+v), want obs_unsupported warning", ob, notices)
 	}
 }

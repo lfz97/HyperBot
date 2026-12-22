@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 )
 
@@ -30,16 +31,16 @@ func ValidateModelPresetName(name string) error {
 }
 
 const (
-	DefaultConfigFolder = ".hyperbot"
+	DefaultConfigFolder = api.DefaultConfigFolder
 	DefaultConfigFile   = "gateway.json"
-	DefaultAgentsFolder = "agents"
+	DefaultAgentsFolder = api.DefaultAgentsFolder
 	DefaultAgentFile    = "agent.json"
 	DefaultAgentID      = "main"
 	DefaultAgentName    = "HyperBot"
-	DefaultSkillsFolder = "skills"
-	DefaultStateFolder  = "state"
-	DefaultCacheFolder  = "cache"
-	DefaultLogsFolder   = "logs"
+	DefaultSkillsFolder = api.DefaultSkillsFolder
+	DefaultStateFolder  = api.DefaultStateFolder
+	DefaultCacheFolder  = api.DefaultCacheFolder
+	DefaultLogsFolder   = api.DefaultLogsFolder
 	DefaultModelPreset  = "default"
 	PlaceholderAPIKey   = "your-api-key"
 )

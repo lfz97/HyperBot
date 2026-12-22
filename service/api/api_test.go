@@ -174,3 +174,36 @@ func TestAppendRecordCompactsTrailingDeltasAndPreservesReasoning(t *testing.T) {
 		t.Fatal("second DiscardTrailingDeltas must report false")
 	}
 }
+
+func TestValidateAgentID(t *testing.T) {
+	valid := []string{"a", "main", "dev_1", "agent-09", "a1234567890123456789012345678901"}
+	for _, id := range valid {
+		if !IsValidAgentID(id) {
+			t.Errorf("IsValidAgentID(%q) = false, want true", id)
+		}
+		if err := ValidateAgentID(id); err != nil {
+			t.Errorf("ValidateAgentID(%q) = %v, want nil", id, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"Main",
+		"1agent",
+		"-agent",
+		"_agent",
+		"../escape",
+		"a/b",
+		"agent name",
+		"a12345678901234567890123456789012", // 33 chars
+	}
+	for _, id := range invalid {
+		if IsValidAgentID(id) {
+			t.Errorf("IsValidAgentID(%q) = true, want false", id)
+		}
+		if err := ValidateAgentID(id); err == nil {
+			t.Errorf("ValidateAgentID(%q) = nil, want error", id)
+		}
+	}
+}

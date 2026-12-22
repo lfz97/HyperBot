@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"HyperBot/service/adapter/httpapi"
-	"HyperBot/service/gateway"
+	"HyperBot/service/api"
 	"HyperBot/service/logx"
 	"HyperBot/service/tui"
 )
@@ -33,7 +33,7 @@ func Boot() error {
 	if err != nil {
 		return err
 	}
-	info, err := discoverHealthyDaemon(filepath.Join(homeDir, gateway.DefaultStateFolder), nil)
+	info, err := discoverHealthyDaemon(filepath.Join(homeDir, api.DefaultStateFolder), nil)
 	if err != nil {
 		return err
 	}

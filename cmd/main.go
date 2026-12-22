@@ -9,10 +9,10 @@ import (
 )
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: HyperBot [serve [--addr <host:port>]]")
-	fmt.Fprintln(os.Stderr, "  (no args)               Attach interactive TUI client to running HyperBot serve daemon")
-	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
-	fmt.Fprintln(os.Stderr, "  -h, --help              Show this help message")
+	fmt.Fprintln(os.Stderr, "Usage: HyperBot [serve [--addr <host:port>] [--token <token>]]")
+	fmt.Fprintln(os.Stderr, "  (no args)                                 Attach interactive TUI client to running HyperBot serve daemon")
+	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>] [--token <token>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
+	fmt.Fprintln(os.Stderr, "  -h, --help                                Show this help message")
 }
 
 func parseServeArgs(args []string) (boot.ServeOptions, error) {
@@ -30,6 +30,16 @@ func parseServeArgs(args []string) (boot.ServeOptions, error) {
 			opts.Addr = strings.TrimSpace(strings.TrimPrefix(arg, "--addr="))
 		case strings.HasPrefix(arg, "-addr="):
 			opts.Addr = strings.TrimSpace(strings.TrimPrefix(arg, "-addr="))
+		case arg == "--token" || arg == "-token":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("%s requires a value", arg)
+			}
+			opts.Token = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--token="):
+			opts.Token = strings.TrimSpace(strings.TrimPrefix(arg, "--token="))
+		case strings.HasPrefix(arg, "-token="):
+			opts.Token = strings.TrimSpace(strings.TrimPrefix(arg, "-token="))
 		case arg == "-h" || arg == "--help" || arg == "help":
 			printUsage()
 			os.Exit(0)

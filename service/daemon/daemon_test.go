@@ -579,19 +579,101 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 	}
 
 	// Token 不匹配时不删除。
-	if err := RemoveDaemonInfoIfMatch(path, "wrong-token"); err != nil {
+	if err := RemoveDaemonInfoIfMatch(path, want.PID, "wrong-token"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("mismatched token must not remove daemon.json: %v", err)
 	}
 
-	// Token 匹配时删除。
-	if err := RemoveDaemonInfoIfMatch(path, token); err != nil {
+	// 固定 Token 相同但 PID 不匹配时不删除（防止旧进程退出误删新实例的 daemon.json）。
+	if err := RemoveDaemonInfoIfMatch(path, want.PID+1, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("mismatched pid with same fixed token must not remove daemon.json: %v", err)
+	}
+
+	// PID 与 Token 均匹配时删除。
+	if err := RemoveDaemonInfoIfMatch(path, want.PID, token); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("matched token must remove daemon.json, stat err=%v", err)
+		t.Fatalf("matched pid and token must remove daemon.json, stat err=%v", err)
+	}
+}
+
+func TestServeConfigPersistenceEnvAndLocalConnectAddr(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), ".hyperbot", DefaultServeConfigFile)
+
+	// 1. 首次自动生成 0600 权限 serve.json，固定默认地址 127.0.0.1:18789 与 64 位随机 token。
+	first, err := LoadOrCreateServeConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateServeConfig(first): %v", err)
+	}
+	if first.Addr != DefaultServeAddr || len(first.Token) != 64 {
+		t.Fatalf("first ServeConfig = %+v, want addr=%q and 64-hex token", first, DefaultServeAddr)
+	}
+	st, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("serve.json perm = %o, want 0600", perm)
+	}
+
+	// 2. 二次读取复用同一端口与 token，不重新生成。
+	second, err := LoadOrCreateServeConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateServeConfig(second): %v", err)
+	}
+	if second != first {
+		t.Fatalf("second ServeConfig = %+v, want exact reuse %+v", second, first)
+	}
+
+	// 3. 仅手写 addr 省略 token 时自动补齐随机 token 并落盘保留 addr。
+	partialPath := filepath.Join(t.TempDir(), DefaultServeConfigFile)
+	if err := os.WriteFile(partialPath, []byte(`{"addr":"0.0.0.0:19999"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial, err := LoadOrCreateServeConfig(partialPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateServeConfig(partial): %v", err)
+	}
+	if partial.Addr != "0.0.0.0:19999" || len(partial.Token) != 64 {
+		t.Fatalf("partial ServeConfig = %+v", partial)
+	}
+	partialAgain, err := LoadOrCreateServeConfig(partialPath)
+	if err != nil || partialAgain != partial {
+		t.Fatalf("partial ServeConfig must persist generated token: got (%+v, %v), want %+v", partialAgain, err, partial)
+	}
+
+	// 4. ResolveServeToken 支持字面量与 ${ENV_VAR}，空环境变量报错。
+	t.Setenv("HYPERBOT_TEST_SERVE_TOKEN", "fixed-env-secret")
+	if tok, err := ResolveServeToken("${HYPERBOT_TEST_SERVE_TOKEN}"); err != nil || tok != "fixed-env-secret" {
+		t.Fatalf("ResolveServeToken(env) = (%q, %v)", tok, err)
+	}
+	if _, err := ResolveServeToken("${HYPERBOT_MISSING_SERVE_TOKEN}"); err == nil {
+		t.Fatal("expected unset env serve token to fail")
+	}
+	if _, err := ResolveServeToken("   "); err == nil {
+		t.Fatal("expected blank serve token to fail")
+	}
+
+	// 5. LocalConnectAddr 仅把通配监听地址转换为本机可拨号回环地址，其余原样保留。
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"0.0.0.0:18789", "127.0.0.1:18789"},
+		{"[::]:18789", "[::1]:18789"},
+		{"127.0.0.1:18789", "127.0.0.1:18789"},
+		{"[::1]:18789", "[::1]:18789"},
+		{"192.168.1.5:18789", "192.168.1.5:18789"},
+	} {
+		if got := LocalConnectAddr(tc.in); got != tc.want {
+			t.Errorf("LocalConnectAddr(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

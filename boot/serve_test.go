@@ -172,3 +172,34 @@ func TestHeadlessServeSupportsBootConfigNeededAndZeroIMAdapters(t *testing.T) {
 		t.Fatalf("adapter.RunAll with 0 adapters failed: %v", err)
 	}
 }
+
+func TestResolveServeSettingsPrecedence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), daemon.DefaultServeConfigFile)
+
+	// 1. 首次自动落盘 serve.json 并复用同一固定端口与 token。
+	addr1, tok1, err := resolveServeSettings(cfgPath, ServeOptions{})
+	if err != nil {
+		t.Fatalf("resolveServeSettings(1): %v", err)
+	}
+	if addr1 != daemon.DefaultServeAddr || len(tok1) != 64 {
+		t.Fatalf("initial settings = (%q, len=%d)", addr1, len(tok1))
+	}
+	addr2, tok2, err := resolveServeSettings(cfgPath, ServeOptions{})
+	if err != nil || addr2 != addr1 || tok2 != tok1 {
+		t.Fatalf("reused settings = (%q, %q, %v), want (%q, %q)", addr2, tok2, err, addr1, tok1)
+	}
+
+	// 2. CLI --addr / --token 临时覆盖本次生效值，但绝不改写磁盘上的 serve.json。
+	t.Setenv("TEST_CLI_SERVE_TOKEN", "cli-override-secret")
+	ovAddr, ovTok, err := resolveServeSettings(cfgPath, ServeOptions{
+		Addr:  "0.0.0.0:19000",
+		Token: "${TEST_CLI_SERVE_TOKEN}",
+	})
+	if err != nil || ovAddr != "0.0.0.0:19000" || ovTok != "cli-override-secret" {
+		t.Fatalf("override settings = (%q, %q, %v)", ovAddr, ovTok, err)
+	}
+	afterAddr, afterTok, err := resolveServeSettings(cfgPath, ServeOptions{})
+	if err != nil || afterAddr != addr1 || afterTok != tok1 {
+		t.Fatalf("CLI override must not mutate serve.json: got (%q, %q, %v), want (%q, %q)", afterAddr, afterTok, err, addr1, tok1)
+	}
+}

@@ -88,7 +88,7 @@ cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/dae
     │   └── im/              (IM Bridge 适配器: manager.go 实现 OutboundHandler{CanDeliver, Deliver} 并订阅事件流; bindings.go 持久化 reply_bindings.json（刻意不存 ReplyToMsgID）; refs.go 附件流式下载与引用缓存)
     │
     ├── service/daemon/      (本机 HTTP REST + SSE 控制面与纯客户端代理层: 零 gateway/engine/adapter/tui 依赖)
-    │   ├── state.go         (daemon.json 0600 原子读写/token 校验清理/NewDirectHTTPClient 禁用代理直连与 ProbeHealth)
+    │   ├── state.go         (serve.json 固定监听地址/令牌 0600 持久化与 ${ENV} 解析、daemon.json 运行态读写与 PID+token 校验清理、LocalConnectAddr 通配监听转回环、NewDirectHTTPClient 禁用代理直连与 ProbeHealth)
     │   ├── server.go        (基于 Gin 的 Bearer 鉴权 HTTP REST + `/v1/events?userId=` 4096 缓冲与防反代缓冲 SSE 推送服务)
     │   └── client.go        (RemoteClient 实现 api.Client：本地房间镜像缓存（定稿压平 RecDelta）+ 后台按 userID 过滤 SSE、45s 心跳看门狗与断线/EventResync 重水合)
     │
@@ -132,7 +132,7 @@ cmd/main.go → boot.BootServe() / boot.Boot() → service/adapter + service/dae
 高度分配（`recalcComponentSize`）：可用上限 `maxHeight` = 总高 - `ta.View()` 高(含边框,动态 1→5 行) - bottom 1 行 - todo 行数(`lipgloss.Height`)，最小 1；`viewport` 实际高 = `min(maxHeight, max(1, t.vp.TotalLineCount()+1))`——未满一屏时输入框紧跟内容往下长（消掉首屏中间大空白），满屏后自动锁定在 `maxHeight` 吸底滚动；无清单时 todo 不占行（`draw` 里空串不进 JoinVertical）。
 
 **Startup Flow**: 严格 C/S 双进程模式（单二进制按参数分工）：
-- **`HyperBot serve [--addr <host:port>]` → `boot.BootServe()`**：启动唯一常驻 Daemon。依次初始化 `PrepareProcessEnv()` → 检查是否已有健康 `daemon.json` 防重复启动 → `ConfigStore` + `Gateway`（支持在 `BootConfigNeeded` 或 0 个 IM 渠道下启动，以便先用 TUI 完成首启配置或无 IM 纯终端使用）→ 在 `BootReady` 且存在启用并绑定的渠道时挂载 `im.Manager` Adapter（经 `gatewayAdapterPort` 适配 `adapter.Port`）→ 启动 `daemon.Server`（本机 HTTP REST + `/v1/events` SSE + Bearer Token）并 `0600` 原子写入 `<ExeDir>/.hyperbot/daemon.json` → `adapter.RunAll(...)` 常驻运行；收到中断信号按 LIFO 顺序依次清理 `daemon.json`、`gw.Close()`、`ob.Stop()`、`env.Close()`。
+- **`HyperBot serve [--addr <host:port>] [--token <token>]` → `boot.BootServe()`**：启动唯一常驻 Daemon。依次初始化 `PrepareProcessEnv()` → 检查是否已有健康 `daemon.json` 防重复启动 → 读取或首次自动生成 `0600` 持久化 `<ExeDir>/.hyperbot/serve.json`（默认固定 `127.0.0.1:18789` 与随机 64 位 token，支持 `${ENV}` 引用与 CLI `--addr`/`--token` 临时覆盖）→ `ConfigStore` + `Gateway`（支持在 `BootConfigNeeded` 或 0 个 IM 渠道下启动，以便先用 TUI 完成首启配置或无 IM 纯终端使用）→ 在 `BootReady` 且存在启用并绑定的渠道时挂载 `im.Manager` Adapter（经 `gatewayAdapterPort` 适配 `adapter.Port`）→ 启动 `daemon.Server`（本机 HTTP REST + `/v1/events` SSE + Bearer Token）并将本机可拨号地址（`0.0.0.0`/`::` 自动转为 `127.0.0.1`/`::1`，服务本身照常按原地址对外监听）`0600` 原子写入 `<ExeDir>/.hyperbot/daemon.json` → `adapter.RunAll(...)` 常驻运行；收到中断信号按 LIFO 顺序依次按 `PID+Token` 清理 `daemon.json`、`gw.Close()`、`ob.Stop()`、`env.Close()`。
 - **`HyperBot`（无参数）→ `boot.Boot()`**：严格纯 TUI 客户端。先探测 `<ExeDir>/.hyperbot/daemon.json` 并 `/v1/healthz` 探活（未启动或不可达直接报错提示先运行 `HyperBot serve`，绝不隐式回退内嵌网关）→ `PrepareProcessEnv()` 重定向日志并加载 `tui.json`（`userid`）→ 创建 `daemon.RemoteClient` 启动后台 SSE 镜像同步 → 运行 `tui.NewTui(remote, tui.WithUserID(tuiCfg.UserID)).Run()`；支持多终端同时附着、随时关闭重连。
 - 配置提交与重载（经 Gateway 处理，TUI 通过 HTTP+SSE 实时同步）：
   - 首次配置（`BootConfigNeeded`）：`gw.UpdateConfig("", vals)` 顺序调用 `store.saveModelPreset(preset, vals, presetSaveUpsert)`（校验拒绝空/占位 key，绝不自动生成 `agent.json`）与 `loadAgents(...)`（仅登记目录、初始化观测并置 `BootReady`，不阻塞等待 `Engine.Start`）；运行期再调用 `UpdateConfig` 直接拒绝并提示使用 `/model`

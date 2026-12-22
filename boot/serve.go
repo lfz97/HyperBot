@@ -26,9 +26,30 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
 
-// ServeOptions 控制常驻 Daemon（HyperBot serve）的监听配置。
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 serve.json）。
 type ServeOptions struct {
-	Addr string
+	Addr  string
+	Token string
+}
+
+func resolveServeSettings(serveCfgPath string, opts ServeOptions) (addr, token string, err error) {
+	cfg, err := daemon.LoadOrCreateServeConfig(serveCfgPath)
+	if err != nil {
+		return "", "", err
+	}
+	addr = cfg.Addr
+	if v := strings.TrimSpace(opts.Addr); v != "" {
+		addr = v
+	}
+	rawToken := cfg.Token
+	if v := strings.TrimSpace(opts.Token); v != "" {
+		rawToken = v
+	}
+	token, err = daemon.ResolveServeToken(rawToken)
+	if err != nil {
+		return "", "", err
+	}
+	return addr, token, nil
 }
 
 // BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。
@@ -48,6 +69,12 @@ func BootServe(opts ServeOptions) error {
 		if probeErr == nil {
 			return fmt.Errorf("HyperBot serve is already running (pid=%d, addr=%s)", existing.PID, existing.Addr)
 		}
+	}
+
+	serveCfgPath := filepath.Join(env.ConfigDir, daemon.DefaultServeConfigFile)
+	listenAddr, token, err := resolveServeSettings(serveCfgPath, opts)
+	if err != nil {
+		return err
 	}
 
 	var ob observability.ObserverService
@@ -110,11 +137,6 @@ func BootServe(opts ServeOptions) error {
 		}
 	}
 
-	token, err := daemon.GenerateToken()
-	if err != nil {
-		return err
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -122,14 +144,16 @@ func BootServe(opts ServeOptions) error {
 	defer cancelRun()
 
 	srv := daemon.NewServer(gw, token)
-	boundAddr, srvErrCh, err := srv.ListenAndServe(runCtx, opts.Addr)
+	boundAddr, srvErrCh, err := srv.ListenAndServe(runCtx, listenAddr)
 	if err != nil {
 		return fmt.Errorf("start daemon HTTP server: %w", err)
 	}
 
+	pid := os.Getpid()
+	localAddr := daemon.LocalConnectAddr(boundAddr)
 	if err := daemon.WriteDaemonInfo(daemonPath, daemon.DaemonInfo{
-		PID:       os.Getpid(),
-		Addr:      boundAddr,
+		PID:       pid,
+		Addr:      localAddr,
 		Token:     token,
 		StartedAt: time.Now().UTC(),
 	}); err != nil {
@@ -138,11 +162,16 @@ func BootServe(opts ServeOptions) error {
 		return err
 	}
 	defer func() {
-		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, token)
+		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
 	logPath := filepath.Join(env.ConfigDir, gateway.DefaultLogFile)
-	fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, addr=%s)\n", bs.State, boundAddr)
+	if localAddr != boundAddr {
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, listen=%s, local=%s)\n", bs.State, boundAddr, localAddr)
+	} else {
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, addr=%s)\n", bs.State, boundAddr)
+	}
+	fmt.Fprintf(os.Stderr, "Serve config: %s\n", serveCfgPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))

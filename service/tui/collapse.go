@@ -5,7 +5,6 @@ import (
 	"strings"
 	"sync"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -195,21 +194,18 @@ func (t *TUI) hasVisibleModal() bool {
 	return t.activeModal() != nil
 }
 
-// mouseClickHandler 处理消息区左键点击，切换块折叠态并设置滚动锚点。
-func (t *TUI) mouseClickHandler(m tea.MouseClickMsg) (tea.Model, tea.Cmd) {
-	if m.Button != tea.MouseLeft || t.hasVisibleModal() {
-		return t, nil
+// toggleHeaderAt 根据视口内点击行切换对应可折叠块的展开态并设置滚动锚点。
+func (t *TUI) toggleHeaderAt(screenY int) bool {
+	if screenY < 0 || screenY >= t.vp.Height() { // 忽略视口下方点击，防止上滚回看时误命中屏幕外块头
+		return false
 	}
-	if m.Y >= t.vp.Height() { // 忽略视口下方点击，防止上滚回看时误命中屏幕外块头
-		return t, nil
-	}
-	line := m.Y + t.vp.YOffset()
+	line := screenY + t.vp.YOffset()
 	id, ok := headerIDAt(t.spans, line)
 	if !ok {
-		return t, nil
+		return false
 	}
 	t.expand.toggle(id)
-	t.anchor = &scrollAnchor{id: id, row: m.Y, ver: t.expand.version()}
+	t.anchor = &scrollAnchor{id: id, row: screenY, ver: t.expand.version()}
 	t.forceCompose.Store(true) // 绕过 compose 节流以即时反馈
-	return t, nil
+	return true
 }

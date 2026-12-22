@@ -55,6 +55,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		t.resetExpand()
 	}
 	if m.bootPromptModel {
+		t.sel.clear()
 		t.openInitialModelSetup()
 	}
 
@@ -87,7 +88,7 @@ func (t *TUI) applyViewText(text string) {
 	t.viewText = text
 	wasBottom := t.vp.AtBottom() // 须在 SetContent 前读取，否则内容增长后会被误判为不在底部
 	t.vp.SetContent(strings.TrimRight(text, "\n"))
-	if wasBottom {
+	if wasBottom && !t.sel.isDragging() {
 		t.vp.GotoBottom()
 	}
 }

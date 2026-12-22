@@ -86,19 +86,25 @@ func TestExpandStateToggleAndClearTail(t *testing.T) {
 	}
 }
 
+func clickViewport(tu *TUI, x, y int, btn tea.MouseButton) {
+	tu.Update(tea.MouseClickMsg{X: x, Y: y, Button: btn})
+	tu.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: btn})
+}
+
 func TestMouseClickTogglesAndAnchors(t *testing.T) {
 	tu := NewTui(&fakeView{})
+	tu.clipboardWrite = nil
 	tu.spans = []blockSpan{{start: 5, id: "tool:3"}}
 	tu.vp.SetHeight(10)
 	tu.vp.SetWidth(80)
 	tu.vp.SetContent(strings.Repeat("pad\n", 20))
 	tu.vp.SetYOffset(3)
 
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 2, Button: tea.MouseRight})
+	clickViewport(tu, 0, 2, tea.MouseRight)
 	if tu.expand.expanded("tool:3") {
 		t.Fatalf("right click must not toggle")
 	}
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 2, Button: tea.MouseLeft})
+	clickViewport(tu, 0, 2, tea.MouseLeft)
 	if !tu.expand.expanded("tool:3") {
 		t.Fatalf("left click on header must toggle")
 	}
@@ -108,13 +114,13 @@ func TestMouseClickTogglesAndAnchors(t *testing.T) {
 	if !tu.forceCompose.Load() {
 		t.Fatalf("click must bypass compose throttle")
 	}
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 2, Button: tea.MouseLeft})
+	clickViewport(tu, 0, 2, tea.MouseLeft)
 	if tu.expand.expanded("tool:3") {
 		t.Fatalf("second click must collapse")
 	}
 	tu.anchor = nil
 	tu.forceCompose.Store(false)
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	clickViewport(tu, 0, 0, tea.MouseLeft)
 	if tu.anchor != nil || tu.forceCompose.Load() {
 		t.Fatalf("miss click must be a no-op")
 	}
@@ -122,18 +128,19 @@ func TestMouseClickTogglesAndAnchors(t *testing.T) {
 
 func TestMouseClickBelowViewportIsNoop(t *testing.T) {
 	tu := NewTui(&fakeView{})
+	tu.clipboardWrite = nil
 	tu.vp.SetHeight(10)
 	tu.vp.SetWidth(80)
 	tu.vp.SetContent(strings.Repeat("pad\n", 30))
 
 	tu.spans = []blockSpan{{start: 13, id: "tool:99"}}
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 13, Button: tea.MouseLeft})
+	clickViewport(tu, 0, 13, tea.MouseLeft)
 	if tu.expand.expanded("tool:99") || tu.anchor != nil {
 		t.Fatalf("click below viewport must be a no-op")
 	}
 
 	tu.spans = []blockSpan{{start: 9, id: "tool:98"}}
-	tu.mouseClickHandler(tea.MouseClickMsg{X: 0, Y: 9, Button: tea.MouseLeft})
+	clickViewport(tu, 0, 9, tea.MouseLeft)
 	if !tu.expand.expanded("tool:98") {
 		t.Fatalf("click on last viewport row must still hit")
 	}

@@ -91,10 +91,12 @@ type TUI struct {
 	toolRender *toolRenderer
 
 	// 以下状态仅在事件循环内读写。
-	viewText   string
-	todoText   string
-	queuedText string
-	running    bool
+	viewText       string
+	todoText       string
+	queuedText     string
+	running        bool
+	sel            vpSelection
+	clipboardWrite func(string)
 }
 
 // NewTui 组装主界面与子组件，并注入引擎状态源。
@@ -108,17 +110,18 @@ func NewTui(view api.Client, opts ...Option) *TUI {
 			spinner: NewSpinner(defaultDynamicSpinner, defaultStaticSpinner,
 				60*time.Millisecond),
 		},
-		engine:      view,
-		resume:      newResumeList(),
-		agentList:   newAgentList(),
-		agentCreate: newAgentCreatePage(),
-		modelList:   newModelList(),
-		imList:      newIMList(),
-		imPage:      newIMPage(),
-		cfgPage:     newConfigPage(),
-		pull:        newPullState(),
-		expand:      newExpandState(),
-		toolRender:  newToolRenderer(paramMappers),
+		engine:         view,
+		resume:         newResumeList(),
+		agentList:      newAgentList(),
+		agentCreate:    newAgentCreatePage(),
+		modelList:      newModelList(),
+		imList:         newIMList(),
+		imPage:         newIMPage(),
+		cfgPage:        newConfigPage(),
+		pull:           newPullState(),
+		expand:         newExpandState(),
+		toolRender:     newToolRenderer(paramMappers),
+		clipboardWrite: writeLocalClipboard,
 	}
 	t.modals = []modalOverlay{t.cfgPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.slashPopup, t.resume}
 	for _, opt := range opts {
@@ -162,17 +165,27 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		t.width = m.Width
 		t.height = m.Height
+		t.sel.clear()
 		t.applyViewText(t.viewText)
 		t.recalcComponentSize()
 		return t, nil
 
 	case tea.MouseWheelMsg:
 		t.vp, cmd = t.vp.Update(m)
+		if t.sel.pressed && !t.hasVisibleModal() {
+			t.updateSelectionFocus(m.X, m.Y)
+		}
 		t.recalcComponentSize()
 		return t, cmd
 
 	case tea.MouseClickMsg:
 		return t.mouseClickHandler(m)
+
+	case tea.MouseMotionMsg:
+		return t.mouseMotionHandler(m)
+
+	case tea.MouseReleaseMsg:
+		return t.mouseReleaseHandler(m)
 
 	case sp.TickMsg:
 		cmd := t.bottom.spinner.Update(m)

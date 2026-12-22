@@ -30,6 +30,7 @@ func (t *TUI) setTarget(tgt api.SessionKey) {
 		}
 	}
 	t.target.Store(&tgt)
+	t.sel.clear()
 	t.syncBottomAgent()
 }
 

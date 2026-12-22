@@ -68,6 +68,9 @@ func leftBorderStyle(c color.Color) lipgloss.Style {
 
 var selectedItemStyle = lipgloss.NewStyle().Foreground(cAccent).Bold(true)
 
+// selectionStyle 定义视口鼠标拖选时的反色高亮样式（主色底 + 浅色前景，适配代码块与 diff 背景）。
+var selectionStyle = lipgloss.NewStyle().Background(cPrimary).Foreground(cOnPrimary)
+
 var msgIndent = lipgloss.NewStyle().PaddingLeft(2)
 
 var userBar = leftBorderStyle(cPrimary)

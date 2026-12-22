@@ -81,7 +81,7 @@ func (t *TUI) recalcComponentSize() {
 	viewportHeight := min(maxHeight, max(1, t.vp.TotalLineCount()+1)) // 未满屏时按内容高度+1行收缩
 	wasBottom := t.vp.AtBottom()                                      // 须在 SetHeight 前记录，防止 todo 栏压矮视口后丢失贴底跟随
 	t.vp.SetHeight(viewportHeight)
-	if wasBottom {
+	if wasBottom && !t.sel.isDragging() {
 		t.vp.GotoBottom()
 	}
 }
@@ -89,6 +89,9 @@ func (t *TUI) recalcComponentSize() {
 // draw 组合主界面各组件并叠加可见浮层。
 func (t *TUI) draw() string {
 	messageView := t.vp.View()
+	if t.sel.hasSelection() && !t.hasVisibleModal() {
+		messageView = t.sel.highlightView(messageView, t.vp.YOffset())
+	}
 	textAreaView := t.ta.View()
 	bottomView := t.bottom.View()
 	leftPaddingView := lipgloss.NewStyle().Width(t.leftPadding).Height(t.height).Render("")

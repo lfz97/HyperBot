@@ -107,6 +107,8 @@ const (
 	NoticeCodeBootLogUnwritable       = "boot_log_unwritable"
 
 	NoticeCodeTaskRunWaiting = "taskrun_waiting"
+
+	NoticeCodeCopied = "copied"
 )
 
 // 共享模型配置表单字段键，供 gateway/ConfigStore 与 tui/configPage 对齐。

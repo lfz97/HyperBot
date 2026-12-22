@@ -56,6 +56,10 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 		return t, nil
 
 	case "esc":
+		if t.sel.pressed {
+			t.sel.clear()
+			return t, nil
+		}
 		if t.running {
 			if recalled, _ := t.engine.InterruptAndDrainQueued(t.currentTarget()); len(recalled) > 0 {
 				t.restoreToInput(recalled...)

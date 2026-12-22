@@ -1,6 +1,6 @@
 ---
 name: hyperbot-guide
-description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, mcp_list, mcp_upsert, mcp_remove), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md / WORKER.md), read-only logs/ troubleshooting (daemon.log, adapter.log, tui.log, agents/<id>.log), and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
+description: "HyperBot host management and runtime guide: workflow & guardrails for host tools (gateway_list_agents, gateway_add_agent, gateway_update_agent, gateway_list_im_channels, mcp_list, mcp_upsert, mcp_remove, schedule_upsert, schedule_list, schedule_delete), agent packages under agents/<id>/agent.json, creating skills under skills/, maintaining persona files (SOUL.md / AGENTS.md / USER.md / WORKER.md), read-only logs/ troubleshooting (daemon.log, adapter.log, tui.log, agents/<id>.log), OS service commands, and TUI slash commands. Load before managing host resources, authoring skills/personas, troubleshooting, or answering HyperBot usage questions."
 ---
 
 # HyperBot Host & Runtime Guide
@@ -9,13 +9,17 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 
 ## 1. Host Management Tools & Boundaries
 
-- **Workflow**: Inspect first with `gateway_list_agents` (existing agent IDs and model preset names) and `mcp_list`. Create new agents via `gateway_add_agent` (validates atomically, writes `agents/<id>/agent.json` and optional persona files, and registers the agent to start lazily on first use). Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates and persists atomically to `<config_dir>/agents/<agent-id>/agent.json` without interrupting active runs). Host tools never modify `gateway.json`.
+- **Agent & IM inspection / manifest tools**: Inspect first with `gateway_list_agents` (agent IDs, display names, and model presets), `gateway_list_im_channels` (read-only IM channel & binding status without secrets), and `mcp_list`.
+  - Create new agents via `gateway_add_agent` (validates atomically, writes `agents/<id>/agent.json` and optional persona files, and registers the agent to start lazily on first use).
+  - Update an existing agent's display `name` or switch its `model` to another existing preset via `gateway_update_agent` (atomically patches `agents/<id>/agent.json`, preserving MCP servers).
+  - Manage MCP servers via `mcp_upsert` / `mcp_remove` (validates and persists atomically to `<config_dir>/agents/<agent-id>/agent.json` without interrupting active runs). Host tools never modify `gateway.json` or `adapters.json`.
+- **Scheduled tasks (`schedule_upsert`, `schedule_list`, `schedule_delete`)**: Manage recurring (`cron`), absolute one-off (`run_at`), or relative delayed (`run_after`, e.g. `30m`) tasks bound to the current conversation. Tasks persist atomically to `<config_dir>/state/schedules.json` and take effect **immediately** (no `/reload` needed). For high-frequency conditional checks, optionally set `command` (a shell script exiting `0` with empty stdout skips at 0 token cost; output or non-zero exit wakes the conversation). Scheduled runs queue in the deferred queue without interrupting an active user turn.
 - **MCP secrets & uniqueness**: `mcp_upsert` preserves stored values for omitted fields. **Omit `headers` entirely** when updating other fields so existing secret headers stay intact; passing the masked `***` placeholder is rejected. Server names must be unique across `http` and `stdin` for an agent.
-- **Activation via `/reload`**: Changes to MCP servers (`mcp_upsert` / `mcp_remove`), newly created/edited skills, or manually edited config/persona files take effect after the user runs `/reload` (reloads the current agent) or `/reload all`. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and ask the user to run `/reload`.
-- **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers unless explicitly requested.
+- **Activation via `/reload`**: Changes via `gateway_update_agent`, `mcp_upsert` / `mcp_remove`, newly created/edited skills, or manually edited config/persona files take effect after the user runs `/reload` (reloads the current agent) or `/reload all`. Do **not** call a newly added/modified MCP tool or load a newly created skill in the same turn; finish, report what changed, and ask the user to run `/reload`.
+- **Secret hygiene & confirmation**: Never echo raw API keys, secret `headers`, or tokens in replies, logs, or `memory_*` entries. Ask for confirmation before removing existing MCP servers or deleting scheduled tasks unless explicitly requested.
 - **Refusal boundaries**:
   - **Never modify `gateway.json` or `adapters.json`** with file or shell tools (`gateway.json` holds host-wide `models`, API keys, `auth_header`, `observability`; `adapters.json` holds `http` listen addr/token and `im` `channels`/`bindings`).
-  - Editing model presets, API keys, `auth_header`, `observability`, adapter (`http` / `im`) settings, and deleting agents are **human-only**. Politely refuse to perform them and direct the user to `/model` (switch, add, or edit model presets in-app), `/im` (configure or remove the current agent's unique IM channel in-app), or manual `gateway.json` / `adapters.json` / filesystem editing followed by `/reload` or `/reload all` (note that `adapters.json` and `observability` changes require restarting `HyperBot serve`, except `im.channels.<name>.allow_users` which hot-reloads in serve mode).
+  - Editing model presets, API keys, `auth_header`, `observability`, adapter (`http` / `im`) settings, deleting agents, and managing OS background services are **human-only**. Politely refuse to perform them and direct the user to `/model` (switch, add, or edit model presets in-app), `/im` (configure or bind IM channels in-app), `HyperBot serve install|uninstall|start|stop|restart|status`, or manual `gateway.json` / `adapters.json` / filesystem editing followed by `/reload` or `/reload all` (note that `adapters.json` and `observability` changes require restarting `HyperBot serve`, except `im.channels.<name>.allow_users` which hot-reloads in serve mode).
 
 ## 2. Agent Packages, Skills & Persona Files
 
@@ -49,7 +53,7 @@ Changes to `gateway.json`, `agents/*/agent.json`, skills, and persona files take
 
 Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user preferences into `AGENTS.md`). Newly created agents without `SOUL.md` and `AGENTS.md` receive a brief persona setup prompt automatically; once either file is written and `/reload` is run, that prompt disappears.
 
-## 3. Troubleshooting & TUI Commands
+## 3. Troubleshooting, OS Service & TUI Commands
 
 - **Source Repository**: `https://github.com/lfz97/HyperBot`
 - **Read-only log troubleshooting** (all logs under `<config_dir>/logs/` are size-rotated and can be inspected with `read_file` or `grep`):
@@ -57,9 +61,12 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
     `grep "Pre-LLM context compaction result" <config_dir>/logs/agents/<agent-id>.log`
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).
   - `<config_dir>/logs/daemon.log` — Daemon HTTP/SSE control plane, Gateway reload / `agent_ignored` warnings, Langfuse telemetry, and global MCP logs.
-  - `<config_dir>/logs/adapter.log` — IM adapter (QQ / Telegram) inbound/outbound, allowlist hot-reload, and attachment download logs.
+  - `<config_dir>/logs/adapter.log` — IM adapter (QQ / Telegram) inbound/outbound, allowlist hot-reload, attachment downloads, and Scheduler execution/skip/error logs.
   - `<config_dir>/logs/tui.log` — TUI client attach/detach and SSE reconnect logs.
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
+- **Cross-platform OS service CLI** (for answering deployment questions):
+  - `HyperBot serve install [--system] [--home <dir>] [--workdir <dir>]` — register & start native OS service (Linux systemd user/system, macOS launchd LaunchAgent/LaunchDaemon, Windows Service; idempotent reinstall).
+  - `HyperBot serve status|start|stop|restart|uninstall [--system]` — inspect or control the registered OS service.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, or choose `+ Add model` to create and switch to a new preset.
   - `/im` / `/im <name>` — bind, edit, delete, unbind, or add named IM channels in `adapters.json` (`im.channels` + `im.bindings`) without manual editing; supports selecting the IM type when adding/editing.

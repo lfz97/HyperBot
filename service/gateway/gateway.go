@@ -21,6 +21,10 @@ const (
 	defaultRoomSweepInterval = 5 * time.Minute
 )
 
+// IMChannelLister 是可选的只读 IM 渠道摘要提供者（通常由 boot/serve.go 注入 adapter.ConfigStore.IMChannels），
+// 供主 Agent 只读查询已配置的 IM 渠道与绑定关系（不含密钥），同时保持 gateway 零 adapter 依赖。
+type IMChannelLister func(agentID string) []api.IMChannelSummary
+
 // Options 描述构建 Gateway 所需的配置存储、多 Agent 引擎工厂与进程级初始化回调。
 type Options struct {
 	Store           *ConfigStore
@@ -28,6 +32,7 @@ type Options struct {
 	InitialNotices  []api.Notice
 	OnObservability func(config.Observability) []api.Notice
 	Schedule        api.ScheduleService
+	IMChannels      IMChannelLister
 	RoomIdleTTL     time.Duration // 空闲 sessionRoom 回收阈值，<=0 默认 DefaultRoomIdleTTL
 }
 
@@ -40,6 +45,7 @@ type Gateway struct {
 	initialNotices  []api.Notice
 	onObservability func(config.Observability) []api.Notice
 	schedule        api.ScheduleService
+	imChannels      IMChannelLister
 	roomIdleTTL     time.Duration
 
 	closeCtx context.Context
@@ -64,6 +70,20 @@ type Gateway struct {
 }
 
 var _ Engine = (*engine.Engine)(nil)
+
+// SetIMChannelLister 注入外围只读 IM 渠道摘要提供者（通常在 boot.Serve 组装期调用），供主 Agent 查询渠道与绑定状态。
+func (g *Gateway) SetIMChannelLister(fn IMChannelLister) {
+	g.mu.Lock()
+	g.imChannels = fn
+	g.mu.Unlock()
+}
+
+func (g *Gateway) imChannelLister() IMChannelLister {
+	g.mu.Lock()
+	fn := g.imChannels
+	g.mu.Unlock()
+	return fn
+}
 
 // agentSlot 持有单个 Agent 的运行实例、元信息与惰性启动状态（受 Gateway.mu 保护）。
 type agentSlot struct {
@@ -108,6 +128,7 @@ func New(opts Options) *Gateway {
 		initialNotices:  append([]api.Notice(nil), opts.InitialNotices...),
 		onObservability: opts.OnObservability,
 		schedule:        opts.Schedule,
+		imChannels:      opts.IMChannels,
 		roomIdleTTL:     roomIdleTTL,
 		closeCtx:        closeCtx,
 		cancel:          cancel,

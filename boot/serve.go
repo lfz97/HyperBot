@@ -151,6 +151,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		HasAgent:   gw.HasAgent,
 		OnNotice:   gw.PublishNotice,
 	})
+	gw.SetIMChannelLister(adapterStore.IMChannels)
 	listenAddr, token, err := resolveServeSettings(adapterStore, opts)
 	if err != nil {
 		return err

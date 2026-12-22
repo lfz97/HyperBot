@@ -16,12 +16,15 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// taskrun 与 gateway 运行时宿主工具（send_message / schedule_*）需要运行时实例才能构造，契约测试只校验名称存在性，跳过 schema。
+// taskrun 与 gateway 运行时宿主工具（send_message / schedule_* / gateway_* / mcp_*）需要运行时实例才能构造，契约测试只校验名称存在性，跳过 schema。
 var schemaExempt = map[string]bool{
 	"start_task_run": true, "list_task_runs": true, "get_task_run": true,
 	"cancel_task_run": true, "wait_task_run": true, "read_task_run_transcript": true,
 	"send_message":    true,
 	"schedule_upsert": true, "schedule_list": true, "schedule_delete": true,
+	"gateway_list_agents": true, "gateway_add_agent": true, "gateway_update_agent": true,
+	"gateway_list_im_channels": true,
+	"mcp_list":                 true, "mcp_upsert": true, "mcp_remove": true,
 }
 
 func realTools() []tool.Tool {

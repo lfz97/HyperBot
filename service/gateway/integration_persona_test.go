@@ -139,8 +139,8 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 
 	mainEng := mustEnsureAgent(t, gw, testAgentID).(*engine.Engine)
 	reviewerEng := mustEnsureAgent(t, gw, "reviewer").(*engine.Engine)
-	if hostToolsByAgent[testAgentID] != 6 || hostToolsByAgent["reviewer"] != 6 {
-		t.Fatalf("host tool injection = %+v, want main:6 reviewer:6", hostToolsByAgent)
+	if hostToolsByAgent[testAgentID] != 7 || hostToolsByAgent["reviewer"] != 7 {
+		t.Fatalf("host tool injection = %+v, want main:7 reviewer:7", hostToolsByAgent)
 	}
 	if !hasGuideByAgent[testAgentID] || !hasGuideByAgent["reviewer"] {
 		t.Fatalf("builtin guide injection = %+v, want both true", hasGuideByAgent)

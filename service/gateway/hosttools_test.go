@@ -175,7 +175,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 6 || revOpts.BuiltinSkills == nil {
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 7 || revOpts.BuiltinSkills == nil {
 		t.Fatalf("new agent engine must also receive host tools and builtin skills: %+v", revOpts)
 	}
 
@@ -466,4 +466,130 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		t.Fatal("default EngineFactory returned nil")
 	}
 	eng.Shutdown()
+}
+
+func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
+	cfg := hostToolConfig()
+	cfg.Models["fast"] = config.Model{
+		Model: "gpt-4o-mini", BaseURL: "https://api.openai.com/v1", APIKey: "sk-fast", APIType: config.APITypeOpenAI,
+	}
+	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
+	gw, _ := newHostToolGateway(t, cfg, engines)
+
+	cfgPath := gw.store.Options().ConfigPath
+	beforeGatewayJSON, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 空更新与非法参数均应被拒绝。
+	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{}`); err == nil {
+		t.Fatal("expected error when neither name nor model is provided")
+	}
+	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"model":"   "}`); err == nil {
+		t.Fatal("expected error when model is empty")
+	}
+	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"model":"nonexistent"}`); err == nil {
+		t.Fatal("expected error for unknown model preset")
+	}
+	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"agent_id":"ghost","name":"Ghost"}`); err == nil {
+		t.Fatal("expected error for unknown agent")
+	}
+
+	// 先更新 ops 的展示名与模型预设，确认保留其现有 MCP 配置且不碰 gateway.json。
+	resAny, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"agent_id":"ops","name":"SRE Bot","model":"fast"}`)
+	if err != nil {
+		t.Fatalf("gateway_update_agent: %v", err)
+	}
+	res, ok := resAny.(map[string]string)
+	if !ok || res["status"] != "updated" || res["agent"] != "ops" || res["name"] != "SRE Bot" || res["model"] != "fast" {
+		t.Fatalf("unexpected update result: %+v", resAny)
+	}
+	if !strings.Contains(res["note"], "/reload") {
+		t.Fatalf("expected /reload guidance in note: %+v", res)
+	}
+
+	ag := gw.store.Snapshot().Agents["ops"]
+	if ag.Name != "SRE Bot" || ag.Model != "fast" || len(ag.HttpMcp) != 1 || ag.HttpMcp[0].Name != "rea" {
+		t.Fatalf("agent manifest mismatch after update: %+v", ag)
+	}
+
+	// 传空串 name 重置为默认 agent ID，省略 model 保留原预设。
+	resResetAny, err := callHostTool(t, gw, "ops", "gateway_update_agent", `{"name":""}`)
+	if err != nil {
+		t.Fatalf("gateway_update_agent reset name: %v", err)
+	}
+	resReset := resResetAny.(map[string]string)
+	if resReset["name"] != "ops" || resReset["model"] != "fast" {
+		t.Fatalf("unexpected reset result: %+v", resReset)
+	}
+
+	afterGatewayJSON, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterGatewayJSON) != string(beforeGatewayJSON) {
+		t.Fatal("gateway_update_agent must never modify gateway.json")
+	}
+}
+
+func TestHostToolListIMChannelsReadOnly(t *testing.T) {
+	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
+	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
+
+	// 未注入 IMChannelLister 时，不应注册 gateway_list_im_channels 工具。
+	for _, tl := range gw.hostTools("main") {
+		if tl.Declaration().Name == "gateway_list_im_channels" {
+			t.Fatal("gateway_list_im_channels should not be registered when IMChannelLister is nil")
+		}
+	}
+
+	// 注入只读 IM 列表后，按调用方/目标 Agent 正确标注 Current 且不含敏感凭据。
+	gw.SetIMChannelLister(func(agentID string) []api.IMChannelSummary {
+		return []api.IMChannelSummary{
+			{
+				Name:            "team-qq",
+				Type:            api.IMPlatformQQ,
+				Enabled:         true,
+				Account:         "102098412",
+				AllowUsersCount: 2,
+				BoundAgent:      "main",
+				Current:         agentID == "main",
+			},
+			{
+				Name:            "ops-tg",
+				Type:            api.IMPlatformTelegram,
+				Enabled:         false,
+				Account:         "88990011",
+				AllowUsersCount: 1,
+				BoundAgent:      "ops",
+				Current:         agentID == "ops",
+			},
+		}
+	})
+
+	resAny, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{}`)
+	if err != nil {
+		t.Fatalf("gateway_list_im_channels(default): %v", err)
+	}
+	res, ok := resAny.(listIMChannelsResult)
+	if !ok || res.AgentID != "main" || len(res.Channels) != 2 {
+		t.Fatalf("unexpected result: %+v", resAny)
+	}
+	if !res.Channels[0].Current || res.Channels[1].Current {
+		t.Fatalf("unexpected Current flags for main: %+v", res.Channels)
+	}
+
+	resOpsAny, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{"agent_id":"ops"}`)
+	if err != nil {
+		t.Fatalf("gateway_list_im_channels(ops): %v", err)
+	}
+	resOps := resOpsAny.(listIMChannelsResult)
+	if resOps.AgentID != "ops" || resOps.Channels[0].Current || !resOps.Channels[1].Current {
+		t.Fatalf("unexpected Current flags for ops: %+v", resOps)
+	}
+
+	if _, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{"agent_id":"missing"}`); err == nil {
+		t.Fatal("expected error for unknown agent_id")
+	}
 }

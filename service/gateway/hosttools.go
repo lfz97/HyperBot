@@ -49,6 +49,21 @@ type addAgentRequest struct {
 	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty" jsonschema:"description=Optional stdin MCP servers for the new agent."`
 }
 
+type updateAgentRequest struct {
+	AgentID string  `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
+	Name    *string `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
+	Model   *string `json:"model,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
+}
+
+type listIMChannelsRequest struct {
+	AgentID string `json:"agent_id,omitempty" jsonschema:"description=Target agent id used to mark the 'current' binding flag. Defaults to the calling agent."`
+}
+
+type listIMChannelsResult struct {
+	AgentID  string                 `json:"agent_id"`
+	Channels []api.IMChannelSummary `json:"channels"`
+}
+
 type mcpServerSummary struct {
 	Kind        string            `json:"kind"`
 	Name        string            `json:"name"`
@@ -91,11 +106,12 @@ type mcpRemoveRequest struct {
 	Name    string `json:"name" jsonschema:"description=Server name to remove."`
 }
 
-// hostToolset 聚合宿主工具所需的最小依赖（不触碰房间锁或在途 Engine，MCP 变更统一下次 /reload 生效）。
+// hostToolset 聚合宿主工具所需的最小依赖（不触碰房间锁或在途 Engine，变更统一下次 /reload 生效）。
 type hostToolset struct {
 	store      *ConfigStore
 	reloadMu   *sync.Mutex
 	setCatalog func(*GatewayConfig) error
+	imChannels IMChannelLister
 }
 
 func (g *Gateway) newHostToolset() *hostToolset {
@@ -103,16 +119,17 @@ func (g *Gateway) newHostToolset() *hostToolset {
 		store:      g.store,
 		reloadMu:   &g.reloadMu,
 		setCatalog: g.setCatalogLocked,
+		imChannels: g.imChannelLister(),
 	}
 }
 
-// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 目录，不碰 gateway.json）。
+// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 目录，不碰 gateway.json 与 adapters.json）。
 func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return g.newHostToolset().tools(agentID)
 }
 
 func (h *hostToolset) tools(agentID string) []tool.Tool {
-	return []tool.Tool{
+	tools := []tool.Tool{
 		function.NewFunctionTool(
 			func(_ context.Context, _ listAgentsRequest) (listAgentsResult, error) {
 				return h.listAgents()
@@ -126,6 +143,14 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 			},
 			function.WithName("gateway_add_agent"),
 			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithConcurrencySafe(false),
+		),
+		function.NewFunctionTool(
+			func(_ context.Context, req updateAgentRequest) (map[string]string, error) {
+				return h.updateAgent(agentID, req)
+			},
+			function.WithName("gateway_update_agent"),
+			function.WithDescription("Update an existing agent's display name and/or switch its model preset to another existing preset in gateway.json, writing atomically to agents/<id>/agent.json while preserving MCP servers. Never modifies gateway.json or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -152,6 +177,16 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 			function.WithConcurrencySafe(false),
 		),
 	}
+	if h.imChannels != nil {
+		tools = append(tools, function.NewFunctionTool(
+			func(_ context.Context, req listIMChannelsRequest) (listIMChannelsResult, error) {
+				return h.listIMChannels(agentID, req.AgentID)
+			},
+			function.WithName("gateway_list_im_channels"),
+			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram) on this host, including platform type, enabled state, redacted account ID, allowlist count, and which agent each channel is bound to. Secrets are never returned; modifying IM channels or bindings is human-only via /im or adapters.json."),
+		))
+	}
+	return tools
 }
 
 func (h *hostToolset) commitCatalog(persist func() (*GatewayConfig, error), regErrPrefix string) error {
@@ -225,6 +260,65 @@ func (h *hostToolset) addAgent(req addAgentRequest) (map[string]string, error) {
 		"model":    preset,
 		"data_dir": agentDir(h.store.configDir(), id),
 		"status":   "registered",
+	}, nil
+}
+
+func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[string]string, error) {
+	id, _, err := h.resolveAgentID(caller, req.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Name == nil && req.Model == nil {
+		return nil, fmt.Errorf("at least one of name or model must be provided")
+	}
+	if req.Model != nil && strings.TrimSpace(*req.Model) == "" {
+		return nil, fmt.Errorf("model preset name cannot be empty")
+	}
+
+	var updatedName, updatedModel string
+	err = h.commitCatalog(func() (*GatewayConfig, error) {
+		return h.store.PatchAgent(id, func(ag *AgentConfig) error {
+			if req.Name != nil {
+				ag.Name = strings.TrimSpace(*req.Name)
+			}
+			if req.Model != nil {
+				ag.Model = strings.TrimSpace(*req.Model)
+			}
+			updatedName = ag.Name
+			if updatedName == "" {
+				updatedName = id
+			}
+			updatedModel = ag.Model
+			return nil
+		})
+	}, fmt.Sprintf("agent %q updated on disk but catalog update failed", id))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"status": "updated",
+		"agent":  id,
+		"name":   updatedName,
+		"model":  updatedModel,
+		"note":   "Agent manifest updated. Ask the user to run /reload (or /reload all) to apply changes to the running instance.",
+	}, nil
+}
+
+func (h *hostToolset) listIMChannels(caller, requested string) (listIMChannelsResult, error) {
+	if h.imChannels == nil {
+		return listIMChannelsResult{}, fmt.Errorf("IM channel inspector is not configured")
+	}
+	id, _, err := h.resolveAgentID(caller, requested)
+	if err != nil {
+		return listIMChannelsResult{}, err
+	}
+	channels := h.imChannels(id)
+	if channels == nil {
+		channels = []api.IMChannelSummary{}
+	}
+	return listIMChannelsResult{
+		AgentID:  id,
+		Channels: channels,
 	}, nil
 }
 

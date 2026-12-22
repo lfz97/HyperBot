@@ -364,11 +364,11 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	optsMu.Lock()
 	mainOpts, opsOpts := optsByAgent["main"], optsByAgent["ops"]
 	optsMu.Unlock()
-	if len(mainOpts.HostTools) != 6 || mainOpts.BuiltinSkills == nil {
-		t.Fatalf("main options = %+v, want 6 host tools and non-nil BuiltinSkills", mainOpts)
+	if len(mainOpts.HostTools) != 7 || mainOpts.BuiltinSkills == nil {
+		t.Fatalf("main options = %+v, want 7 host tools and non-nil BuiltinSkills", mainOpts)
 	}
-	if len(opsOpts.HostTools) != 6 || opsOpts.BuiltinSkills == nil {
-		t.Fatalf("ops options = %+v, want 6 host tools and non-nil BuiltinSkills", opsOpts)
+	if len(opsOpts.HostTools) != 7 || opsOpts.BuiltinSkills == nil {
+		t.Fatalf("ops options = %+v, want 7 host tools and non-nil BuiltinSkills", opsOpts)
 	}
 
 	recsMain := gw.room(keyMain).recordsSnapshot()

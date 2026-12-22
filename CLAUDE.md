@@ -78,7 +78,7 @@ cmd/main.go → boot.Init() / boot.Serve() / boot.ServeService() / boot.TUI() �
     │   ├── modelfields.go   (config.Model 与 map[string]string 表单字段编解码 ModelPresetFields)
     │   ├── persona.go       (SOUL.md/AGENTS.md/USER.md/WORKER.md 分层拼装 + 未初始化 Agent 引导信号 + 16000/32000 rune 预算 + 全主 Agent 宿主语境 hostContext（含私有技能默认约束）)
     │   ├── skills.go + builtinskills/ (embed hostBuiltinSkills，对所有主 Agent 注入精简版 hyperbot-guide)
-    │   ├── hosttools.go     (hostToolset 封装 5 个宿主工具: gateway_list_agents/gateway_add_agent/mcp_*; 绝不改写 gateway.json)
+    │   ├── hosttools.go     (hostToolset 封装 7 个宿主工具: gateway_list_agents/gateway_add_agent/gateway_update_agent/mcp_* 与按需注入的只读 gateway_list_im_channels; 绝不改写 gateway.json / adapters.json)
     │   ├── schedule.go      (SetScheduleService 与 3 个主 Agent 定时任务宿主工具 schedule_upsert/schedule_list/schedule_delete：仅当 ScheduleService 非空时注入，创建任务时从 invocation 上下文自动捕获 TargetKey)
     │   ├── eventbus.go      (统一网关事件总线: 序列号递增的 EventRecord/EventTodo/EventNotice/EventRoomState/EventTurnFinish/EventCatalog/EventResync 广播，按 userID 入队前过滤与缓冲溢出显式 EventResync，及渠道无关 OutboundHandler{CanDeliver, Deliver} 路由)
     │   ├── outbound.go      (渠道无关通用消息工具 send_message：按会话 CanDeliver 经 ToolFilter 动态显隐，通过 eventBus 广播 EventOutbound 交由外围适配器认领)

@@ -15,12 +15,9 @@ import (
 
 const ViewImageToolName string = "view_image"
 
-const viewImageDescription = `Load a local image file so you can see its contents.
-One path per call; to view several images, call this tool once per image.
-The image is delivered to you in a follow-up user message after this tool result.
-Large images are automatically downscaled and re-encoded to fit; the Note field tells you what changed, so small text may be less legible than in the original.
-The original file may be at most 32 MB. Files are identified by their content, not by extension; supported: png, jpeg, webp, gif (first frame).
-Use this only for images. For text or code files use read_file instead.`
+const viewImageDescription = `Attach a local image file directly to your own vision input (not OCR — you view the image itself; png, jpeg, webp, gif first frame; max 32 MB, detected by content).
+Use this to inspect screenshots, photos, diagrams, UI renders, or generated charts.
+One path per call; call once per image for multiple images. The image arrives in the follow-up user message, with large images automatically resized to fit (details in Note).`
 
 const (
 	viewImagePathKey   = "Path"
@@ -40,7 +37,6 @@ type ViewImageResult struct {
 	File   string
 	Format string
 }
-
 
 func viewImageInDir(_ context.Context, workDir string, req viewImageRequest) (map[string]string, error) {
 	path := strings.TrimSpace(req.Path)

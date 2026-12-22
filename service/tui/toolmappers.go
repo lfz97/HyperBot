@@ -37,6 +37,11 @@ var paramMappers = []ToolMapper{
 	{Name: "cancel_task_run", In: []string{"id"}, Out: []string{"id", "status"}},
 	{Name: "wait_task_run", In: []string{"id", "timeout_seconds"}, Out: []string{"id", "status", "elapsed", "note", "summary"}},
 	{Name: "read_task_run_transcript", In: []string{"id", "limit"}, Out: []string{"id", "status", "child_session_id"}},
+
+	// 定时任务。
+	{Name: "schedule_upsert", In: []string{"id", "name", "cron", "run_at", "run_after", "command", "enabled"}, Out: []string{"id", "name", "enabled", "cron", "run_at", "next_run_at"}},
+	{Name: "schedule_list", In: []string{}, Out: []string{"agent_id", "jobs"}},
+	{Name: "schedule_delete", In: []string{"id"}, Out: []string{"status", "id"}},
 }
 
 // ParamMappers 返回展示字段映射的副本，供契约测试校验字段与真实工具声明一致。

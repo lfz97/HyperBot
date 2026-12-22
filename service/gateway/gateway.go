@@ -27,6 +27,7 @@ type Options struct {
 	EngineFactory   EngineFactory
 	InitialNotices  []api.Notice
 	OnObservability func(config.Observability) []api.Notice
+	Schedule        api.ScheduleService
 	RoomIdleTTL     time.Duration // 空闲 sessionRoom 回收阈值，<=0 默认 DefaultRoomIdleTTL
 }
 
@@ -38,6 +39,7 @@ type Gateway struct {
 	hub             *eventHub
 	initialNotices  []api.Notice
 	onObservability func(config.Observability) []api.Notice
+	schedule        api.ScheduleService
 	roomIdleTTL     time.Duration
 
 	closeCtx context.Context
@@ -72,9 +74,10 @@ type agentSlot struct {
 	startFailed bool // 抑制 StartupInfo 轮询失败重入
 }
 
-// newEngine 为每个主 Agent 注入宿主工具与通用出站发送工具及内置运维技能，再经工厂构造实例。
+// newEngine 为每个主 Agent 注入宿主工具、通用出站发送工具、定时任务工具及内置运维技能，再经工厂构造实例。
 func (g *Gateway) newEngine(agentID string) Engine {
 	tools := append(g.hostTools(agentID), g.outboundTools(agentID)...)
+	tools = append(tools, g.scheduleTools(agentID)...)
 	return g.factory(agentID, EngineOptions{
 		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
@@ -104,6 +107,7 @@ func New(opts Options) *Gateway {
 		factory:         factory,
 		initialNotices:  append([]api.Notice(nil), opts.InitialNotices...),
 		onObservability: opts.OnObservability,
+		schedule:        opts.Schedule,
 		roomIdleTTL:     roomIdleTTL,
 		closeCtx:        closeCtx,
 		cancel:          cancel,

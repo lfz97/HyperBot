@@ -1,0 +1,393 @@
+package scheduler
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"HyperBot/service/adapter"
+	"HyperBot/service/api"
+	"HyperBot/service/logx"
+)
+
+const (
+	defaultTickInterval      = 5 * time.Second
+	defaultOneOffGraceWindow = 24 * time.Hour
+	defaultSubmitRetryBase   = 3 * time.Second
+	maxSubmitAttempts        = 3
+	promptTimeLayout         = "2006-01-02 15:04:05"
+)
+
+// Options 配置定时调度适配器。
+type Options struct {
+	Port              adapter.Port
+	StorePath         string
+	WorkDir           string
+	TickInterval      time.Duration
+	OneOffGraceWindow time.Duration
+	MinCronInterval   time.Duration
+	SubmitRetryBase   time.Duration
+	Now               func() time.Time
+}
+
+// Manager 是平权定时调度适配器：实现 adapter.Adapter（经 adapter.RunAll 常驻运行）与 api.ScheduleService。
+// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行外部命令、调用 Port 或触盘 I/O。
+type Manager struct {
+	port              adapter.Port
+	storePath         string
+	workDir           string
+	tickInterval      time.Duration
+	oneOffGraceWindow time.Duration
+	minCronInterval   time.Duration
+	submitRetryBase   time.Duration
+
+	persistMu sync.Mutex
+	mu        sync.Mutex
+	now       func() time.Time
+	jobs      map[string]*api.ScheduleJob
+	running   map[string]bool
+}
+
+var (
+	_ adapter.Adapter     = (*Manager)(nil)
+	_ api.ScheduleService = (*Manager)(nil)
+)
+
+// NewManager 构造并加载持久化定时任务列表。
+func NewManager(opts Options) (*Manager, error) {
+	if opts.Port == nil {
+		return nil, fmt.Errorf("scheduler manager requires a non-nil adapter port")
+	}
+	tickInterval := opts.TickInterval
+	if tickInterval <= 0 {
+		tickInterval = defaultTickInterval
+	}
+	graceWindow := opts.OneOffGraceWindow
+	if graceWindow <= 0 {
+		graceWindow = defaultOneOffGraceWindow
+	}
+	minCron := opts.MinCronInterval
+	if minCron == 0 {
+		minCron = defaultMinCronInterval
+	}
+	retryBase := opts.SubmitRetryBase
+	if retryBase <= 0 {
+		retryBase = defaultSubmitRetryBase
+	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	m := &Manager{
+		port:              opts.Port,
+		storePath:         strings.TrimSpace(opts.StorePath),
+		workDir:           strings.TrimSpace(opts.WorkDir),
+		tickInterval:      tickInterval,
+		oneOffGraceWindow: graceWindow,
+		minCronInterval:   minCron,
+		submitRetryBase:   retryBase,
+		now:               nowFn,
+		jobs:              make(map[string]*api.ScheduleJob),
+		running:           make(map[string]bool),
+	}
+	if err := m.loadPersisted(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Name 返回适配器名称。
+func (m *Manager) Name() string { return "scheduler" }
+
+func (m *Manager) nowTime() time.Time {
+	m.mu.Lock()
+	fn := m.now
+	m.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+// Run 启动定时调度主循环，阻塞至 ctx 取消并等待在途任务收尾。
+func (m *Manager) Run(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	m.reconcileOnStart()
+
+	var wg sync.WaitGroup
+	m.dispatchDue(ctx, &wg)
+
+	ticker := time.NewTicker(m.tickInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return nil
+		case <-ticker.C:
+			m.dispatchDue(ctx, &wg)
+		}
+	}
+}
+
+// reconcileOnStart 在 Daemon 启动时对齐全部任务的下一次触发时间：
+// - cron：按当前时间重新计算 NextRunAt（不补跑停机期间积压的历史拍次）；
+// - one_off：若在离线期间过期但在 graceWindow 内保留待立刻补发一次，超出则标 expired。
+func (m *Manager) reconcileOnStart() {
+	now := m.nowTime()
+	changed := false
+
+	m.persistMu.Lock()
+	m.mu.Lock()
+	for _, j := range m.jobs {
+		if !j.Enabled {
+			if j.NextRunAt != nil {
+				j.NextRunAt = nil
+				changed = true
+			}
+			continue
+		}
+		if j.Cron != "" {
+			next, err := m.nextFireTime(j, now)
+			if err != nil {
+				j.Enabled = false
+				j.NextRunAt = nil
+				j.LastStatus = "error"
+				j.LastError = err.Error()
+				changed = true
+				logx.Adapter().Warnf("scheduler disabling invalid cron job %s: %v", j.ID, err)
+				continue
+			}
+			j.NextRunAt = next
+			changed = true
+			continue
+		}
+		if j.RunAt != nil {
+			if !j.RunAt.After(now) && now.Sub(*j.RunAt) > m.oneOffGraceWindow {
+				j.Enabled = false
+				j.NextRunAt = nil
+				j.LastStatus = "expired"
+				changed = true
+				logx.Adapter().Infof("scheduler expired missed one-off job: id=%s name=%q run_at=%s",
+					j.ID, j.Name, j.RunAt.Format(time.RFC3339))
+				continue
+			}
+			t := *j.RunAt
+			j.NextRunAt = &t
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		if err := m.persistLocked(); err != nil {
+			logx.Adapter().Warnf("scheduler reconcile persist failed: %v", err)
+		}
+	}
+	m.persistMu.Unlock()
+}
+
+func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
+	now := m.nowTime()
+
+	// 先在锁外探测到期任务所属 Agent 是否已配置，严格遵守绝不在持有 mu 时调用 Port 的锁序约束。
+	m.mu.Lock()
+	candidateAgents := make(map[string]struct{})
+	for _, j := range m.jobs {
+		if j.Enabled && !m.running[j.ID] && j.NextRunAt != nil && !j.NextRunAt.After(now) {
+			candidateAgents[j.AgentID] = struct{}{}
+		}
+	}
+	m.mu.Unlock()
+	if len(candidateAgents) == 0 {
+		return
+	}
+	readyAgents := make(map[string]bool, len(candidateAgents))
+	for agentID := range candidateAgents {
+		readyAgents[agentID] = m.port.HasAgent(agentID)
+	}
+
+	var due []api.ScheduleJob
+
+	m.persistMu.Lock()
+	m.mu.Lock()
+	changed := false
+	for _, j := range m.jobs {
+		if !j.Enabled || m.running[j.ID] || j.NextRunAt == nil || j.NextRunAt.After(now) {
+			continue
+		}
+		if !readyAgents[j.AgentID] {
+			continue
+		}
+		m.running[j.ID] = true
+		if j.Cron != "" {
+			next, err := m.nextFireTime(j, now)
+			if err != nil {
+				j.Enabled = false
+				j.NextRunAt = nil
+				j.LastStatus = "error"
+				j.LastError = err.Error()
+				delete(m.running, j.ID)
+				changed = true
+				continue
+			}
+			j.NextRunAt = next
+		} else {
+			// 一次性任务在启动执行前即置 disabled，防止进程异常重启导致重复补发。
+			j.Enabled = false
+			j.NextRunAt = nil
+		}
+		changed = true
+		due = append(due, cloneJob(*j))
+	}
+	m.mu.Unlock()
+	if changed {
+		if err := m.persistLocked(); err != nil {
+			logx.Adapter().Warnf("scheduler pre-dispatch persist failed: %v", err)
+		}
+	}
+	m.persistMu.Unlock()
+
+	for _, job := range due {
+		wg.Add(1)
+		go func(snapshot api.ScheduleJob) {
+			defer wg.Done()
+			m.executeJob(ctx, snapshot)
+		}(job)
+	}
+}
+
+func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
+	runAt := m.nowTime()
+	status := "submitted"
+	errText := ""
+	triggered := false
+
+	defer func() {
+		m.finishJobRun(job.ID, runAt, status, errText, triggered)
+	}()
+
+	var cmdRes *commandResult
+	if job.Command != "" {
+		timeout := time.Duration(job.TimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = defaultCommandTimeoutSec * time.Second
+		}
+		res := runShellCommand(ctx, m.workDir, job.Command, timeout)
+		if ctx.Err() != nil {
+			status = "cancelled"
+			return
+		}
+		// Claude Code Hook 式 0-Token 门控：脚本正常退出且无 stdout 输出即静默结束。
+		if res.StartErr == nil && !res.TimedOut && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "" {
+			status = "silent"
+			logx.Adapter().Debugf("scheduler silent skip (exit 0, empty stdout): id=%s name=%q", job.ID, job.Name)
+			return
+		}
+		cmdRes = &res
+	}
+
+	if job.CooldownSec > 0 && job.LastTriggeredAt != nil {
+		if runAt.Sub(*job.LastTriggeredAt) < time.Duration(job.CooldownSec)*time.Second {
+			status = "skipped_cooldown"
+			logx.Adapter().Infof("scheduler skipped within cooldown: id=%s name=%q cooldown=%ds", job.ID, job.Name, job.CooldownSec)
+			return
+		}
+	}
+
+	prompt := buildTriggerPrompt(job, runAt, cmdRes)
+	if !m.submitWithRetry(ctx, job.TargetKey, prompt) {
+		status = "error"
+		errText = "failed to submit scheduled trigger to target session (busy/unavailable)"
+		logx.Adapter().Warnf("scheduler submit failed: id=%s name=%q target=%+v", job.ID, job.Name, job.TargetKey)
+		return
+	}
+	triggered = true
+	logx.Adapter().Infof("scheduler triggered main session: id=%s name=%q target=%s/%s",
+		job.ID, job.Name, job.TargetKey.AgentID, job.TargetKey.SessionID)
+}
+
+func (m *Manager) submitWithRetry(ctx context.Context, key api.SessionKey, prompt string) bool {
+	delay := m.submitRetryBase
+	for attempt := 0; attempt < maxSubmitAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return false
+		}
+		if _, _, ok := m.port.Submit(key, prompt); ok {
+			return true
+		}
+		if attempt == maxSubmitAttempts-1 {
+			return false
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+		delay *= 2
+	}
+	return false
+}
+
+func (m *Manager) finishJobRun(id string, runAt time.Time, status, errText string, triggered bool) {
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+
+	m.mu.Lock()
+	delete(m.running, id)
+	if j, ok := m.jobs[id]; ok {
+		t := runAt
+		j.LastRunAt = &t
+		j.LastStatus = status
+		j.LastError = errText
+		if triggered {
+			trig := runAt
+			j.LastTriggeredAt = &trig
+		}
+		if status == "error" {
+			j.ConsecutiveFailures++
+		} else {
+			j.ConsecutiveFailures = 0
+		}
+	}
+	m.mu.Unlock()
+
+	if err := m.persistLocked(); err != nil {
+		logx.Adapter().Warnf("scheduler finish persist failed (id=%s): %v", id, err)
+	}
+}
+
+func buildTriggerPrompt(job api.ScheduleJob, runAt time.Time, cmdRes *commandResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Schedule %s] 任务: %s (id=%s)", runAt.Format(promptTimeLayout), job.Name, job.ID)
+
+	if cmdRes != nil {
+		switch {
+		case cmdRes.TimedOut:
+			fmt.Fprintf(&b, "\n[Command timed out after %ds]", job.TimeoutSec)
+		case cmdRes.StartErr != nil:
+			fmt.Fprintf(&b, "\n[Command failed to start: %v]", cmdRes.StartErr)
+		case cmdRes.ExitCode != 0:
+			fmt.Fprintf(&b, "\n[Command exited with code %d]", cmdRes.ExitCode)
+		}
+		if cmdRes.Stdout != "" {
+			fmt.Fprintf(&b, "\n[Output]\n%s", cmdRes.Stdout)
+		}
+		if cmdRes.Stderr != "" {
+			fmt.Fprintf(&b, "\n[Stderr]\n%s", cmdRes.Stderr)
+		}
+	}
+
+	if strings.TrimSpace(job.Prompt) != "" {
+		fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(job.Prompt))
+	}
+	return b.String()
+}

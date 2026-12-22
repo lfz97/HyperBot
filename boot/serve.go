@@ -17,6 +17,7 @@ import (
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/adapter/im/qqbot"
 	"HyperBot/service/adapter/im/telegram"
+	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
@@ -65,7 +66,7 @@ func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) 
 	return httpCfg.Addr, token, nil
 }
 
-// Serve 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE 与可选 IM 适配器）。
+// Serve 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE、Scheduler 与可选 IM 适配器）。
 // 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 func Serve(opts ServeOptions) error {
 	env, err := PrepareProcessEnvWithOptions(logx.ModeDaemon, opts.EnvOptions)
@@ -114,6 +115,16 @@ func Serve(opts ServeOptions) error {
 	})
 	defer gw.Close()
 
+	schedMgr, err := scheduler.NewManager(scheduler.Options{
+		Port:      gw,
+		StorePath: env.SchedulesPath,
+		WorkDir:   env.CWD,
+	})
+	if err != nil {
+		return fmt.Errorf("init scheduler adapter: %w", err)
+	}
+	gw.SetScheduleService(schedMgr)
+
 	if err := gw.Init(); err != nil {
 		return err
 	}
@@ -130,7 +141,7 @@ func Serve(opts ServeOptions) error {
 
 	bs := gw.Bootstrap()
 	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
-	adapters := []adapter.Adapter{srv}
+	adapters := []adapter.Adapter{srv, schedMgr}
 
 	var bindings []im.Binding
 	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && len(adapterCfg.IM.Bindings) > 0 {

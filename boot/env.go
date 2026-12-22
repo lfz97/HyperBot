@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
+	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
@@ -51,6 +52,7 @@ type ProcessEnv struct {
 	StateDir        string // <HomeDir>/state
 	DaemonInfoPath  string // <HomeDir>/state/daemon.json
 	IMBindingsPath  string // <HomeDir>/state/im-reply-bindings.json
+	SchedulesPath   string // <HomeDir>/state/schedules.json
 	CacheDir        string // <HomeDir>/cache
 	OutputDir       string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
 	LogsDir         string // <HomeDir>/logs
@@ -136,6 +138,7 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	env.StateDir = filepath.Join(env.HomeDir, api.DefaultStateFolder)
 	env.DaemonInfoPath = filepath.Join(env.StateDir, httpapi.DefaultDaemonFile)
 	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
+	env.SchedulesPath = filepath.Join(env.StateDir, scheduler.DefaultSchedulesFile)
 	env.CacheDir = filepath.Join(env.HomeDir, api.DefaultCacheFolder)
 	env.OutputDir = env.CacheDir
 	env.LogsDir = filepath.Join(env.HomeDir, api.DefaultLogsFolder)

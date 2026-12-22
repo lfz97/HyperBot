@@ -1,0 +1,355 @@
+package boot
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/im"
+	"HyperBot/service/adapter/scheduler"
+	"HyperBot/service/api"
+	"HyperBot/service/engine"
+	"HyperBot/service/gateway"
+
+	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
+)
+
+func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
+	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
+	adaptersPath := filepath.Join(cfgDir, adapter.DefaultConfigFile)
+	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
+	workDir := filepath.Join(root, "ws")
+	schedPath := filepath.Join(root, "state", scheduler.DefaultSchedulesFile)
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := gateway.DefaultGatewayConfig()
+	m := cfg.Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[gateway.DefaultModelPreset] = m
+	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mainDir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
+	if err := os.WriteFile(filepath.Join(mainDir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mainEng := newStubGatewayEngine()
+	var toolsMu sync.Mutex
+	var mainTools []tool.Tool
+
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigPath: cfgPath,
+		ConfigDir:  cfgDir,
+		WorkDir:    workDir,
+		OutputDir:  outDir,
+	})
+	gw := gateway.New(gateway.Options{
+		Store: store,
+		EngineFactory: func(agentID string, opts gateway.EngineOptions) gateway.Engine {
+			toolsMu.Lock()
+			if agentID == "main" {
+				mainTools = opts.HostTools
+			}
+			toolsMu.Unlock()
+			return mainEng
+		},
+	})
+	t.Cleanup(gw.Close)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		now = next
+		clockMu.Unlock()
+	}
+
+	schedMgr, err := scheduler.NewManager(scheduler.Options{
+		Port:            gw,
+		StorePath:       schedPath,
+		WorkDir:         workDir,
+		TickInterval:    10 * time.Millisecond,
+		MinCronInterval: time.Minute,
+		SubmitRetryBase: 10 * time.Millisecond,
+		Now:             getNow,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.NewManager: %v", err)
+	}
+	gw.SetScheduleService(schedMgr)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("gw.Init: %v", err)
+	}
+
+	ch := newFakeIMChannel("qq:102000001")
+	imMgr, err := im.NewManager(im.ManagerOptions{
+		Port:       gw,
+		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		ConfigPath: adaptersPath,
+		InboxDir:   filepath.Join(outDir, im.DefaultInboxFolder),
+	})
+	if err != nil {
+		t.Fatalf("im.NewManager: %v", err)
+	}
+
+	var (
+		idsMu          sync.Mutex
+		silentJobID    string
+		alertJobID     string
+		reminderJobID  string
+		receivedTurns  []engine.TurnRequest
+		receivedPrompt = make(chan engine.TurnRequest, 8)
+	)
+
+	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		idsMu.Lock()
+		receivedTurns = append(receivedTurns, req)
+		idsMu.Unlock()
+		receivedPrompt <- req
+
+		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
+
+		switch {
+		case strings.Contains(req.Prompt, "创建巡检和提醒"):
+			toolsMu.Lock()
+			tl, ok := findTool(mainTools, api.ScheduleUpsertToolName)
+			toolsMu.Unlock()
+			if !ok {
+				t.Errorf("%s tool not injected", api.ScheduleUpsertToolName)
+				return engine.TurnOutcomeFailed
+			}
+			callable := tl.(tool.CallableTool)
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: req.UserID, ID: req.SessionID}),
+				agent.WithInvocationRunOptions(agent.RunOptions{RequestID: req.RequestID}),
+			)
+			invCtx := agent.NewInvocationContext(ctx, inv)
+
+			mustUpsert := func(payload map[string]any) api.ScheduleJob {
+				raw, _ := json.Marshal(payload)
+				res, err := callable.Call(invCtx, raw)
+				if err != nil {
+					t.Errorf("schedule_upsert(%s) failed: %v", raw, err)
+					return api.ScheduleJob{}
+				}
+				return res.(api.ScheduleJob)
+			}
+
+			silentJob := mustUpsert(map[string]any{
+				"name":     "silent-health",
+				"cron":     "1 9 * * *",
+				"timezone": "UTC",
+				"command":  "true",
+				"prompt":   "should never wake agent",
+			})
+			alertJob := mustUpsert(map[string]any{
+				"name":     "disk-alert",
+				"cron":     "1 9 * * *",
+				"timezone": "UTC",
+				"command":  "printf 'disk 95%% full'",
+				"prompt":   "请立即汇报磁盘告警",
+			})
+			reminderJob := mustUpsert(map[string]any{
+				"name":      "standup",
+				"run_after": "2m",
+				"prompt":    "提醒用户参加站会",
+			})
+
+			idsMu.Lock()
+			silentJobID = silentJob.ID
+			alertJobID = alertJob.ID
+			reminderJobID = reminderJob.ID
+			idsMu.Unlock()
+
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "已为你配置 3 个定时任务"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case strings.Contains(req.Prompt, "disk 95% full"):
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "告警：检测到磁盘使用率 95%"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		case strings.Contains(req.Prompt, "提醒用户参加站会"):
+			sink.OnRecord(scope, engine.Record{
+				Type: engine.RecMessage,
+				Msg:  &model.Message{Role: model.RoleAssistant, Content: "站会时间到了，请准时参加！"},
+			})
+			return engine.TurnOutcomeCompleted
+
+		default:
+			t.Errorf("unexpected turn prompt: %q", req.Prompt)
+			return engine.TurnOutcomeFailed
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- adapter.RunAll(runCtx, imMgr, schedMgr)
+	}()
+	var stopOnce sync.Once
+	var stopErr error
+	stop := func() error {
+		stopOnce.Do(func() {
+			cancel()
+			stopErr = <-runDone
+		})
+		return stopErr
+	}
+	t.Cleanup(func() { _ = stop() })
+
+	// Step 1: Inbound IM message registers all 3 schedules bound to the IM session.
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000001",
+		Platform:  api.IMPlatformQQ,
+		ChatType:  im.ChatTypeC2C,
+		PeerID:    "owner-openid",
+		SenderID:  "owner-openid",
+		MessageID: "msg-init-1",
+		Text:      "创建巡检和提醒",
+	})
+	firstOut := waitOutbound(t, ch)
+	if firstOut.Text != "已为你配置 3 个定时任务" {
+		t.Fatalf("first outbound = %q", firstOut.Text)
+	}
+	initTurn := <-receivedPrompt
+
+	// Step 2: Advance clock to 09:01:05 UTC -> silent-health skips at 0 tokens; disk-alert wakes the same IM session.
+	setNow(time.Date(2026, 5, 1, 9, 1, 5, 0, time.UTC))
+
+	alertTurn := waitTurn(t, receivedPrompt)
+	if alertTurn.UserID != initTurn.UserID || alertTurn.SessionID != initTurn.SessionID {
+		t.Fatalf("alert turn session mismatch: got (%s, %s), want (%s, %s)",
+			alertTurn.UserID, alertTurn.SessionID, initTurn.UserID, initTurn.SessionID)
+	}
+	if !strings.Contains(alertTurn.Prompt, "[Schedule ") || !strings.Contains(alertTurn.Prompt, "请立即汇报磁盘告警") {
+		t.Fatalf("unexpected alert prompt: %q", alertTurn.Prompt)
+	}
+	alertOut := waitOutbound(t, ch)
+	if alertOut.Text != "告警：检测到磁盘使用率 95%" {
+		t.Fatalf("alert outbound = %q", alertOut.Text)
+	}
+
+	waitCondition(t, 2*time.Second, "silent job recorded as silent", func() bool {
+		for _, j := range schedMgr.List("main") {
+			if j.ID == silentJobID && j.LastStatus == "silent" && j.LastRunAt != nil {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Step 3: Advance clock to 09:02:05 UTC -> one-off natural-language reminder fires and auto-disables.
+	setNow(time.Date(2026, 5, 1, 9, 2, 5, 0, time.UTC))
+
+	remTurn := waitTurn(t, receivedPrompt)
+	if remTurn.UserID != initTurn.UserID || remTurn.SessionID != initTurn.SessionID {
+		t.Fatalf("reminder turn session mismatch: got (%s, %s), want (%s, %s)",
+			remTurn.UserID, remTurn.SessionID, initTurn.UserID, initTurn.SessionID)
+	}
+	remOut := waitOutbound(t, ch)
+	if remOut.Text != "站会时间到了，请准时参加！" {
+		t.Fatalf("reminder outbound = %q", remOut.Text)
+	}
+
+	waitCondition(t, 2*time.Second, "one-off reminder disabled after run", func() bool {
+		for _, j := range schedMgr.List("main") {
+			if j.ID == reminderJobID && !j.Enabled && j.NextRunAt == nil && j.LastStatus == "submitted" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Verify silent job never woke the LLM (only 3 total turns: init + alert + reminder).
+	idsMu.Lock()
+	totalTurns := len(receivedTurns)
+	idsMu.Unlock()
+	if totalTurns != 3 {
+		t.Fatalf("total engine turns = %d, want 3 (silent job must not wake LLM)", totalTurns)
+	}
+
+	if err := stop(); err != nil {
+		t.Fatalf("adapter.RunAll shutdown error: %v", err)
+	}
+
+	// Verify schedules.json persisted with 0600 permissions and all 3 jobs intact.
+	info, err := os.Stat(schedPath)
+	if err != nil {
+		t.Fatalf("stat schedules.json: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("schedules.json perm = %o, want 0600", perm)
+	}
+	reloaded, err := scheduler.NewManager(scheduler.Options{
+		Port:      gw,
+		StorePath: schedPath,
+		Now:       getNow,
+	})
+	if err != nil {
+		t.Fatalf("reload scheduler.NewManager: %v", err)
+	}
+	jobs := reloaded.List("main")
+	if len(jobs) != 3 {
+		t.Fatalf("reloaded jobs count = %d, want 3 (ids: %s, %s, %s)", len(jobs), silentJobID, alertJobID, reminderJobID)
+	}
+}
+
+func waitTurn(t *testing.T, ch <-chan engine.TurnRequest) engine.TurnRequest {
+	t.Helper()
+	select {
+	case req := <-ch:
+		return req
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for scheduled engine turn")
+		return engine.TurnRequest{}
+	}
+}
+
+func waitCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for condition: %s", desc)
+}

@@ -130,15 +130,35 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	// 适配器子包之间保持水平解耦：im（含各渠道驱动）与 httpapi 互不依赖。
+	// 适配器子包之间保持水平解耦：im（含各渠道驱动）、httpapi 与 scheduler 互不依赖。
 	checkPackageImports(t, filepath.Join("..", "adapter", "im"), func(file, imp string) {
-		if strings.HasPrefix(imp, "HyperBot/service/adapter/httpapi") {
-			t.Errorf("%s: service/adapter/im must not import %q", file, imp)
+		for _, forbidden := range []string{
+			"HyperBot/service/adapter/httpapi",
+			"HyperBot/service/adapter/scheduler",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/adapter/im must not import %q", file, imp)
+			}
 		}
 	})
 	checkPackageImports(t, filepath.Join("..", "adapter", "httpapi"), func(file, imp string) {
-		if strings.HasPrefix(imp, "HyperBot/service/adapter/im") {
-			t.Errorf("%s: service/adapter/httpapi must not import %q", file, imp)
+		for _, forbidden := range []string{
+			"HyperBot/service/adapter/im",
+			"HyperBot/service/adapter/scheduler",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/adapter/httpapi must not import %q", file, imp)
+			}
+		}
+	})
+	checkPackageImports(t, filepath.Join("..", "adapter", "scheduler"), func(file, imp string) {
+		for _, forbidden := range []string{
+			"HyperBot/service/adapter/httpapi",
+			"HyperBot/service/adapter/im",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/adapter/scheduler must not import %q", file, imp)
+			}
 		}
 	})
 

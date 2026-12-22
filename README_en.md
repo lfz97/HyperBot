@@ -1,209 +1,143 @@
+<div align="center">
+
 # HyperBot
 
-A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models, directory-based agent isolation, MCP tool integration, local command execution, background workers, and long-term memory. Single-binary deployment, ready out of the box.
+**A self-hosted, always-on, cross-platform multi-agent AI daemon**
 
-## Key Features
+One single binary running quietly in the background — driving **multi-terminal attachable TUI clients**, **QQ & Telegram bots**, and **autonomous scheduled tasks**,<br/>
+with each agent neatly isolated as a portable directory bundle.
 
-- **Directory-based multi-agent & stateless Gateway**: each agent lives in its own isolated bundle under `~/.hyperbot/agents/<agent-id>/` (overrideable via `HYPERBOT_HOME`) with separate manifest, personas, private skills, session DB, and memory DB; agents start lazily on demand with concurrent execution across agents/sessions and instant switching via `/agent`
-- **Layered personas & host self-management**: assembles `SOUL.md` → `AGENTS.md` → `USER.md` (agent-private with global fallback) plus optional `WORKER.md` for background workers; injects a persona bootstrap prompt when uninitialized and equips main agents with `gateway_*` / `mcp_*` host tools (never mutating `gateway.json`)
-- **Model preset pool**: centralized `models` presets in `gateway.json` supporting OpenAI-compatible APIs (GPT, DeepSeek, etc.) and Anthropic Claude, with DeepSeek auto-detection, custom `auth_header`, and `reasoning_effort`
-- **MCP integration**: configure SSE / Streamable HTTP / stdio MCP servers per agent in `agent.json` with per-server call `timeout`
-- **Local command execution**: built-in command lifecycle tools (run → status → output → intervene → kill), PTY-based so interactive tools like `ssh` and `sudo` work, with isolated job tables between the main agent and background workers
-- **Background tasks (TaskRun)**: delegate heavy or parallel work to isolated Worker runs with read-back access to worker session transcripts
-- **Multimodal image reading**: enable `vision` in a model preset to give main agents `view_image` — local images are content-sniffed, auto-compressed within budget, and delivered back into the same turn via the steer queue
-- **Context management**: automatic session summarization + window-scaled tool result compaction, with tail-appended status blocks preserving prefix KV cache hit rates
-- **Long-term memory**: per-agent persistent SQLite memory managed explicitly by main agent memory tools; relevant entries are recalled via dual queries into the request tail on each turn
-- **Skill system**: private `<DataDir>/skills/` overrides shared `~/.hyperbot/skills/`, stacked over the built-in `hyperbot-guide` host-ops skill
-- **Real-time streaming**: reasoning and tool calls stream live; thinking and tool blocks collapse to single-line summaries by default (click headers to expand)
-- **Observability**: optional Langfuse integration reporting model/tool traces and context-compaction spans
+[English](README_en.md) · [中文](README.md) · [Configuration Guide (ZH)](docs/configuration.md) · [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md)
 
-## Quick Start
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-6B50FF)](docs/configuration.md#4-跨平台原生系统服务管理)
+[![License](https://img.shields.io/badge/License-MIT-00C896)](#license)
 
-**Requirements**: Linux / macOS (Windows users: use [WSL](https://learn.microsoft.com/en-us/windows/wsl/) — native Windows lacks PTY support), Go 1.26+ and a C compiler for building from source (SQLite memory uses CGO), any OpenAI-compatible or Anthropic API key.
+<br/>
+
+<img src="docs/assets/demo.gif" alt="HyperBot Live TUI Demo" width="920" />
+
+</div>
+
+---
+
+## Why HyperBot?
+
+- **Always-on daemon, attach from anywhere** — Register a native OS service with one command (`HyperBot serve install`) on Linux `systemd`, macOS `launchd`, or Windows Service. Open or close as many terminal clients as you want without interrupting running agents or scheduled tasks.
+- **Unified across Terminal & IM** — Your TUI, QQ bot, and Telegram bot talk to the exact same agents, long-term memory, and local workspace. Send images, trigger `/goal`, or manage channel bindings directly inside the TUI via `/im`.
+- **Autonomous scheduled tasks** — Ask your agent in plain language to schedule recurring Cron, fixed-time, or delayed tasks (e.g. "in 30 minutes"); tasks execute in the original conversation and can push results via IM. Optionally attach a shell pre-check script so silent `exit 0` ticks cost **0 tokens**, while background runs queue separately without interrupting active turns.
+- **Directory-as-an-Agent isolation** — Every agent lives in `~/.hyperbot/agents/<id>/` with its own personas (`SOUL.md` / `AGENTS.md`), private `skills/`, MCP servers, SQLite session history, and SQLite memory. Switch seamlessly with `/agent` or migrate across machines with a single `scp`.
+- **Batteries-included execution engine** — Shared model preset pool (OpenAI / DeepSeek / Anthropic Claude), local command execution, MCP (`sse` / `streamable_http` / `stdio`), parallel background Workers (`TaskRun`), native multimodal vision (`view_image`), and KV-cache-friendly context compaction.
+
+---
+
+## Architecture
+
+<div align="center">
+  <img src="docs/assets/architecture.png" alt="HyperBot Architecture" width="920" />
+</div>
+
+---
+
+## Interface Showcase
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/tui-agent.png" alt="Multi-Agent Switcher" />
+      <sub><b><code>/agent</code> Live Multi-Agent Switcher</b> — concurrent isolated agents with dedicated personas &amp; memory</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/tui-im.png" alt="IM Channel Manager" />
+      <sub><b><code>/im</code> Visual IM Channel Manager</b> — bind &amp; manage QQ / Telegram channels right in the terminal</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## IM Integration (QQ / Telegram)
+
+HyperBot ships with built-in IM adapters — no public webhook domain required to reach your local agents from mobile or desktop chat:
+
+| Capability | Details |
+|---|---|
+| **Supported Platforms** | **QQ Official Bot** (WebSocket) and **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy) |
+| **Per-Agent Binding** | Bind each agent to a dedicated IM channel sharing the exact same personas, memory, workspace, and MCP tools |
+| **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
+| **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **hot-reloads without restarting**; supports `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
+
+> Configure and bind channels via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for full `adapters.json` examples.
+
+---
+
+## 30-Second Quick Start
+
+> **Building from source**: Go 1.26+ and a C compiler (SQLite requires CGO); runs on Linux, macOS, and Windows with any OpenAI-compatible or Anthropic API key.
 
 ```bash
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
-go build -o HyperBot ./cmd
-./HyperBot init    # Optional: interactive CLI setup wizard (model, optional IM channel, adapters.json — great for headless servers)
-./HyperBot serve   # Terminal 1: start resident daemon
-./HyperBot         # Terminal 2: attach interactive TUI client
+
+# Build (outputs release/HyperBot; on Windows PowerShell run .\build.ps1)
+./build.sh
+
+./release/HyperBot init           # Interactive setup for your first model (and optional IM channel)
+./release/HyperBot serve install  # Install & start native OS background service (no sudo needed on Linux/macOS)
+./release/HyperBot                # Attach an interactive TUI client from any terminal
 ```
 
-First-run startup flow:
-1. Run `./HyperBot init` (alias `onboard`) or start `./HyperBot serve` + `./HyperBot`: the daemon initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `adapters.json`; attaching `HyperBot` creates `tui.json` (persisting client `userid` and `last_agent`) and isolated `logs/tui.log`.
-2. If no model is configured yet (e.g. skipping `HyperBot init`), the daemon still boots directly into the ready state; the attached TUI opens the dismissible `/model` form (`Esc` to close) to configure your first preset, writing `gateway.json` and automatically creating the default `agents/main/agent.json`.
-3. Once a valid model exists, there is no forced 0-agent naming modal or startup multi-agent picker: if no `agent.json` exists under `agents/`, a default `main` agent is created automatically; with multiple agents, the TUI enters the remembered `last_agent` from `tui.json` (falling back to `main`, then the first available agent), and you can switch or add agents anytime via `/agent`.
+<details>
+<summary><b>Windows PowerShell & foreground / OS service commands</b></summary>
 
-**Controls**:
-
-| Action | What It Does |
-|--------|--------------|
-| Enter | Send message (`Shift+Enter` or `Ctrl+J` for newline) |
-| ESC | Close active overlay, or interrupt the active run |
-| `/` | Command palette (keep typing to filter; `Enter` completes, press `Enter` again to run) |
-| `/new` | Start a new conversation and clear screen |
-| `/clear` | Clear on-screen records while preserving conversation context |
-| `/resume [all]` | Resume a previous session (filtered by current workspace by default; press `Tab` in the picker to toggle `[this workspace]` / `[all workspaces]`) |
-| `/agent [name\|id]` | Switch or add an agent (bare opens picker: `Enter` switch, `+ Add agent` create & switch; active agents show `· running`, switching does not interrupt background agents) |
-| `/goal <objective>` | Start goal mode for this session; the main agent will not finish with a normal summary before the goal completes |
-| `/model [preset]` | Switch, edit, or add model presets (bare opens picker: `Enter` switch, `e` edit, `+ Add model` create & switch; hot-swaps in memory without restarting MCP and persists to `agent.json`) |
-| `/reload [all]` | Reload configs, MCP servers, skills, and personas from disk for the current agent (or all with `all`), retiring active engines gracefully after in-flight turns finish |
-| Click `▸` header | Expand/collapse thinking and tool blocks |
-| `/exit` | Quit |
-
-## Deployment & Directory Layout
-
-Single-root organization: defaults to `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`, log verbosity via `HYPERBOT_LOG_LEVEL`), so upgrading or moving the binary never loses state. Session DBs (`session.db`) are stored inside each agent's own directory rather than polluting project working directories.
-
-```text
-~/.hyperbot/                             # Overrideable via HYPERBOT_HOME
-├── gateway.json                         # Host core settings: models presets + observability
-├── adapters.json                        # External adapter settings: http (addr/token) + im (channels/bindings, 0600)
-├── tui.json                             # TUI client identity & prefs (userid / last_agent, 0600)
-├── USER.md                              # Global user profile (fallback when agent lacks USER.md)
-├── skills/                              # Shared skills (SKILL.md)
-├── state/                               # Machine-managed runtime & persistent state
-│   ├── daemon.json                      # Active daemon discovery info (PID / local dial addr / token)
-│   └── im-reply-bindings.json           # Persisted IM session-to-channel reply bindings
-├── cache/                               # Safely purgeable caches & spilled files
-│   ├── tool-outputs/                    # Spilled oversized command outputs (24h auto-GC)
-│   └── im-inbox/                        # Downloaded IM inbound attachments & ref index
-├── logs/                                # Size-rotated logs (10MB × 5 backups per file)
-│   ├── daemon.log                       # Daemon HTTP/SSE, Gateway, framework & global MCP logs
-│   ├── adapter.log                      # IM adapter (QQ / Telegram) logs
-│   ├── tui.log                          # Isolated TUI client logs
-│   └── agents/
-│       └── <agent-id>.log               # Per-agent turns, memory, clamping, compaction & workers
-└── agents/
-    └── <agent-id>/                      # ID must match ^[a-z][a-z0-9_-]{0,31}$
-        ├── agent.json                   # Required: name / model / http_mcp / stdin_mcp ({} is valid)
-        ├── SOUL.md                      # Optional: agent persona (falls back to default template)
-        ├── AGENTS.md                    # Optional: operating rules
-        ├── USER.md                      # Optional: agent-specific user profile (overrides global)
-        ├── WORKER.md                    # Optional: appended to background worker system prompt
-        ├── skills/                      # Optional: private skills (override shared skills/)
-        ├── session.db                   # Auto-created SQLite session store
-        └── memory.db                    # Auto-created SQLite long-term memory store
+```powershell
+# Windows (PowerShell — installing/controlling Windows Service requires an elevated terminal)
+.\build.ps1
+.\release\HyperBot.exe init
+.\release\HyperBot.exe serve install
+.\release\HyperBot.exe
 ```
-
-Migration only requires copying `~/.hyperbot/` — all agents, memories, and history are preserved:
 
 ```bash
-scp -r ~/.hyperbot user@host:~/
+# Run the daemon directly in the foreground
+./release/HyperBot serve
+
+# Native OS service lifecycle (pass --system for system-wide service; Windows is always system-wide)
+./release/HyperBot serve status
+./release/HyperBot serve restart
+./release/HyperBot serve stop
+./release/HyperBot serve uninstall
 ```
 
-## Configuration
+</details>
 
-### 1. `~/.hyperbot/gateway.json` (Host models & observability)
+---
 
-Managed via `./HyperBot init` or the TUI `/model` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
+## Everyday Controls
 
-```json
-{
-  "observability": {
-    "service": "langfuse",
-    "host": "",
-    "public": "",
-    "secret": "",
-    "insecure": false,
-    "enabled": false
-  },
-  "models": {
-    "default": {
-      "model": "deepseek-reasoner",
-      "baseurl": "https://api.deepseek.com",
-      "apikey": "your-api-key",
-      "apitype": "openai",
-      "auth_header": "",
-      "stream": true,
-      "contextwindow": 1000000,
-      "maxtokens": 25600,
-      "reasoning_effort": "",
-      "vision": false,
-      "max_view_images": 100,
-      "httptimeout": 3600
-    }
-  }
-}
-```
+| Key / Command | Action |
+|---|---|
+| `Enter` / `Shift+Enter` | Send message (queues mid-turn Steer while busy) / insert newline |
+| `ESC` / `↑` | Dismiss modal or interrupt active turn; `↑` recalls queued draft when input is empty |
+| `/` | Command & skill palette (`Enter` completes, second `Enter` executes) |
+| `/agent [id]` | Switch or create agents (background turns keep running across switches) |
+| `/model [preset]` | Switch, edit, or add model presets (hot-swaps in-place without restarting MCP) |
+| `/im [channel]` | Manage QQ / Telegram channels and bind them to the current agent |
+| `/goal <objective>` | Activate goal mode until the objective is explicitly satisfied |
+| `/resume [all]` | Resume past sessions (workspace-scoped by default; `Tab` toggles all workspaces) |
+| `/reload [all]` | Reload disk configs, personas, skills, and MCP servers |
+| Click `▸` header | Expand or collapse Thinking and tool-call blocks |
 
-### 2. `~/.hyperbot/agents/<agent-id>/agent.json` (Per-agent manifest)
+---
 
-Any valid directory containing `agent.json` is registered as an agent (even `{}` is valid, defaulting `name` to `<agent-id>` and `model` to `"default"`):
+## Documentation
 
-```json
-{
-  "name": "Code Assistant",
-  "model": "default",
-  "http_mcp": [
-    {
-      "enabled": true,
-      "name": "my-tools",
-      "type": "streamable_http",
-      "endpoint": "http://127.0.0.1:8080/mcp",
-      "headers": {
-        "Authorization": "Bearer xxx"
-      },
-      "description": "Example HTTP MCP server",
-      "timeout": 120
-    }
-  ],
-  "stdin_mcp": [
-    {
-      "enabled": true,
-      "name": "fetch",
-      "command": "uvx",
-      "args": ["mcp-server-fetch"],
-      "description": "Example stdio MCP server",
-      "timeout": 120
-    }
-  ]
-}
-```
+Detailed references live under `docs/` to keep this page scannable:
 
-MCP servers can also be inspected and updated conversationally through the built-in `mcp_list`, `mcp_upsert`, and `mcp_remove` host tools or edited on disk, then activated via `/reload`.
+- **[Configuration & Deployment Reference](docs/configuration.md)** — `~/.hyperbot/` layout, `gateway.json` / `agent.json` / MCP fields, CLI & `HYPERBOT_*` precedence, native OS service tips, Langfuse tracing, and v3 migration notes
+- **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ & Telegram setup, `allow_users` hot-reload, natural-language Cron / one-off tasks, and optional zero-token shell pre-check hooks
 
-### 3. `~/.hyperbot/adapters.json` (HTTP service & optional IM adapters)
-
-All external service adapters share `~/.hyperbot/adapters.json` (`0600`), managed via `./HyperBot init`, the TUI `/im` overlay, or manual editing. The `http` section is auto-generated on first `HyperBot serve` (overrideable per run via `--addr` / `--token`), and the `im` section is optional (secrets support `${ENV_VAR}` references; `im.channels.<name>.allow_users` hot-reloads on the next message, while other changes take effect after restarting `HyperBot serve`):
-
-```json
-{
-  "http": {
-    "addr": "127.0.0.1:18789",
-    "token": "auto-generated-64-hex-token"
-  },
-  "im": {
-    "channels": {
-      "qq-main": {
-        "type": "qq",
-        "enabled": true,
-        "app_id": "your-app-id",
-        "app_secret": "${QQBOT_APP_SECRET}",
-        "allow_users": ["YOUR_USER_OPENID"]
-      },
-      "tg-main": {
-        "type": "telegram",
-        "enabled": true,
-        "bot_token": "${TELEGRAM_BOT_TOKEN}",
-        "proxy": "",
-        "allow_users": ["YOUR_TELEGRAM_USER_ID"]
-      }
-    },
-    "bindings": {
-      "main": "qq-main"
-    }
-  }
-}
-```
-
-## Upgrading from v3 (Breaking Changes)
-
-`v4` introduces a breaking configuration and storage restructure (the final v3 state is preserved at git tag `archive/v3`):
-
-- **Config split**: `.hyperbot/hyperbot.yaml` is replaced by host-level `~/.hyperbot/gateway.json`, adapter-level `~/.hyperbot/adapters.json`, per-agent `~/.hyperbot/agents/<agent-id>/agent.json`, and client `~/.hyperbot/tui.json` (no automatic YAML migration).
-- **Session DB relocation**: `session.db` moved out of `<cwd>/.hyperbot/` into `.hyperbot/agents/<agent-id>/session.db` so project directories stay clean (existing `.hyperbot/session.db` files in workspaces are not migrated automatically). Sessions are tagged with `hyperbot:workspace` on creation so `/resume` filters by the current working directory by default while `/resume all` (or pressing `Tab`) lists across workspaces.
+---
 
 ## License
 

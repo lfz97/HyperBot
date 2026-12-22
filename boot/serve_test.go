@@ -71,12 +71,8 @@ func TestBuildChannelBindings(t *testing.T) {
 		t.Fatalf("unexpected telegram binding: agent=%q id=%q platform=%q", tb.AgentID, tb.Channel.ID(), tb.Channel.Platform())
 	}
 
-	cloneIM := func(src *adapter.IMConfig) *adapter.IMConfig {
-		return (&adapter.AdapterConfig{IM: src}).Clone().IM
-	}
-
 	// 环境变量未设置导致 QQ 密钥解析为空时报错
-	badSecret := cloneIM(cfg)
+	badSecret := cfg.Clone()
 	ch := badSecret.Channels["qq-main"]
 	ch.AppSecret = "${MISSING_BOOT_QQ_SECRET}"
 	badSecret.Channels["qq-main"] = ch
@@ -85,7 +81,7 @@ func TestBuildChannelBindings(t *testing.T) {
 	}
 
 	// 环境变量未设置导致 Telegram bot_token 解析为空时报错
-	badTGSecret := cloneIM(cfg)
+	badTGSecret := cfg.Clone()
 	tgCh := badTGSecret.Channels["tg-main"]
 	tgCh.BotToken = "${MISSING_BOOT_TG_TOKEN}"
 	badTGSecret.Channels["tg-main"] = tgCh
@@ -94,7 +90,7 @@ func TestBuildChannelBindings(t *testing.T) {
 	}
 
 	// 未知渠道名报错
-	badRef := cloneIM(cfg)
+	badRef := cfg.Clone()
 	badRef.Bindings["main"] = "missing"
 	if _, err := buildChannelBindings(badRef, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
 		t.Fatalf("expected unknown channel error, got %v", err)
@@ -206,5 +202,13 @@ func TestResolveServeSettingsPrecedence(t *testing.T) {
 	afterAddr, afterTok, err := resolveServeSettings(adapterStore, ServeOptions{})
 	if err != nil || afterAddr != addr1 || afterTok != tok1 {
 		t.Fatalf("CLI override must not mutate adapters.json: got (%q, %q, %v), want (%q, %q)", afterAddr, afterTok, err, addr1, tok1)
+	}
+
+	// 3. 非法 CLI --addr 或含空白 --token 应由 HTTPConfig.Validate 提前拦截。
+	if _, _, err := resolveServeSettings(adapterStore, ServeOptions{Addr: "invalid-addr"}); err == nil {
+		t.Fatal("expected invalid CLI --addr to fail validation")
+	}
+	if _, _, err := resolveServeSettings(adapterStore, ServeOptions{Token: "bad token"}); err == nil {
+		t.Fatal("expected CLI --token with whitespace to fail validation")
 	}
 }

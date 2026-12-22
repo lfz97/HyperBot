@@ -418,3 +418,90 @@ func TestTelegramIMChannelConfigAndCRUD(t *testing.T) {
 		t.Fatalf("duplicate telegram bot_token err = %v", err)
 	}
 }
+
+func TestComponentNormalizeAndValidate(t *testing.T) {
+	// 1. HTTPConfig 独立 Normalize & Validate（合法地址、空值、IPv6、端口 0、环境变量 token 与各类非法输入）。
+	httpCfg := HTTPConfig{Addr: "  127.0.0.1:18789  ", Token: "  ${HYPERBOT_TOKEN}  "}
+	httpCfg.Normalize()
+	if httpCfg.Addr != "127.0.0.1:18789" || httpCfg.Token != "${HYPERBOT_TOKEN}" {
+		t.Fatalf("HTTPConfig.Normalize = %+v", httpCfg)
+	}
+	for _, okCfg := range []HTTPConfig{
+		{},
+		{Addr: "127.0.0.1:18789", Token: "tok-1"},
+		{Addr: "0.0.0.0:0", Token: "${ENV_TOK}"},
+		{Addr: ":18789"},
+		{Addr: "[::1]:18789"},
+		{Addr: "  127.0.0.1:8080  ", Token: "  tok  "},
+	} {
+		if err := okCfg.Validate(); err != nil {
+			t.Fatalf("HTTPConfig(%+v).Validate unexpected err: %v", okCfg, err)
+		}
+	}
+	for _, badCfg := range []HTTPConfig{
+		{Addr: "127.0.0.1"},
+		{Addr: "127.0.0.1:abc"},
+		{Addr: "127.0.0.1:70000"},
+		{Addr: "127.0.0.1:-1"},
+		{Addr: "bad host:18789"},
+		{Addr: "http://127.0.0.1:18789"},
+		{Addr: "127.0.0.1:18789", Token: "tok with space"},
+	} {
+		if err := badCfg.Validate(); err == nil {
+			t.Fatalf("HTTPConfig(%+v).Validate expected error", badCfg)
+		}
+		// 通过顶层 AdapterConfig.Validate 也必须拦截并带 http: 前缀
+		if err := (&AdapterConfig{HTTP: badCfg}).Validate(); err == nil || !strings.Contains(err.Error(), "http:") {
+			t.Fatalf("AdapterConfig(%+v).Validate = %v, want http: error", badCfg, err)
+		}
+	}
+
+	// EnsureHTTPConfig 面对磁盘上非法 http.addr 必须直接报错，不得静默覆盖。
+	badPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	if err := os.WriteFile(badPath, []byte(`{"http":{"addr":"not-a-host-port"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewConfigStore(StoreOptions{ConfigPath: badPath}).EnsureHTTPConfig(); err == nil {
+		t.Fatal("EnsureHTTPConfig must reject invalid http.addr on disk")
+	}
+
+	// 2. IMChannelConfig 独立 Normalize & Validate（含未调用 Normalize 直接 Validate 的场景）。
+	ch := IMChannelConfig{
+		Type:       " QQ ",
+		Enabled:    true,
+		AppID:      " 102000001 ",
+		AppSecret:  " sec ",
+		AllowUsers: []string{" u1 ", "", "  ", "u2"},
+	}
+	if err := ch.Validate(); err != nil {
+		t.Fatalf("IMChannelConfig.Validate before Normalize: %v", err)
+	}
+	ch.Normalize()
+	if ch.Type != api.IMPlatformQQ || ch.AppID != "102000001" || ch.AppSecret != "sec" || !reflect.DeepEqual(ch.AllowUsers, []string{"u1", "u2"}) {
+		t.Fatalf("IMChannelConfig.Normalize = %+v", ch)
+	}
+	if err := (IMChannelConfig{Type: "telegram", Enabled: true, BotToken: "bad"}).Validate(); err == nil {
+		t.Fatal("expected invalid telegram bot_token to fail")
+	}
+
+	// 3. IMConfig 独立 Normalize / Validate / Clone。
+	var nilIM *IMConfig
+	if err := nilIM.Validate(); err != nil {
+		t.Fatalf("nil IMConfig.Validate: %v", err)
+	}
+	imCfg := &IMConfig{
+		Channels: map[string]IMChannelConfig{
+			"qq-main": {Type: " QQ ", Enabled: true, AppID: " 102000001 ", AppSecret: " sec ", AllowUsers: []string{" u1 "}},
+		},
+		Bindings: map[string]string{"main": " qq-main "},
+	}
+	imCfg.Normalize()
+	if err := imCfg.Validate(); err != nil {
+		t.Fatalf("IMConfig.Validate: %v", err)
+	}
+	imCopy := imCfg.Clone()
+	imCopy.Bindings["main"] = "mutated"
+	if imCfg.Bindings["main"] != "qq-main" {
+		t.Fatal("IMConfig.Clone must deep-copy bindings")
+	}
+}

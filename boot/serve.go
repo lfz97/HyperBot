@@ -36,19 +36,21 @@ func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) 
 	if err != nil {
 		return "", "", err
 	}
-	addr = httpCfg.Addr
 	if v := strings.TrimSpace(opts.Addr); v != "" {
-		addr = v
+		httpCfg.Addr = v
 	}
-	rawToken := httpCfg.Token
 	if v := strings.TrimSpace(opts.Token); v != "" {
-		rawToken = v
+		httpCfg.Token = v
 	}
-	token, err = adapter.ResolveHTTPToken(rawToken)
+	httpCfg.Normalize()
+	if err := httpCfg.Validate(); err != nil {
+		return "", "", fmt.Errorf("invalid http adapter config: %w", err)
+	}
+	token, err = adapter.ResolveHTTPToken(httpCfg.Token)
 	if err != nil {
 		return "", "", err
 	}
-	return addr, token, nil
+	return httpCfg.Addr, token, nil
 }
 
 // BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。

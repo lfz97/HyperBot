@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"HyperBot/service/api"
@@ -226,100 +228,143 @@ func ParseIMAllowUsers(data []byte) (map[string][]string, error) {
 	return updates, nil
 }
 
-// Normalize 规范化所有适配器配置字段空白与大小写，并在 IM 段为空时置 nil 以保持 JSON 简洁。
-func (c *AdapterConfig) Normalize() {
+// Normalize 规范化 HTTP 适配器配置字段空白。
+func (c *HTTPConfig) Normalize() {
 	if c == nil {
 		return
 	}
-	c.HTTP.Addr = strings.TrimSpace(c.HTTP.Addr)
-	c.HTTP.Token = strings.TrimSpace(c.HTTP.Token)
+	c.Addr = strings.TrimSpace(c.Addr)
+	c.Token = strings.TrimSpace(c.Token)
+}
 
-	if c.IM == nil {
+// Validate 校验 HTTP 适配器配置：非空 addr 须为合法 host:port（端口 0-65535），非空 token 不得含空白字符。
+func (c HTTPConfig) Validate() error {
+	c.Normalize()
+	if c.Addr != "" {
+		host, portStr, err := net.SplitHostPort(c.Addr)
+		if err != nil {
+			return fmt.Errorf("addr %q must be host:port: %w", c.Addr, err)
+		}
+		if strings.ContainsAny(host, " \t\r\n") {
+			return fmt.Errorf("addr %q host must not contain whitespace", c.Addr)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 0 || port > 65535 {
+			return fmt.Errorf("addr %q has invalid port %q (must be 0-65535)", c.Addr, portStr)
+		}
+	}
+	if c.Token != "" && strings.ContainsAny(c.Token, " \t\r\n") {
+		return fmt.Errorf("token must not contain whitespace")
+	}
+	return nil
+}
+
+// Normalize 规范化单个 IM 渠道配置的空白、类型大小写与白名单条目。
+func (c *IMChannelConfig) Normalize() {
+	if c == nil {
 		return
 	}
-	for name, ch := range c.IM.Channels {
-		ch.Type = strings.ToLower(strings.TrimSpace(ch.Type))
-		ch.AppID = strings.TrimSpace(ch.AppID)
-		ch.AppSecret = strings.TrimSpace(ch.AppSecret)
-		ch.BotToken = strings.TrimSpace(ch.BotToken)
-		ch.Proxy = strings.TrimSpace(ch.Proxy)
-		if len(ch.AllowUsers) > 0 {
-			cleaned := make([]string, 0, len(ch.AllowUsers))
-			for _, u := range ch.AllowUsers {
-				if u = strings.TrimSpace(u); u != "" {
-					cleaned = append(cleaned, u)
-				}
+	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
+	c.AppID = strings.TrimSpace(c.AppID)
+	c.AppSecret = strings.TrimSpace(c.AppSecret)
+	c.BotToken = strings.TrimSpace(c.BotToken)
+	c.Proxy = strings.TrimSpace(c.Proxy)
+	if len(c.AllowUsers) > 0 {
+		cleaned := make([]string, 0, len(c.AllowUsers))
+		for _, u := range c.AllowUsers {
+			if u = strings.TrimSpace(u); u != "" {
+				cleaned = append(cleaned, u)
 			}
-			if len(cleaned) == 0 {
-				ch.AllowUsers = nil
-			} else {
-				ch.AllowUsers = cleaned
-			}
-		} else {
-			ch.AllowUsers = nil
 		}
-		c.IM.Channels[name] = ch
-	}
-	for agentID, chName := range c.IM.Bindings {
-		c.IM.Bindings[agentID] = strings.TrimSpace(chName)
-	}
-	if len(c.IM.Channels) == 0 {
-		c.IM.Channels = nil
-	}
-	if len(c.IM.Bindings) == 0 {
-		c.IM.Bindings = nil
-	}
-	if c.IM.IsEmpty() {
-		c.IM = nil
+		if len(cleaned) == 0 {
+			c.AllowUsers = nil
+		} else {
+			c.AllowUsers = cleaned
+		}
+	} else {
+		c.AllowUsers = nil
 	}
 }
 
-// Validate 校验外围适配器配置的语义一致性（IM 渠道字段、唯一运行时标识与 1-to-1 Agent 绑定）。
-func (c *AdapterConfig) Validate() error {
-	if c == nil {
-		return fmt.Errorf("adapter config is nil")
+// Validate 校验单个 IM 渠道的平台类型与字段合法性。
+func (c IMChannelConfig) Validate() error {
+	c.Normalize()
+	switch c.Type {
+	case api.IMPlatformQQ:
+		if c.AppID != "" && strings.ContainsAny(c.AppID, " \t\r\n") {
+			return fmt.Errorf("app_id must not contain whitespace")
+		}
+		if c.Enabled {
+			if c.AppID == "" {
+				return fmt.Errorf("app_id is required")
+			}
+			if c.AppSecret == "" {
+				return fmt.Errorf("app_secret is required")
+			}
+		}
+		return nil
+	case api.IMPlatformTelegram:
+		if c.BotToken != "" && !isSecretEnvRef(c.BotToken) && extractTelegramBotID(c.BotToken) == "" {
+			return fmt.Errorf("bot_token must be <bot_id>:<secret> or ${ENV_VAR}")
+		}
+		if err := validateIMProxyURL(c.Proxy); err != nil {
+			return err
+		}
+		if c.Enabled && c.BotToken == "" {
+			return fmt.Errorf("bot_token is required")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported type %q", c.Type)
 	}
-	if c.IM == nil {
+}
+
+// Clone 返回 IMChannelConfig 的深拷贝。
+func (c IMChannelConfig) Clone() IMChannelConfig {
+	c.AllowUsers = slices.Clone(c.AllowUsers)
+	return c
+}
+
+// Normalize 规范化 IM 适配器段中的所有渠道与绑定映射，并清理空 map。
+func (c *IMConfig) Normalize() {
+	if c == nil {
+		return
+	}
+	for name, ch := range c.Channels {
+		ch.Normalize()
+		c.Channels[name] = ch
+	}
+	for agentID, chName := range c.Bindings {
+		c.Bindings[agentID] = strings.TrimSpace(chName)
+	}
+	if len(c.Channels) == 0 {
+		c.Channels = nil
+	}
+	if len(c.Bindings) == 0 {
+		c.Bindings = nil
+	}
+}
+
+// Validate 校验 IM 适配器段的渠道字段、唯一运行时标识与 1-to-1 Agent 绑定约束。
+func (c *IMConfig) Validate() error {
+	if c == nil {
 		return nil
 	}
 
-	seenRuntimeID := make(map[string]string, len(c.IM.Channels))
-	for _, name := range slices.Sorted(maps.Keys(c.IM.Channels)) {
+	seenRuntimeID := make(map[string]string, len(c.Channels))
+	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
 		if err := ValidateIMChannelName(name); err != nil {
 			return fmt.Errorf("im.channels[%q]: %w", name, err)
 		}
-		ch := c.IM.Channels[name]
-		switch ch.Type {
-		case api.IMPlatformQQ:
-			if ch.AppID != "" && strings.ContainsAny(ch.AppID, " \t\r\n") {
-				return fmt.Errorf("im.channels[%q]: app_id must not contain whitespace", name)
-			}
-			if ch.Enabled {
-				if ch.AppID == "" {
-					return fmt.Errorf("im.channels[%q]: app_id is required", name)
-				}
-				if ch.AppSecret == "" {
-					return fmt.Errorf("im.channels[%q]: app_secret is required", name)
-				}
-			}
-		case api.IMPlatformTelegram:
-			if ch.BotToken != "" && !isSecretEnvRef(ch.BotToken) && extractTelegramBotID(ch.BotToken) == "" {
-				return fmt.Errorf("im.channels[%q]: bot_token must be <bot_id>:<secret> or ${ENV_VAR}", name)
-			}
-			if err := validateIMProxyURL(ch.Proxy); err != nil {
-				return fmt.Errorf("im.channels[%q]: %w", name, err)
-			}
-			if ch.Enabled && ch.BotToken == "" {
-				return fmt.Errorf("im.channels[%q]: bot_token is required", name)
-			}
-		default:
-			return fmt.Errorf("im.channels[%q]: unsupported type %q", name, ch.Type)
+		ch := c.Channels[name]
+		if err := ch.Validate(); err != nil {
+			return fmt.Errorf("im.channels[%q]: %w", name, err)
 		}
 		if rid := ch.RuntimeID(); rid != "" {
 			if prev, dup := seenRuntimeID[rid]; dup {
-				switch ch.Type {
+				switch strings.ToLower(strings.TrimSpace(ch.Type)) {
 				case api.IMPlatformQQ:
-					return fmt.Errorf("im.channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
+					return fmt.Errorf("im.channels[%q]: duplicate app_id %q (already used by %q)", name, strings.TrimSpace(ch.AppID), prev)
 				case api.IMPlatformTelegram:
 					return fmt.Errorf("im.channels[%q]: duplicate bot_token %q (already used by %q)", name, ch.DisplayAccount(), prev)
 				default:
@@ -330,16 +375,16 @@ func (c *AdapterConfig) Validate() error {
 		}
 	}
 
-	seenChannelOwner := make(map[string]string, len(c.IM.Bindings))
-	for _, agentID := range slices.Sorted(maps.Keys(c.IM.Bindings)) {
+	seenChannelOwner := make(map[string]string, len(c.Bindings))
+	for _, agentID := range slices.Sorted(maps.Keys(c.Bindings)) {
 		if !agentIDPattern.MatchString(agentID) {
 			return fmt.Errorf("im.bindings[%q]: invalid agent id (must match %s)", agentID, agentIDPattern.String())
 		}
-		chName := c.IM.Bindings[agentID]
+		chName := strings.TrimSpace(c.Bindings[agentID])
 		if chName == "" {
 			return fmt.Errorf("im.bindings[%q]: channel name is required", agentID)
 		}
-		if _, ok := c.IM.Channels[chName]; !ok {
+		if _, ok := c.Channels[chName]; !ok {
 			return fmt.Errorf("im.bindings[%q]: unknown channel %q", agentID, chName)
 		}
 		if owner, dup := seenChannelOwner[chName]; dup {
@@ -350,25 +395,58 @@ func (c *AdapterConfig) Validate() error {
 	return nil
 }
 
+// Clone 返回 IMConfig 的深拷贝。
+func (c *IMConfig) Clone() *IMConfig {
+	if c == nil {
+		return nil
+	}
+	imCopy := &IMConfig{}
+	if c.Channels != nil {
+		imCopy.Channels = make(map[string]IMChannelConfig, len(c.Channels))
+		for name, ch := range c.Channels {
+			imCopy.Channels[name] = ch.Clone()
+		}
+	}
+	if c.Bindings != nil {
+		imCopy.Bindings = maps.Clone(c.Bindings)
+	}
+	return imCopy
+}
+
+// Normalize 规范化所有适配器配置段，并在 IM 段为空时置 nil 以保持 JSON 简洁。
+func (c *AdapterConfig) Normalize() {
+	if c == nil {
+		return
+	}
+	c.HTTP.Normalize()
+	if c.IM != nil {
+		c.IM.Normalize()
+		if c.IM.IsEmpty() {
+			c.IM = nil
+		}
+	}
+}
+
+// Validate 依次校验各外围适配器配置段（http、im 等）的语义一致性。
+func (c *AdapterConfig) Validate() error {
+	if c == nil {
+		return fmt.Errorf("adapter config is nil")
+	}
+	if err := c.HTTP.Validate(); err != nil {
+		return fmt.Errorf("http: %w", err)
+	}
+	if err := c.IM.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Clone 返回 AdapterConfig 的深拷贝。
 func (c *AdapterConfig) Clone() *AdapterConfig {
 	if c == nil {
 		return nil
 	}
 	cp := *c
-	if c.IM != nil {
-		imCopy := &IMConfig{}
-		if c.IM.Channels != nil {
-			imCopy.Channels = make(map[string]IMChannelConfig, len(c.IM.Channels))
-			for name, ch := range c.IM.Channels {
-				ch.AllowUsers = slices.Clone(ch.AllowUsers)
-				imCopy.Channels[name] = ch
-			}
-		}
-		if c.IM.Bindings != nil {
-			imCopy.Bindings = maps.Clone(c.IM.Bindings)
-		}
-		cp.IM = imCopy
-	}
+	cp.IM = c.IM.Clone()
 	return &cp
 }

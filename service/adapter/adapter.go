@@ -17,6 +17,7 @@ type OutboundHandler = api.OutboundHandler
 type Port interface {
 	HasAgent(agentID string) bool
 	Submit(key api.SessionKey, prompt string) (reqID string, queued bool, ok bool)
+	SubmitDeferred(key api.SessionKey, prompt string) (reqID string, deferred bool, ok bool)
 	StartGoal(key api.SessionKey, objective string) error
 	InterruptAndDrainQueued(key api.SessionKey) (recalled []string, interrupted bool)
 	Reload(agentID string) error

@@ -185,6 +185,7 @@ func (g *Gateway) SessionSnapshot(key api.SessionKey) api.SessionSnapshot {
 		GlobalNotice: global,
 		Todos:        room.todosSnapshotLocked(),
 		Queued:       slices.Clone(room.queued),
+		Deferred:     len(room.deferred),
 	}
 	room.mu.Unlock()
 	g.mu.Unlock()
@@ -247,6 +248,7 @@ func (g *Gateway) evictIdleRooms(now time.Time) int {
 			!room.sessionOp &&
 			len(room.queued) == 0 &&
 			len(room.inflightSteer) == 0 &&
+			len(room.deferred) == 0 &&
 			!room.lastActive.IsZero() &&
 			now.Sub(room.lastActive) >= g.roomIdleTTL
 		room.mu.Unlock()

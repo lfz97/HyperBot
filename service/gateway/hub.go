@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"slices"
 	"sync/atomic"
 
 	"HyperBot/service/api"
@@ -150,10 +149,7 @@ func (a *agentSinkAdapter) DrainSteer(scope engine.EventScope) []string {
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  scope.RequestID,
-			RoomState: &api.RoomState{
-				Running: room.activeReqID != "",
-				Queued:  slices.Clone(room.queued),
-			},
+			RoomState:  room.roomStateLocked(false),
 		})
 	}
 	room.mu.Unlock()
@@ -207,10 +203,7 @@ func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  scope.RequestID,
-			RoomState: &api.RoomState{
-				Running: room.activeReqID != "",
-				Queued:  slices.Clone(room.queued),
-			},
+			RoomState:  room.roomStateLocked(false),
 		})
 	}
 	room.mu.Unlock()

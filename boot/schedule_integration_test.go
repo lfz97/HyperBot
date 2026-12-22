@@ -331,6 +331,151 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	}
 }
 
+func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
+	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
+	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
+	workDir := filepath.Join(root, "ws")
+	schedPath := filepath.Join(root, "state", scheduler.DefaultSchedulesFile)
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := gateway.DefaultGatewayConfig()
+	m := cfg.Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[gateway.DefaultModelPreset] = m
+	cfgBytes, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mainDir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, "main")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
+	if err := os.WriteFile(filepath.Join(mainDir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enteredUser := make(chan struct{})
+	releaseUser := make(chan struct{})
+	gotSchedTurn := make(chan string, 2)
+
+	mainEng := newStubGatewayEngine()
+	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		if req.Prompt == "busy-user-turn" {
+			close(enteredUser)
+			<-releaseUser
+			return engine.TurnOutcomeCompleted
+		}
+		gotSchedTurn <- req.Prompt
+		return engine.TurnOutcomeCompleted
+	}
+
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigPath: cfgPath,
+		ConfigDir:  cfgDir,
+		WorkDir:    workDir,
+		OutputDir:  outDir,
+	})
+	gw := gateway.New(gateway.Options{
+		Store: store,
+		EngineFactory: func(string, gateway.EngineOptions) gateway.Engine {
+			return mainEng
+		},
+	})
+	t.Cleanup(gw.Close)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		now = next
+		clockMu.Unlock()
+	}
+
+	schedMgr, err := scheduler.NewManager(scheduler.Options{
+		Port:            gw,
+		StorePath:       schedPath,
+		WorkDir:         workDir,
+		TickInterval:    10 * time.Millisecond,
+		MinCronInterval: time.Minute,
+		SubmitRetryBase: 10 * time.Millisecond,
+		Now:             getNow,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.NewManager: %v", err)
+	}
+	gw.SetScheduleService(schedMgr)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("gw.Init: %v", err)
+	}
+
+	key := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "tui-sess"}
+	runAfter := "1m"
+	name := "reminder-during-busy"
+	prompt := "后台定时提醒"
+	if _, err := schedMgr.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: key,
+		Name:      &name,
+		RunAfter:  &runAfter,
+		Prompt:    &prompt,
+	}); err != nil {
+		t.Fatalf("schedMgr.Upsert: %v", err)
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- adapter.RunAll(runCtx, schedMgr) }()
+	t.Cleanup(func() {
+		cancel()
+		<-runDone
+	})
+
+	// 1. 启动一个在途用户轮次。
+	if _, _, ok := gw.Submit(key, "busy-user-turn"); !ok {
+		t.Fatal("Submit(busy-user-turn) failed")
+	}
+	<-enteredUser
+
+	// 2. 推进时钟触发定时任务：必须进入 DeferredCount=1，而不能污染用户 Queued 队列。
+	setNow(time.Date(2026, 6, 1, 10, 1, 5, 0, time.UTC))
+	waitCondition(t, 2*time.Second, "scheduled job queued into deferred", func() bool {
+		return gw.DeferredCount(key) == 1
+	})
+	if q := gw.Queued(key); len(q) != 0 {
+		t.Fatalf("scheduled trigger leaked into user Queued bar: %v", q)
+	}
+	if text, ok := gw.PopLastQueued(key); ok {
+		t.Fatalf("PopLastQueued must not recall scheduled trigger, got %q", text)
+	}
+
+	// 3. 释放用户轮次后，后台定时任务立即顺延执行并清零 DeferredCount。
+	close(releaseUser)
+	select {
+	case p := <-gotSchedTurn:
+		if !strings.Contains(p, "后台定时提醒") {
+			t.Fatalf("unexpected scheduled prompt: %q", p)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for deferred scheduled turn after user turn finished")
+	}
+	waitCondition(t, 2*time.Second, "deferred count drained", func() bool {
+		return gw.DeferredCount(key) == 0 && !gw.RunState(key).Running
+	})
+}
+
 func waitTurn(t *testing.T, ch <-chan engine.TurnRequest) engine.TurnRequest {
 	t.Helper()
 	select {

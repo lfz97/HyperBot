@@ -262,6 +262,15 @@ func (g *Gateway) Queued(key api.SessionKey) []string {
 	return room.queuedSnapshot()
 }
 
+// DeferredCount 返回目标会话待顺延执行的后台触发任务数量。
+func (g *Gateway) DeferredCount(key api.SessionKey) int {
+	room := g.room(key)
+	if room == nil {
+		return 0
+	}
+	return room.deferredCount()
+}
+
 // SkillItems 返回指定 Agent 的技能帮助项列表。
 func (g *Gateway) SkillItems(agentID string) []api.SkillItem {
 	eng := g.engineFor(strings.TrimSpace(agentID))

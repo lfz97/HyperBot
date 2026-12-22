@@ -44,13 +44,17 @@ func (p *fakePort) HasAgent(agentID string) bool {
 	return p.agents[agentID]
 }
 
-func (p *fakePort) Submit(key api.SessionKey, prompt string) (string, bool, bool) {
+func (p *fakePort) Submit(api.SessionKey, string) (string, bool, bool) {
+	panic("scheduler must call SubmitDeferred, not interactive Submit")
+}
+
+func (p *fakePort) SubmitDeferred(key api.SessionKey, prompt string) (string, bool, bool) {
 	if p.submitFn != nil {
-		id, queued, ok := p.submitFn(key, prompt)
+		id, deferred, ok := p.submitFn(key, prompt)
 		if ok {
 			p.record(key, prompt)
 		}
-		return id, queued, ok
+		return id, deferred, ok
 	}
 	p.record(key, prompt)
 	return "req-1", false, true

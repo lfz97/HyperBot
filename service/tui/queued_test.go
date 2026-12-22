@@ -10,14 +10,14 @@ import (
 )
 
 func TestRenderQueuedBarVisualAndTruncation(t *testing.T) {
-	if got := renderQueuedBar(nil, 80); got != "" {
+	if got := renderQueuedBar(nil, 0, 80); got != "" {
 		t.Fatalf("empty queued items must render empty, got %q", got)
 	}
 
 	rendered := renderQueuedBar([]string{
 		"first\nline\twith  \x1b[31mcolor\x1b[0m",
 		strings.Repeat("很长中文", 30),
-	}, 40)
+	}, 0, 40)
 	plain := ansi.Strip(rendered)
 	lines := strings.Split(plain, "\n")
 	if len(lines) != 3 {
@@ -42,10 +42,45 @@ func TestRenderQueuedBarVisualAndTruncation(t *testing.T) {
 	}
 
 	// 窄宽度下自动隐藏提示后缀且严格不超宽
-	narrow := ansi.Strip(renderQueuedBar([]string{"alpha"}, 14))
+	narrow := ansi.Strip(renderQueuedBar([]string{"alpha"}, 0, 14))
 	narrowHeader := strings.Split(narrow, "\n")[0]
 	if strings.Contains(narrowHeader, "↑ recall") || ansi.StringWidth(narrowHeader) > 14 {
 		t.Fatalf("narrow header should degrade cleanly within width 14: %q", narrowHeader)
+	}
+}
+
+func TestRenderDeferredBarAndRecallIsolation(t *testing.T) {
+	// 1. 仅存在后台定时任务时：渲染只读 Scheduled 提示条，绝不出现 Queued / ↑ recall。
+	onlyDeferred := ansi.Strip(renderQueuedBar(nil, 2, 60))
+	if !strings.Contains(onlyDeferred, "Scheduled") || !strings.Contains(onlyDeferred, "2 pending") || !strings.Contains(onlyDeferred, "runs after turn") {
+		t.Fatalf("unexpected deferred-only bar: %q", onlyDeferred)
+	}
+	if strings.Contains(onlyDeferred, "Queued") || strings.Contains(onlyDeferred, "↑ recall") {
+		t.Fatalf("deferred-only bar must not show user steer recall labels: %q", onlyDeferred)
+	}
+
+	// 2. 同时存在用户插队与后台定时任务时：分块堆叠，各自职责清晰。
+	both := ansi.Strip(renderQueuedBar([]string{"user follow-up"}, 1, 60))
+	lines := strings.Split(both, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines (user header + item + scheduled bar), got %d:\n%s", len(lines), both)
+	}
+	if !strings.Contains(lines[0], "Queued") || !strings.Contains(lines[1], "user follow-up") || !strings.Contains(lines[2], "Scheduled") {
+		t.Fatalf("unexpected combined layout:\n%s", both)
+	}
+
+	// 3. 仅有 deferred 时，↑ / alt+up / esc 均不会把后台任务抽回输入框。
+	tu, e := newSlashTestTUI()
+	tu.running = true
+	e.deferred = 2
+	_, _ = tu.mainKeyHandler(specialKey(tea.KeyUp), "up")
+	_, _ = tu.mainKeyHandler(tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModAlt}, "alt+up")
+	_, _ = tu.mainKeyHandler(specialKey(tea.KeyEscape), "esc")
+	if got := tu.ta.Value(); got != "" {
+		t.Fatalf("recall keys must never pull deferred tasks into textarea, got %q", got)
+	}
+	if e.deferred != 2 {
+		t.Fatalf("recall keys must not mutate deferred count, got %d", e.deferred)
 	}
 }
 

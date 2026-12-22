@@ -9,12 +9,19 @@ import (
 
 const queuedBarMax = 3
 
-// renderQueuedBar 将待发送排队消息渲染为左竖线对齐的单行预览条。
-func renderQueuedBar(items []string, w int) string {
-	if len(items) == 0 {
-		return ""
+// renderQueuedBar 将用户可撤回的待发送排队消息与只读的后台定时顺延任务区分渲染。
+func renderQueuedBar(items []string, deferred int, w int) string {
+	var blocks []string
+	if len(items) > 0 {
+		blocks = append(blocks, renderUserQueuedBox(items, w))
 	}
+	if deferred > 0 {
+		blocks = append(blocks, renderDeferredBar(deferred, w))
+	}
+	return strings.Join(blocks, "\n")
+}
 
+func renderUserQueuedBox(items []string, w int) string {
 	framed := w <= 0 || w > queuedBarFrameW
 	innerW := w
 	if framed && w > 0 {
@@ -39,6 +46,35 @@ func renderQueuedBar(items []string, w int) string {
 		return body
 	}
 	return queuedBarBox().Render(body)
+}
+
+func renderDeferredBar(deferred, w int) string {
+	framed := w <= 0 || w > queuedBarFrameW
+	innerW := w
+	if framed && w > 0 {
+		innerW = w - queuedBarFrameW
+	}
+
+	titlePlain := "Scheduled"
+	countPlain := fmt.Sprintf("%d pending", deferred)
+	hintPlain := "runs after turn"
+
+	fullPlain := titlePlain + "  " + countPlain + " · " + hintPlain
+	compactPlain := titlePlain + "  " + countPlain
+
+	var line string
+	switch {
+	case innerW <= 0 || ansi.StringWidth(fullPlain) <= innerW:
+		line = boldText(cFgMuted, titlePlain) + "  " + colorText(cFgSubtle, countPlain) + colorText(cFgMostSubtle, " · "+hintPlain)
+	case ansi.StringWidth(compactPlain) <= innerW:
+		line = boldText(cFgMuted, titlePlain) + "  " + colorText(cFgSubtle, countPlain)
+	default:
+		line = colorText(cFgMuted, ansi.Truncate(compactPlain, innerW, "…"))
+	}
+	if !framed {
+		return line
+	}
+	return leftBorderStyle(cFgMuted).Render(line)
 }
 
 func renderQueuedHeader(total, hidden, innerW int) string {

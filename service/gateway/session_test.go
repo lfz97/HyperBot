@@ -1346,3 +1346,157 @@ func TestResumeListsAndAttachesLiveRunningRoom(t *testing.T) {
 	close(release)
 	waitKeyIdle(t, gw, liveKey)
 }
+
+func TestSubmitDeferredIsolatedFromUserSteerAndRecall(t *testing.T) {
+	fe := newFakeEngine()
+	enteredMain := make(chan struct{})
+	releaseMain := make(chan struct{})
+	var mu sync.Mutex
+	var executed []string
+	failNext := false
+
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		mu.Lock()
+		executed = append(executed, req.Prompt)
+		shouldFail := failNext
+		failNext = false
+		mu.Unlock()
+
+		if req.Prompt == "main-work" {
+			close(enteredMain)
+			<-releaseMain
+			return engine.TurnOutcomeCompleted
+		}
+		if shouldFail {
+			return engine.TurnOutcomeFailed
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-deferred"}
+
+	stream, unsub := gw.SubscribeStream("uid-test", 64)
+	defer unsub()
+
+	reqID, queued, ok := gw.Submit(key, "main-work")
+	if !ok || queued {
+		t.Fatalf("first Submit = (%v, %v), want running", queued, ok)
+	}
+	<-enteredMain
+
+	// 同时写入用户交互排队与两条后台定时任务。
+	if _, q, ok := gw.Submit(key, "user-follow"); !ok || !q {
+		t.Fatalf("user Submit = (%v, %v), want queued", q, ok)
+	}
+	if _, q, ok := gw.Submit(key, "user-pop-me"); !ok || !q {
+		t.Fatalf("second user Submit = (%v, %v), want queued", q, ok)
+	}
+	if _, def, ok := gw.SubmitDeferred(key, "[Schedule] job-1"); !ok || !def {
+		t.Fatalf("first SubmitDeferred = (%v, %v), want deferred", def, ok)
+	}
+	if _, def, ok := gw.SubmitDeferred(key, "[Schedule] job-2"); !ok || !def {
+		t.Fatalf("second SubmitDeferred = (%v, %v), want deferred", def, ok)
+	}
+
+	// Queued 只包含用户输入，DeferredCount 为 2，SessionSnapshot 同步一致。
+	if got := gw.Queued(key); len(got) != 2 || got[0] != "user-follow" || got[1] != "user-pop-me" {
+		t.Fatalf("Queued = %v, want only user items", got)
+	}
+	if got := gw.DeferredCount(key); got != 2 {
+		t.Fatalf("DeferredCount = %d, want 2", got)
+	}
+	if snap := gw.SessionSnapshot(key); snap.Deferred != 2 || len(snap.Queued) != 2 {
+		t.Fatalf("SessionSnapshot = (queued=%v, deferred=%d)", snap.Queued, snap.Deferred)
+	}
+
+	// PopLastQueued 只撤回用户排队项，绝不触碰后台 deferred。
+	if popped, ok := gw.PopLastQueued(key); !ok || popped != "user-pop-me" {
+		t.Fatalf("PopLastQueued = (%q, %v), want user-pop-me", popped, ok)
+	}
+	if got := gw.DeferredCount(key); got != 2 {
+		t.Fatalf("DeferredCount after PopLastQueued = %d, want 2", got)
+	}
+
+	// DrainSteer 只取走用户排队项，绝不把后台任务注入当前轮 steer，且事件保留 Deferred=2。
+	drainStream := func() []api.GatewayEvent {
+		var out []api.GatewayEvent
+		for {
+			select {
+			case ev := <-stream:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+	_ = drainStream()
+
+	sink := fe.currentSink().(engine.SteerSink)
+	scope := engine.EventScope{UserID: key.UserID, SessionID: key.SessionID, RequestID: reqID}
+	steered := sink.DrainSteer(scope)
+	if len(steered) != 1 || steered[0] != "user-follow" {
+		t.Fatalf("DrainSteer = %v, want [user-follow] only", steered)
+	}
+	evs := drainStream()
+	if len(evs) != 1 || evs[0].Type != api.EventRoomState || evs[0].RoomState == nil || evs[0].RoomState.Deferred != 2 || len(evs[0].RoomState.Queued) != 0 {
+		t.Fatalf("DrainSteer event must preserve Deferred=2: %+v", evs)
+	}
+	// 恢复用户 steer 放回 user queued，验证轮间续跑优先级：user-follow -> job-1 -> job-2（FIFO 各自独立成轮）。
+	sink.RestoreSteer(scope)
+	close(releaseMain)
+	waitKeyIdle(t, gw, key)
+
+	mu.Lock()
+	gotExec := append([]string(nil), executed...)
+	mu.Unlock()
+	wantExec := []string{"main-work", "user-follow", "[Schedule] job-1", "[Schedule] job-2"}
+	if len(gotExec) != len(wantExec) {
+		t.Fatalf("executed turns = %v, want %v", gotExec, wantExec)
+	}
+	for i := range wantExec {
+		if gotExec[i] != wantExec[i] {
+			t.Fatalf("executed[%d] = %q, want %q (all=%v)", i, gotExec[i], wantExec[i], gotExec)
+		}
+	}
+	if got := gw.DeferredCount(key); got != 0 {
+		t.Fatalf("DeferredCount after completion = %d, want 0", got)
+	}
+
+	// 空闲态若存在失败轮残留的用户 queued，SubmitDeferred 不得吞并用户草稿队列。
+	enteredFail := make(chan struct{})
+	releaseFail := make(chan struct{})
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		mu.Lock()
+		executed = append(executed, req.Prompt)
+		mu.Unlock()
+		if req.Prompt == "will-fail" {
+			close(enteredFail)
+			<-releaseFail
+			return engine.TurnOutcomeFailed
+		}
+		return engine.TurnOutcomeCompleted
+	}
+	if _, _, ok := gw.Submit(key, "will-fail"); !ok {
+		t.Fatal("Submit(will-fail) failed")
+	}
+	<-enteredFail
+	if _, q, ok := gw.Submit(key, "keep-user-draft"); !ok || !q {
+		t.Fatalf("Submit(keep-user-draft) = (%v, %v)", q, ok)
+	}
+	close(releaseFail)
+	waitKeyIdle(t, gw, key)
+
+	if _, def, ok := gw.SubmitDeferred(key, "[Schedule] solo"); !ok || def {
+		t.Fatalf("idle SubmitDeferred = (%v, %v), want immediate launch", def, ok)
+	}
+	waitKeyIdle(t, gw, key)
+
+	// 用户残留草稿必须原封不动留在 Queued 里等待用户撤回，不能被 SubmitDeferred 合并执行。
+	if leftover := gw.Queued(key); len(leftover) != 1 || leftover[0] != "keep-user-draft" {
+		t.Fatalf("SubmitDeferred swallowed leftover user queue: %v", leftover)
+	}
+}

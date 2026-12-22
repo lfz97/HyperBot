@@ -215,6 +215,18 @@ func (c *RemoteClient) Queued(key api.SessionKey) []string {
 	return nil
 }
 
+func (c *RemoteClient) DeferredCount(key api.SessionKey) int {
+	if c.ensureRoom(key) == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r := c.rooms[key.Normalize()]; r != nil {
+		return r.deferred
+	}
+	return 0
+}
+
 func (c *RemoteClient) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	q := url.Values{}
 	q.Set("agentId", agentID)

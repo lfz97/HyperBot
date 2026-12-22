@@ -12,7 +12,10 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-const maxQueuedInputs = 3
+const (
+	maxQueuedInputs   = 3
+	maxDeferredInputs = 16
+)
 
 // noticeSlot 封装带 Source 定向清除语义的单槽位通知状态（房间与全局共用，由外层锁保护）。
 type noticeSlot struct {
@@ -42,8 +45,10 @@ type sessionRoom struct {
 	todos         []todo.Item
 	todoDismissed bool
 
-	queued        []string
+	queued        []string // 用户交互插队（支持轮中 steer、TUI QueuedBar 展示及 ↑/ESC 撤回）
+	queuedPaused  bool     // 轮次失败后保留的用户草稿暂停自动续跑/steer，直至用户再次提交或清空
 	inflightSteer []string
+	deferred      []string // 后台定时/系统触发队列（不触发轮中 steer、不被 ↑/ESC 撤回，按 FIFO 轮间顺延执行）
 
 	activeReqID  string
 	activeCancel context.CancelFunc
@@ -181,6 +186,7 @@ func (r *sessionRoom) enqueueQueuedLocked(line string) bool {
 		return false
 	}
 	r.queued = append(r.queued, line)
+	r.queuedPaused = false
 	r.lastActive = time.Now()
 	return true
 }
@@ -193,6 +199,9 @@ func (r *sessionRoom) popLastQueuedLocked() (string, bool) {
 	}
 	text := r.queued[n-1]
 	r.queued = r.queued[:n-1]
+	if len(r.queued) == 0 {
+		r.queuedPaused = false
+	}
 	r.lastActive = time.Now()
 	return text, true
 }
@@ -200,17 +209,20 @@ func (r *sessionRoom) popLastQueuedLocked() (string, bool) {
 // drainQueuedLocked 取出并清空全部待发输入（须持有 r.mu）。
 func (r *sessionRoom) drainQueuedLocked() []string {
 	if len(r.queued) == 0 {
+		r.queuedPaused = false
 		return nil
 	}
 	out := slices.Clone(r.queued)
 	r.queued = nil
+	r.queuedPaused = false
 	r.lastActive = time.Now()
 	return out
 }
 
-// drainQueuedToInflightLocked 取出待发输入并记入 inflightSteer 备份（须持有 r.mu）。
+// drainQueuedToInflightLocked 取出待发输入并记入 inflightSteer 备份（须持有 r.mu）；
+// 若失败轮残留草稿处于暂停态则不参与 steer。
 func (r *sessionRoom) drainQueuedToInflightLocked() []string {
-	if len(r.queued) == 0 {
+	if len(r.queued) == 0 || r.queuedPaused {
 		return nil
 	}
 	out := slices.Clone(r.queued)
@@ -242,7 +254,52 @@ func (r *sessionRoom) restoreInflightSteerLocked() bool {
 // clearQueuedLocked 清空待发队列及在途 steer 备份（须持有 r.mu）。
 func (r *sessionRoom) clearQueuedLocked() {
 	r.queued = nil
+	r.queuedPaused = false
 	r.inflightSteer = nil
+}
+
+// enqueueDeferredLocked 在不超过上限时追加一条后台顺延触发消息（须持有 r.mu）。
+func (r *sessionRoom) enqueueDeferredLocked(line string) bool {
+	if len(r.deferred) >= maxDeferredInputs {
+		return false
+	}
+	r.deferred = append(r.deferred, line)
+	r.lastActive = time.Now()
+	return true
+}
+
+// popFirstDeferredLocked 按 FIFO 弹出队头一条后台顺延触发消息（须持有 r.mu）。
+func (r *sessionRoom) popFirstDeferredLocked() (string, bool) {
+	if len(r.deferred) == 0 {
+		return "", false
+	}
+	text := r.deferred[0]
+	r.deferred = r.deferred[1:]
+	if len(r.deferred) == 0 {
+		r.deferred = nil
+	}
+	r.lastActive = time.Now()
+	return text, true
+}
+
+// clearDeferredLocked 清空后台顺延队列（须持有 r.mu）。
+func (r *sessionRoom) clearDeferredLocked() {
+	r.deferred = nil
+}
+
+func (r *sessionRoom) deferredCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.deferred)
+}
+
+func (r *sessionRoom) roomStateLocked(reset bool) *api.RoomState {
+	return &api.RoomState{
+		Running:  r.activeReqID != "",
+		Queued:   slices.Clone(r.queued),
+		Deferred: len(r.deferred),
+		Reset:    reset,
+	}
 }
 
 func (r *sessionRoom) queuedSnapshot() []string {

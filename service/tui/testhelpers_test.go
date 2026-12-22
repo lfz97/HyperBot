@@ -22,6 +22,7 @@ type fakeView struct {
 	records             []api.Record
 	todos               []api.TodoItem
 	queued              []string
+	deferred            int
 	popCalls            int
 	drainCalls          int
 	interruptCalls      int
@@ -99,6 +100,10 @@ func (f *fakeView) Queued(key api.SessionKey) []string {
 		return nil
 	}
 	return append([]string(nil), f.queued...)
+}
+func (f *fakeView) DeferredCount(key api.SessionKey) int {
+	f.key(key)
+	return f.deferred
 }
 func (f *fakeView) SkillItems(agentID string) []api.SkillItem { return nil }
 func (f *fakeView) SubmitInput(key api.SessionKey, line string) bool {

@@ -99,7 +99,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 
 	notice := t.fetchNotice(st.target, rs.Running, w)
-	queued := renderQueuedBar(t.engine.Queued(st.target), w)
+	queued := renderQueuedBar(t.engine.Queued(st.target), t.engine.DeferredCount(st.target), w)
 
 	// 启动后读取网关就绪态：有 Agent 直接按 last_agent -> main -> 首个建立视图目标；
 	// 尚无可用模型时自动弹出一次可取消的 /model 表单引导配置。

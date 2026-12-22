@@ -383,9 +383,10 @@ type TurnFinish struct {
 
 // RoomState 描述会话房间在事件流中广播的运行状态与排队快照。
 type RoomState struct {
-	Running bool     `json:"running"`
-	Queued  []string `json:"queued,omitempty"`
-	Reset   bool     `json:"reset,omitempty"`
+	Running  bool     `json:"running"`
+	Queued   []string `json:"queued,omitempty"`
+	Deferred int      `json:"deferred,omitempty"`
+	Reset    bool     `json:"reset,omitempty"`
 }
 
 // SessionSnapshot 描述客户端首次水合或重连同步单个会话房间所需的完整只读快照。
@@ -397,6 +398,7 @@ type SessionSnapshot struct {
 	GlobalNotice Notice     `json:"globalNotice"`
 	Todos        []TodoItem `json:"todos,omitempty"`
 	Queued       []string   `json:"queued,omitempty"`
+	Deferred     int        `json:"deferred,omitempty"`
 }
 
 // GatewayEvent 描述网关向所有订阅者（TUI SSE / IM Adapter 等）广播的标准事件。
@@ -422,6 +424,7 @@ type GatewayClient interface {
 	StartupInfo(agentID, sessionID string) (StartupInfo, bool)
 	Todo(key SessionKey) []TodoItem
 	Queued(key SessionKey) []string
+	DeferredCount(key SessionKey) int
 	SkillItems(agentID string) []SkillItem
 	SubmitInput(key SessionKey, line string) bool
 	PopLastQueued(key SessionKey) (string, bool)

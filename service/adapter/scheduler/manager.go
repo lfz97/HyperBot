@@ -319,7 +319,7 @@ func (m *Manager) submitWithRetry(ctx context.Context, key api.SessionKey, promp
 		if ctx.Err() != nil {
 			return false
 		}
-		if _, _, ok := m.port.Submit(key, prompt); ok {
+		if _, _, ok := m.port.SubmitDeferred(key, prompt); ok {
 			return true
 		}
 		if attempt == maxSubmitAttempts-1 {

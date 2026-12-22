@@ -19,6 +19,7 @@ type cachedRoom struct {
 	notice     api.Notice
 	todos      []api.TodoItem
 	queued     []string
+	deferred   int
 }
 
 func (c *RemoteClient) markAllUnhydratedLocked() {
@@ -179,6 +180,7 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 		}
 		r.running = ev.RoomState.Running
 		r.queued = slices.Clone(ev.RoomState.Queued)
+		r.deferred = ev.RoomState.Deferred
 		if r.hydrated && ev.Seq > r.seq {
 			r.seq = ev.Seq
 		}
@@ -243,6 +245,7 @@ func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 			r.notice = snap.Notice
 			r.todos = slices.Clone(snap.Todos)
 			r.queued = slices.Clone(snap.Queued)
+			r.deferred = snap.Deferred
 		}
 		if !missedNewerSSE {
 			r.hydrated = true

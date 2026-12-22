@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +42,7 @@ func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	}
 }
 
-func (g *Gateway) enqueueTurnLaunchLocked(batch *eventBatch, key api.SessionKey, launch turnLaunch) {
+func (g *Gateway) enqueueTurnLaunchLocked(batch *eventBatch, key api.SessionKey, room *sessionRoom, launch turnLaunch) {
 	rec := launch.userRec
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRecord,
@@ -62,11 +61,11 @@ func (g *Gateway) enqueueTurnLaunchLocked(batch *eventBatch, key api.SessionKey,
 		Type:       api.EventRoomState,
 		SessionKey: key,
 		RequestID:  launch.reqID,
-		RoomState:  &api.RoomState{Running: true},
+		RoomState:  room.roomStateLocked(false),
 	}))
 }
 
-// Submit 向指定 (AgentID, UserID, SessionID) 会话提交输入：空闲时异步启动一轮运行，运行中则排入待发队列（上限 maxQueuedInputs）。
+// Submit 向指定 (AgentID, UserID, SessionID) 会话提交用户交互输入：空闲时异步启动一轮运行，运行中则排入用户待发队列（支持轮中 steer 与 ↑/ESC 撤回）。
 // 同一会话同时只允许一个在途运行；不同会话与不同 Agent 可完全并发。
 func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued bool, ok bool) {
 	if strings.TrimSpace(line) == "" {
@@ -123,12 +122,11 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 			return "", false, false
 		}
 		reqID = room.activeReqID
-		queuedSnap := slices.Clone(room.queued)
 		dispatch := g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
-			RoomState:  &api.RoomState{Running: true, Queued: queuedSnap},
+			RoomState:  room.roomStateLocked(false),
 		})
 		room.mu.Unlock()
 		g.mu.Unlock()
@@ -146,7 +144,75 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 	room.clearInflightSteerLocked()
 	launch := g.startTurnLocked(room, prompt)
 	var batch eventBatch
-	g.enqueueTurnLaunchLocked(&batch, key, launch)
+	g.enqueueTurnLaunchLocked(&batch, key, room, launch)
+	g.wg.Add(1)
+	room.mu.Unlock()
+	g.mu.Unlock()
+
+	batch.dispatch()
+	go g.runSessionLoop(key, room, launch)
+
+	return launch.reqID, false, true
+}
+
+// SubmitDeferred 向指定会话投递后台/定时触发任务：
+//   - 会话空闲时直接启动独立一轮（不消费残留的用户 queued 队列）；
+//   - 会话运行中时排入独立 deferred 队列（上限 maxDeferredInputs），不触发轮中 steer、不占用用户 3 条排队额度、不被 TUI ↑/ESC 撤回，待当前轮结束后按 FIFO 接力执行。
+func (g *Gateway) SubmitDeferred(key api.SessionKey, line string) (reqID string, deferred bool, ok bool) {
+	if strings.TrimSpace(line) == "" {
+		return "", false, false
+	}
+
+	key = key.Normalize()
+	g.mu.Lock()
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.closing {
+		g.mu.Unlock()
+		return "", false, false
+	}
+	if !g.hasConfiguredAgentLocked(key.AgentID) || !g.agentModelReadyLocked(key.AgentID) {
+		g.mu.Unlock()
+		return "", false, false
+	}
+	room := g.rooms[key]
+	if room == nil {
+		room = g.newRoomLocked(key)
+	}
+	room.mu.Lock()
+	if room.sessionOp {
+		room.mu.Unlock()
+		g.mu.Unlock()
+		return "", false, false
+	}
+	if room.activeReqID != "" {
+		if !room.enqueueDeferredLocked(line) {
+			room.mu.Unlock()
+			g.mu.Unlock()
+			return "", false, false
+		}
+		reqID = room.activeReqID
+		dispatch := g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  reqID,
+			RoomState:  room.roomStateLocked(false),
+		})
+		room.mu.Unlock()
+		g.mu.Unlock()
+		if dispatch != nil {
+			dispatch()
+		}
+		return reqID, true, true
+	}
+
+	prompt := line
+	if prev, hasPrev := room.popFirstDeferredLocked(); hasPrev {
+		_ = room.enqueueDeferredLocked(line)
+		prompt = prev
+	}
+	room.clearInflightSteerLocked()
+	launch := g.startTurnLocked(room, prompt)
+	var batch eventBatch
+	g.enqueueTurnLaunchLocked(&batch, key, room, launch)
 	g.wg.Add(1)
 	room.mu.Unlock()
 	g.mu.Unlock()
@@ -217,6 +283,8 @@ func (g *Gateway) finishTurnStep(
 	if matchedReq {
 		if tryContinue {
 			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID)
+		} else if len(room.queued) > 0 {
+			room.queuedPaused = true
 		}
 		if !continuing {
 			room.activeReqID = ""
@@ -254,14 +322,13 @@ func (g *Gateway) finishTurnStep(
 		TurnFinish: &api.TurnFinish{Cancelled: cancelled, ErrText: errText},
 	}))
 	if continuing {
-		g.enqueueTurnLaunchLocked(&batch, key, next)
+		g.enqueueTurnLaunchLocked(&batch, key, room, next)
 	} else if matchedReq {
-		queuedSnap := slices.Clone(room.queued)
 		batch.add(g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
-			RoomState:  &api.RoomState{Running: false, Queued: queuedSnap},
+			RoomState:  room.roomStateLocked(false),
 		}))
 	}
 	room.mu.Unlock()
@@ -271,19 +338,24 @@ func (g *Gateway) finishTurnStep(
 	return next, continuing
 }
 
-// tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出待发队列以续跑下一轮。
+// tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出下一轮待执行输入：
+// 用户交互排队（room.queued，未因失败暂停时）优先于后台顺延队列（room.deferred，FIFO 逐条独立执行）。
 func (g *Gateway) tryStartQueuedTurnLocked(room *sessionRoom, agentID string) (turnLaunch, bool) {
 	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
 		return turnLaunch{}, false
 	}
-	nextItems := room.drainQueuedLocked()
-	if len(nextItems) == 0 {
-		return turnLaunch{}, false
+	if !room.queuedPaused {
+		if nextItems := room.drainQueuedLocked(); len(nextItems) > 0 {
+			return g.startTurnLocked(room, strings.Join(nextItems, "\n\n")), true
+		}
 	}
-	return g.startTurnLocked(room, strings.Join(nextItems, "\n\n")), true
+	if nextDeferred, ok := room.popFirstDeferredLocked(); ok {
+		return g.startTurnLocked(room, nextDeferred), true
+	}
+	return turnLaunch{}, false
 }
 
-// InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的排队输入。
+// InterruptAndDrainQueued 原子中断指定会话的在途运行并取出未消费的用户排队输入（不触碰后台 deferred 队列）。
 func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	key = key.Normalize()
 	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
@@ -306,7 +378,7 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 			Type:       api.EventRoomState,
 			SessionKey: key,
 			RequestID:  reqID,
-			RoomState:  &api.RoomState{Running: reqID != ""},
+			RoomState:  room.roomStateLocked(false),
 		})
 	}
 	room.mu.Unlock()
@@ -326,7 +398,7 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	return recalled, true
 }
 
-// PopLastQueued 弹出指定会话待发队列中的最后一条消息。
+// PopLastQueued 弹出指定会话用户待发队列中的最后一条消息（不触碰后台 deferred 队列）。
 func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
 	key = key.Normalize()
 	room := g.roomNormalized(key)
@@ -340,10 +412,7 @@ func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
 		dispatch = g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
-			RoomState: &api.RoomState{
-				Running: room.activeReqID != "",
-				Queued:  slices.Clone(room.queued),
-			},
+			RoomState:  room.roomStateLocked(false),
 		})
 	}
 	room.mu.Unlock()
@@ -353,7 +422,7 @@ func (g *Gateway) PopLastQueued(key api.SessionKey) (string, bool) {
 	return text, ok
 }
 
-// DrainQueued 取出并清空指定会话待发队列中的全部消息。
+// DrainQueued 取出并清空指定会话用户待发队列中的全部消息（不触碰后台 deferred 队列）。
 func (g *Gateway) DrainQueued(key api.SessionKey) []string {
 	key = key.Normalize()
 	room := g.roomNormalized(key)
@@ -367,7 +436,7 @@ func (g *Gateway) DrainQueued(key api.SessionKey) []string {
 		dispatch = g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,
-			RoomState:  &api.RoomState{Running: room.activeReqID != ""},
+			RoomState:  room.roomStateLocked(false),
 		})
 	}
 	room.mu.Unlock()
@@ -481,13 +550,11 @@ func (g *Gateway) resetSessionRoom(key api.SessionKey, busyCode string, apply fu
 	var batch eventBatch
 	room.mu.Lock()
 	apply(room)
-	running := room.activeReqID != ""
-	queuedSnap := slices.Clone(room.queued)
 	notice := toAPINotice(room.notice.current)
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRoomState,
 		SessionKey: key,
-		RoomState:  &api.RoomState{Running: running, Queued: queuedSnap, Reset: true},
+		RoomState:  room.roomStateLocked(true),
 	}))
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventNotice,
@@ -505,6 +572,7 @@ func (g *Gateway) NewSession(key api.SessionKey) bool {
 	return g.resetSessionRoom(key, api.NoticeCodeBusyNew, func(room *sessionRoom) {
 		room.clearRecordsLocked()
 		room.clearQueuedLocked()
+		room.clearDeferredLocked()
 		room.appendRecordLocked(engine.Record{Type: api.RecSlash, Cmd: "new"})
 		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeNewConversation, SetAt: time.Now()})
 	})
@@ -621,7 +689,7 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRoomState,
 		SessionKey: key,
-		RoomState:  &api.RoomState{Running: false, Reset: true},
+		RoomState:  room.roomStateLocked(true),
 	}))
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventTodo,

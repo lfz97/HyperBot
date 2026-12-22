@@ -265,6 +265,10 @@ func (b *fakeBackend) Queued(key api.SessionKey) []string {
 	return b.SessionSnapshot(key).Queued
 }
 
+func (b *fakeBackend) DeferredCount(key api.SessionKey) int {
+	return b.SessionSnapshot(key).Deferred
+}
+
 func (b *fakeBackend) SubmitInput(key api.SessionKey, line string) bool {
 	key = key.Normalize()
 	b.mu.Lock()

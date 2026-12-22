@@ -80,6 +80,10 @@ func (p *fakePort) Submit(_ api.SessionKey, prompt string) (string, bool, bool) 
 	return "req-1", false, true
 }
 
+func (p *fakePort) SubmitDeferred(api.SessionKey, string) (string, bool, bool) {
+	return "", false, false
+}
+
 func (p *fakePort) StartGoal(api.SessionKey, string) error { return nil }
 func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool) {
 	return nil, false

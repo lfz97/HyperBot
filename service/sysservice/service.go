@@ -7,10 +7,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/kardianos/service"
 )
 
 const (
-	// DefaultLinuxUnitName 是 Linux systemd 服务单元名。
+	// DefaultLinuxServiceName 是 Linux 系统服务名（systemd 自动补齐 .service 后缀）。
+	DefaultLinuxServiceName = "hyperbot"
+	// DefaultLinuxUnitName 是 Linux systemd 服务单元全名。
 	DefaultLinuxUnitName = "hyperbot.service"
 	// DefaultDarwinLabel 是 macOS launchd 服务标签。
 	DefaultDarwinLabel = "com.hyperbot.daemon"
@@ -22,7 +26,7 @@ const (
 	DefaultDescription = "HyperBot resident AI agent daemon (Gateway + HTTP/SSE + Scheduler + IM adapters)"
 )
 
-// ErrUnsupportedOS 表示当前操作系统未实现系统服务托管。
+// ErrUnsupportedOS 表示当前操作系统或初始化系统不支持系统服务托管。
 var ErrUnsupportedOS = errors.New("system service management is not supported on this operating system")
 
 // Scope 表示系统服务安装范围（用户级 / 系统级）。
@@ -194,4 +198,199 @@ func DefaultScope() Scope {
 		return ScopeSystem
 	}
 	return ScopeUser
+}
+
+func defaultServiceName(goos string) string {
+	switch goos {
+	case "darwin":
+		return DefaultDarwinLabel
+	case "windows":
+		return DefaultWindowsServiceName
+	default:
+		return DefaultLinuxServiceName
+	}
+}
+
+func displayServiceName(goos, platform string) string {
+	if platform == "linux-systemd" {
+		return DefaultLinuxUnitName
+	}
+	return defaultServiceName(goos)
+}
+
+func unitPathForPlatform(goos, platform string, scope Scope, userHome string) string {
+	scope = scope.Normalize()
+	switch platform {
+	case "linux-systemd":
+		if scope == ScopeSystem {
+			return "/etc/systemd/system/" + DefaultLinuxUnitName
+		}
+		if strings.TrimSpace(userHome) == "" {
+			return ""
+		}
+		return filepath.Join(userHome, ".config", "systemd", "user", DefaultLinuxUnitName)
+	case "darwin-launchd":
+		if scope == ScopeSystem {
+			return "/Library/LaunchDaemons/" + DefaultDarwinLabel + ".plist"
+		}
+		if strings.TrimSpace(userHome) == "" {
+			return ""
+		}
+		return filepath.Join(userHome, "Library", "LaunchAgents", DefaultDarwinLabel+".plist")
+	default:
+		_ = goos
+		return ""
+	}
+}
+
+// buildKardianosConfig 将 HyperBot 的跨平台配置映射为 github.com/kardianos/service.Config。
+// forInstall 为 true 时填充安装所需的 Executable、Arguments、WorkingDirectory、EnvVars 与平台 Option。
+func buildKardianosConfig(goos, platform string, cfg Config, forInstall bool) *service.Config {
+	scope := cfg.Scope.Normalize()
+	if goos == "windows" {
+		scope = ScopeSystem
+	}
+
+	opts := service.KeyValue{}
+	if goos != "windows" && scope == ScopeUser {
+		opts["UserService"] = true
+	}
+
+	sc := &service.Config{
+		Name:        defaultServiceName(goos),
+		DisplayName: DefaultDisplayName,
+		Description: DefaultDescription,
+		Option:      opts,
+	}
+
+	if !forInstall {
+		return sc
+	}
+
+	sc.Executable = cfg.Executable
+	sc.Arguments = BuildServeArgs(cfg)
+
+	if goos != "windows" {
+		sc.WorkingDirectory = cfg.WorkDir
+		if scope == ScopeSystem && cfg.UserName != "" && cfg.UserName != "root" {
+			sc.UserName = cfg.UserName
+		}
+
+		envVars := make(map[string]string)
+		if cfg.UserHome != "" {
+			envVars["HOME"] = cfg.UserHome
+		}
+		envPath := cfg.EnvPath
+		if goos == "darwin" {
+			envPath = mergeDarwinPath(envPath)
+		}
+		if envPath != "" {
+			envVars["PATH"] = envPath
+		}
+		if platform == "linux-systemd" {
+			for k, v := range envVars {
+				envVars[k] = escapeSystemdEnvValue(v)
+			}
+		}
+		if len(envVars) > 0 {
+			sc.EnvVars = envVars
+		}
+	}
+
+	switch {
+	case platform == "linux-systemd":
+		if scope == ScopeSystem {
+			sc.Dependencies = []string{"After=network-online.target", "Wants=network-online.target"}
+		}
+		opts["Restart"] = "on-failure"
+		opts["SystemdScript"] = systemdUnitTemplate(scope)
+	case goos == "darwin":
+		opts["RunAtLoad"] = true
+		opts["KeepAlive"] = true
+		if cfg.LogsDir != "" {
+			opts["LogDirectory"] = cfg.LogsDir
+		}
+	case goos == "windows":
+		// 使用字符串字面量，避免仅在 windows 构建标签下导出的 kardianos/service 常量破坏跨平台编译。
+		opts["StartType"] = "automatic"
+		opts["OnFailure"] = "restart"
+		opts["OnFailureDelayDuration"] = "5s"
+		opts["OnFailureResetPeriod"] = 86400
+	default:
+		if goos == "linux" {
+			opts["Restart"] = "on-failure"
+		}
+	}
+
+	return sc
+}
+
+// systemdUnitTemplate 使用 kardianos/service 内置模板引擎语法与 cmdEscape/cmd 转义函数，
+// 为用户级服务修正 WantedBy=default.target（上游默认硬编码 multi-user.target）并将 RestartSec 调整为 5s。
+func systemdUnitTemplate(scope Scope) string {
+	wantedBy := "default.target"
+	if scope.Normalize() == ScopeSystem {
+		wantedBy = "multi-user.target"
+	}
+	return `[Unit]
+Description={{Description}}
+ConditionFileIsExecutable={{Path | cmdEscape}}
+{{range Dependencies}}{{.}}
+{{end}}
+[Service]
+ExecStart={{Path | cmdEscape}}{{range Arguments}} {{. | cmd}}{{end}}
+{{if WorkingDirectory}}WorkingDirectory={{WorkingDirectory | cmdEscape}}
+{{end}}{{if UserName}}User={{UserName}}
+{{end}}{{if Restart}}Restart={{Restart}}
+{{end}}RestartSec=5
+TimeoutStopSec=30
+{{range EnvVars}}{{.}}
+{{end}}
+[Install]
+WantedBy=` + wantedBy + "\n"
+}
+
+// escapeSystemdEnvValue 对 systemd Environment=KEY=VALUE 中的 VALUE 做安全转义：
+// 1. 将 '%' 转义为 '%%'，避免被 systemd 展开为单元说明符；
+// 2. 包含空白、引号或反斜杠（例如 WSL2 的 PATH 中带 /mnt/c/Program Files/...）时按 systemd.syntax(7) 加双引号。
+func escapeSystemdEnvValue(v string) string {
+	v = strings.ReplaceAll(v, "%", "%%")
+	if !strings.ContainsAny(v, " \t\r\n\"'\\") {
+		return v
+	}
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, `"`, `\"`)
+	return `"` + v + `"`
+}
+
+func mergeDarwinPath(envPath string) string {
+	defaults := []string{
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+		"/usr/sbin",
+		"/sbin",
+	}
+	seen := make(map[string]struct{}, len(defaults)+8)
+	var parts []string
+	add := func(raw string) {
+		for _, p := range strings.Split(raw, ":") {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+			parts = append(parts, p)
+		}
+	}
+	add(envPath)
+	for _, p := range defaults {
+		add(p)
+	}
+	return strings.Join(parts, ":")
 }

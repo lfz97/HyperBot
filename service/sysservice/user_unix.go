@@ -26,3 +26,7 @@ func ResolveEffectiveUser(scope Scope) (username, homeDir string) {
 	}
 	return "", ""
 }
+
+func isRootUser() bool {
+	return os.Geteuid() == 0
+}

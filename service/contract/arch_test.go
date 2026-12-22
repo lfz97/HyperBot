@@ -85,14 +85,8 @@ func TestLayerImportBoundaries(t *testing.T) {
 	})
 
 	checkPackageImports(t, filepath.Join("..", "sysservice"), func(file, imp string) {
-		if imp == "HyperBot/service/fsutil" {
-			return
-		}
-		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
-			t.Errorf("%s: service/sysservice may only import HyperBot/service/fsutil internally, found %q", file, imp)
-		}
-		if strings.HasPrefix(imp, "trpc.group/") {
-			t.Errorf("%s: service/sysservice must not import %q", file, imp)
+		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
+			t.Errorf("%s: service/sysservice must not import internal HyperBot or trpc.group packages, found %q", file, imp)
 		}
 	})
 

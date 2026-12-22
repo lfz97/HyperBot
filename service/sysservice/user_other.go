@@ -17,3 +17,7 @@ func ResolveEffectiveUser(_ Scope) (username, homeDir string) {
 	}
 	return "", ""
 }
+
+func isRootUser() bool {
+	return true
+}

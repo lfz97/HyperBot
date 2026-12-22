@@ -2,7 +2,6 @@ package im
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 )
 
@@ -93,8 +93,9 @@ func (p *fakePort) RegisterOutboundHandler(api.OutboundHandler) func() {
 }
 
 func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), "gateway.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"allow":{}}`), 0o600); err != nil {
+	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	initial := []byte(`{"im":{"channels":{"tg-main":{"type":"telegram","enabled":true,"bot_token":"999001:secret"}}}}`)
+	if err := os.WriteFile(cfgPath, initial, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -110,15 +111,6 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		},
 		ConfigPath: cfgPath,
 		InboxDir:   t.TempDir(),
-		ParseAllowUsers: func(data []byte) (map[string][]string, error) {
-			var doc struct {
-				Allow map[string][]string `json:"allow"`
-			}
-			if err := json.Unmarshal(data, &doc); err != nil {
-				return nil, err
-			}
-			return doc.Allow, nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -129,11 +121,11 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 	done := make(chan error, 1)
 	go func() { done <- mgr.Run(ctx) }()
 
-	// 1. Telegram 未授权回复应显示 user_id 而非 user_openid。
+	// 1. Telegram 未授权回复应显示 user_id 而非 user_openid，并提示修改 adapters.json。
 	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m1", Text: "hello"})
 	tgReject := waitMsg(t, tg)
-	if !strings.Contains(tgReject.Text, "user_id") || strings.Contains(tgReject.Text, "user_openid") || !strings.Contains(tgReject.Text, "tg-42") {
-		t.Fatalf("telegram reject text = %q, want user_id and tg-42 (no user_openid)", tgReject.Text)
+	if !strings.Contains(tgReject.Text, "user_id") || strings.Contains(tgReject.Text, "user_openid") || !strings.Contains(tgReject.Text, "tg-42") || !strings.Contains(tgReject.Text, "adapters.json") {
+		t.Fatalf("telegram reject text = %q, want user_id, tg-42, and adapters.json (no user_openid)", tgReject.Text)
 	}
 
 	// 2. QQ 未授权回复仍应显示 user_openid。
@@ -143,8 +135,8 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		t.Fatalf("qq reject text = %q, want user_openid and qq-open-1", qqReject.Text)
 	}
 
-	// 3. 热更新 Telegram allow_users（确保触发 mtime/size 变化）后下一条消息立即放行。
-	updated := []byte(`{"allow":{"telegram:999001":["tg-42"]}}`)
+	// 3. 热更新 adapters.json 中 Telegram allow_users（确保触发 mtime/size 变化）后下一条消息立即放行。
+	updated := []byte(`{"im":{"channels":{"tg-main":{"type":"telegram","enabled":true,"bot_token":"999001:secret","allow_users":["tg-42"]}}}}`)
 	if err := os.WriteFile(cfgPath, updated, 0o600); err != nil {
 		t.Fatal(err)
 	}

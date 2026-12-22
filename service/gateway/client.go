@@ -17,7 +17,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
-var _ api.Client = (*Gateway)(nil)
+var _ api.GatewayClient = (*Gateway)(nil)
 
 func toAPIMessage(m *model.Message) *api.Message {
 	if m == nil {

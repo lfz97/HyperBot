@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/daemon"
@@ -34,22 +35,22 @@ const (
 
 // ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
-	CWD            string
-	ExeDir         string
-	HomeDir        string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
-	ConfigDir      string // 与 HomeDir 一致
-	ConfigPath     string // <HomeDir>/gateway.json
-	ServeCfgPath   string // <HomeDir>/serve.json
-	TUICfgPath     string // <HomeDir>/tui.json
-	SkillsDir      string // <HomeDir>/skills
-	StateDir       string // <HomeDir>/state
-	DaemonInfoPath string // <HomeDir>/state/daemon.json
-	IMBindingsPath string // <HomeDir>/state/im-reply-bindings.json
-	CacheDir       string // <HomeDir>/cache
-	OutputDir      string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
-	LogsDir        string // <HomeDir>/logs
-	LogManager     *logx.Manager
-	Notices        []engine.Notice
+	CWD             string
+	ExeDir          string
+	HomeDir         string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	ConfigDir       string // 与 HomeDir 一致
+	ConfigPath      string // <HomeDir>/gateway.json
+	AdaptersCfgPath string // <HomeDir>/adapters.json
+	TUICfgPath      string // <HomeDir>/tui.json
+	SkillsDir       string // <HomeDir>/skills
+	StateDir        string // <HomeDir>/state
+	DaemonInfoPath  string // <HomeDir>/state/daemon.json
+	IMBindingsPath  string // <HomeDir>/state/im-reply-bindings.json
+	CacheDir        string // <HomeDir>/cache
+	OutputDir       string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
+	LogsDir         string // <HomeDir>/logs
+	LogManager      *logx.Manager
+	Notices         []engine.Notice
 
 	restoreLog func()
 }
@@ -110,7 +111,7 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 	}
 
 	env.ConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
-	env.ServeCfgPath = filepath.Join(env.HomeDir, daemon.DefaultServeConfigFile)
+	env.AdaptersCfgPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
 	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
 	env.SkillsDir = filepath.Join(env.HomeDir, gateway.DefaultSkillsFolder)
 	env.StateDir = filepath.Join(env.HomeDir, gateway.DefaultStateFolder)

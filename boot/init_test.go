@@ -7,28 +7,28 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
 )
 
-func TestRunInitFreshInstallCreatesModelMainAgentAndServeConfig(t *testing.T) {
+func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-home")
 	t.Setenv(EnvHomeDir, home)
 
 	// 按顺序回答：预设名(默认) -> apitype(默认openai) -> model -> baseurl -> apikey(空->占位符->有效) -> ctx(默认) -> reasoning(空) -> vision(n) -> IM(n)
 	input := strings.Join([]string{
-		"",                          // preset: default
-		"",                          // apitype: openai
-		"gpt-4o",                    // model
-		"https://api.example.com",   // baseurl
-		"",                          // empty apikey -> re-prompt
-		gateway.PlaceholderAPIKey,   // placeholder -> re-prompt
-		"${OPENAI_API_KEY}",         // valid env ref apikey
-		"128000",                    // context window
-		"medium",                    // reasoning effort
-		"y",                         // vision
-		"n",                         // skip IM
+		"",                        // preset: default
+		"",                        // apitype: openai
+		"gpt-4o",                  // model
+		"https://api.example.com", // baseurl
+		"",                        // empty apikey -> re-prompt
+		gateway.PlaceholderAPIKey, // placeholder -> re-prompt
+		"${OPENAI_API_KEY}",       // valid env ref apikey
+		"128000",                  // context window
+		"medium",                  // reasoning effort
+		"y",                       // vision
+		"n",                       // skip IM
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -69,39 +69,40 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndServeConfig(t *testing.T) {
 		t.Fatalf("unexpected main agent: %+v", mainAg)
 	}
 
-	// 验证 serve.json 已落盘且令牌未在 stdout 明文泄漏
-	servePath := filepath.Join(home, daemon.DefaultServeConfigFile)
-	serveCfg, err := daemon.LoadOrCreateServeConfig(servePath)
+	// 验证 adapters.json 已落盘且令牌未在 stdout 明文泄漏
+	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{ConfigPath: adaptersPath})
+	httpCfg, err := adapterStore.EnsureHTTPConfig()
 	if err != nil {
-		t.Fatalf("load serve.json: %v", err)
+		t.Fatalf("load adapters.json: %v", err)
 	}
-	if serveCfg.Addr != daemon.DefaultServeAddr || serveCfg.Token == "" {
-		t.Fatalf("unexpected serve config: %+v", serveCfg)
+	if httpCfg.Addr != adapter.DefaultHTTPAddr || httpCfg.Token == "" {
+		t.Fatalf("unexpected http config: %+v", httpCfg)
 	}
-	if strings.Contains(out.String(), serveCfg.Token) {
-		t.Fatalf("RunInit stdout must not leak serve token")
+	if strings.Contains(out.String(), httpCfg.Token) {
+		t.Fatalf("RunInit stdout must not leak http token")
 	}
 }
 
-func TestRunInitWithIMChannel(t *testing.T) {
+func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-im")
 	t.Setenv(EnvHomeDir, home)
 
 	input := strings.Join([]string{
-		"claude",                  // preset name
-		"anthropic",               // apitype
-		"",                        // default anthropic model
-		"",                        // default anthropic base url
-		"sk-ant-test",             // apikey
-		"",                        // default anthropic ctx window
-		"",                        // reasoning effort
-		"",                        // vision default (false)
-		"y",                       // configure IM
-		"qq",                      // platform
-		"my-qq",                   // channel name
-		"1024001",                 // app_id
-		"${QQBOT_APP_SECRET}",     // app_secret
-		"userA, userB",            // allow_users
+		"claude",              // preset name
+		"anthropic",           // apitype
+		"",                    // default anthropic model
+		"",                    // default anthropic base url
+		"sk-ant-test",         // apikey
+		"",                    // default anthropic ctx window
+		"",                    // reasoning effort
+		"",                    // vision default (false)
+		"y",                   // configure IM
+		"qq",                  // platform
+		"my-qq",               // channel name
+		"1024001",             // app_id
+		"${QQBOT_APP_SECRET}", // app_secret
+		"userA, userB",        // allow_users
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -122,12 +123,29 @@ func TestRunInitWithIMChannel(t *testing.T) {
 	if got := res.Config.Agents[gateway.DefaultAgentID].Model; got != "claude" {
 		t.Fatalf("main agent model = %q, want claude", got)
 	}
-	ch, ok := res.Config.Channels["my-qq"]
+
+	// IM 渠道与绑定写入 adapters.json，而非 gateway.json
+	gwRaw, _ := os.ReadFile(cfgPath)
+	if strings.Contains(string(gwRaw), `"channels"`) || strings.Contains(string(gwRaw), `"im_bindings"`) {
+		t.Fatalf("gateway.json must not contain IM channels/bindings:\n%s", string(gwRaw))
+	}
+	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
+	if err != nil {
+		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)
+	}
+	if adapterCfg.HTTP.Addr != adapter.DefaultHTTPAddr || len(adapterCfg.HTTP.Token) != 64 {
+		t.Fatalf("unexpected adapters http config: %+v", adapterCfg.HTTP)
+	}
+	if adapterCfg.IM == nil {
+		t.Fatalf("expected IM config in adapters.json, got nil")
+	}
+	ch, ok := adapterCfg.IM.Channels["my-qq"]
 	if !ok || ch.Type != api.IMPlatformQQ || ch.AppID != "1024001" || ch.AppSecret != "${QQBOT_APP_SECRET}" || !ch.Enabled {
 		t.Fatalf("unexpected saved QQ channel: %+v", ch)
 	}
-	if res.Config.IMBindings[gateway.DefaultAgentID] != "my-qq" {
-		t.Fatalf("expected IM binding main -> my-qq, got %+v", res.Config.IMBindings)
+	if adapterCfg.IM.Bindings[gateway.DefaultAgentID] != "my-qq" {
+		t.Fatalf("expected IM binding main -> my-qq, got %+v", adapterCfg.IM.Bindings)
 	}
 }
 
@@ -154,16 +172,16 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 
 	// 三次运行追加第二个预设 work
 	addInput := strings.Join([]string{
-		"y",                       // add/update model
-		"work",                    // preset name
-		"openai",                  // apitype
-		"deepseek-chat",           // model
-		"https://api.deepseek.com",// baseurl
-		"sk-second",               // apikey
-		"64000",                   // context window
-		"",                        // reasoning
-		"n",                       // vision
-		"n",                       // skip IM
+		"y",                        // add/update model
+		"work",                     // preset name
+		"openai",                   // apitype
+		"deepseek-chat",            // model
+		"https://api.deepseek.com", // baseurl
+		"sk-second",                // apikey
+		"64000",                    // context window
+		"",                         // reasoning
+		"n",                        // vision
+		"n",                        // skip IM
 	}, "\n") + "\n"
 	if err := RunInit(strings.NewReader(addInput), &bytes.Buffer{}); err != nil {
 		t.Fatalf("add second preset RunInit: %v", err)
@@ -179,7 +197,8 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 	}
 }
 
-func TestRunInitRefusesCorruptedGatewayConfig(t *testing.T) {
+func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
+	// 1. 损坏的 gateway.json
 	home := filepath.Join(t.TempDir(), "hb-corrupt")
 	t.Setenv(EnvHomeDir, home)
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -191,13 +210,30 @@ func TestRunInitRefusesCorruptedGatewayConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := RunInit(strings.NewReader(""), &bytes.Buffer{})
-	if err == nil {
+	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
 		t.Fatal("expected RunInit to refuse corrupted gateway.json")
 	}
 	raw, readErr := os.ReadFile(cfgPath)
 	if readErr != nil || string(raw) != broken {
 		t.Fatalf("RunInit must not overwrite corrupted gateway.json, got %q (err=%v)", string(raw), readErr)
+	}
+
+	// 2. 损坏的 adapters.json
+	home2 := filepath.Join(t.TempDir(), "hb-corrupt-adapters")
+	t.Setenv(EnvHomeDir, home2)
+	if err := os.MkdirAll(home2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adaptersPath := filepath.Join(home2, adapter.DefaultConfigFile)
+	if err := os.WriteFile(adaptersPath, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected RunInit to refuse corrupted adapters.json")
+	}
+	raw2, readErr2 := os.ReadFile(adaptersPath)
+	if readErr2 != nil || string(raw2) != broken {
+		t.Fatalf("RunInit must not overwrite corrupted adapters.json, got %q (err=%v)", string(raw2), readErr2)
 	}
 }
 

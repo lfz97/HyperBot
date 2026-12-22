@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-	"HyperBot/service/daemon"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
 )
@@ -24,7 +24,7 @@ const (
 	initAnthropicDefaultCtxWin  = "200000"
 )
 
-// BootInit 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent、可选 IM 渠道与 serve.json。
+// BootInit 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent 与 adapters.json（http + 可选 im）。
 func BootInit() error {
 	return RunInit(os.Stdin, os.Stdout)
 }
@@ -47,7 +47,7 @@ func RunInit(in io.Reader, out io.Writer) error {
 	}
 
 	configPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	serveCfgPath := filepath.Join(homeDir, daemon.DefaultServeConfigFile)
+	adaptersCfgPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: configPath,
@@ -56,6 +56,21 @@ func RunInit(in io.Reader, out io.Writer) error {
 	res, err := store.Bootstrap()
 	if err != nil {
 		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", configPath, err)
+	}
+
+	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
+		ConfigPath: adaptersCfgPath,
+		HasAgent: func(agentID string) bool {
+			snap := store.Snapshot()
+			if snap == nil {
+				return false
+			}
+			_, ok := snap.Agents[agentID]
+			return ok
+		},
+	})
+	if _, err := adapterStore.Load(); err != nil {
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", adaptersCfgPath, err)
 	}
 
 	p := &initPrompter{
@@ -96,16 +111,15 @@ func RunInit(in io.Reader, out io.Writer) error {
 		}
 		if configureIM {
 			targetAgent := selectInitIMAgent(cfg.Agents)
-			cfg, err = runInitIMWizard(p, store, targetAgent)
-			if err != nil {
+			if err := runInitIMWizard(p, adapterStore, targetAgent); err != nil {
 				return err
 			}
 		}
 	}
 
-	serveCfg, err := daemon.LoadOrCreateServeConfig(serveCfgPath)
+	httpCfg, err := adapterStore.EnsureHTTPConfig()
 	if err != nil {
-		return fmt.Errorf("initialize %s: %w", serveCfgPath, err)
+		return fmt.Errorf("initialize %s: %w", adaptersCfgPath, err)
 	}
 
 	fmt.Fprintln(out)
@@ -118,7 +132,7 @@ func RunInit(in io.Reader, out io.Writer) error {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
 		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, gateway.DefaultAgentsFolder))
 	}
-	fmt.Fprintf(out, "  Daemon:   %s (addr=%s, token stored with mode 0600)\n", serveCfgPath, serveCfg.Addr)
+	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersCfgPath, httpCfg.Addr)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  1. Start the daemon:  HyperBot serve")
@@ -328,14 +342,14 @@ func promptInitContextWindow(p *initPrompter, def string) (string, error) {
 	}
 }
 
-func runInitIMWizard(p *initPrompter, store *gateway.ConfigStore, targetAgent string) (*gateway.GatewayConfig, error) {
+func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetAgent string) error {
 	fmt.Fprintf(p.out, "IM channel configuration (binding to agent %q):\n", targetAgent)
 	for {
 		var platform string
 		for {
 			val, err := p.promptDefault("Platform (qq / telegram)", api.IMPlatformQQ)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			val = strings.ToLower(strings.TrimSpace(val))
 			if val != api.IMPlatformQQ && val != api.IMPlatformTelegram {
@@ -348,7 +362,7 @@ func runInitIMWizard(p *initPrompter, store *gateway.ConfigStore, targetAgent st
 
 		chName, err := p.promptOptionalDefault("Channel name (optional, Enter to auto-generate)", "")
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		vals := map[string]string{
@@ -359,22 +373,22 @@ func runInitIMWizard(p *initPrompter, store *gateway.ConfigStore, targetAgent st
 		case api.IMPlatformQQ:
 			appID, err := p.promptRequired("QQ App ID")
 			if err != nil {
-				return nil, err
+				return err
 			}
 			appSecret, err := p.promptRequired("QQ App Secret (literal or ${ENV_VAR})")
 			if err != nil {
-				return nil, err
+				return err
 			}
 			vals[api.IMFieldAppID] = appID
 			vals[api.IMFieldAppSecret] = appSecret
 		case api.IMPlatformTelegram:
 			botToken, err := p.promptRequired("Telegram Bot Token (<bot_id>:<secret> or ${ENV_VAR})")
 			if err != nil {
-				return nil, err
+				return err
 			}
 			proxy, err := p.promptOptionalDefault("Proxy URL (optional, e.g. http://127.0.0.1:7890)", "")
 			if err != nil {
-				return nil, err
+				return err
 			}
 			vals[api.IMFieldBotToken] = botToken
 			vals[api.IMFieldProxy] = proxy
@@ -382,24 +396,24 @@ func runInitIMWizard(p *initPrompter, store *gateway.ConfigStore, targetAgent st
 
 		allowUsers, err := p.promptDefault("Allow users (comma-separated IDs, or * for all)", "*")
 		if err != nil {
-			return nil, err
+			return err
 		}
 		vals[api.IMFieldAllowUsers] = allowUsers
 
-		saved, savedName, _, err := store.SaveIMChannel(targetAgent, chName, vals, true)
+		_, savedName, _, err := adapterStore.SaveIMChannelDetail(targetAgent, chName, vals, true)
 		if err != nil {
 			fmt.Fprintf(p.out, "  Failed to save IM channel: %v\n", err)
 			retry, retryErr := p.promptYesNo("Re-enter IM channel?", true)
 			if retryErr != nil {
-				return nil, retryErr
+				return retryErr
 			}
 			if !retry {
-				return store.Snapshot(), nil
+				return nil
 			}
 			continue
 		}
 		fmt.Fprintf(p.out, "  Saved IM channel %q (%s) bound to agent %q.\n", savedName, platform, targetAgent)
-		return saved, nil
+		return nil
 	}
 }
 

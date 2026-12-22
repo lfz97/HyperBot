@@ -18,8 +18,8 @@ import (
 func TestBuildChannelBindings(t *testing.T) {
 	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
 	t.Setenv("TEST_BOOT_TG_TOKEN", "123456789:env-tg-secret")
-	cfg := &gateway.GatewayConfig{
-		Channels: map[string]gateway.IMChannelConfig{
+	cfg := &adapter.IMConfig{
+		Channels: map[string]adapter.IMChannelConfig{
 			"qq-main": {
 				Type:       api.IMPlatformQQ,
 				Enabled:    true,
@@ -47,7 +47,7 @@ func TestBuildChannelBindings(t *testing.T) {
 				AppSecret: "unused",
 			},
 		},
-		IMBindings: map[string]string{
+		Bindings: map[string]string{
 			"main": "qq-main",
 			"ops":  "qq-disabled",
 			"tg":   "tg-main",
@@ -61,7 +61,7 @@ func TestBuildChannelBindings(t *testing.T) {
 	if len(bindings) != 2 {
 		t.Fatalf("bindings len = %d, want 2 (enabled and bound only): %+v", len(bindings), bindings)
 	}
-	// IMBindings keys sorted: "main", "tg"
+	// Bindings keys sorted: "main", "tg"
 	b := bindings[0]
 	if b.AgentID != "main" || b.Channel.ID() != "qq:102000001" || b.Channel.Platform() != api.IMPlatformQQ {
 		t.Fatalf("unexpected qq binding: agent=%q id=%q platform=%q", b.AgentID, b.Channel.ID(), b.Channel.Platform())
@@ -71,8 +71,12 @@ func TestBuildChannelBindings(t *testing.T) {
 		t.Fatalf("unexpected telegram binding: agent=%q id=%q platform=%q", tb.AgentID, tb.Channel.ID(), tb.Channel.Platform())
 	}
 
+	cloneIM := func(src *adapter.IMConfig) *adapter.IMConfig {
+		return (&adapter.AdapterConfig{IM: src}).Clone().IM
+	}
+
 	// 环境变量未设置导致 QQ 密钥解析为空时报错
-	badSecret := cfg.Clone()
+	badSecret := cloneIM(cfg)
 	ch := badSecret.Channels["qq-main"]
 	ch.AppSecret = "${MISSING_BOOT_QQ_SECRET}"
 	badSecret.Channels["qq-main"] = ch
@@ -81,7 +85,7 @@ func TestBuildChannelBindings(t *testing.T) {
 	}
 
 	// 环境变量未设置导致 Telegram bot_token 解析为空时报错
-	badTGSecret := cfg.Clone()
+	badTGSecret := cloneIM(cfg)
 	tgCh := badTGSecret.Channels["tg-main"]
 	tgCh.BotToken = "${MISSING_BOOT_TG_TOKEN}"
 	badTGSecret.Channels["tg-main"] = tgCh
@@ -90,8 +94,8 @@ func TestBuildChannelBindings(t *testing.T) {
 	}
 
 	// 未知渠道名报错
-	badRef := cfg.Clone()
-	badRef.IMBindings["main"] = "missing"
+	badRef := cloneIM(cfg)
+	badRef.Bindings["main"] = "missing"
 	if _, err := buildChannelBindings(badRef, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
 		t.Fatalf("expected unknown channel error, got %v", err)
 	}
@@ -174,32 +178,33 @@ func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 }
 
 func TestResolveServeSettingsPrecedence(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), daemon.DefaultServeConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{ConfigPath: cfgPath})
 
-	// 1. 首次自动落盘 serve.json 并复用同一固定端口与 token。
-	addr1, tok1, err := resolveServeSettings(cfgPath, ServeOptions{})
+	// 1. 首次自动落盘 adapters.json (http 段) 并复用同一固定端口与 token。
+	addr1, tok1, err := resolveServeSettings(adapterStore, ServeOptions{})
 	if err != nil {
 		t.Fatalf("resolveServeSettings(1): %v", err)
 	}
-	if addr1 != daemon.DefaultServeAddr || len(tok1) != 64 {
+	if addr1 != adapter.DefaultHTTPAddr || len(tok1) != 64 {
 		t.Fatalf("initial settings = (%q, len=%d)", addr1, len(tok1))
 	}
-	addr2, tok2, err := resolveServeSettings(cfgPath, ServeOptions{})
+	addr2, tok2, err := resolveServeSettings(adapterStore, ServeOptions{})
 	if err != nil || addr2 != addr1 || tok2 != tok1 {
 		t.Fatalf("reused settings = (%q, %q, %v), want (%q, %q)", addr2, tok2, err, addr1, tok1)
 	}
 
-	// 2. CLI --addr / --token 临时覆盖本次生效值，但绝不改写磁盘上的 serve.json。
+	// 2. CLI --addr / --token 临时覆盖本次生效值，但绝不改写磁盘上的 adapters.json。
 	t.Setenv("TEST_CLI_SERVE_TOKEN", "cli-override-secret")
-	ovAddr, ovTok, err := resolveServeSettings(cfgPath, ServeOptions{
+	ovAddr, ovTok, err := resolveServeSettings(adapterStore, ServeOptions{
 		Addr:  "0.0.0.0:19000",
 		Token: "${TEST_CLI_SERVE_TOKEN}",
 	})
 	if err != nil || ovAddr != "0.0.0.0:19000" || ovTok != "cli-override-secret" {
 		t.Fatalf("override settings = (%q, %q, %v)", ovAddr, ovTok, err)
 	}
-	afterAddr, afterTok, err := resolveServeSettings(cfgPath, ServeOptions{})
+	afterAddr, afterTok, err := resolveServeSettings(adapterStore, ServeOptions{})
 	if err != nil || afterAddr != addr1 || afterTok != tok1 {
-		t.Fatalf("CLI override must not mutate serve.json: got (%q, %q, %v), want (%q, %q)", afterAddr, afterTok, err, addr1, tok1)
+		t.Fatalf("CLI override must not mutate adapters.json: got (%q, %q, %v), want (%q, %q)", afterAddr, afterTok, err, addr1, tok1)
 	}
 }

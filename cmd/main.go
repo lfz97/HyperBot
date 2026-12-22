@@ -11,7 +11,7 @@ import (
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: HyperBot [init | serve [--addr <host:port>] [--token <token>]]")
 	fmt.Fprintln(os.Stderr, "  (no args)                                 Attach interactive TUI client to running HyperBot serve daemon")
-	fmt.Fprintln(os.Stderr, "  init                                      Interactive first-time setup wizard (model, optional IM channel, serve.json)")
+	fmt.Fprintln(os.Stderr, "  init                                      Interactive first-time setup wizard (model, optional IM channel, adapters.json)")
 	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>] [--token <token>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
 	fmt.Fprintln(os.Stderr, "  -h, --help                                Show this help message")
 	fmt.Fprintln(os.Stderr, "Environment:")

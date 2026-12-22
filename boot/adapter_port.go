@@ -2,10 +2,10 @@ package boot
 
 import (
 	"context"
-	"encoding/json"
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
 )
 
@@ -49,20 +49,11 @@ func (p *gatewayAdapterPort) RegisterOutboundHandler(handler api.OutboundHandler
 	return p.gw.RegisterOutboundHandler(handler)
 }
 
-func parseIMAllowUsersConfig(data []byte) (map[string][]string, error) {
-	var partial struct {
-		Channels map[string]gateway.IMChannelConfig `json:"channels"`
-	}
-	if err := json.Unmarshal(data, &partial); err != nil {
-		return nil, err
-	}
-	updates := make(map[string][]string, len(partial.Channels))
-	for _, ch := range partial.Channels {
-		rid := ch.RuntimeID()
-		if rid == "" {
-			continue
-		}
-		updates[rid] = ch.AllowUsers
-	}
-	return updates, nil
+// daemonBackend 将核心多 Agent 网关与外围适配器配置存储组合为 daemon.Backend，
+// 使 Gateway 与 Adapter 各自维持单向零依赖，同时对 TUI / HTTP 客户端提供统一控制面。
+type daemonBackend struct {
+	*gateway.Gateway
+	*adapter.ConfigStore
 }
+
+var _ daemon.Backend = (*daemonBackend)(nil)

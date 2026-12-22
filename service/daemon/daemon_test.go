@@ -524,10 +524,7 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 		t.Fatalf("NewDirectHTTPClient must set Transport.Proxy=nil to bypass proxy env vars")
 	}
 
-	token, err := GenerateToken()
-	if err != nil || len(token) != 64 {
-		t.Fatalf("GenerateToken = (%q, %v)", token, err)
-	}
+	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	path := filepath.Join(t.TempDir(), ".hyperbot", DefaultDaemonFile)
 	want := DaemonInfo{
@@ -580,64 +577,8 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 	}
 }
 
-func TestServeConfigPersistenceEnvAndLocalConnectAddr(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), ".hyperbot", DefaultServeConfigFile)
-
-	// 1. 首次自动生成 0600 权限 serve.json，固定默认地址 127.0.0.1:18789 与 64 位随机 token。
-	first, err := LoadOrCreateServeConfig(cfgPath)
-	if err != nil {
-		t.Fatalf("LoadOrCreateServeConfig(first): %v", err)
-	}
-	if first.Addr != DefaultServeAddr || len(first.Token) != 64 {
-		t.Fatalf("first ServeConfig = %+v, want addr=%q and 64-hex token", first, DefaultServeAddr)
-	}
-	st, err := os.Stat(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := st.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("serve.json perm = %o, want 0600", perm)
-	}
-
-	// 2. 二次读取复用同一端口与 token，不重新生成。
-	second, err := LoadOrCreateServeConfig(cfgPath)
-	if err != nil {
-		t.Fatalf("LoadOrCreateServeConfig(second): %v", err)
-	}
-	if second != first {
-		t.Fatalf("second ServeConfig = %+v, want exact reuse %+v", second, first)
-	}
-
-	// 3. 仅手写 addr 省略 token 时自动补齐随机 token 并落盘保留 addr。
-	partialPath := filepath.Join(t.TempDir(), DefaultServeConfigFile)
-	if err := os.WriteFile(partialPath, []byte(`{"addr":"0.0.0.0:19999"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	partial, err := LoadOrCreateServeConfig(partialPath)
-	if err != nil {
-		t.Fatalf("LoadOrCreateServeConfig(partial): %v", err)
-	}
-	if partial.Addr != "0.0.0.0:19999" || len(partial.Token) != 64 {
-		t.Fatalf("partial ServeConfig = %+v", partial)
-	}
-	partialAgain, err := LoadOrCreateServeConfig(partialPath)
-	if err != nil || partialAgain != partial {
-		t.Fatalf("partial ServeConfig must persist generated token: got (%+v, %v), want %+v", partialAgain, err, partial)
-	}
-
-	// 4. ResolveServeToken 支持字面量与 ${ENV_VAR}，空环境变量报错。
-	t.Setenv("HYPERBOT_TEST_SERVE_TOKEN", "fixed-env-secret")
-	if tok, err := ResolveServeToken("${HYPERBOT_TEST_SERVE_TOKEN}"); err != nil || tok != "fixed-env-secret" {
-		t.Fatalf("ResolveServeToken(env) = (%q, %v)", tok, err)
-	}
-	if _, err := ResolveServeToken("${HYPERBOT_MISSING_SERVE_TOKEN}"); err == nil {
-		t.Fatal("expected unset env serve token to fail")
-	}
-	if _, err := ResolveServeToken("   "); err == nil {
-		t.Fatal("expected blank serve token to fail")
-	}
-
-	// 5. LocalConnectAddr 仅把通配监听地址转换为本机可拨号回环地址，其余原样保留。
+func TestLocalConnectAddr(t *testing.T) {
+	// LocalConnectAddr 仅把通配监听地址转换为本机可拨号回环地址，其余原样保留。
 	for _, tc := range []struct {
 		in   string
 		want string

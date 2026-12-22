@@ -26,13 +26,13 @@
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
-./HyperBot init    # 可选：交互式 CLI 初始化向导（配置首个模型、可选 IM 渠道与 serve.json，适合无头服务器）
+./HyperBot init    # 可选：交互式 CLI 初始化向导（配置首个模型、可选 IM 渠道与 adapters.json，适合无头服务器）
 ./HyperBot serve   # 终端 1：启动常驻 Daemon
 ./HyperBot         # 终端 2：附着交互式 TUI 客户端
 ```
 
 首次启动初始化流程：
-1. 运行 `./HyperBot init`（别名 `onboard`）或在终端中分别启动 `./HyperBot serve` 与 `./HyperBot`：Daemon 自动初始化 `~/.hyperbot/`（可通过 `HYPERBOT_HOME` 环境变量自定义）下的 `skills/`、`state/`、`cache/`、`logs/` 与 `serve.json`；TUI 附着时自动生成 `tui.json`（持久化客户端 `userid` 与最近使用的 `last_agent`）与独立日志 `logs/tui.log`。
+1. 运行 `./HyperBot init`（别名 `onboard`）或在终端中分别启动 `./HyperBot serve` 与 `./HyperBot`：Daemon 自动初始化 `~/.hyperbot/`（可通过 `HYPERBOT_HOME` 环境变量自定义）下的 `skills/`、`state/`、`cache/`、`logs/` 与 `adapters.json`；TUI 附着时自动生成 `tui.json`（持久化客户端 `userid` 与最近使用的 `last_agent`）与独立日志 `logs/tui.log`。
 2. 若尚未配置可用模型（例如跳过 `HyperBot init` 直接启动），Daemon 仍正常进入就绪态；TUI 附着后会弹出可取消（`Esc` 关闭）的 `/model` 表单引导配置首个模型预设，保存后写入 `gateway.json` 并自动生成默认 `agents/main/agent.json`。
 3. 已有可用模型时不再弹出 0-Agent 命名弹窗或启动期多 Agent 选择器：若 `agents/` 下尚无任何 `agent.json`，自动创建默认 `main` Agent；存在多个 Agent 时直接进入 `tui.json` 记住的 `last_agent`（无记录或失效时回退 `main` / 首个 Agent），随时可通过 `/agent` 切换或新增 Agent。
 
@@ -59,8 +59,8 @@ go build -o HyperBot ./cmd
 
 ```text
 ~/.hyperbot/                             # 可通过 HYPERBOT_HOME 环境变量覆盖
-├── gateway.json                         # 宿主配置：models 模型预设池 + channels + im_bindings + observability
-├── serve.json                           # Daemon 固定监听地址与鉴权 Token（0600）
+├── gateway.json                         # 宿主核心配置：models 模型预设池 + observability
+├── adapters.json                        # 外部适配器配置：http 服务（addr/token）+ im 渠道/绑定（0600）
 ├── tui.json                             # TUI 客户端标识与偏好（userid / last_agent，0600）
 ├── USER.md                              # 全局用户画像（可选，Agent 无私有 USER.md 时回落读取）
 ├── skills/                              # 全局共享技能（SKILL.md）
@@ -189,48 +189,54 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 > 启用后对话内容会上报 Langfuse 服务器；敏感对话建议只使用自部署实例。
 
-### 4. IM 渠道监听模式（可选，QQ 官方 Bot / Telegram Bot）
+### 4. `adapters.json`（HTTP 服务与可选 IM 渠道适配器）
 
-默认不开启任何 IM 渠道（`./HyperBot` 仍为纯 TUI 模式，不会下发 IM 工具或提示词）。如需接入 QQ 官方机器人或 Telegram 机器人，在 `.hyperbot/gateway.json` 中配置命名渠道池 `channels` 与绑定映射 `im_bindings`（`agent_id -> channel_name`，单个 Agent 唯一绑定一个渠道；密钥支持字面量或 `${ENV_VAR}` 环境变量引用；运行时会话主键分别为 `qq:<app_id>:<user_openid>` 与 `telegram:<bot_id>:<user_id>`，重命名渠道别名不丢历史）：
+所有外部适配器配置统一收口在 `~/.hyperbot/adapters.json`（`0600` 权限）。首次运行 `./HyperBot init` 或 `./HyperBot serve` 时会自动初始化 `http` 段（固定监听地址默认 `127.0.0.1:18789` 与随机 64 位鉴权 Token，单次启动可通过 `--addr` / `--token` 临时覆盖）；`im` 段默认省略，不开启任何 IM 渠道。如需接入 QQ 官方机器人或 Telegram 机器人，可在 `adapters.json` 中配置 `im.channels` 与 `im.bindings`（`agent_id -> channel_name`，单个 Agent 唯一绑定一个渠道；密钥与 HTTP Token 均支持字面量或 `${ENV_VAR}` 环境变量引用；运行时会话主键分别为 `qq:<app_id>:<user_openid>` 与 `telegram:<bot_id>:<user_id>`，重命名渠道别名不丢历史）：
 
 ```json
 {
-  "channels": {
-    "qq-main": {
-      "type": "qq",
-      "enabled": true,
-      "app_id": "your-app-id",
-      "app_secret": "${QQBOT_APP_SECRET}",
-      "allow_users": ["YOUR_USER_OPENID"]
-    },
-    "tg-main": {
-      "type": "telegram",
-      "enabled": true,
-      "bot_token": "${TELEGRAM_BOT_TOKEN}",
-      "proxy": "",
-      "allow_users": ["YOUR_TELEGRAM_USER_ID"]
-    }
+  "http": {
+    "addr": "127.0.0.1:18789",
+    "token": "auto-generated-64-hex-token"
   },
-  "im_bindings": {
-    "main": "qq-main"
+  "im": {
+    "channels": {
+      "qq-main": {
+        "type": "qq",
+        "enabled": true,
+        "app_id": "your-app-id",
+        "app_secret": "${QQBOT_APP_SECRET}",
+        "allow_users": ["YOUR_USER_OPENID"]
+      },
+      "tg-main": {
+        "type": "telegram",
+        "enabled": true,
+        "bot_token": "${TELEGRAM_BOT_TOKEN}",
+        "proxy": "",
+        "allow_users": ["YOUR_TELEGRAM_USER_ID"]
+      }
+    },
+    "bindings": {
+      "main": "qq-main"
+    }
   }
 }
 ```
 
-以无 TUI 常驻监听模式启动：
+以常驻 Daemon 模式启动（同时提供 HTTP/SSE 控制面与已启用的 IM 适配器）：
 
 ```bash
 ./HyperBot serve
 ```
 
-- **动态装配**：仅监听模式且仅对 `im_bindings` 中明确绑定的启用渠道目标 Agent 注入 `im_send` 工具与 `# IM Channel Context` 提示词；TUI 模式与未绑定 Agent 保持完全干净。
+- **动态装配**：Gateway 核心保持完全渠道无关；对已绑定启用 IM 渠道的会话，由 `ToolFilter` 动态暴露通用 `send_message` 工具并交由 IM 适配器认领投递，TUI 会话与未绑定 Agent 保持完全干净。
 - **回复策略**：
-  - **QQ Bot**：基于 `ProgramCX/GoQQBot` SDK 实现。Agent 可通过 `im_send` 主动发送文本、本地图片或附件，优先使用分片 multipart 上传（不再受 5 MB 直传上限限制；仅在分片接口不支持且文件不超过 5 MB 时回退 base64 直传）。文本消息默认以 Markdown（`msg_type=2`）发送，遇平台权限或语法拒绝时自动降级为纯文本（`msg_type=0`）重发（出站不附加引用灰条，避免手机/Mac QQ 对 Markdown+引用重复渲染正文）。
+  - **QQ Bot**：基于 `ProgramCX/GoQQBot` SDK 实现。Agent 可通过 `send_message` 主动发送文本、本地图片或附件，优先使用分片 multipart 上传（不再受 5 MB 直传上限限制；仅在分片接口不支持且文件不超过 5 MB 时回退 base64 直传）。文本消息默认以 Markdown（`msg_type=2`）发送，遇平台权限或语法拒绝时自动降级为纯文本（`msg_type=0`）重发（出站不附加引用灰条，避免手机/Mac QQ 对 Markdown+引用重复渲染正文）。
   - **Telegram Bot**：基于 Go 标准库 HTTP 长轮询（`getUpdates`）与 Bot API 实现，零新增外部依赖，支持可选 `proxy`（`http` / `https` / `socks5` / `socks5h`，留空走环境代理）。文本消息将常见 Markdown 转换为 Telegram HTML 发送并按 UTF-16 长度安全分片，遇 HTML 解析错误（HTTP 400）自动降级为纯文本重发；附件通过流式 multipart 上传（`sendPhoto` 失败自动回退 `sendDocument`），支持 `sendChatAction` 输入状态提示，且所有错误与日志自动脱敏 `bot_token`。
-  - **通用行为**：本轮成功调用 `im_send` 后不再重复兜底；未调用或执行失败时，由网关自动回发最终答复或错误摘要。入站 IM 消息自动附带本机接收时间戳 `[IM YYYY-MM-DD HH:MM:SS]`，配合 `# IM Channel Context` 提示词与尾部 `[STATUS]` 的 `TIMENOW`，长任务超过约 60 秒时由 Agent 通过 `im_send` 主动告知用户进度；运行中收到追加/插队消息时立即回复“消息已入队，请稍等。”。
+  - **通用行为**：本轮成功调用 `send_message` 后不再重复兜底；未调用或执行失败时，由适配器自动回发最终答复或错误摘要。入站 IM 消息自动附带本机接收时间戳 `[IM YYYY-MM-DD HH:MM:SS]`，运行中收到追加/插队消息时立即回复“消息已入队，请稍等。”。
 - **内置私聊指令**：支持 `/goal <目标>`（写入当前会话 active goal 并立即启动执行，支持多行、引用消息与附带附件）、`/stop`（中断并清空排队）、`/reload`（仅重载当前绑定 Agent）与 `/help`（`/`、`/?` 同样返回指令清单）；`./HyperBot serve` 启动时会自动通过可选接口 `im.CommandRegistrar` 将内置指令同步到平台指令面板（QQ 单聊 `/v2/panels` 自有 `hyperbot:c2c` 面板，Telegram `setMyCommands`，失败仅告警不影响收发），其余 `/...` 指令与文件路径透传给 Agent（Telegram 会自动剥离命令后缀 `@<bot_username>`）。
-- **TUI 可视化配置**：在 TUI 中输入 `/im`（或 `/im <name>` 直接绑定）即可管理命名渠道池与当前 Agent 的绑定关系（`Enter` 绑定/切换、`e` 编辑、`d` 删除未绑定渠道、`+ Add channel` 新增并支持切换 `IM Type` 动态切换专属字段且名称留空自动生成、`× Unbind IM channel` 仅解绑不删配置），无需手动编辑 `gateway.json`。
-- **鉴权与会话隔离**：`allow_users` 默认拒绝（fail-closed）；留空时给机器人发任意消息会直接回复你的用户标识（QQ 为 `user_openid`，Telegram 等其他平台为 `user_id`），填入 `gateway.json` 对应渠道的 `allow_users` 保存后下一条消息自动热生效（无需重启；配置 `["*"]` 可显式放行全部用户，新增/停用/解绑渠道或修改凭据/`proxy`/绑定关系仍需重启 `serve`）。每个（渠道、Bot、用户）固定使用单一连续会话，直接以 `<platform>:<account>:<user_id>`（如 `qq:<app_id>:<user_openid>`、`telegram:<bot_id>:<user_id>`）作为 `UserID` 与 `SessionID` 落入 `session.db` / `memory.db`（无额外会话状态文件）。入站附件支持无 20 MB 本地限流的流式下载（Telegram 通过 `im.AttachmentFetcher` 调用 `getFile` 下载且不把 `bot_token` 暴露到附件元数据，平台返回 4xx 如 Bot API 20 MB 上限时标记为不可重试错误并立即失败）；引用消息的文本与附件会被独立提取并通过 `output/im_inbox/refs/` 磁盘索引复用（含出站本地文件 `origin.txt` 指针零拷贝复用，原文件删除时自动回退远端下载）。
+- **TUI 可视化配置**：在 TUI 中输入 `/im`（或 `/im <name>` 直接绑定）即可管理 `adapters.json` 中的命名渠道池与当前 Agent 的绑定关系（`Enter` 绑定/切换、`e` 编辑、`d` 删除未绑定渠道、`+ Add channel` 新增并支持切换 `IM Type` 动态切换专属字段且名称留空自动生成、`× Unbind IM channel` 仅解绑不删配置），无需手动编辑 `adapters.json`。
+- **鉴权与会话隔离**：`allow_users` 默认拒绝（fail-closed）；留空时给机器人发任意消息会直接回复你的用户标识（QQ 为 `user_openid`，Telegram 等其他平台为 `user_id`），填入 `adapters.json` 对应渠道的 `allow_users` 保存后下一条消息自动热生效（无需重启；配置 `["*"]` 可显式放行全部用户，新增/停用/解绑渠道或修改凭据/`proxy`/绑定关系仍需重启 `serve`）。每个（渠道、Bot、用户）固定使用单一连续会话，直接以 `<platform>:<account>:<user_id>`（如 `qq:<app_id>:<user_openid>`、`telegram:<bot_id>:<user_id>`）作为 `UserID` 与 `SessionID` 落入 `session.db` / `memory.db`（无额外会话状态文件）。入站附件支持无 20 MB 本地限流的流式下载（Telegram 通过 `im.AttachmentFetcher` 调用 `getFile` 下载且不把 `bot_token` 暴露到附件元数据，平台返回 4xx 如 Bot API 20 MB 上限时标记为不可重试错误并立即失败）；引用消息的文本与附件会被独立提取并通过 `cache/im-inbox/refs/` 磁盘索引复用（含出站本地文件 `origin.txt` 指针零拷贝复用，原文件删除时自动回退远端下载）。
 
 ## 状态栏附加（Status Block）
 
@@ -250,7 +256,7 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 `v4` 对配置与多 Agent 存储结构做了破坏式重构（旧 `v3` 单 Agent 末版已归档在 Git tag `archive/v3`）：
 
-- **配置文件拆分**：原 `.hyperbot/hyperbot.yaml` 拆分为宿主级 `.hyperbot/gateway.json`、Agent 级 `.hyperbot/agents/<agent-id>/agent.json` 与客户端 `.hyperbot/tui.json`，不再自动从旧 YAML 迁移。
+- **配置文件拆分**：原 `.hyperbot/hyperbot.yaml` 拆分为宿主核心 `~/.hyperbot/gateway.json`、外部适配器 `~/.hyperbot/adapters.json`、Agent 级 `~/.hyperbot/agents/<agent-id>/agent.json` 与客户端 `~/.hyperbot/tui.json`，不再自动从旧 YAML 迁移。
 - **会话库位置变更**：`session.db` 从项目工作目录 `<cwd>/.hyperbot/` 迁入各自 Agent 的私有数据目录 `.hyperbot/agents/<agent-id>/session.db`，不再向业务仓库写入 `.hyperbot/`，旧路径历史对话不会自动搬迁；恢复会话通过会话状态标签 `hyperbot:workspace` 默认按当前工作目录过滤（支持 `/resume` 内按 `Tab` 或 `/resume all` 查看跨项目历史）。
 
 ## 许可证

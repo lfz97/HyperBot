@@ -25,13 +25,13 @@ A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models,
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
-./HyperBot init    # Optional: interactive CLI setup wizard (model, optional IM channel, serve.json — great for headless servers)
+./HyperBot init    # Optional: interactive CLI setup wizard (model, optional IM channel, adapters.json — great for headless servers)
 ./HyperBot serve   # Terminal 1: start resident daemon
 ./HyperBot         # Terminal 2: attach interactive TUI client
 ```
 
 First-run startup flow:
-1. Run `./HyperBot init` (alias `onboard`) or start `./HyperBot serve` + `./HyperBot`: the daemon initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `serve.json`; attaching `HyperBot` creates `tui.json` (persisting client `userid` and `last_agent`) and isolated `logs/tui.log`.
+1. Run `./HyperBot init` (alias `onboard`) or start `./HyperBot serve` + `./HyperBot`: the daemon initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `adapters.json`; attaching `HyperBot` creates `tui.json` (persisting client `userid` and `last_agent`) and isolated `logs/tui.log`.
 2. If no model is configured yet (e.g. skipping `HyperBot init`), the daemon still boots directly into the ready state; the attached TUI opens the dismissible `/model` form (`Esc` to close) to configure your first preset, writing `gateway.json` and automatically creating the default `agents/main/agent.json`.
 3. Once a valid model exists, there is no forced 0-agent naming modal or startup multi-agent picker: if no `agent.json` exists under `agents/`, a default `main` agent is created automatically; with multiple agents, the TUI enters the remembered `last_agent` from `tui.json` (falling back to `main`, then the first available agent), and you can switch or add agents anytime via `/agent`.
 
@@ -58,8 +58,8 @@ Single-root organization: defaults to `~/.hyperbot/` (overrideable via `HYPERBOT
 
 ```text
 ~/.hyperbot/                             # Overrideable via HYPERBOT_HOME
-├── gateway.json                         # Host settings: models presets + channels + im_bindings + observability
-├── serve.json                           # Persistent daemon listen addr & bearer token (0600)
+├── gateway.json                         # Host core settings: models presets + observability
+├── adapters.json                        # External adapter settings: http (addr/token) + im (channels/bindings, 0600)
 ├── tui.json                             # TUI client identity & prefs (userid / last_agent, 0600)
 ├── USER.md                              # Global user profile (fallback when agent lacks USER.md)
 ├── skills/                              # Shared skills (SKILL.md)
@@ -95,7 +95,7 @@ scp -r ~/.hyperbot user@host:~/
 
 ## Configuration
 
-### 1. `.hyperbot/gateway.json` (Host models & observability)
+### 1. `~/.hyperbot/gateway.json` (Host models & observability)
 
 Managed via `./HyperBot init` or the TUI `/model` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
 
@@ -128,7 +128,7 @@ Managed via `./HyperBot init` or the TUI `/model` overlay, or edited manually fo
 }
 ```
 
-### 2. `.hyperbot/agents/<agent-id>/agent.json` (Per-agent manifest)
+### 2. `~/.hyperbot/agents/<agent-id>/agent.json` (Per-agent manifest)
 
 Any valid directory containing `agent.json` is registered as an agent (even `{}` is valid, defaulting `name` to `<agent-id>` and `model` to `"default"`):
 
@@ -164,11 +164,45 @@ Any valid directory containing `agent.json` is registered as an agent (even `{}`
 
 MCP servers can also be inspected and updated conversationally through the built-in `mcp_list`, `mcp_upsert`, and `mcp_remove` host tools or edited on disk, then activated via `/reload`.
 
+### 3. `~/.hyperbot/adapters.json` (HTTP service & optional IM adapters)
+
+All external service adapters share `~/.hyperbot/adapters.json` (`0600`), managed via `./HyperBot init`, the TUI `/im` overlay, or manual editing. The `http` section is auto-generated on first `HyperBot serve` (overrideable per run via `--addr` / `--token`), and the `im` section is optional (secrets support `${ENV_VAR}` references; `im.channels.<name>.allow_users` hot-reloads on the next message, while other changes take effect after restarting `HyperBot serve`):
+
+```json
+{
+  "http": {
+    "addr": "127.0.0.1:18789",
+    "token": "auto-generated-64-hex-token"
+  },
+  "im": {
+    "channels": {
+      "qq-main": {
+        "type": "qq",
+        "enabled": true,
+        "app_id": "your-app-id",
+        "app_secret": "${QQBOT_APP_SECRET}",
+        "allow_users": ["YOUR_USER_OPENID"]
+      },
+      "tg-main": {
+        "type": "telegram",
+        "enabled": true,
+        "bot_token": "${TELEGRAM_BOT_TOKEN}",
+        "proxy": "",
+        "allow_users": ["YOUR_TELEGRAM_USER_ID"]
+      }
+    },
+    "bindings": {
+      "main": "qq-main"
+    }
+  }
+}
+```
+
 ## Upgrading from v3 (Breaking Changes)
 
 `v4` introduces a breaking configuration and storage restructure (the final v3 state is preserved at git tag `archive/v3`):
 
-- **Config split**: `.hyperbot/hyperbot.yaml` is replaced by host-level `.hyperbot/gateway.json`, per-agent `.hyperbot/agents/<agent-id>/agent.json`, and client `.hyperbot/tui.json` (no automatic YAML migration).
+- **Config split**: `.hyperbot/hyperbot.yaml` is replaced by host-level `~/.hyperbot/gateway.json`, adapter-level `~/.hyperbot/adapters.json`, per-agent `~/.hyperbot/agents/<agent-id>/agent.json`, and client `~/.hyperbot/tui.json` (no automatic YAML migration).
 - **Session DB relocation**: `session.db` moved out of `<cwd>/.hyperbot/` into `.hyperbot/agents/<agent-id>/session.db` so project directories stay clean (existing `.hyperbot/session.db` files in workspaces are not migrated automatically). Sessions are tagged with `hyperbot:workspace` on creation so `/resume` filters by the current working directory by default while `/resume all` (or pressing `Tab`) lists across workspaces.
 
 ## License

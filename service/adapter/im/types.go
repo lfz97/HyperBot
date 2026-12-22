@@ -110,14 +110,13 @@ type Binding struct {
 
 // ManagerOptions 描述构造 IM 运行时适配器 Manager 所需的依赖与配置。
 type ManagerOptions struct {
-	Port            adapter.Port
-	Bindings        []Binding
-	ConfigPath      string
-	InboxDir        string
-	BindingsPath    string
-	ParseAllowUsers func(data []byte) (map[string][]string, error)
-	HTTPClient      *http.Client
-	RetryBase       time.Duration
+	Port         adapter.Port
+	Bindings     []Binding
+	ConfigPath   string
+	InboxDir     string
+	BindingsPath string
+	HTTPClient   *http.Client
+	RetryBase    time.Duration
 	Now             func() time.Time
 }
 

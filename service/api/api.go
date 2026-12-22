@@ -413,8 +413,8 @@ type GatewayEvent struct {
 	RoomState  *RoomState       `json:"roomState,omitempty"`
 }
 
-// Client 定义 UI 客户端消费网关状态与提交交互操作的共享纯 Go 契约。
-type Client interface {
+// GatewayClient 定义核心多 Agent 网关暴露给客户端的状态查询与会话/模型/Agent 操作契约。
+type GatewayClient interface {
 	Bootstrap() BootstrapState
 	Records(key SessionKey) []Record
 	RunState(key SessionKey) RunState
@@ -436,6 +436,12 @@ type Client interface {
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error
 	SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error
+	Reload(agentID string) error
+	CreateAgent(name string) (string, error)
+}
+
+// IMConfigClient 定义外围 IM 适配器配置（adapters.json）的查询与增删改绑契约。
+type IMConfigClient interface {
 	IMTypes() []IMTypeSpec
 	IMChannels(agentID string) []IMChannelSummary
 	IMChannelFields(name string) (map[string]string, bool)
@@ -443,6 +449,10 @@ type Client interface {
 	UnbindIMChannel(agentID string) error
 	SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error
 	DeleteIMChannel(name string) error
-	Reload(agentID string) error
-	CreateAgent(name string) (string, error)
+}
+
+// Client 定义 UI 客户端消费网关与外围适配器管理能力的完整纯 Go 契约。
+type Client interface {
+	GatewayClient
+	IMConfigClient
 }

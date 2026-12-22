@@ -25,26 +25,26 @@ import (
 	"HyperBot/service/logx"
 )
 
-// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 serve.json）。
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 adapters.json 的 http 段）。
 type ServeOptions struct {
 	Addr  string
 	Token string
 }
 
-func resolveServeSettings(serveCfgPath string, opts ServeOptions) (addr, token string, err error) {
-	cfg, err := daemon.LoadOrCreateServeConfig(serveCfgPath)
+func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) (addr, token string, err error) {
+	httpCfg, err := adapterStore.EnsureHTTPConfig()
 	if err != nil {
 		return "", "", err
 	}
-	addr = cfg.Addr
+	addr = httpCfg.Addr
 	if v := strings.TrimSpace(opts.Addr); v != "" {
 		addr = v
 	}
-	rawToken := cfg.Token
+	rawToken := httpCfg.Token
 	if v := strings.TrimSpace(opts.Token); v != "" {
 		rawToken = v
 	}
-	token, err = daemon.ResolveServeToken(rawToken)
+	token, err = adapter.ResolveHTTPToken(rawToken)
 	if err != nil {
 		return "", "", err
 	}
@@ -52,7 +52,7 @@ func resolveServeSettings(serveCfgPath string, opts ServeOptions) (addr, token s
 }
 
 // BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。
-// 允许在 BootConfigNeeded 或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
+// 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 func BootServe(opts ServeOptions) error {
 	env, err := PrepareProcessEnvForMode(logx.ModeDaemon)
 	if err != nil {
@@ -68,12 +68,6 @@ func BootServe(opts ServeOptions) error {
 		if probeErr == nil {
 			return fmt.Errorf("HyperBot serve is already running (pid=%d, addr=%s)", existing.PID, existing.Addr)
 		}
-	}
-
-	serveCfgPath := env.ServeCfgPath
-	listenAddr, token, err := resolveServeSettings(serveCfgPath, opts)
-	if err != nil {
-		return err
 	}
 
 	var ob observability.ObserverService
@@ -110,11 +104,21 @@ func BootServe(opts ServeOptions) error {
 		return err
 	}
 
+	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
+		ConfigPath: env.AdaptersCfgPath,
+		HasAgent:   gw.HasAgent,
+		OnNotice:   gw.PublishNotice,
+	})
+	listenAddr, token, err := resolveServeSettings(adapterStore, opts)
+	if err != nil {
+		return err
+	}
+
 	bs := gw.Bootstrap()
 	var bindings []im.Binding
 	var adapters []adapter.Adapter
-	if cfg := store.Snapshot(); cfg != nil && len(cfg.IMBindings) > 0 {
-		bindings, err = buildChannelBindings(cfg, func(format string, args ...any) {
+	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && len(adapterCfg.IM.Bindings) > 0 {
+		bindings, err = buildChannelBindings(adapterCfg.IM, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
 		})
 		if err != nil {
@@ -122,12 +126,11 @@ func BootServe(opts ServeOptions) error {
 		}
 		if len(bindings) > 0 {
 			mgr, err := im.NewManager(im.ManagerOptions{
-				Port:            newGatewayAdapterPort(gw),
-				Bindings:        bindings,
-				ConfigPath:      env.ConfigPath,
-				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
-				BindingsPath:    env.IMBindingsPath,
-				ParseAllowUsers: parseIMAllowUsersConfig,
+				Port:         newGatewayAdapterPort(gw),
+				Bindings:     bindings,
+				ConfigPath:   env.AdaptersCfgPath,
+				InboxDir:     filepath.Join(env.CacheDir, im.DefaultInboxFolder),
+				BindingsPath: env.IMBindingsPath,
 			})
 			if err != nil {
 				return err
@@ -142,7 +145,7 @@ func BootServe(opts ServeOptions) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	srv := daemon.NewServer(gw, token)
+	srv := daemon.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
 	boundAddr, srvErrCh, err := srv.ListenAndServe(runCtx, listenAddr)
 	if err != nil {
 		return fmt.Errorf("start daemon HTTP server: %w", err)
@@ -177,7 +180,7 @@ func BootServe(opts ServeOptions) error {
 		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")
 	}
 	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
-	fmt.Fprintf(os.Stderr, "Serve config: %s\n", serveCfgPath)
+	fmt.Fprintf(os.Stderr, "Adapters config: %s\n", env.AdaptersCfgPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))
@@ -212,29 +215,29 @@ func BootServe(opts ServeOptions) error {
 	return runErr
 }
 
-func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any)) ([]im.Binding, error) {
+func buildChannelBindings(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, error) {
 	if cfg == nil {
 		return nil, nil
 	}
 	var bindings []im.Binding
-	for _, agentID := range slices.Sorted(maps.Keys(cfg.IMBindings)) {
-		chName := strings.TrimSpace(cfg.IMBindings[agentID])
+	for _, agentID := range slices.Sorted(maps.Keys(cfg.Bindings)) {
+		chName := strings.TrimSpace(cfg.Bindings[agentID])
 		chCfg, ok := cfg.Channels[chName]
 		if !ok {
-			return nil, fmt.Errorf("im_bindings[%q]: unknown channel %q", agentID, chName)
+			return nil, fmt.Errorf("im.bindings[%q]: unknown channel %q", agentID, chName)
 		}
 		if !chCfg.Enabled {
 			continue
 		}
 		switch chCfg.Type {
 		case api.IMPlatformQQ:
-			secret := gateway.ResolveSecret(chCfg.AppSecret)
+			secret := adapter.ResolveSecret(chCfg.AppSecret)
 			if secret == "" {
-				return nil, fmt.Errorf("channels[%q]: app_secret resolved to empty value", chName)
+				return nil, fmt.Errorf("im.channels[%q]: app_secret resolved to empty value", chName)
 			}
 			runtimeID := chCfg.RuntimeID()
 			if runtimeID == "" {
-				return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
+				return nil, fmt.Errorf("im.channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
 			}
 			ch, err := qqbot.New(qqbot.Config{
 				ID:        runtimeID,
@@ -251,13 +254,13 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 				AllowUsers: chCfg.AllowUsers,
 			})
 		case api.IMPlatformTelegram:
-			token := gateway.ResolveSecret(chCfg.BotToken)
+			token := adapter.ResolveSecret(chCfg.BotToken)
 			if token == "" {
-				return nil, fmt.Errorf("channels[%q]: bot_token resolved to empty value", chName)
+				return nil, fmt.Errorf("im.channels[%q]: bot_token resolved to empty value", chName)
 			}
 			runtimeID := chCfg.RuntimeID()
 			if runtimeID == "" {
-				return nil, fmt.Errorf("channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
+				return nil, fmt.Errorf("im.channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
 			}
 			ch, err := telegram.New(telegram.Config{
 				ID:       runtimeID,
@@ -274,7 +277,7 @@ func buildChannelBindings(cfg *gateway.GatewayConfig, logf func(string, ...any))
 				AllowUsers: chCfg.AllowUsers,
 			})
 		default:
-			return nil, fmt.Errorf("channels[%q]: unsupported type %q", chName, chCfg.Type)
+			return nil, fmt.Errorf("im.channels[%q]: unsupported type %q", chName, chCfg.Type)
 		}
 	}
 	return bindings, nil

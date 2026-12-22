@@ -116,14 +116,14 @@ func (s *Server) accessLogMiddleware() gin.HandlerFunc {
 	}
 }
 
-// ListenAndServe 在指定地址（默认 DefaultServeAddr）同步监听并在后台运行 HTTP 服务，直到 ctx 取消。
+// ListenAndServe 在指定地址（默认 127.0.0.1:18789）同步监听并在后台运行 HTTP 服务，直到 ctx 取消。
 func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, <-chan error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
-		addr = DefaultServeAddr
+		addr = "127.0.0.1:18789"
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

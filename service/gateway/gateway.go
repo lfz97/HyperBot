@@ -624,6 +624,16 @@ func (g *Gateway) applyGlobalNoticeLocked(n engine.Notice) {
 	g.globalNotice.apply(n)
 }
 
+// PublishNotice 允许外围宿主组件（如适配器配置存储）通过网关全局通知槽位与事件总线广播通知。
+func (g *Gateway) PublishNotice(n api.Notice) {
+	g.setGlobalNotice(engine.Notice{
+		Kind:   n.Kind,
+		Code:   n.Code,
+		Params: maps.Clone(n.Params),
+		SetAt:  n.SetAt,
+	})
+}
+
 // setGlobalNotice 写入进程级通知槽位（无会话归属的启动/配置通知）。
 func (g *Gateway) setGlobalNotice(n engine.Notice) {
 	if n.SetAt.IsZero() {

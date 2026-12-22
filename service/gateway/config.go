@@ -1,29 +1,21 @@
 package gateway
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
-	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 )
 
 // modelPresetPattern 约束通过 UI 新增的模型预设别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
 // 无空白字符，保证 `/model <preset>` 命令参数解析无歧义。
 var modelPresetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-// channelNamePattern 约束 IM 渠道池别名：规则同 modelPresetPattern，保证 `/im <name>` 参数解析无歧义。
-var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ValidateModelPresetName 校验新增模型预设别名的格式合法性。
 func ValidateModelPresetName(name string) error {
@@ -35,30 +27,6 @@ func ValidateModelPresetName(name string) error {
 		return fmt.Errorf("invalid preset name %q (must match %s)", name, modelPresetPattern.String())
 	}
 	return nil
-}
-
-// ValidateIMChannelName 校验 IM 渠道别名的格式合法性。
-func ValidateIMChannelName(name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("channel name is required")
-	}
-	if !channelNamePattern.MatchString(name) {
-		return fmt.Errorf("invalid channel name %q (must match %s)", name, channelNamePattern.String())
-	}
-	return nil
-}
-
-// ResolveSecret 解析配置中的密钥值：支持字面量或 `${ENV_NAME}` 环境变量引用。
-func ResolveSecret(raw string) string {
-	s := strings.TrimSpace(raw)
-	if strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") {
-		name := s[2 : len(s)-1]
-		if envVarNamePattern.MatchString(name) {
-			return strings.TrimSpace(os.Getenv(name))
-		}
-	}
-	return s
 }
 
 const (
@@ -76,103 +44,10 @@ const (
 	PlaceholderAPIKey   = "your-api-key"
 )
 
-// IMChannelConfig 描述 gateway.json 中单个命名 IM 渠道的配置（扁平结构，按 Type 校验专属字段）。
-type IMChannelConfig struct {
-	Type       string   `json:"type"`
-	Enabled    bool     `json:"enabled"`
-	AppID      string   `json:"app_id,omitempty"`
-	AppSecret  string   `json:"app_secret,omitempty"`
-	BotToken   string   `json:"bot_token,omitempty"`
-	Proxy      string   `json:"proxy,omitempty"`
-	AllowUsers []string `json:"allow_users,omitempty"`
-}
-
-func isSecretEnvRef(raw string) bool {
-	s := strings.TrimSpace(raw)
-	return strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") && envVarNamePattern.MatchString(s[2:len(s)-1])
-}
-
-func extractTelegramBotID(token string) string {
-	token = strings.TrimSpace(token)
-	if token == "" || strings.ContainsAny(token, " \t\r\n") {
-		return ""
-	}
-	id, secret, ok := strings.Cut(token, ":")
-	if !ok || id == "" || secret == "" {
-		return ""
-	}
-	for i := 0; i < len(id); i++ {
-		if id[i] < '0' || id[i] > '9' {
-			return ""
-		}
-	}
-	return id
-}
-
-func validateIMProxyURL(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "socks5", "socks5h":
-	default:
-		return fmt.Errorf("proxy URL %q must use http, https, socks5, or socks5h scheme", raw)
-	}
-	if u.Host == "" {
-		return fmt.Errorf("proxy URL %q must include a host", raw)
-	}
-	return nil
-}
-
-// RuntimeID 返回渠道在运行时的稳定主键（如 "qq:<app_id>"、"telegram:<bot_id>"）；缺少有效账号标识或类型不支持时返回空串。
-func (c IMChannelConfig) RuntimeID() string {
-	switch strings.ToLower(strings.TrimSpace(c.Type)) {
-	case api.IMPlatformQQ:
-		appID := strings.TrimSpace(c.AppID)
-		if appID == "" {
-			return ""
-		}
-		return api.IMPlatformQQ + ":" + appID
-	case api.IMPlatformTelegram:
-		botID := extractTelegramBotID(ResolveSecret(c.BotToken))
-		if botID == "" {
-			return ""
-		}
-		return api.IMPlatformTelegram + ":" + botID
-	default:
-		return ""
-	}
-}
-
-// DisplayAccount 返回用于脱敏摘要展示的平台账号标识（永不暴露密钥）。
-func (c IMChannelConfig) DisplayAccount() string {
-	switch strings.ToLower(strings.TrimSpace(c.Type)) {
-	case api.IMPlatformQQ:
-		return strings.TrimSpace(c.AppID)
-	case api.IMPlatformTelegram:
-		if botID := extractTelegramBotID(ResolveSecret(c.BotToken)); botID != "" {
-			return botID
-		}
-		if isSecretEnvRef(c.BotToken) {
-			return strings.TrimSpace(c.BotToken)
-		}
-		return ""
-	default:
-		return ""
-	}
-}
-
 // GatewayConfig 描述 gateway.json 的宿主级配置模型与从 agents/ 扫描得到的 Agent 映射。
 type GatewayConfig struct {
-	Observability config.Observability       `json:"observability"`
-	Models        map[string]config.Model    `json:"models"`
-	Channels      map[string]IMChannelConfig `json:"channels,omitempty"`
-	IMBindings    map[string]string          `json:"im_bindings,omitempty"`
+	Observability config.Observability    `json:"observability"`
+	Models        map[string]config.Model `json:"models"`
 
 	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
@@ -225,21 +100,6 @@ func DefaultGatewayConfig() *GatewayConfig {
 	}
 }
 
-func isLegacyChannelsArrayFormat(data []byte) bool {
-	var probe struct {
-		Channels map[string]json.RawMessage `json:"channels"`
-	}
-	if err := json.Unmarshal(data, &probe); err != nil {
-		return false
-	}
-	for _, raw := range probe.Channels {
-		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '[' {
-			return true
-		}
-	}
-	return false
-}
-
 // LoadGatewayConfigRaw 读取并归一化 gateway.json，不扫描 agents/ 也不做完整校验，
 // 供启动检查区分语法错误与未配模型参数。
 func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
@@ -249,9 +109,6 @@ func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
 	}
 	var cfg GatewayConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		if isLegacyChannelsArrayFormat(data) {
-			return nil, fmt.Errorf("failed to parse gateway config: legacy channels array format detected (e.g. channels.qq[]); migrate to named channels map + im_bindings or remove channels and reconfigure via /im in TUI")
-		}
 		return nil, fmt.Errorf("failed to parse gateway config: %w", err)
 	}
 	cfg.Normalize()
@@ -338,41 +195,13 @@ func (c *GatewayConfig) Normalize() {
 		c.Models[name] = m
 	}
 
-	for name, ch := range c.Channels {
-		ch.Type = strings.ToLower(strings.TrimSpace(ch.Type))
-		ch.AppID = strings.TrimSpace(ch.AppID)
-		ch.AppSecret = strings.TrimSpace(ch.AppSecret)
-		ch.BotToken = strings.TrimSpace(ch.BotToken)
-		ch.Proxy = strings.TrimSpace(ch.Proxy)
-		if len(ch.AllowUsers) > 0 {
-			cleaned := make([]string, 0, len(ch.AllowUsers))
-			for _, u := range ch.AllowUsers {
-				if u = strings.TrimSpace(u); u != "" {
-					cleaned = append(cleaned, u)
-				}
-			}
-			if len(cleaned) == 0 {
-				ch.AllowUsers = nil
-			} else {
-				ch.AllowUsers = cleaned
-			}
-		} else {
-			ch.AllowUsers = nil
-		}
-		c.Channels[name] = ch
-	}
-
-	for agentID, chName := range c.IMBindings {
-		c.IMBindings[agentID] = strings.TrimSpace(chName)
-	}
-
 	for id, ag := range c.Agents {
 		NormalizeAgentConfig(&ag)
 		c.Agents[id] = ag
 	}
 }
 
-// Validate 校验宿主模型、渠道池、绑定关系以及（当内存映射非空时）各 Agent 配置的语义一致性。
+// Validate 校验宿主模型以及（当内存映射非空时）各 Agent 配置的语义一致性。
 func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
@@ -384,71 +213,6 @@ func (c *GatewayConfig) Validate() error {
 		if err := ValidateModel(c.Models[name]); err != nil {
 			return fmt.Errorf("models[%q]: %w", name, err)
 		}
-	}
-
-	seenRuntimeID := make(map[string]string, len(c.Channels))
-	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
-		if err := ValidateIMChannelName(name); err != nil {
-			return fmt.Errorf("channels[%q]: %w", name, err)
-		}
-		ch := c.Channels[name]
-		switch ch.Type {
-		case api.IMPlatformQQ:
-			if ch.AppID != "" && strings.ContainsAny(ch.AppID, " \t\r\n") {
-				return fmt.Errorf("channels[%q]: app_id must not contain whitespace", name)
-			}
-			if ch.Enabled {
-				if ch.AppID == "" {
-					return fmt.Errorf("channels[%q]: app_id is required", name)
-				}
-				if ch.AppSecret == "" {
-					return fmt.Errorf("channels[%q]: app_secret is required", name)
-				}
-			}
-		case api.IMPlatformTelegram:
-			if ch.BotToken != "" && !isSecretEnvRef(ch.BotToken) && extractTelegramBotID(ch.BotToken) == "" {
-				return fmt.Errorf("channels[%q]: bot_token must be <bot_id>:<secret> or ${ENV_VAR}", name)
-			}
-			if err := validateIMProxyURL(ch.Proxy); err != nil {
-				return fmt.Errorf("channels[%q]: %w", name, err)
-			}
-			if ch.Enabled && ch.BotToken == "" {
-				return fmt.Errorf("channels[%q]: bot_token is required", name)
-			}
-		default:
-			return fmt.Errorf("channels[%q]: unsupported type %q", name, ch.Type)
-		}
-		if rid := ch.RuntimeID(); rid != "" {
-			if prev, dup := seenRuntimeID[rid]; dup {
-				switch ch.Type {
-				case api.IMPlatformQQ:
-					return fmt.Errorf("channels[%q]: duplicate app_id %q (already used by %q)", name, ch.AppID, prev)
-				case api.IMPlatformTelegram:
-					return fmt.Errorf("channels[%q]: duplicate bot_token %q (already used by %q)", name, ch.DisplayAccount(), prev)
-				default:
-					return fmt.Errorf("channels[%q]: duplicate runtime id %q (already used by %q)", name, rid, prev)
-				}
-			}
-			seenRuntimeID[rid] = name
-		}
-	}
-
-	seenChannelOwner := make(map[string]string, len(c.IMBindings))
-	for _, agentID := range slices.Sorted(maps.Keys(c.IMBindings)) {
-		if !agentIDPattern.MatchString(agentID) {
-			return fmt.Errorf("im_bindings[%q]: invalid agent id (must match %s)", agentID, agentIDPattern.String())
-		}
-		chName := c.IMBindings[agentID]
-		if chName == "" {
-			return fmt.Errorf("im_bindings[%q]: channel name is required", agentID)
-		}
-		if _, ok := c.Channels[chName]; !ok {
-			return fmt.Errorf("im_bindings[%q]: unknown channel %q", agentID, chName)
-		}
-		if owner, dup := seenChannelOwner[chName]; dup {
-			return fmt.Errorf("im_bindings[%q]: channel %q is already bound to agent %q", agentID, chName, owner)
-		}
-		seenChannelOwner[chName] = agentID
 	}
 
 	for _, id := range sortedAgentIDs(c.Agents) {
@@ -470,16 +234,6 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 		for k, m := range c.Models {
 			cp.Models[k] = m.Clone()
 		}
-	}
-	if c.Channels != nil {
-		cp.Channels = make(map[string]IMChannelConfig, len(c.Channels))
-		for name, ch := range c.Channels {
-			ch.AllowUsers = slices.Clone(ch.AllowUsers)
-			cp.Channels[name] = ch
-		}
-	}
-	if c.IMBindings != nil {
-		cp.IMBindings = maps.Clone(c.IMBindings)
 	}
 	if c.Agents != nil {
 		cp.Agents = make(map[string]AgentConfig, len(c.Agents))

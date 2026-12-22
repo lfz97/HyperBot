@@ -122,14 +122,15 @@ func (f *stubGatewayEngine) Shutdown() {
 
 func newIntegrationGateway(
 	t *testing.T,
-	extraChannels map[string]gateway.IMChannelConfig,
+	extraChannels map[string]adapter.IMChannelConfig,
 	extraBindings map[string]string,
 	engines map[string]*stubGatewayEngine,
-) (*gateway.Gateway, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
+) (*gateway.Gateway, *adapter.ConfigStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
 	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
+	adaptersPath := filepath.Join(cfgDir, adapter.DefaultConfigFile)
 	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -139,14 +140,28 @@ func newIntegrationGateway(
 	m := cfg.Models[gateway.DefaultModelPreset]
 	m.APIKey = "sk-test"
 	cfg.Models[gateway.DefaultModelPreset] = m
-	cfg.Channels = extraChannels
-	cfg.IMBindings = extraBindings
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	if len(extraChannels) > 0 || len(extraBindings) > 0 {
+		acfg := adapter.AdapterConfig{
+			IM: &adapter.IMConfig{
+				Channels: extraChannels,
+				Bindings: extraBindings,
+			},
+		}
+		adata, err := json.MarshalIndent(acfg, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(adaptersPath, adata, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for id, ag := range map[string]gateway.AgentConfig{
@@ -189,7 +204,12 @@ func newIntegrationGateway(
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)
 	}
-	return gw, cfgPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools, seenFilters
+	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
+		ConfigPath: adaptersPath,
+		HasAgent:   gw.HasAgent,
+		OnNotice:   gw.PublishNotice,
+	})
+	return gw, adapterStore, adaptersPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools, seenFilters
 }
 
 type fakeIMChannel struct {
@@ -294,9 +314,6 @@ func findTool(tools []tool.Tool, name string) (tool.Tool, bool) {
 func startIMAdapter(t *testing.T, gw *gateway.Gateway, opts im.ManagerOptions) (*im.Manager, func() error) {
 	t.Helper()
 	opts.Port = newGatewayAdapterPort(gw)
-	if opts.ParseAllowUsers == nil {
-		opts.ParseAllowUsers = parseIMAllowUsersConfig
-	}
 	mgr, err := im.NewManager(opts)
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
@@ -333,7 +350,7 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 
 	mainEng := newStubGatewayEngine()
 	opsEng := newStubGatewayEngine()
-	gw, cfgPath, inboxDir, seenTools, seenFilters := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
+	gw, _, cfgPath, inboxDir, seenTools, seenFilters := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
 		"main": mainEng,
 		"ops":  opsEng,
 	})
@@ -596,7 +613,7 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	// 1. EventSteerConsumed 重置 SentByTool + NotifyTyping + 时间戳。
 	mainEng := newStubGatewayEngine()
-	gw, cfgPath, inboxDir, seenTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, _, cfgPath, inboxDir, seenTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
 	ch := newFakeIMChannel("qq:main")
 	mgr, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
@@ -663,7 +680,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	}
 
 	qEng := newStubGatewayEngine()
-	qGW, qCfgPath, qInboxDir, qTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
+	qGW, _, qCfgPath, qInboxDir, qTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
 	qCh := newFakeIMChannel("qq:origin-ref")
 	_, stopQ := startIMAdapter(t, qGW, im.ManagerOptions{
 		Bindings:   []im.Binding{{Channel: qCh, AgentID: "main", AllowUsers: []string{"u1"}}},
@@ -810,7 +827,7 @@ func newHandlerHTTPClient(h http.Handler) *http.Client {
 
 func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	mainEng := newStubGatewayEngine()
-	gw, _, _, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, adapterStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
 	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
@@ -823,7 +840,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 
 	const token = "e2e-token"
-	srv := daemon.NewServer(gw, token)
+	srv := daemon.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
 	hc := newHandlerHTTPClient(srv.Handler())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -960,6 +977,39 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 	if !sawCatalog {
 		t.Fatal("expected filtered SSE stream to still receive global EventCatalog")
+	}
+
+	// IM 配置由 daemonBackend 路由至 adapter.ConfigStore（写 adapters.json），并通过 Gateway.PublishNotice 广播全局 EventNotice。
+	if err := term1.SaveIMChannel("main", "qq_main", map[string]string{
+		"type":       api.IMPlatformQQ,
+		"app_id":     "102000001",
+		"app_secret": "sec-demo",
+		"sandbox":    "false",
+	}, true); err != nil {
+		t.Fatalf("term1.SaveIMChannel: %v", err)
+	}
+	channels := term2.IMChannels("main")
+	if len(channels) != 1 || channels[0].Name != "qq_main" || channels[0].Account != "102000001" {
+		t.Fatalf("term2.IMChannels = %+v, want single qq_main", channels)
+	}
+	noticeDeadline := time.Now().Add(2 * time.Second)
+	sawIMNotice := false
+	for time.Now().Before(noticeDeadline) {
+		sseMu.Lock()
+		for _, ev := range rawEvents {
+			if ev.Type == api.EventNotice && ev.Notice != nil && ev.Notice.Code == api.NoticeCodeIMAdded && ev.Notice.Params["name"] == "qq_main" {
+				sawIMNotice = true
+				break
+			}
+		}
+		sseMu.Unlock()
+		if sawIMNotice {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawIMNotice {
+		t.Fatal("expected global EventNotice from adapter.ConfigStore on filtered SSE stream")
 	}
 
 	sseMu.Lock()

@@ -80,11 +80,10 @@ type Manager struct {
 	port            adapter.Port
 	channels        map[string]*boundChannel
 	boundAgents     map[string][]string
-	configPath      string
-	inboxDir        string
-	bindingsPath    string
-	parseAllowUsers func(data []byte) (map[string][]string, error)
-	httpClient      *http.Client
+	configPath   string
+	inboxDir     string
+	bindingsPath string
+	httpClient   *http.Client
 	retryBase       time.Duration
 
 	allowRefreshMu sync.Mutex
@@ -183,22 +182,21 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	m := &Manager{
-		port:            opts.Port,
-		channels:        channels,
-		boundAgents:     boundAgents,
-		configPath:      configPath,
-		inboxDir:        inboxDir,
-		bindingsPath:    bindingsPath,
-		parseAllowUsers: opts.ParseAllowUsers,
-		httpClient:      httpClient,
-		retryBase:       retryBase,
-		now:             nowFn,
-		hasConfigStat:   hasConfigStat,
-		lastConfigMod:   lastConfigMod,
-		lastConfigSize:  lastConfigSize,
-		replyBindings:   make(map[api.SessionKey]replyBinding),
-		turns:           make(map[string]*turnTracker),
-		dedupeSet:       make(map[string]struct{}),
+		port:           opts.Port,
+		channels:       channels,
+		boundAgents:    boundAgents,
+		configPath:     configPath,
+		inboxDir:       inboxDir,
+		bindingsPath:   bindingsPath,
+		httpClient:     httpClient,
+		retryBase:      retryBase,
+		now:            nowFn,
+		hasConfigStat:  hasConfigStat,
+		lastConfigMod:  lastConfigMod,
+		lastConfigSize: lastConfigSize,
+		replyBindings:  make(map[api.SessionKey]replyBinding),
+		turns:          make(map[string]*turnTracker),
+		dedupeSet:      make(map[string]struct{}),
 	}
 	m.loadPersistedBindings()
 	return m, nil
@@ -346,7 +344,7 @@ func (m *Manager) markSeenLocked(dedupeKey string) bool {
 }
 
 func (m *Manager) refreshAllowUsersIfChanged() {
-	if m.configPath == "" || m.parseAllowUsers == nil {
+	if m.configPath == "" {
 		return
 	}
 	m.allowRefreshMu.Lock()
@@ -365,7 +363,7 @@ func (m *Manager) refreshAllowUsersIfChanged() {
 		logx.Adapter().Warnf("im allow_users hot-reload read failed (%s): %v", m.configPath, err)
 		return
 	}
-	parsed, err := m.parseAllowUsers(data)
+	parsed, err := adapter.ParseIMAllowUsers(data)
 	if err != nil {
 		logx.Adapter().Warnf("im allow_users hot-reload skipped (invalid %s): %v", m.configPath, err)
 		return
@@ -463,7 +461,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		}
 		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
 		m.sendText(ctx, bc.ch, binding, fmt.Sprintf(
-			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 gateway.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
+			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 adapters.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
 			senderIDLabel(platform),
 			msg.SenderID,
 		))

@@ -59,30 +59,6 @@ func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool)
 	return formatModelFields(m), true
 }
 
-// ModelFields 返回指定 Agent 所属模型预设的 7 项表单字段；无缓存或文件时回退默认模板且不触盘写文件。
-func (s *ConfigStore) ModelFields(agentID string) map[string]string {
-	cfg := s.snapshotOrLoadRaw()
-	if cfg == nil {
-		cfg = DefaultGatewayConfig()
-	}
-
-	preset := defaultModelPresetFor(cfg.Models)
-	if targetID := strings.TrimSpace(agentID); targetID != "" {
-		if ag, ok := cfg.Agents[targetID]; ok && strings.TrimSpace(ag.Model) != "" {
-			preset = strings.TrimSpace(ag.Model)
-		}
-	}
-
-	m, ok := cfg.Models[preset]
-	if !ok && len(cfg.Models) > 0 {
-		m, ok = cfg.Models[defaultModelPresetFor(cfg.Models)]
-	}
-	if !ok {
-		m = defaultModelTemplate()
-	}
-	return formatModelFields(m)
-}
-
 type parsedModelFields struct {
 	model           string
 	baseURL         string

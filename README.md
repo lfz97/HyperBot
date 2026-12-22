@@ -26,17 +26,15 @@
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
+./HyperBot init    # 可选：交互式 CLI 初始化向导（配置首个模型、可选 IM 渠道与 serve.json，适合无头服务器）
 ./HyperBot serve   # 终端 1：启动常驻 Daemon
 ./HyperBot         # 终端 2：附着交互式 TUI 客户端
 ```
 
 首次启动初始化流程：
-1. Daemon 启动时自动在 `~/.hyperbot/`（可通过 `HYPERBOT_HOME` 环境变量自定义）下创建 `skills/`、`state/`、`cache/`、`logs/` 与 `serve.json`；TUI 附着时自动生成 `tui.json`（持久化客户端 `userid`）与独立日志 `logs/tui.log`。
-2. 若尚未存在 `~/.hyperbot/gateway.json`（或核心模型参数未配），TUI 附着后自动弹出 7 项模型配置页（`model` / `baseurl` / `apikey` / `apitype` / `contextwindow` / `reasoning_effort` / `vision`），保存后生成 `gateway.json`。
-3. 按已配置 Agent 数量路由首屏：
-   - **0 个 Agent**：进入创建引导页，输入名称创建首个 Agent（生成 `agents/<id>/agent.json`）并立即开始对话；
-   - **1 个 Agent**：直接进入对话界面；
-   - **≥ 2 个 Agent**：进入 Agent 选择器，选定后进入对应对话（按需惰性启动）。
+1. 运行 `./HyperBot init`（别名 `onboard`）或在终端中分别启动 `./HyperBot serve` 与 `./HyperBot`：Daemon 自动初始化 `~/.hyperbot/`（可通过 `HYPERBOT_HOME` 环境变量自定义）下的 `skills/`、`state/`、`cache/`、`logs/` 与 `serve.json`；TUI 附着时自动生成 `tui.json`（持久化客户端 `userid` 与最近使用的 `last_agent`）与独立日志 `logs/tui.log`。
+2. 若尚未配置可用模型（例如跳过 `HyperBot init` 直接启动），Daemon 仍正常进入就绪态；TUI 附着后会弹出可取消（`Esc` 关闭）的 `/model` 表单引导配置首个模型预设，保存后写入 `gateway.json` 并自动生成默认 `agents/main/agent.json`。
+3. 已有可用模型时不再弹出 0-Agent 命名弹窗或启动期多 Agent 选择器：若 `agents/` 下尚无任何 `agent.json`，自动创建默认 `main` Agent；存在多个 Agent 时直接进入 `tui.json` 记住的 `last_agent`（无记录或失效时回退 `main` / 首个 Agent），随时可通过 `/agent` 切换或新增 Agent。
 
 **常用操作**：
 
@@ -63,7 +61,7 @@ go build -o HyperBot ./cmd
 ~/.hyperbot/                             # 可通过 HYPERBOT_HOME 环境变量覆盖
 ├── gateway.json                         # 宿主配置：models 模型预设池 + channels + im_bindings + observability
 ├── serve.json                           # Daemon 固定监听地址与鉴权 Token（0600）
-├── tui.json                             # TUI 客户端标识（userid，0600）
+├── tui.json                             # TUI 客户端标识与偏好（userid / last_agent，0600）
 ├── USER.md                              # 全局用户画像（可选，Agent 无私有 USER.md 时回落读取）
 ├── skills/                              # 全局共享技能（SKILL.md）
 ├── state/                               # 运行态与机器维护状态（不手改、不可当缓存清理）
@@ -100,7 +98,7 @@ scp -r ~/.hyperbot user@host:~/
 
 ### 1. `gateway.json`（宿主模型池与可观测性）
 
-通过首次配置页或 `/model` 维护，也可手动编辑后执行 `/reload`（`observability` 段改动需重启进程生效）：
+通过 `./HyperBot init` 或 TUI `/model` 维护，也可手动编辑后执行 `/reload`（`observability` 段改动需重启进程生效）：
 
 ```json
 {

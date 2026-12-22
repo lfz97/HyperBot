@@ -58,7 +58,17 @@ func Boot() error {
 	remote.Start(ctx)
 	defer remote.Close()
 
-	tui.NewTui(remote, tui.WithUserID(tuiCfg.UserID)).Run()
+	tui.NewTui(
+		remote,
+		tui.WithUserID(tuiCfg.UserID),
+		tui.WithLastAgent(tuiCfg.LastAgent),
+		tui.WithOnAgentChange(func(agentID string) {
+			tuiCfg.LastAgent = agentID
+			if err := tui.SaveConfig(env.TUICfgPath, tuiCfg); err != nil {
+				logx.TUI().Warnf("persist last_agent (%s) failed: %v", agentID, err)
+			}
+		}),
+	).Run()
 	logx.TUI().Infof("tui detached: user=%s", tuiCfg.UserID)
 	return nil
 }

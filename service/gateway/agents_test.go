@@ -158,7 +158,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	gw := New(Options{Store: store, EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() }})
 	defer gw.Close()
 	if err := gw.Init(); err != nil {
-		t.Fatalf("Init with broken manifest must enter api.BootReady with empty catalog: %v", err)
+		t.Fatalf("Init with broken manifest must enter ready state with empty catalog: %v", err)
 	}
 	afterInit, _ := os.ReadFile(mainPath)
 	if string(afterInit) != brokenBody {
@@ -179,7 +179,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 		t.Fatalf("CreateAgent sibling touched broken main/agent.json: %q", afterValidCreate)
 	}
 
-	// 2. api.BootConfigNeeded 场景下经首次 UpdateConfig 保存时同样不能覆盖已存在的损坏 main/agent.json
+	// 2. 占位模型场景下经 SaveModelPreset 补全密钥时，同样不能覆盖已存在的损坏 main/agent.json
 	m.APIKey = PlaceholderAPIKey
 	cfg.Models[DefaultModelPreset] = m
 	writeGatewayJSONForTest(t, cfgPath, cfg)
@@ -192,14 +192,14 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	if err := gw2.Init(); err != nil {
 		t.Fatalf("Init partial config: %v", err)
 	}
-	if err := gw2.UpdateConfig("", map[string]string{
+	if err := gw2.SaveModelPreset("", DefaultModelPreset, map[string]string{
 		"model": "gpt-4o", "baseurl": "https://api.openai.com/v1", "apikey": "sk-fill", "apitype": "openai",
-	}); err != nil {
-		t.Fatalf("UpdateConfig with broken manifest must enter api.BootReady with warning: %v", err)
+	}, false); err != nil {
+		t.Fatalf("SaveModelPreset with broken manifest must succeed with warning: %v", err)
 	}
 	afterUpdate, _ := os.ReadFile(mainPath)
 	if string(afterUpdate) != brokenBody {
-		t.Fatalf("UpdateConfig overwrote user's broken agent.json: %q", afterUpdate)
+		t.Fatalf("SaveModelPreset overwrote user's broken agent.json: %q", afterUpdate)
 	}
 	if _, err := gw2.CreateAgent("Main"); err == nil {
 		t.Fatal("CreateAgent(\"Main\") must fail rather than overwrite existing broken agents/main/agent.json")

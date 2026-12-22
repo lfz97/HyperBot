@@ -211,6 +211,27 @@ func scanAgentsDir(configDir string, models map[string]config.Model) (map[string
 	return agents, warnings
 }
 
+// hasAnyAgentManifest 检查 <configDir>/agents/ 下是否已存在任意 agent.json（含损坏或非法目录名），
+// 用于确保自动初始化默认 main Agent 时绝不覆盖用户已有的目录或破损清单。
+func hasAnyAgentManifest(configDir string) bool {
+	if strings.TrimSpace(configDir) == "" {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(configDir, DefaultAgentsFolder))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(configDir, DefaultAgentsFolder, entry.Name(), DefaultAgentFile)); err == nil || !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
 func warnLogf(format string, args ...any) {
 	logx.Gateway().Warnf(format, args...)
 }

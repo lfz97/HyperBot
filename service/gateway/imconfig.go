@@ -197,6 +197,11 @@ func (s *ConfigStore) IMChannelFields(name string) (map[string]string, bool) {
 	return formatIMChannelFields(ch), true
 }
 
+// SaveIMChannel 校验并原子保存（新增或编辑）命名 IM 渠道配置，供 Gateway 与 init 命令共用。
+func (s *ConfigStore) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) (*GatewayConfig, string, string, error) {
+	return s.saveIMChannel(agentID, name, vals, isNew)
+}
+
 func (s *ConfigStore) saveIMChannel(agentID, name string, vals map[string]string, isNew bool) (*GatewayConfig, string, string, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, "", "", fmt.Errorf("gateway config path is not configured")

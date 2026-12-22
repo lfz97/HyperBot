@@ -86,3 +86,28 @@ func TestNewTuiUserIDOptionAndDefault(t *testing.T) {
 		t.Fatalf("explicit userID = %q, want trimmed uid-from-tui-json", explicit.userID)
 	}
 }
+
+func TestSaveConfigAndLastAgentPersistence(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".hyperbot", DefaultConfigFile)
+
+	cfg, err := LoadOrCreateConfig(path)
+	if err != nil {
+		t.Fatalf("LoadOrCreateConfig: %v", err)
+	}
+	if cfg.LastAgent != "" {
+		t.Fatalf("fresh LastAgent = %q, want empty", cfg.LastAgent)
+	}
+
+	cfg.LastAgent = "  ops  "
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	reloaded, err := LoadOrCreateConfig(path)
+	if err != nil {
+		t.Fatalf("reload after SaveConfig: %v", err)
+	}
+	if reloaded.UserID != cfg.UserID || reloaded.LastAgent != "ops" {
+		t.Fatalf("reloaded = %+v, want userid=%q last_agent=ops", reloaded, cfg.UserID)
+	}
+}

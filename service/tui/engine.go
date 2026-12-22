@@ -83,7 +83,7 @@ func (t *TUI) syncBootstrapMeta() api.BootstrapState {
 }
 
 func (t *TUI) recordBootstrapMeta(bs api.BootstrapState) {
-	if len(bs.Agents) > 0 || bs.State == api.BootReady {
+	if len(bs.Agents) > 0 || bs.Ready {
 		t.agents = bs.Agents
 		t.syncBottomAgent()
 	}
@@ -107,13 +107,6 @@ func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces, fromToggle bool) tea.Cmd 
 func (t *TUI) checkoutSessionCmd(tgt api.SessionKey) tea.Cmd {
 	return func() tea.Msg {
 		return sessionCheckedOutMsg{err: t.engine.CheckoutSession(tgt), target: tgt}
-	}
-}
-
-// updateConfigCmd 异步保存配置并触发网关启动或受影响 Agent 重建（属于慢操作）。
-func (t *TUI) updateConfigCmd(agentID string, vals map[string]string) tea.Cmd {
-	return func() tea.Msg {
-		return configAppliedMsg{err: t.engine.UpdateConfig(agentID, vals)}
 	}
 }
 

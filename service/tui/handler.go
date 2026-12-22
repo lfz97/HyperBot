@@ -43,6 +43,11 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 			t.recalcComponentSize()
 			return t, res.cmd
 		}
+		if !t.currentTarget().Valid() && !t.engine.Bootstrap().HasModels {
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeNoModelConfigured, nil)
+			t.openInitialModelSetup()
+			return t, nil
+		}
 		if t.engine.SubmitInput(t.currentTarget(), text) {
 			t.ta.Reset()
 		}

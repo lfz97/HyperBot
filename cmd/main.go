@@ -9,8 +9,9 @@ import (
 )
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: HyperBot [serve [--addr <host:port>] [--token <token>]]")
+	fmt.Fprintln(os.Stderr, "Usage: HyperBot [init | serve [--addr <host:port>] [--token <token>]]")
 	fmt.Fprintln(os.Stderr, "  (no args)                                 Attach interactive TUI client to running HyperBot serve daemon")
+	fmt.Fprintln(os.Stderr, "  init                                      Interactive first-time setup wizard (model, optional IM channel, serve.json)")
 	fmt.Fprintln(os.Stderr, "  serve [--addr <addr>] [--token <token>]   Start resident HyperBot daemon (Gateway + HTTP/SSE + IM adapters)")
 	fmt.Fprintln(os.Stderr, "  -h, --help                                Show this help message")
 	fmt.Fprintln(os.Stderr, "Environment:")
@@ -59,6 +60,17 @@ func main() {
 	switch {
 	case len(args) == 0:
 		err = boot.Boot()
+	case args[0] == "init" || args[0] == "onboard":
+		if len(args) == 2 && (args[1] == "-h" || args[1] == "--help" || args[1] == "help") {
+			printUsage()
+			return
+		}
+		if len(args) > 1 {
+			fmt.Fprintf(os.Stderr, "hyperbot: unknown init arguments %q\n", strings.Join(args[1:], " "))
+			printUsage()
+			os.Exit(2)
+		}
+		err = boot.BootInit()
 	case args[0] == "serve" || args[0] == "-serve" || args[0] == "--serve":
 		var opts boot.ServeOptions
 		opts, err = parseServeArgs(args[1:])

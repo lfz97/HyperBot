@@ -15,25 +15,21 @@ const (
 
 	agentMinTextW    = 20
 	agentTitleSwitch = "Switch Agent  (↑/↓ select · enter switch · esc cancel)"
-	agentTitleBoot   = "Select Agent  (↑/↓ select · enter start · esc quit)"
 	agentAddLabel    = "+ Add agent"
 )
 
-// agentList 管理启动时与运行期 /agent 选择与新增入口浮层的状态与渲染。
+// agentList 管理运行期 /agent 选择与新增入口浮层的状态与渲染。
 type agentList struct {
 	items         []api.AgentSummary
 	currentID     string
 	visible       bool
 	visibleAtomic atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
-	dismissible   bool
-	scrollList    // index 0..len(items)-1 为已有 Agent，len(items) 为 "+ Add agent"
+	scrollList                // index 0..len(items)-1 为已有 Agent，len(items) 为 "+ Add agent"
 }
 
 func newAgentList() *agentList { return &agentList{scrollList: newScrollList()} }
 
 func (a *agentList) isVisible() bool { return a.visible }
-
-func (a *agentList) isDismissible() bool { return a.dismissible }
 
 func (a *agentList) boxSize() (int, int) { return agentBoxWidth, agentBoxHeight }
 
@@ -48,15 +44,10 @@ func (a *agentList) rowCount() int { return len(a.items) + 1 }
 
 func (a *agentList) isAddSelected() bool { return a.index == len(a.items) }
 
-// openStartupAgentPicker 在首次就绪且配置了多组或具名 Agent 时打开不可取消的选择浮层。
-func (t *TUI) openStartupAgentPicker() {
-	t.agentList.open(t.agents, "", false)
-}
-
 // openAgentPicker 拉取最新 Agent 列表并打开运行期切换/新增浮层（裸 /agent）。
 func (t *TUI) openAgentPicker() {
 	t.syncBootstrapMeta()
-	t.agentList.open(t.agents, t.currentTarget().AgentID, true)
+	t.agentList.open(t.agents, t.currentTarget().AgentID)
 }
 
 func (t *TUI) hasAgent(agentID string) bool {
@@ -133,15 +124,12 @@ func (t *TUI) switchAgentByID(agentID string) bool {
 	return true
 }
 
-// handleKey 模态处理 /agent 浮层的选择、确认、新增与退出/取消按键。
+// handleKey 模态处理 /agent 浮层的选择、确认、新增与取消按键。
 func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.String() {
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		if !a.dismissible {
-			return t, tea.Quit
-		}
 		a.setVisible(false)
 		return t, nil
 	case "down":
@@ -152,9 +140,8 @@ func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return t, nil
 	case "enter":
 		if a.isAddSelected() {
-			dismissible := a.dismissible
 			a.setVisible(false)
-			t.agentCreate.open(dismissible, true)
+			t.agentCreate.open(true)
 			return t, nil
 		}
 		if id, ok := a.selectedID(); ok {
@@ -172,10 +159,9 @@ func (a *agentList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 	return t, nil
 }
 
-func (a *agentList) open(items []api.AgentSummary, currentID string, dismissible bool) {
+func (a *agentList) open(items []api.AgentSummary, currentID string) {
 	a.items = append([]api.AgentSummary(nil), items...)
 	a.currentID = currentID
-	a.dismissible = dismissible
 	a.index = 0
 	focusID := currentID
 	for i, it := range a.items {
@@ -223,10 +209,6 @@ func (a *agentList) selectedID() (string, bool) {
 func (a *agentList) View(termWidth, termHeight int) string {
 	textW, textH := modalTextBounds(agentBoxWidth, agentBoxHeight, agentMinTextW, termWidth, termHeight)
 
-	title := agentTitleBoot
-	if a.dismissible {
-		title = agentTitleSwitch
-	}
 	// 行数：Agent 行 + (有 Agent 时 1 空行) + "+ Add agent" 行 + 标题与空行
 	extraSep := 0
 	if len(a.items) > 0 {
@@ -237,7 +219,7 @@ func (a *agentList) View(termWidth, termHeight int) string {
 	if a.isAddSelected() {
 		focusLine = len(a.items) + extraSep + titleHeight
 	}
-	content := title + strings.Repeat("\n", titleHeight) + a.renderItems(textW)
+	content := agentTitleSwitch + strings.Repeat("\n", titleHeight) + a.renderItems(textW)
 	return a.renderViewport(textW, textH, contentH, focusLine, content)
 }
 

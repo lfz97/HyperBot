@@ -10,12 +10,13 @@ import (
 	"github.com/google/uuid"
 )
 
-// DefaultConfigFile 是 TUI 客户端持久化的配置文件名（位于 <ConfigDir>/tui.json）。
+// DefaultConfigFile 是 TUI 客户端持久化的配置文件名（位于 <HYPERBOT_HOME>/tui.json）。
 const DefaultConfigFile = "tui.json"
 
-// Config 描述 TUI 客户端自身的身份配置，与服务端 gateway.json 解耦。
+// Config 描述 TUI 客户端自身的身份与会话偏好配置，与服务端 gateway.json 解耦。
 type Config struct {
-	UserID string `json:"userid"`
+	UserID    string `json:"userid"`
+	LastAgent string `json:"last_agent,omitempty"`
 }
 
 // LoadOrCreateConfig 加载指定路径的 tui.json；文件缺失或 userid 为空时自动生成 UUID 并原子写盘。
@@ -33,6 +34,7 @@ func LoadOrCreateConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("parse tui config %s: %w", path, err)
 		}
 		cfg.UserID = strings.TrimSpace(cfg.UserID)
+		cfg.LastAgent = strings.TrimSpace(cfg.LastAgent)
 		if cfg.UserID != "" {
 			return cfg, nil
 		}
@@ -45,6 +47,20 @@ func LoadOrCreateConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// SaveConfig 原子写回 TUI 客户端配置（如更新 last_agent）。
+func SaveConfig(path string, cfg Config) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fmt.Errorf("tui config path is required")
+	}
+	cfg.UserID = strings.TrimSpace(cfg.UserID)
+	cfg.LastAgent = strings.TrimSpace(cfg.LastAgent)
+	if cfg.UserID == "" {
+		return fmt.Errorf("tui config userid is required")
+	}
+	return writeTUIConfigAtomic(path, cfg)
 }
 
 func writeTUIConfigAtomic(path string, cfg Config) error {

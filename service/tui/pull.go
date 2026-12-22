@@ -14,24 +14,22 @@ const (
 
 // pullState 保存 pull 链私有状态，仅在串行执行的 pullCmd goroutine 中读写。
 type pullState struct {
-	lastCompose    time.Time
-	composedWidth  int             // 0 表示尚未排版，宽度变化时强制重组
-	target         api.SessionKey  // 本帧起始的目标快照，整帧共用避免混会话
-	lastTarget     api.SessionKey  // 上一帧目标，变化时作废横幅
-	bannerInfo     api.StartupInfo // 保留结构化数据以便 resize 时重排
-	banner         string
-	bannerDone     bool
-	bootDone       bool   // 离开 booting 态后停拉首次启动状态
-	bootConfigSent bool   // 首次配置页只开一次：bootField 是命令而非幂等状态，重发会重置用户输入
-	bootPickSent   bool   // 启动多 Agent 选择只触发一次，避免后续帧覆盖光标
-	bootCreateSent bool   // 0-Agent 引导创建页只触发一次，避免后续帧重置用户输入
-	lastRunning    bool   // 上一帧运行态，用于运行结束（running -> idle）时刷新横幅
-	seenBannerGen  uint64 // 已应用的横幅代次（如 /model 保存后触发刷新）
-	view           string
-	spans          []blockSpan
-	todo           string
-	expandVer      uint64 // 本次重组起点的展开版本
-	width          int
+	lastCompose       time.Time
+	composedWidth     int             // 0 表示尚未排版，宽度变化时强制重组
+	target            api.SessionKey  // 本帧起始的目标快照，整帧共用避免混会话
+	lastTarget        api.SessionKey  // 上一帧目标，变化时作废横幅
+	bannerInfo        api.StartupInfo // 保留结构化数据以便 resize 时重排
+	banner            string
+	bannerDone        bool
+	bootDone          bool   // 网关首次就绪后停拉全量启动态（直至目标建立）
+	bootModelPrompted bool   // 无可用模型时仅自动打开一次 /model 表单，避免每帧重发覆盖输入
+	lastRunning       bool   // 上一帧运行态，用于运行结束（running -> idle）时刷新横幅
+	seenBannerGen     uint64 // 已应用的横幅代次（如 /model 保存后触发刷新）
+	view              string
+	spans             []blockSpan
+	todo              string
+	expandVer         uint64 // 本次重组起点的展开版本
+	width             int
 }
 
 func newPullState() *pullState {
@@ -103,42 +101,21 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	notice := t.fetchNotice(st.target, rs.Running, w)
 	queued := renderQueuedBar(t.engine.Queued(st.target), w)
 
-	// 启动后轮询网关启动态，离开 booting 态且本地目标已建立即停止；config 态触发首次配置页，
-	// ready 态把默认 Agent 交给事件循环建立首个视图目标，UserID 由 TUI 自身持有（首次配置保存后同样走这条路）。
-	var bootField map[string]string
+	// 启动后读取网关就绪态：有 Agent 直接按 last_agent -> main -> 首个建立视图目标；
+	// 尚无可用模型时自动弹出一次可取消的 /model 表单引导配置。
 	var bootAgent string
-	var bootNeedsPick bool
-	var bootCreateAgent bool
+	var bootPromptModel bool
 	var agents []api.AgentSummary
 	if !st.bootDone || !st.target.Valid() {
-		if bs := t.engine.Bootstrap(); bs.State != "" && bs.State != api.BootBooting {
+		if bs := t.engine.Bootstrap(); bs.Ready {
 			st.bootDone = true
 			agents = bs.Agents
-			switch bs.State {
-			case api.BootConfigNeeded:
-				// 只发一次：applyFrame 收到 bootField 会调 cfgPage.open()，
-				// 每帧重发会把焦点与已输入内容重置回预填值（用户无法打字/选择）。
-				if !st.bootConfigSent {
-					if cs := t.engine.ConfigState(""); cs.Fields != nil {
-						bootField = cs.Fields
-						st.bootConfigSent = true
-					}
-				}
-			case api.BootReady:
-				switch len(bs.Agents) {
-				case 0:
-					if !st.bootCreateSent {
-						bootCreateAgent = true
-						st.bootCreateSent = true
-					}
-				case 1:
-					bootAgent = bs.Agents[0].ID
-				default:
-					if !st.bootPickSent {
-						bootNeedsPick = true
-						st.bootPickSent = true
-					}
-				}
+			if !bs.HasModels && !st.bootModelPrompted {
+				bootPromptModel = true
+				st.bootModelPrompted = true
+			}
+			if len(bs.Agents) > 0 && !st.target.Valid() {
+				bootAgent = selectInitialAgentFrom(bs.Agents, t.preferredAgent)
 			}
 		}
 	} else if t.agentList.isVisibleAtomic() {
@@ -155,10 +132,8 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		queued:          queued,
 		notice:          notice,
 		running:         rs.Running,
-		bootField:       bootField,
 		bootAgent:       bootAgent,
-		bootNeedsPick:   bootNeedsPick,
-		bootCreateAgent: bootCreateAgent,
+		bootPromptModel: bootPromptModel,
 		agents:          agents,
 	}, true
 }

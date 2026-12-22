@@ -33,8 +33,6 @@ func newModelList() *modelList { return &modelList{scrollList: newScrollList()} 
 
 func (m *modelList) isVisible() bool { return m.visible }
 
-func (m *modelList) isDismissible() bool { return true }
-
 func (m *modelList) boxSize() (int, int) { return modelBoxWidth, modelBoxHeight }
 
 func (m *modelList) rowCount() int { return len(m.items) + 1 }

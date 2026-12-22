@@ -33,8 +33,6 @@ func newResumeList() *resumeList { return &resumeList{scrollList: newScrollList(
 
 func (r *resumeList) isVisible() bool { return r.visible }
 
-func (r *resumeList) isDismissible() bool { return true }
-
 func (r *resumeList) boxSize() (int, int) { return resumeBoxWidth, resumeBoxHeight }
 
 // handleKey 模态处理 /resume 弹框的选择、确认与取消按键。

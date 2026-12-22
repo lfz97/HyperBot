@@ -273,8 +273,9 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	// 1. 单 Agent 启动经 pullOnce -> applyFrame 自动选中并同步高亮徽章
 	singleFake := &fakeView{
 		bootstrap: &api.BootstrapState{
-			State:  api.BootReady,
-			Agents: []api.AgentSummary{{ID: "solo", Name: "Solo Bot", Model: "default"}},
+			Ready:     true,
+			HasModels: true,
+			Agents:    []api.AgentSummary{{ID: "solo", Name: "Solo Bot", Model: "default"}},
 		},
 	}
 	tu := NewTui(singleFake)
@@ -310,7 +311,8 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 
 	// 2. 切换 Agent、重载改名、无展示名回退 agentID 及清空目标
 	tu.recordBootstrapMeta(api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default"},
 			{ID: "ops", Name: "Ops Bot", Model: "default"},
@@ -328,7 +330,8 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	}
 
 	tu.recordBootstrapMeta(api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default"},
 			{ID: "ops", Name: "Ops Renamed", Model: "default"},

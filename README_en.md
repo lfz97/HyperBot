@@ -25,17 +25,15 @@ A terminal-native multi-agent AI assistant supporting OpenAI / Anthropic models,
 git clone https://github.com/lfz97/HyperBot.git
 cd HyperBot
 go build -o HyperBot ./cmd
+./HyperBot init    # Optional: interactive CLI setup wizard (model, optional IM channel, serve.json — great for headless servers)
 ./HyperBot serve   # Terminal 1: start resident daemon
 ./HyperBot         # Terminal 2: attach interactive TUI client
 ```
 
 First-run startup flow:
-1. Starting `HyperBot serve` initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `serve.json`; attaching `HyperBot` creates `tui.json` (client `userid` UUID) and isolated `logs/tui.log`.
-2. If `~/.hyperbot/gateway.json` is missing or its default model settings are incomplete, the attached TUI opens the 7-field configuration form (`model`, `baseurl`, `apikey`, `apitype`, `contextwindow`, `reasoning_effort`, `vision`) to write `gateway.json`.
-3. Routes based on discovered agents:
-   - **0 agents**: opens the agent creation screen (`agents/<id>/agent.json`) and enters chat immediately;
-   - **1 agent**: opens directly into that agent;
-   - **≥ 2 agents**: opens the agent picker so you choose which agent to enter (started lazily on demand).
+1. Run `./HyperBot init` (alias `onboard`) or start `./HyperBot serve` + `./HyperBot`: the daemon initializes `~/.hyperbot/` (overrideable via `HYPERBOT_HOME`) with `skills/`, `state/`, `cache/`, `logs/`, and `serve.json`; attaching `HyperBot` creates `tui.json` (persisting client `userid` and `last_agent`) and isolated `logs/tui.log`.
+2. If no model is configured yet (e.g. skipping `HyperBot init`), the daemon still boots directly into the ready state; the attached TUI opens the dismissible `/model` form (`Esc` to close) to configure your first preset, writing `gateway.json` and automatically creating the default `agents/main/agent.json`.
+3. Once a valid model exists, there is no forced 0-agent naming modal or startup multi-agent picker: if no `agent.json` exists under `agents/`, a default `main` agent is created automatically; with multiple agents, the TUI enters the remembered `last_agent` from `tui.json` (falling back to `main`, then the first available agent), and you can switch or add agents anytime via `/agent`.
 
 **Controls**:
 
@@ -62,7 +60,7 @@ Single-root organization: defaults to `~/.hyperbot/` (overrideable via `HYPERBOT
 ~/.hyperbot/                             # Overrideable via HYPERBOT_HOME
 ├── gateway.json                         # Host settings: models presets + channels + im_bindings + observability
 ├── serve.json                           # Persistent daemon listen addr & bearer token (0600)
-├── tui.json                             # TUI client identity (userid, 0600)
+├── tui.json                             # TUI client identity & prefs (userid / last_agent, 0600)
 ├── USER.md                              # Global user profile (fallback when agent lacks USER.md)
 ├── skills/                              # Shared skills (SKILL.md)
 ├── state/                               # Machine-managed runtime & persistent state
@@ -99,7 +97,7 @@ scp -r ~/.hyperbot user@host:~/
 
 ### 1. `.hyperbot/gateway.json` (Host models & observability)
 
-Managed via the first-run setup / `/model` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
+Managed via `./HyperBot init` or the TUI `/model` overlay, or edited manually followed by `/reload` (changes to `observability` require restarting the process):
 
 ```json
 {

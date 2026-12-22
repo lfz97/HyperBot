@@ -16,17 +16,42 @@ func (t *TUI) currentTarget() api.SessionKey {
 	return api.SessionKey{}
 }
 
-// setTarget 切换视图目标并记住该 Agent 的会话游标（切走再切回可无缝续上）。
-// 仅在事件循环内调用：cursor 是事件循环私有状态。
+// setTarget 切换视图目标、记住该 Agent 的会话游标并在 Agent 变更时通知持久化回调（last_agent）。
+// 仅在事件循环内调用：cursor 与 lastSavedAgent 是事件循环私有状态。
 func (t *TUI) setTarget(tgt api.SessionKey) {
 	if tgt.Valid() {
 		if t.cursor == nil {
 			t.cursor = make(map[string]string)
 		}
 		t.cursor[tgt.AgentID] = tgt.SessionID
+		if t.onAgentChange != nil && tgt.AgentID != t.lastSavedAgent {
+			t.lastSavedAgent = tgt.AgentID
+			t.onAgentChange(tgt.AgentID)
+		}
 	}
 	t.target.Store(&tgt)
 	t.syncBottomAgent()
+}
+
+// selectInitialAgentFrom 按优先序选择启动默认 Agent：tui.json 记住的 preferred -> "main" -> 首个可用 Agent。
+func selectInitialAgentFrom(agents []api.AgentSummary, preferred string) string {
+	if len(agents) == 0 {
+		return ""
+	}
+	preferred = strings.TrimSpace(preferred)
+	if preferred != "" {
+		for _, a := range agents {
+			if a.ID == preferred {
+				return a.ID
+			}
+		}
+	}
+	for _, a := range agents {
+		if a.ID == "main" {
+			return a.ID
+		}
+	}
+	return agents[0].ID
 }
 
 // currentAgentLabel 返回当前选中 Agent 的展示名（未配置展示名时回退 agentID）。

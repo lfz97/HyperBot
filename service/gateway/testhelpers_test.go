@@ -263,8 +263,7 @@ func (v testView) Todo() []api.TodoItem {
 func (v testView) Queued() []string {
 	return v.gw.Queued(v.key)
 }
-func (v testView) ConfigState() api.ConfigState { return v.gw.ConfigState(v.key.AgentID) }
-func (v testView) SkillItems() []api.SkillItem  { return v.gw.SkillItems(v.key.AgentID) }
+func (v testView) SkillItems() []api.SkillItem { return v.gw.SkillItems(v.key.AgentID) }
 func (v testView) StartupInfo() (api.StartupInfo, bool) {
 	return v.gw.StartupInfo(v.key.AgentID, v.key.SessionID)
 }
@@ -293,9 +292,6 @@ func (v testView) ClearRecords() bool {
 func (v testView) StartGoal(objective string) error {
 	return v.gw.StartGoal(v.key, objective)
 }
-func (v testView) UpdateConfig(vals map[string]string) error {
-	return v.gw.UpdateConfig(v.key.AgentID, vals)
-}
 func (v testView) CheckoutSession(id string) error {
 	k := v.key
 	k.SessionID = id
@@ -323,12 +319,6 @@ func readNotice(t *testing.T, v testView) api.Notice {
 func readRunState(t *testing.T, v testView) api.RunState {
 	t.Helper()
 	return v.RunState()
-}
-
-func readConfigState(t *testing.T, v testView) (string, map[string]string) {
-	t.Helper()
-	cs := v.ConfigState()
-	return cs.State, cs.Fields
 }
 
 func waitKeyIdle(t *testing.T, gw *Gateway, key api.SessionKey) {

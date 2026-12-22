@@ -46,8 +46,11 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 		t.Fatalf("Init must be lazy and not start engine, got %d calls", fe.startCalls)
 	}
 	v := openTestView(gw, "sess-boot")
-	if state, fields := readConfigState(t, v); state != api.BootReady || fields["model"] != "test-model" {
-		t.Fatalf("ConfigJSON = (%q, %+v), want ready/test-model", state, fields)
+	if bs := gw.Bootstrap(); !bs.Ready || !bs.HasModels || len(bs.Agents) != 1 {
+		t.Fatalf("Bootstrap() = %+v, want Ready=true HasModels=true 1 agent", bs)
+	}
+	if fields, ok := gw.ModelPresetFields(DefaultModelPreset); !ok || fields["model"] != "test-model" {
+		t.Fatalf("ModelPresetFields = (%+v, %v), want test-model", fields, ok)
 	}
 	if n := readNotice(t, v); n.Code != "obs_enabled" {
 		t.Fatalf("Init notice = %+v, want obs_enabled", n)
@@ -64,7 +67,7 @@ func TestGatewayInitReadyAndStartupInfo(t *testing.T) {
 	}
 }
 
-func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
+func TestGatewayInitEmptyConfigAndFirstModelSaveAutoMain(t *testing.T) {
 	fe := newFakeEngine()
 	gw, cfgPath := newSingleFakeGateway(t, fe, false, func(o *Options) {
 		o.InitialNotices = []engine.Notice{{
@@ -81,26 +84,33 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 	if fe.startCalls != 0 {
 		t.Fatalf("Start must not be called when config missing, got %d calls", fe.startCalls)
 	}
-	state, fields := readConfigState(t, v)
-	if state != api.BootConfigNeeded || fields["model"] == "" || fields["vision"] != "false" {
-		t.Fatalf("first startup = (%q, %+v)", state, fields)
+	bs := gw.Bootstrap()
+	if !bs.Ready || bs.HasModels || len(bs.Agents) != 0 {
+		t.Fatalf("first startup Bootstrap() = %+v, want Ready=true HasModels=false Agents=[]", bs)
 	}
 	if _, ok := v.StartupInfo(); ok {
-		t.Fatal("StartupInfo must be false before config applied")
+		t.Fatal("StartupInfo must be false before any model/agent configured")
+	}
+	// 无模型时 SubmitInput 直接拒绝并提示 no_model_configured，不启动引擎
+	if v.SubmitInput("hello") {
+		t.Fatal("SubmitInput must be rejected when no models are configured")
+	}
+	if n := readNotice(t, v); n.Code != api.NoticeCodeNoModelConfigured {
+		t.Fatalf("unconfigured Submit notice = %+v, want %q", n, api.NoticeCodeNoModelConfigured)
 	}
 
-	// 1. UpdateConfig 校验失败：返回错误供界面重试，不写盘。
-	if err := v.UpdateConfig(map[string]string{"model": ""}); err == nil {
-		t.Fatal("expected save config error")
+	// 1. SaveModelPreset 校验失败：返回错误供界面重试，不写盘。
+	if err := gw.SaveModelPreset("", DefaultModelPreset, map[string]string{"model": ""}, true); err == nil {
+		t.Fatal("expected save model error")
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("failed UpdateConfig must not touch disk, stat err = %v", err)
+		t.Fatalf("failed SaveModelPreset must not touch disk, stat err = %v", err)
 	}
-	if state, _ := readConfigState(t, v); state != api.BootConfigNeeded {
-		t.Fatalf("state after failed save = %q, want config", state)
+	if bs := gw.Bootstrap(); bs.HasModels {
+		t.Fatalf("HasModels after failed save = true, want false")
 	}
 
-	// 2. 占位 APIKey（仍不满足就绪条件）：停留在配置页，可直接覆盖修正重试。
+	// 2. 占位 APIKey：校验拒绝且不写盘。
 	placeholderVals := map[string]string{
 		"model":            "bad-model",
 		"baseurl":          "https://api.example.com",
@@ -110,14 +120,14 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 		"reasoning_effort": "low",
 		"vision":           "false",
 	}
-	if err := v.UpdateConfig(placeholderVals); err == nil {
+	if err := gw.SaveModelPreset("", DefaultModelPreset, placeholderVals, true); err == nil {
 		t.Fatal("expected placeholder apikey error")
 	}
-	if state, _ := readConfigState(t, v); state != api.BootConfigNeeded {
-		t.Fatalf("state after placeholder apikey = %q, want config", state)
+	if bs := gw.Bootstrap(); bs.HasModels {
+		t.Fatalf("HasModels after placeholder apikey = true, want false")
 	}
 
-	// 3. 修正后覆盖保存并重试成功（loadAgents 仅完成登记，不提前触发 Engine.Start）
+	// 3. 保存首个有效模型预设：自动创建默认 main Agent 并保持惰性（不提前触发 Engine.Start）
 	fe.startErr = nil
 	fe.startInfo = engine.RuntimeInfo{Model: "fixed-model", ContextWindow: 128000}
 	fe.startNotices = []engine.Notice{{Kind: engine.NoticeSuccess, Code: "boot_ready", SetAt: time.Now()}}
@@ -130,85 +140,26 @@ func TestGatewayInitFirstConfigAndRetryableApply(t *testing.T) {
 		"reasoning_effort": "high",
 		"vision":           "true",
 	}
-	if err := v.UpdateConfig(fixedVals); err != nil {
-		t.Fatalf("retry UpdateConfig: %v", err)
+	if err := gw.SaveModelPreset("", DefaultModelPreset, fixedVals, true); err != nil {
+		t.Fatalf("SaveModelPreset(first): %v", err)
 	}
 	if fe.startCalls != 0 {
-		t.Fatalf("UpdateConfig must use lazy loadAgents without starting engine, got %d calls", fe.startCalls)
+		t.Fatalf("SaveModelPreset must register lazily without starting engine, got %d calls", fe.startCalls)
 	}
-	if state, fields := readConfigState(t, v); state != api.BootReady || fields["model"] != "fixed-model" {
-		t.Fatalf("state after retry = (%q, %+v)", state, fields)
+	bs = gw.Bootstrap()
+	if !bs.Ready || !bs.HasModels || len(bs.Agents) != 1 || bs.Agents[0].ID != testAgentID || bs.Agents[0].Name != DefaultAgentName {
+		t.Fatalf("after first model save Bootstrap() = %+v, want auto-created main agent", bs)
 	}
-	bs := gw.Bootstrap()
-	if len(bs.Agents) != 0 {
-		t.Fatalf("after first config save must wait for explicit agent creation, got %+v", bs)
+	if fields, ok := gw.ModelPresetFields(DefaultModelPreset); !ok || fields["model"] != "fixed-model" {
+		t.Fatalf("ModelPresetFields after save = (%+v, %v)", fields, ok)
 	}
-	if createdID, err := gw.CreateAgent("Main"); err != nil || createdID != testAgentID {
-		t.Fatalf("CreateAgent(\"Main\") = (%q, %v), want %q", createdID, err, testAgentID)
-	}
-	if fe.startCalls != 0 {
-		t.Fatalf("CreateAgent must register lazily without starting engine, got %d calls", fe.startCalls)
-	}
-	// 创建首个 Agent 后由客户端建立会话，首次轮询 StartupInfo 触发懒启动
+	// 首次轮询 StartupInfo 触发 main 懒启动
 	v = v.newSession("sess-first")
 	if info, ok := waitStartupInfo(t, v); !ok || info.Model != "fixed-model" {
 		t.Fatalf("StartupInfo = (%+v, %v)", info, ok)
 	}
 	if fe.startCalls != 1 {
 		t.Fatalf("startCalls after StartupInfo = %d, want 1", fe.startCalls)
-	}
-}
-
-func TestGatewayRuntimeUpdateConfigRejectedDirectingToModel(t *testing.T) {
-	fe := newFakeEngine()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	fe.runHandler = func(context.Context, engine.TurnRequest, engine.EngineSink) engine.TurnOutcome {
-		close(entered)
-		<-release
-		return engine.TurnOutcomeCompleted
-	}
-
-	cfg := newTestGatewayConfig()
-	m := cfg.Models[DefaultModelPreset]
-	m.APIKey = "sk-test"
-	cfg.Models[DefaultModelPreset] = m
-	store, _ := newTestConfigStore(t, cfg)
-	gw := New(Options{
-		Store:         store,
-		EngineFactory: func(string, EngineOptions) Engine { return fe },
-	})
-	defer gw.Close()
-	if err := gw.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	v := openTestView(gw, "sess-config")
-	if !v.SubmitInput("hello") {
-		t.Fatal("SubmitInput failed")
-	}
-	<-entered
-
-	vals := map[string]string{
-		"model":   "refreshed-model",
-		"baseurl": "https://refreshed.example.com",
-		"apikey":  "sk-new",
-		"apitype": "anthropic",
-	}
-	// 运行期不再接受旧 UpdateConfig，必须明确拒绝并引导到 /model，且无论运行还是空闲都不改动磁盘配置。
-	if err := v.UpdateConfig(vals); err == nil || !strings.Contains(err.Error(), "/model") {
-		t.Fatalf("runtime UpdateConfig error = %v, want error directing to /model", err)
-	}
-	close(release)
-	waitRoomIdle(t, gw, "sess-config")
-
-	if err := v.UpdateConfig(vals); err == nil || !strings.Contains(err.Error(), "/model") {
-		t.Fatalf("idle runtime UpdateConfig error = %v, want error directing to /model", err)
-	}
-	if _, sh := fakeStats(fe); sh != 0 {
-		t.Fatalf("rejected UpdateConfig must not shut down engine, got %d", sh)
-	}
-	if state, fields := readConfigState(t, v); state != api.BootReady || fields["model"] == "refreshed-model" {
-		t.Fatalf("rejected UpdateConfig must not mutate disk config: state=%q model=%q", state, fields["model"])
 	}
 }
 
@@ -254,8 +205,8 @@ func TestGatewayAndRealEngineIntegrationSmoke(t *testing.T) {
 	if got := v.SkillItems(); len(got) != 0 {
 		t.Fatalf("SkillItems before Init = %+v, want empty", got)
 	}
-	if err := v.UpdateConfig(map[string]string{}); err == nil {
-		t.Fatal("UpdateConfig in api.BootBooting state must fail")
+	if bs := gw.Bootstrap(); bs.Ready {
+		t.Fatalf("Bootstrap().Ready before Init = true, want false")
 	}
 }
 
@@ -463,8 +414,8 @@ func TestBootstrapExposesDefaultsAndAgents(t *testing.T) {
 	}
 
 	bs := gw.Bootstrap()
-	if bs.State != api.BootReady {
-		t.Fatalf("bootstrap = %+v, want ready", bs)
+	if !bs.Ready || !bs.HasModels {
+		t.Fatalf("bootstrap = %+v, want Ready=true HasModels=true", bs)
 	}
 	if len(bs.Agents) != 2 || bs.Agents[0].ID != testAgentID || bs.Agents[0].Name != "HyperBot" || bs.Agents[0].Running ||
 		bs.Agents[1].ID != "ops" || bs.Agents[1].Name != "OpsBot" || bs.Agents[1].Running {
@@ -531,8 +482,8 @@ func TestBootstrapReportsAgentRunningState(t *testing.T) {
 	t.Fatalf("ops still reported running after turn completion: %+v", gw.Bootstrap())
 }
 
-func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
-	// 1. 磁盘已有 gateway.json 但缺少 apikey：进 api.BootConfigNeeded 并预填已有字段（apikey 留空防误提交）
+func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
+	// 1. 磁盘已有 gateway.json 但缺少 apikey：Ready=true, HasModels=false，ModelPresetFields 预填已有字段（apikey 留空）
 	dir1 := t.TempDir()
 	cfgPath1 := filepath.Join(dir1, DefaultConfigFolder, DefaultConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath1), 0o755); err != nil {
@@ -549,13 +500,16 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 	if err := gw1.Init(); err != nil {
 		t.Fatalf("Init partial: %v", err)
 	}
-	cs := gw1.ConfigState("")
-	if cs.State != api.BootConfigNeeded || cs.Fields["model"] != "gpt-4o" || cs.Fields["apikey"] != "" {
-		t.Fatalf("unexpected partial ConfigState: %+v", cs)
+	if bs1 := gw1.Bootstrap(); !bs1.Ready || bs1.HasModels || len(bs1.Agents) != 0 {
+		t.Fatalf("partial Bootstrap = %+v, want Ready=true HasModels=false Agents=[]", bs1)
+	}
+	fields, ok := gw1.ModelPresetFields(DefaultModelPreset)
+	if !ok || fields["model"] != "gpt-4o" || fields["apikey"] != "" {
+		t.Fatalf("unexpected partial ModelPresetFields: (%+v, %v)", fields, ok)
 	}
 
-	// 通过 UpdateConfig 补全 apikey 后以空 Agent 清单进入 api.BootReady，待客户端显式 CreateAgent
-	if err := gw1.UpdateConfig("", map[string]string{
+	// 通过 SaveModelPreset 补全 apikey 后自动创建默认 main Agent，且仍可显式 CreateAgent 追加新 Agent
+	if err := gw1.SaveModelPreset("", DefaultModelPreset, map[string]string{
 		"model":            "gpt-4o",
 		"baseurl":          "https://api.openai.com/v1",
 		"apikey":           "sk-filled",
@@ -563,23 +517,23 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 		"contextwindow":    "128000",
 		"reasoning_effort": "",
 		"vision":           "true",
-	}); err != nil {
-		t.Fatalf("UpdateConfig: %v", err)
+	}, false); err != nil {
+		t.Fatalf("SaveModelPreset: %v", err)
 	}
 	bs1 := gw1.Bootstrap()
-	if bs1.State != api.BootReady || len(bs1.Agents) != 0 {
-		t.Fatalf("after filling empty-agent config = %+v, want ready with 0 agents", bs1)
+	if !bs1.Ready || !bs1.HasModels || len(bs1.Agents) != 1 || bs1.Agents[0].ID != DefaultAgentID {
+		t.Fatalf("after filling partial config = %+v, want auto-created main agent", bs1)
 	}
 	createdID, err := gw1.CreateAgent("Research Bot")
 	if err != nil || createdID != "research-bot" {
 		t.Fatalf("CreateAgent(\"Research Bot\") = (%q, %v), want research-bot", createdID, err)
 	}
 	bs1 = gw1.Bootstrap()
-	if len(bs1.Agents) != 1 || bs1.Agents[0].ID != "research-bot" || bs1.Agents[0].Name != "Research Bot" {
+	if len(bs1.Agents) != 2 || bs1.Agents[0].ID != DefaultAgentID || bs1.Agents[1].ID != "research-bot" {
 		t.Fatalf("after CreateAgent bootstrap = %+v", bs1)
 	}
 
-	// 2. 磁盘模型已配全但 agents/ 目录为空：保持 0 Agent Ready（不写 main），随后用非 ASCII 名称创建兜底 ID 且保持惰性
+	// 2. 磁盘模型已配全但 agents/ 目录为空：自动落盘 agents/main/agent.json，随后仍可用非 ASCII 名称创建额外 Agent 且保持惰性
 	dir2 := t.TempDir()
 	cfgPath2 := filepath.Join(dir2, DefaultConfigFolder, DefaultConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
@@ -598,11 +552,14 @@ func TestGatewayInitPartialModelAndEmptyAgentsCreateFlow(t *testing.T) {
 		t.Fatalf("Init valid model with empty agents: %v", err)
 	}
 	bs2 := gw2.Bootstrap()
-	if bs2.State != api.BootReady || len(bs2.Agents) != 0 {
-		t.Fatalf("empty agents boot = %+v, want ready with empty agents", bs2)
+	if !bs2.Ready || !bs2.HasModels || len(bs2.Agents) != 1 || bs2.Agents[0].ID != DefaultAgentID {
+		t.Fatalf("empty agents boot = %+v, want Ready=true HasModels=true auto main agent", bs2)
 	}
-	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), testAgentID)); !os.IsNotExist(err) {
-		t.Fatalf("agents/main/agent.json must NOT be auto-created on disk: stat err=%v", err)
+	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), DefaultAgentID)); err != nil {
+		t.Fatalf("agents/main/agent.json must be auto-created on disk: stat err=%v", err)
+	}
+	if fe2.startCalls != 0 {
+		t.Fatalf("Init auto-main must stay lazy without starting engine, got %d starts", fe2.startCalls)
 	}
 	id2, err := gw2.CreateAgent("研究助手")
 	if err != nil || !agentIDPattern.MatchString(id2) || !strings.HasPrefix(id2, "agent-") {

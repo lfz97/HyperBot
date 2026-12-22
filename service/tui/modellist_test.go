@@ -229,7 +229,7 @@ func TestPasteMsgBlockedOnNonInputModalsAndBusyConfig(t *testing.T) {
 	tu.resume.visible = false
 
 	// cfgPage 处于 busy 提交态时粘贴不得覆盖字段值
-	tu.cfgPage.open(map[string]string{api.ModelFieldModel: "orig-model"})
+	tu.cfgPage.openEdit("default", map[string]string{api.ModelFieldModel: "orig-model"}, false)
 	tu.cfgPage.busy = true
 	tu.Update(paste)
 	if got := tu.cfgPage.values()[api.ModelFieldModel]; got != "orig-model" {

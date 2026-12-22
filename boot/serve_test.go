@@ -143,8 +143,8 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 	}
 }
 
-func TestHeadlessServeSupportsBootConfigNeededAndZeroIMAdapters(t *testing.T) {
-	// 1. 首启未配置状态 (BootConfigNeeded)：Gateway.Init 不得失败，且零适配器下 adapter.RunAll 可常驻运行并随 ctx 退出。
+func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
+	// 1. 首启未配置模型状态：Gateway.Init 直接进入就绪态 (Ready=true, HasModels=false)，且零适配器下 adapter.RunAll 可常驻运行并随 ctx 退出。
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	store := gateway.NewConfigStore(gateway.StoreOptions{
@@ -158,8 +158,8 @@ func TestHeadlessServeSupportsBootConfigNeededAndZeroIMAdapters(t *testing.T) {
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init in unconfigured dir: %v", err)
 	}
-	if bs := gw.Bootstrap(); bs.State != api.BootConfigNeeded {
-		t.Fatalf("Bootstrap().State = %q, want %q", bs.State, api.BootConfigNeeded)
+	if bs := gw.Bootstrap(); !bs.Ready || bs.HasModels || len(bs.Agents) != 0 {
+		t.Fatalf("Bootstrap() = %+v, want Ready=true HasModels=false Agents=[]", bs)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

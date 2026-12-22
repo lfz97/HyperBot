@@ -70,6 +70,8 @@ func noticeText(code string, params map[string]string) string {
 		return "unknown model preset " + p("preset") + ", use /model to list them"
 	case api.NoticeCodeModelSwitchFailed:
 		return "failed to switch model: " + p("err")
+	case api.NoticeCodeNoModelConfigured:
+		return "no model configured yet, run /model to add one"
 	case api.NoticeCodeIMBound:
 		return "bound agent " + p("agent") + " to IM channel " + p("name") + " (restart serve to apply)"
 	case api.NoticeCodeIMUnbound:

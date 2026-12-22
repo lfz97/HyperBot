@@ -282,34 +282,6 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 	return nil
 }
 
-// UpdateConfig 仅处理首次启动引导期（BootConfigNeeded）的模型初始化，写入预设并进入 BootReady；
-// 运行期模型切换与编辑统一经 /model（SwitchModel / SaveModelPreset）处理。
-func (g *Gateway) UpdateConfig(_ string, vals map[string]string) error {
-	if g.store == nil {
-		return engine.ErrEngineNotReady
-	}
-	g.mu.Lock()
-	state := g.bootState
-	g.mu.Unlock()
-	if state != api.BootConfigNeeded {
-		return fmt.Errorf("initial setup only (state=%q); use /model at runtime", state)
-	}
-
-	preset := DefaultModelPreset
-	if snap := g.store.Snapshot(); snap != nil && len(snap.Models) > 0 {
-		preset = defaultModelPresetFor(snap.Models)
-	}
-	cfg, err := g.store.saveModelPreset(preset, vals, presetSaveUpsert)
-	if err != nil {
-		return err
-	}
-	notices := append([]engine.Notice(nil), g.initialNotices...)
-	if warnings := g.store.Warnings(); len(warnings) > 0 {
-		notices = append(notices, agentIgnoredNotice(warnings))
-	}
-	return g.loadAgents(cfg, notices)
-}
-
 // CreateAgent 按名称派生合法 ID、校验并在 agents/<id>/agent.json 原子落盘后更新网关目录（永不覆盖已存在文件）。
 func (g *Gateway) CreateAgent(name string) (string, error) {
 	if g.store == nil {
@@ -328,12 +300,15 @@ func (g *Gateway) CreateAgent(name string) (string, error) {
 		g.mu.Unlock()
 		return "", fmt.Errorf("gateway is closing")
 	}
-	state := g.bootState
+	ready := g.ready
 	catalog := g.catalog
 	g.mu.Unlock()
 
-	if state != api.BootReady {
-		return "", fmt.Errorf("engine is not ready to create agent (state=%q)", state)
+	if !ready {
+		return "", fmt.Errorf("engine is not ready to create agent")
+	}
+	if catalog == nil || len(catalog.Models) == 0 {
+		return "", fmt.Errorf("no model configured yet; run /model to add one first")
 	}
 
 	preset := defaultModelPresetFor(catalog.Models)

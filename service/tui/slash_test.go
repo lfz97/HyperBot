@@ -155,7 +155,8 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	tt := NewTui(e, WithUserID("uid-test"))
 	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
 	e.bootstrap = &api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "hyperbot", Name: "HyperBot", Model: "qwen4-max"},
 			{ID: "ops", Name: "OpsBot", Model: "fast", Running: true},
@@ -164,8 +165,8 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	tt.setTarget(api.SessionKey{AgentID: "hyperbot", UserID: "uid-test", SessionID: "sess-test"})
 
 	// 裸 /agent 打开可关闭浮层：行首只显示一个名称、列对齐、预选中当前 hyperbot、运行中 Agent 行尾追加 · running
-	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() || !tt.agentList.dismissible {
-		t.Fatal("bare /agent must open dismissible picker")
+	if res := tt.dispatchSlash("/agent"); !res.handled || !tt.agentList.isVisible() {
+		t.Fatal("bare /agent must open picker")
 	}
 	if got := tt.agentList.index; got != 0 {
 		t.Fatalf("picker must focus current agent hyperbot, got index %d", got)
@@ -220,7 +221,8 @@ func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 		t.Fatalf("expected cursor on ops (index 1), got %d", tt.agentList.index)
 	}
 	e.bootstrap = &api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "hyperbot", Name: "HyperBot", Model: "qwen4-max", Running: true},
 			{ID: "ops", Name: "OpsBot", Model: "fast", Running: false},
@@ -452,7 +454,8 @@ func TestDispatchSlashModelAndPopup(t *testing.T) {
 func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	tt, e := newSlashTestTUI()
 	e.bootstrap = &api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default"},
 			{ID: "ops", Name: "OpsBot", Model: "fast"},
@@ -550,8 +553,9 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	// 若当前激活 Agent 在重载后被移除，自动切回首个可用 Agent
 	tt.setTarget(api.SessionKey{AgentID: "ops", UserID: "uid-test", SessionID: "sess-ops"})
 	e.bootstrap = &api.BootstrapState{
-		State:  api.BootReady,
-		Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+		Ready:     true,
+		HasModels: true,
+		Agents:    []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
 	}
 	m, _ = tt.Update(reloadDoneMsg{})
 	tt = m.(*TUI)
@@ -601,14 +605,18 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	if got := noticeText("model_unknown", map[string]string{"preset": "nope"}); got != "unknown model preset nope, use /model to list them" {
 		t.Fatalf("noticeText(model_unknown) = %q", got)
 	}
+	if got := noticeText(api.NoticeCodeNoModelConfigured, nil); got != "no model configured yet, run /model to add one" {
+		t.Fatalf("noticeText(no_model_configured) = %q", got)
+	}
 }
 
 func TestAgentPickerAddAgentFlow(t *testing.T) {
 	e := &recordingView{
 		fakeView: fakeView{
 			bootstrap: &api.BootstrapState{
-				State:  api.BootReady,
-				Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+				Ready:     true,
+				HasModels: true,
+				Agents:    []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
 			},
 		},
 	}
@@ -641,7 +649,8 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 		t.Fatalf("Down from last agent must select + Add agent, index=%d", tt.agentList.index)
 	}
 	e.bootstrap = &api.BootstrapState{
-		State: api.BootReady,
+		Ready:     true,
+		HasModels: true,
 		Agents: []api.AgentSummary{
 			{ID: "main", Name: "HyperBot", Model: "default", Running: true},
 			{ID: "peer", Name: "PeerBot", Model: "fast"},
@@ -662,18 +671,18 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 	if tt.agentList.isVisible() {
 		t.Fatal("agentList must close when entering Add Agent modal")
 	}
-	if !tt.agentCreate.isVisible() || !tt.agentCreate.dismissible || !tt.agentCreate.returnToAgents {
-		t.Fatalf("agentCreate state = visible:%v dismissible:%v returnToAgents:%v",
-			tt.agentCreate.isVisible(), tt.agentCreate.dismissible, tt.agentCreate.returnToAgents)
+	if !tt.agentCreate.isVisible() || !tt.agentCreate.returnToAgents {
+		t.Fatalf("agentCreate state = visible:%v returnToAgents:%v",
+			tt.agentCreate.isVisible(), tt.agentCreate.returnToAgents)
 	}
 	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintBack) {
 		t.Fatalf("Add Agent opened from /agent missing back hint:\n%s", plain)
 	}
 	m, escCmd := tt.keyMsgHandler(specialKey(tea.KeyEscape))
 	tt = m.(*TUI)
-	if escCmd != nil || tt.agentCreate.isVisible() || !tt.agentList.isVisible() || !tt.agentList.dismissible {
-		t.Fatalf("esc from Add Agent must return to runtime agentList: cmd=%v createVisible=%v listVisible=%v dismissible=%v",
-			escCmd, tt.agentCreate.isVisible(), tt.agentList.isVisible(), tt.agentList.dismissible)
+	if escCmd != nil || tt.agentCreate.isVisible() || !tt.agentList.isVisible() {
+		t.Fatalf("esc from Add Agent must return to runtime agentList: cmd=%v createVisible=%v listVisible=%v",
+			escCmd, tt.agentCreate.isVisible(), tt.agentList.isVisible())
 	}
 
 	// 4. 表单提交：重复名报错留弹窗，修正后成功关闭弹窗、切入新 Agent 并写本地通知
@@ -683,7 +692,8 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 			return "", errors.New(`agent "dup" already exists`)
 		case "Ops Bot":
 			e.bootstrap = &api.BootstrapState{
-				State: api.BootReady,
+				Ready:     true,
+				HasModels: true,
 				Agents: []api.AgentSummary{
 					{ID: "main", Name: "HyperBot", Model: "default"},
 					{ID: "peer", Name: "PeerBot", Model: "fast"},
@@ -725,27 +735,6 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 	}
 	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params["id"] != "ops-bot" {
 		t.Fatalf("local notice after modal create = %+v", ln)
-	}
-
-	// 5. 启动不可取消 Select Agent 选择器也能进入 + Add agent，保持空白画布且 Esc 返回选择器不退出
-	tt.openStartupAgentPicker()
-	tt.keyMsgHandler(specialKey(tea.KeyUp))
-	if !tt.agentList.isAddSelected() {
-		t.Fatalf("startup picker Up must wrap to + Add agent, index=%d", tt.agentList.index)
-	}
-	tt.keyMsgHandler(specialKey(tea.KeyEnter))
-	if !tt.agentCreate.isVisible() || tt.agentCreate.isDismissible() || !tt.agentCreate.returnToAgents {
-		t.Fatalf("startup + Add agent must open non-dismissible create modal with returnToAgents: visible=%v dismissible=%v return=%v",
-			tt.agentCreate.isVisible(), tt.agentCreate.isDismissible(), tt.agentCreate.returnToAgents)
-	}
-	if plain := ansi.Strip(tt.draw()); !strings.Contains(plain, agentCreateTitleRuntime) || !strings.Contains(plain, agentCreateHintBack) {
-		t.Fatalf("startup Add Agent draw missing back copy:\n%s", plain)
-	}
-	m, bootEscCmd := tt.keyMsgHandler(specialKey(tea.KeyEscape))
-	tt = m.(*TUI)
-	if bootEscCmd != nil || tt.agentCreate.isVisible() || !tt.agentList.isVisible() || tt.agentList.isDismissible() {
-		t.Fatalf("esc from startup Add Agent must return to non-dismissible agentList: cmd=%v createVisible=%v listVisible=%v dismissible=%v",
-			bootEscCmd, tt.agentCreate.isVisible(), tt.agentList.isVisible(), tt.agentList.isDismissible())
 	}
 
 	if got := noticeText("agent_created", map[string]string{"id": "ops-bot"}); got != "created agent ops-bot" {

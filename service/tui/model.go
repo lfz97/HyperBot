@@ -17,10 +17,8 @@ type frameMsg struct {
 	queued          string
 	notice          string
 	running         bool
-	bootField       map[string]string  // 非 nil 表示首次启动待配置，触发一次开页
 	bootAgent       string             // 非空表示网关已就绪，TUI 据此建立自己的首个视图目标
-	bootNeedsPick   bool               // true 表示启动就绪后应先展示 Agent 选择浮层
-	bootCreateAgent bool               // true 表示磁盘尚无任何 Agent，启动后引导创建
+	bootPromptModel bool               // true 表示尚未配置可用模型，触发一次 /model 表单引导
 	agents          []api.AgentSummary // 网关 Agent 列表，供 /agent 选择浮层使用
 }
 
@@ -37,8 +35,8 @@ type sessionCheckedOutMsg struct {
 	target api.SessionKey
 }
 
-// configAppliedMsg 携带配置保存与引擎装配/热重载结果。
-type configAppliedMsg struct {
+// modelSavedMsg 携带 /model 新增或编辑预设的执行结果。
+type modelSavedMsg struct {
 	err error
 }
 
@@ -47,7 +45,7 @@ type reloadDoneMsg struct {
 	err error
 }
 
-// agentCreatedMsg 携带引导创建 Agent 的执行结果。
+// agentCreatedMsg 携带创建 Agent 的执行结果。
 type agentCreatedMsg struct {
 	agentID string
 	err     error
@@ -57,9 +55,6 @@ type agentCreatedMsg struct {
 type modelSwitchedMsg struct {
 	err error
 }
-
-// modelSavedMsg 携带 /model 新增或编辑预设的执行结果（与 configAppliedMsg 共用处理分支）。
-type modelSavedMsg = configAppliedMsg
 
 // imSavedMsg 携带 /im 新增或编辑渠道配置的执行结果。
 type imSavedMsg struct {

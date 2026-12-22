@@ -1,12 +1,10 @@
 package tui
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
 	"HyperBot/service/api"
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -80,84 +78,81 @@ func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 	}
 }
 
-func TestPullStartupAgentPickerFlow(t *testing.T) {
-	fake := &fakeView{
-		bootstrap: &api.BootstrapState{
-			State: api.BootReady,
-			Agents: []api.AgentSummary{
-				{ID: "main", Name: "HyperBot", Model: "default"},
-				{ID: "ops", Name: "OpsBot", Model: "fast"},
-			},
-		},
-	}
-	tu := NewTui(fake, WithUserID("uid-boot"))
-	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
-	tu.width, tu.height = 100, 30
-
-	frame, ok := tu.pullOnce(100)
-	if !ok {
-		t.Fatal("pullOnce failed")
-	}
-	if !frame.bootNeedsPick || frame.bootAgent != "" {
-		t.Fatalf("startup with >=2 agents must open picker before setting target: %+v", frame)
-	}
-	updated, _ := tu.applyFrame(frame)
-	tu = updated.(*TUI)
-
-	if tu.currentTarget().Valid() {
-		t.Fatalf("target must remain unset until user selects an agent, got %+v", tu.currentTarget())
-	}
-	if !tu.agentList.isVisible() || tu.agentList.dismissible {
-		t.Fatalf("startup picker must open in non-dismissible mode: visible=%v dismissible=%v", tu.agentList.isVisible(), tu.agentList.dismissible)
-	}
-	if plain := ansi.Strip(tu.draw()); !strings.Contains(plain, "Select Agent") {
-		t.Fatalf("startup picker missing from blank-canvas draw:\n%s", plain)
+func TestPullMultiAgentDirectEntryRespectsLastAgentAndFallback(t *testing.T) {
+	agents := []api.AgentSummary{
+		{ID: "alpha", Name: "Alpha", Model: "default"},
+		{ID: "main", Name: "HyperBot", Model: "default"},
+		{ID: "ops", Name: "OpsBot", Model: "fast"},
 	}
 
-	// 启动选择器不可取消：按 Esc 触发退出
-	_, quitCmd := tu.keyMsgHandler(specialKey(tea.KeyEscape))
-	if quitCmd == nil {
-		t.Fatal("esc on startup non-dismissible agent picker must return quit cmd")
+	// 1. 存在有效 last_agent 时直接进入该 Agent（不弹启动选择器，且不触发冗余写盘）
+	var saved1 []string
+	fake1 := &fakeView{bootstrap: &api.BootstrapState{Ready: true, HasModels: true, Agents: agents}}
+	tu1 := NewTui(fake1, WithUserID("uid-1"), WithLastAgent("ops"), WithOnAgentChange(func(id string) {
+		saved1 = append(saved1, id)
+	}))
+	tu1.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu1.width, tu1.height = 100, 30
+
+	frame, ok := tu1.pullOnce(100)
+	if !ok || frame.bootAgent != "ops" || frame.bootPromptModel {
+		t.Fatalf("expected direct bootAgent=ops, got %+v (ok=%v)", frame, ok)
 	}
-	if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
-		t.Fatal("esc cmd on startup picker must yield tea.QuitMsg")
+	m, _ := tu1.applyFrame(frame)
+	tu1 = m.(*TUI)
+	if tu1.agentList.isVisible() || tu1.currentTarget().AgentID != "ops" {
+		t.Fatalf("expected ops active without picker, visible=%v target=%+v", tu1.agentList.isVisible(), tu1.currentTarget())
+	}
+	if len(saved1) != 0 {
+		t.Fatalf("entering remembered last_agent must not redundantly invoke onAgentChange, got %v", saved1)
+	}
+	// 运行期切换 Agent 触发 onAgentChange 持久化
+	tu1.enterAgent("alpha")
+	if len(saved1) != 1 || saved1[0] != "alpha" {
+		t.Fatalf("switching agent must persist new last_agent, got %v", saved1)
 	}
 
-	// 向下移动后，下一轮 pullOnce 不应再次下发 bootNeedsPick 覆盖用户焦点
-	tu.keyMsgHandler(specialKey(tea.KeyDown))
-	if tu.agentList.index != 1 {
-		t.Fatalf("expected cursor on index 1 (ops), got %d", tu.agentList.index)
+	// 2. last_agent 不存在或为空时回退到 main，并更新持久化记录
+	var saved2 []string
+	fake2 := &fakeView{bootstrap: &api.BootstrapState{Ready: true, HasModels: true, Agents: agents}}
+	tu2 := NewTui(fake2, WithUserID("uid-2"), WithLastAgent("deleted-agent"), WithOnAgentChange(func(id string) {
+		saved2 = append(saved2, id)
+	}))
+	tu2.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu2.width, tu2.height = 100, 30
+	f2, _ := tu2.pullOnce(100)
+	m, _ = tu2.applyFrame(f2)
+	tu2 = m.(*TUI)
+	if tu2.currentTarget().AgentID != "main" {
+		t.Fatalf("stale last_agent must fallback to main, got %+v", tu2.currentTarget())
 	}
-	second, ok := tu.pullOnce(100)
-	if !ok || second.bootNeedsPick {
-		t.Fatalf("subsequent frames must not re-send bootNeedsPick: ok=%v bootNeedsPick=%v", ok, second.bootNeedsPick)
-	}
-	updated, _ = tu.applyFrame(second)
-	tu = updated.(*TUI)
-	if tu.agentList.index != 1 {
-		t.Fatalf("cursor moved by user must survive pull frames, got %d", tu.agentList.index)
+	if len(saved2) != 1 || saved2[0] != "main" {
+		t.Fatalf("fallback to main must persist updated last_agent, got %v", saved2)
 	}
 
-	// 回车进入 ops
-	tu.keyMsgHandler(specialKey(tea.KeyEnter))
-	if tu.agentList.isVisible() {
-		t.Fatal("enter on startup picker must close picker")
-	}
-	tgt := tu.currentTarget()
-	if !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-boot" {
-		t.Fatalf("entered target = %+v, want ops/uid-boot", tgt)
-	}
-	third, ok := tu.pullOnce(100)
-	if !ok || third.bootNeedsPick || third.bootAgent != "" {
-		t.Fatalf("after entering chosen agent, boot polling must stop: %+v", third)
+	// 3. 无 main 时回退到列表首个 Agent
+	fake3 := &fakeView{bootstrap: &api.BootstrapState{
+		Ready:     true,
+		HasModels: true,
+		Agents:    []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "fast"}, {ID: "qa", Name: "QABot", Model: "default"}},
+	}}
+	tu3 := NewTui(fake3, WithUserID("uid-3"))
+	tu3.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu3.width, tu3.height = 100, 30
+	f3, _ := tu3.pullOnce(100)
+	m, _ = tu3.applyFrame(f3)
+	tu3 = m.(*TUI)
+	if tu3.currentTarget().AgentID != "ops" || tu3.agentList.isVisible() {
+		t.Fatalf("without main must fallback to first agent ops directly, target=%+v list=%v", tu3.currentTarget(), tu3.agentList.isVisible())
 	}
 }
 
 func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	fake := &fakeView{
 		bootstrap: &api.BootstrapState{
-			State:  api.BootReady,
-			Agents: []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "default"}},
+			Ready:     true,
+			HasModels: true,
+			Agents:    []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "default"}},
 		},
 	}
 	tu := NewTui(fake, WithUserID("uid-single"))
@@ -168,7 +163,7 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	if !ok {
 		t.Fatal("pullOnce failed")
 	}
-	if frame.bootAgent != "ops" || frame.bootNeedsPick || frame.bootCreateAgent {
+	if frame.bootAgent != "ops" || frame.bootPromptModel {
 		t.Fatalf("single agent startup must set bootAgent=ops directly: %+v", frame)
 	}
 	updated, _ := tu.applyFrame(frame)
@@ -178,98 +173,6 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 	}
 	if tgt := tu.currentTarget(); !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-single" {
 		t.Fatalf("entered target = %+v, want ops/uid-single", tgt)
-	}
-}
-
-func TestPullStartupEmptyAgentsOpensCreateFlow(t *testing.T) {
-	created := false
-	fake := &fakeView{
-		bootstrap: &api.BootstrapState{State: api.BootReady, Agents: []api.AgentSummary{}},
-	}
-	fake.createAgent = func(name string) (string, error) {
-		if name == "dup" {
-			return "", errors.New(`agent "dup" already exists`)
-		}
-		created = true
-		fake.bootstrap = &api.BootstrapState{
-			State:  api.BootReady,
-			Agents: []api.AgentSummary{{ID: "ops-bot", Name: "Ops Bot", Model: "default"}},
-		}
-		return "ops-bot", nil
-	}
-	tu := NewTui(fake, WithUserID("uid-create"))
-	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
-	tu.width, tu.height = 100, 30
-
-	frame, ok := tu.pullOnce(100)
-	if !ok {
-		t.Fatal("pullOnce failed")
-	}
-	if !frame.bootCreateAgent || frame.bootAgent != "" || frame.bootNeedsPick {
-		t.Fatalf("0-agent startup must emit bootCreateAgent: %+v", frame)
-	}
-	updated, _ := tu.applyFrame(frame)
-	tu = updated.(*TUI)
-	if !tu.agentCreate.isVisible() || tu.agentCreate.dismissible || tu.currentTarget().Valid() {
-		t.Fatalf("expected non-dismissible visible create modal without active target")
-	}
-	if plain := ansi.Strip(tu.draw()); !strings.Contains(plain, agentCreateTitle) {
-		t.Fatalf("blank canvas missing create modal:\n%s", plain)
-	}
-	_, quitCmd := tu.keyMsgHandler(specialKey(tea.KeyEscape))
-	if quitCmd == nil {
-		t.Fatal("esc on non-dismissible startup create modal must return quit cmd")
-	}
-	if _, isQuit := quitCmd().(tea.QuitMsg); !isQuit {
-		t.Fatal("esc cmd on startup create modal must yield tea.QuitMsg")
-	}
-
-	// 空名称提交不触发 Gateway，直接在本地提示必填
-	_, emptyCmd := tu.keyMsgHandler(specialKey(tea.KeyEnter))
-	if emptyCmd != nil || tu.agentCreate.errText == "" {
-		t.Fatalf("empty submit must stay local with validation error, got cmd=%v err=%q", emptyCmd, tu.agentCreate.errText)
-	}
-
-	// 输入名称后后续 pullOnce 不得重发 bootCreateAgent 清空输入
-	for _, r := range "dup" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	second, ok := tu.pullOnce(100)
-	if !ok || second.bootCreateAgent {
-		t.Fatalf("subsequent frames must not re-send bootCreateAgent: %+v", second)
-	}
-	updated, _ = tu.applyFrame(second)
-	tu = updated.(*TUI)
-	if got := tu.agentCreate.input.Value(); got != "dup" {
-		t.Fatalf("user input lost across pull frame: %q", got)
-	}
-
-	// 后端返回冲突错误时停留在创建页展示错误并可改名重试
-	_, cmd := tu.keyMsgHandler(specialKey(tea.KeyEnter))
-	if cmd == nil {
-		t.Fatal("expected createAgentCmd on non-empty submit")
-	}
-	m, _ := tu.Update(cmd())
-	tu = m.(*TUI)
-	if !tu.agentCreate.isVisible() || tu.agentCreate.busy || !strings.Contains(tu.agentCreate.errText, "already exists") {
-		t.Fatalf("expected error displayed cleanly on create modal: visible=%v busy=%v err=%q", tu.agentCreate.isVisible(), tu.agentCreate.busy, tu.agentCreate.errText)
-	}
-
-	// 清空并重填有效名称，创建成功后自动进入新 Agent
-	for range "dup" {
-		tu.keyMsgHandler(specialKey(tea.KeyBackspace))
-	}
-	for _, r := range "Ops Bot" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	_, cmd = tu.keyMsgHandler(specialKey(tea.KeyEnter))
-	m, _ = tu.Update(cmd())
-	tu = m.(*TUI)
-	if !created || tu.agentCreate.isVisible() {
-		t.Fatalf("create must succeed and close modal: created=%v visible=%v", created, tu.agentCreate.isVisible())
-	}
-	if tgt := tu.currentTarget(); !tgt.Valid() || tgt.AgentID != "ops-bot" || tgt.UserID != "uid-create" {
-		t.Fatalf("target after creating first agent = %+v, want ops-bot/uid-create", tgt)
 	}
 }
 
@@ -289,7 +192,7 @@ func (v *refreshBannerView) RunState(key api.SessionKey) api.RunState {
 	return api.RunState{Running: v.running}
 }
 
-func TestPullRefreshesBannerOnConfigSaveRunningDoneAndEmptyTarget(t *testing.T) {
+func TestPullRefreshesBannerOnModelSaveRunningDoneAndEmptyTarget(t *testing.T) {
 	eng := &refreshBannerView{
 		fakeView: &fakeView{},
 		info:     sampleBannerInfo(),
@@ -303,13 +206,13 @@ func TestPullRefreshesBannerOnConfigSaveRunningDoneAndEmptyTarget(t *testing.T) 
 		t.Fatalf("initial frame missing ep-1: ok=%v view=%q", ok, ansi.Strip(f1.view))
 	}
 
-	// /config 保存成功后递增 bannerGen，下一帧即按新信息重排横幅
+	// /model 保存成功后递增 bannerGen，下一帧即按新信息重排横幅
 	eng.info.Endpoint = "ep-2"
-	m, _ := tu.Update(configAppliedMsg{})
+	m, _ := tu.Update(modelSavedMsg{})
 	tu = m.(*TUI)
 	f2, ok := tu.pullOnce(140)
 	if !ok || !strings.Contains(ansi.Strip(f2.view), "ep-2") {
-		t.Fatalf("configAppliedMsg must refresh banner: ok=%v view=%q", ok, ansi.Strip(f2.view))
+		t.Fatalf("modelSavedMsg must refresh banner: ok=%v view=%q", ok, ansi.Strip(f2.view))
 	}
 
 	// 运行结束（running -> idle）后也应刷新横幅计数

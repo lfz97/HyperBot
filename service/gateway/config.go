@@ -66,6 +66,8 @@ const (
 	DefaultConfigFile   = "gateway.json"
 	DefaultAgentsFolder = "agents"
 	DefaultAgentFile    = "agent.json"
+	DefaultAgentID      = "main"
+	DefaultAgentName    = "HyperBot"
 	DefaultSkillsFolder = "skills"
 	DefaultStateFolder  = "state"
 	DefaultCacheFolder  = "cache"
@@ -557,6 +559,14 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	}, nil
 }
 
+// EmptyGatewayConfig 返回不含占位模型预设的空白宿主配置，供首次无配置文件启动与保存首模型使用。
+func EmptyGatewayConfig() *GatewayConfig {
+	return &GatewayConfig{
+		Observability: DefaultGatewayConfig().Observability,
+		Models:        map[string]config.Model{},
+	}
+}
+
 // IsCoreModelConfigured 检查模型核心连接参数是否已就绪（模型名、BaseURL、非占位符 APIKey、APIType）。
 func IsCoreModelConfigured(m config.Model) bool {
 	key := strings.TrimSpace(m.APIKey)
@@ -569,7 +579,31 @@ func IsCoreModelConfigured(m config.Model) bool {
 	return ValidateModel(m) == nil
 }
 
-// HasValidCoreModelConfig 检查网关配置是否已具备可启动的核心模型配置（缺失需先引导 /config）。
+// HasValidModels 检查网关配置中是否至少存在一个核心参数完备的可用模型预设。
+func HasValidModels(cfg *GatewayConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	return firstValidModelPreset(cfg.Models) != ""
+}
+
+// firstValidModelPreset 优先返回 DefaultModelPreset，否则按字典序返回首个核心参数完备的模型预设名。
+func firstValidModelPreset(models map[string]config.Model) string {
+	if len(models) == 0 {
+		return ""
+	}
+	if m, ok := models[DefaultModelPreset]; ok && IsCoreModelConfigured(m) {
+		return DefaultModelPreset
+	}
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		if IsCoreModelConfigured(models[name]) {
+			return name
+		}
+	}
+	return ""
+}
+
+// HasValidCoreModelConfig 检查网关配置是否已具备可启动的核心模型配置。
 func HasValidCoreModelConfig(cfg *GatewayConfig) bool {
 	m, ok := resolveModelForCoreCheck(cfg)
 	return ok && IsCoreModelConfigured(m)

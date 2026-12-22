@@ -17,7 +17,6 @@ const (
 // modalOverlay 统一描述居中模态浮层的可见性、尺寸、渲染与按键/粘贴路由。
 type modalOverlay interface {
 	isVisible() bool
-	isDismissible() bool
 	boxSize() (int, int)
 	View(termWidth, termHeight int) string
 	handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd)

@@ -113,8 +113,7 @@ func BootServe(opts ServeOptions) error {
 	bs := gw.Bootstrap()
 	var bindings []im.Binding
 	var adapters []adapter.Adapter
-	if bs.State == api.BootReady {
-		cfg := store.Snapshot()
+	if cfg := store.Snapshot(); cfg != nil && len(cfg.IMBindings) > 0 {
 		bindings, err = buildChannelBindings(cfg, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
 		})
@@ -166,13 +165,16 @@ func BootServe(opts ServeOptions) error {
 		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d state=%s listen=%s local=%s home=%s adapters=%d",
-		pid, bs.State, boundAddr, localAddr, env.HomeDir, len(bindings))
+	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d",
+		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(bindings))
 
 	if localAddr != boundAddr {
-		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, listen=%s, local=%s)\n", bs.State, boundAddr, localAddr)
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (listen=%s, local=%s, agents=%d)\n", boundAddr, localAddr, len(bs.Agents))
 	} else {
-		fmt.Fprintf(os.Stderr, "HyperBot daemon started (state=%s, addr=%s)\n", bs.State, boundAddr)
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (addr=%s, agents=%d)\n", boundAddr, len(bs.Agents))
+	}
+	if !bs.HasModels {
+		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")
 	}
 	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
 	fmt.Fprintf(os.Stderr, "Serve config: %s\n", serveCfgPath)

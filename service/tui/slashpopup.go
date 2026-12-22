@@ -27,8 +27,6 @@ func newSlashPopup() *slashPopup { return &slashPopup{scrollList: newScrollList(
 
 func (s *slashPopup) isVisible() bool { return s.visible }
 
-func (s *slashPopup) isDismissible() bool { return true }
-
 func (s *slashPopup) boxSize() (int, int) { return slashBoxWidth, slashBoxHeight }
 
 // View 渲染带滚动跟随的斜杠命令补全列表。

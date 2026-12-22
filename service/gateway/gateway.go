@@ -52,7 +52,7 @@ type Gateway struct {
 
 	rooms map[api.SessionKey]*sessionRoom
 
-	bootState    string
+	ready        bool
 	globalNotice noticeSlot
 	bus          *eventBus
 
@@ -109,7 +109,6 @@ func New(opts Options) *Gateway {
 		cancel:          cancel,
 		agents:          make(map[string]*agentSlot),
 		rooms:           make(map[api.SessionKey]*sessionRoom),
-		bootState:       api.BootBooting,
 		globalNotice:    noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
 		bus:             newEventBus(),
 	}
@@ -259,8 +258,8 @@ func (g *Gateway) evictIdleRooms(now time.Time) int {
 	return evicted
 }
 
-// Init 经 ConfigStore.Bootstrap 完成配置加载与目录扫描：
-// 缺失或核心模型参数未配时置 BootConfigNeeded 等待首启配置；就绪时登记有效 Agent 清单，Engine 实例按需惰性启动。
+// Init 经 ConfigStore.Bootstrap 完成配置加载与目录扫描，随后直接进入就绪态；
+// 无 gateway.json 时以空模型池就绪，存在可用模型且无 Agent 时自动落盘默认 main Agent，Engine 实例按需惰性启动。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -271,23 +270,6 @@ func (g *Gateway) Init() error {
 		return err
 	}
 	g.startRoomSweeper()
-	if res.NeedsConfig {
-		var batch eventBatch
-		g.mu.Lock()
-		for _, n := range g.initialNotices {
-			g.applyGlobalNoticeLocked(n)
-		}
-		g.bootState = api.BootConfigNeeded
-		if len(g.initialNotices) > 0 {
-			notice := toAPINotice(g.globalNotice.current)
-			batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventNotice, Notice: &notice}))
-		}
-		batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog}))
-		g.mu.Unlock()
-		batch.dispatch()
-		logx.Gateway().Infof("gateway initialized: state=%s", api.BootConfigNeeded)
-		return nil
-	}
 	notices := append([]engine.Notice(nil), g.initialNotices...)
 	if len(res.Warnings) > 0 {
 		notices = append(notices, agentIgnoredNotice(res.Warnings))
@@ -307,7 +289,7 @@ func shutdownEngines(engines []Engine) {
 }
 
 // loadAgents 只登记有效 Agent 清单并初始化可观测性，不在启动期预拉起 Engine 实例；
-// 真正使用或切换到某个 Agent 时再通过 ensureAgent 单飞惰性启动；无 Agent 时允许进入 Ready 由客户端引导创建。
+// 真正使用或切换到某个 Agent 时再通过 ensureAgent 单飞惰性启动。
 func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) error {
 	notices := append([]engine.Notice(nil), baseNotices...)
 	if g.onObservability != nil {
@@ -328,7 +310,7 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	for _, n := range notices {
 		g.applyGlobalNoticeLocked(n)
 	}
-	g.bootState = api.BootReady
+	g.ready = true
 	if len(notices) > 0 {
 		lastNotice := toAPINotice(g.globalNotice.current)
 		batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventNotice, Notice: &lastNotice}))
@@ -336,7 +318,8 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	batch.add(g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog}))
 	g.mu.Unlock()
 	batch.dispatch()
-	logx.Gateway().Infof("gateway ready: agents=%v models=%d", sortedAgentIDs(cfg.Agents), len(cfg.Models))
+	logx.Gateway().Infof("gateway ready: agents=%v models=%d has_models=%t",
+		sortedAgentIDs(cfg.Agents), len(cfg.Models), HasValidModels(cfg))
 	return nil
 }
 
@@ -416,6 +399,19 @@ func (g *Gateway) hasConfiguredAgentLocked(agentID string) bool {
 	}
 	_, ok := g.catalog.Agents[agentID]
 	return ok
+}
+
+// agentModelReadyLocked 检查目标 Agent 所引用的模型预设是否已配置有效核心参数（非空且非占位 APIKey）。
+func (g *Gateway) agentModelReadyLocked(agentID string) bool {
+	if agentID == "" || g.catalog == nil {
+		return false
+	}
+	ag, ok := g.catalog.Agents[agentID]
+	if !ok {
+		return false
+	}
+	m, ok := g.catalog.Models[ag.modelPreset()]
+	return ok && IsCoreModelConfigured(m)
 }
 
 func (g *Gateway) hasConfiguredAgent(agentID string) bool {

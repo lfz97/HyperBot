@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -23,9 +24,9 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 		"reasoning_effort": "max",
 		"vision":           "true",
 	}
-	tu.cfgPage.open(prefill)
+	tu.cfgPage.openEdit("default", prefill, false)
 	if !tu.cfgPage.isVisible() {
-		t.Fatal("configPage must be visible after open")
+		t.Fatal("configPage must be visible after openEdit")
 	}
 	if len(tu.cfgPage.fields) != 7 {
 		t.Fatalf("fields count = %d, want 7", len(tu.cfgPage.fields))
@@ -60,8 +61,8 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 
 	view := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
 	for _, wantText := range []string{
-		configTitleFirst,
-		configHintFirst,
+		"Edit Model · default",
+		configHintEditClose,
 		"Model", "Base URL", "API Key", "API Type", "Context Window", "Reasoning", "Vision",
 		configAdvancedHint,
 	} {
@@ -70,10 +71,13 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 		}
 	}
 
-	// 首次启动不可关闭模式：Esc 触发退出
+	// 所有浮层统一可取消：按 Esc 关闭表单而非退出程序
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if cmd == nil {
-		t.Fatal("Esc in non-dismissible first startup mode must return quit cmd")
+	if cmd != nil {
+		t.Fatal("Esc on configPage must dismiss overlay without quitting")
+	}
+	if tu.cfgPage.isVisible() {
+		t.Fatal("Esc must close configPage")
 	}
 }
 
@@ -114,9 +118,9 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	}
 
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !tu.cfgPage.isVisible() || !tu.cfgPage.dismissible || tu.cfgPage.mode != configModeEdit {
-		t.Fatalf("e on preset must open dismissible edit cfgPage, visible=%v dismissible=%v mode=%v",
-			tu.cfgPage.isVisible(), tu.cfgPage.dismissible, tu.cfgPage.mode)
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit {
+		t.Fatalf("e on preset must open edit cfgPage, visible=%v mode=%v",
+			tu.cfgPage.isVisible(), tu.cfgPage.mode)
 	}
 	if tu.modelList.isVisible() {
 		t.Fatal("modelList must close when entering edit form")
@@ -132,7 +136,7 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 
 	screen := ansi.Strip(tu.draw())
 	if !strings.Contains(screen, "existing chat line") || !strings.Contains(screen, "Edit Model · default") {
-		t.Fatalf("dismissible draw() must overlay edit page on main chat view:\n%s", screen)
+		t.Fatalf("draw() must overlay edit page on main chat view:\n%s", screen)
 	}
 
 	// 从 /model 进入的表单按 Esc 退回 /model 浮层且不退出程序
@@ -149,15 +153,13 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	}
 }
 
-// 首次启动的配置页必须扛住 pull 链的后续帧：bootField 是「打开页面」的一次性指令，
-// 不是幂等状态——每帧重发会让 open() 把焦点与用户输入重置回预填值。
-func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
+// 首次无模型引导弹出的 /model 表单必须扛住 pull 链的后续帧：bootPromptModel 是一次性指令，
+// 不会每帧重置焦点与用户输入，且允许 Esc 取消后在主界面输入时再次拉起并保留草稿。
+func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 	fv := &fakeView{
-		bootstrap: &api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}},
-		config: &api.ConfigState{
-			State: api.BootConfigNeeded,
-			Fields: defaultTestModelFields("sk-template", "max"),
-		},
+		bootstrap:    &api.BootstrapState{Ready: true, HasModels: false, Agents: []api.AgentSummary{}},
+		models:       []api.ModelPreset{},
+		modelPresets: map[string]map[string]string{},
 	}
 	tu := NewTui(fv)
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
@@ -169,21 +171,24 @@ func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 	}
 	m, _ := tu.applyFrame(frame)
 	tu = m.(*TUI)
-	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
-		t.Fatalf("first startup must open the non-dismissible config page, visible=%v dismissible=%v",
-			tu.cfgPage.isVisible(), tu.cfgPage.dismissible)
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd {
+		t.Fatalf("fresh startup must open Add Model overlay, visible=%v mode=%v",
+			tu.cfgPage.isVisible(), tu.cfgPage.mode)
+	}
+	if got := tu.cfgPage.values()[api.ModelFieldPreset]; got != "default" {
+		t.Fatalf("fresh Add Model must prefill preset=default, got %q", got)
 	}
 
-	// 用户切到第二个字段并输入
+	// 用户切到 Model 字段 (index 1) 并输入
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'X', Text: "X"})
 	focusBefore := tu.cfgPage.focus
-	valueBefore := tu.cfgPage.values()["baseurl"]
-	if focusBefore != 1 || !strings.HasSuffix(valueBefore, "X") {
-		t.Fatalf("setup: focus=%d baseurl=%q, want focus 1 and a typed suffix", focusBefore, valueBefore)
+	valueBefore := tu.cfgPage.values()[api.ModelFieldModel]
+	if focusBefore != 1 || valueBefore != "X" {
+		t.Fatalf("setup: focus=%d model=%q, want focus 1 and model X", focusBefore, valueBefore)
 	}
 
-	// 后续帧（真实场景每 30ms 一帧）不得重置焦点与已输入内容
+	// 后续 pull 帧不得重置焦点与已输入内容
 	for i := 0; i < 3; i++ {
 		next, ok := tu.pullOnce(100)
 		if !ok {
@@ -194,47 +199,75 @@ func TestFirstStartupConfigPageSurvivesPullFrames(t *testing.T) {
 		if got := tu.cfgPage.focus; got != focusBefore {
 			t.Fatalf("frame %d reset focus to %d, want %d", i, got, focusBefore)
 		}
-		if got := tu.cfgPage.values()["baseurl"]; got != valueBefore {
-			t.Fatalf("frame %d reset baseurl to %q, want %q", i, got, valueBefore)
+		if got := tu.cfgPage.values()[api.ModelFieldModel]; got != valueBefore {
+			t.Fatalf("frame %d reset model to %q, want %q", i, got, valueBefore)
 		}
+	}
+
+	// 按 Esc 关闭表单不退出程序，并写入 no_model_configured 提示；用户发消息时保留草稿并重开表单
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if cmd != nil || tu.cfgPage.isVisible() {
+		t.Fatalf("Esc on initial model prompt must dismiss without quitting, cmd=%v visible=%v", cmd, tu.cfgPage.isVisible())
+	}
+	if ln := tu.localNotice.Load(); ln == nil || ln.Code != api.NoticeCodeNoModelConfigured {
+		t.Fatalf("Esc without models must warn %q, got %+v", api.NoticeCodeNoModelConfigured, ln)
+	}
+
+	tu.ta.SetValue("hello draft")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !tu.cfgPage.isVisible() {
+		t.Fatal("submitting chat without models must reopen model setup overlay")
+	}
+	if got := tu.ta.Value(); got != "hello draft" {
+		t.Fatalf("unconfigured submit must preserve user draft, got %q", got)
 	}
 }
 
-// firstRunView 模拟首次启动：config 态 -> 保存成功后转 ready 态。
-type firstRunView struct {
+// firstRunModelView 模拟首次无模型启动：SaveModelPreset 后 Gateway 自动落盘默认 main Agent。
+type firstRunModelView struct {
 	fakeView
-	saved map[string]string
+	savedPreset string
+	savedVals   map[string]string
 }
 
-func (v *firstRunView) Bootstrap() api.BootstrapState {
-	if v.saved == nil {
-		return api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}}
+func (v *firstRunModelView) Bootstrap() api.BootstrapState {
+	if v.savedVals == nil {
+		return api.BootstrapState{Ready: true, HasModels: false, Agents: []api.AgentSummary{}}
 	}
 	return api.BootstrapState{
-		State:  api.BootReady,
-		Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+		Ready:     true,
+		HasModels: true,
+		Agents:    []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: v.savedPreset}},
 	}
 }
 
-func (v *firstRunView) ConfigState(agentID string) api.ConfigState {
-	if v.saved == nil {
-		return api.ConfigState{
-			State: api.BootConfigNeeded,
-			Fields: defaultTestModelFields("sk-template", "max"),
-		}
+func (v *firstRunModelView) Models(agentID string) []api.ModelPreset {
+	if v.savedVals == nil {
+		return nil
 	}
-	return api.ConfigState{State: api.BootReady}
+	return []api.ModelPreset{{Preset: v.savedPreset, Model: v.savedVals[api.ModelFieldModel], Current: true}}
 }
 
-func (v *firstRunView) UpdateConfig(agentID string, vals map[string]string) error {
-	v.saved = vals
+func (v *firstRunModelView) ModelPresetFields(preset string) (map[string]string, bool) {
+	if v.savedVals != nil && preset == v.savedPreset {
+		return maps.Clone(v.savedVals), true
+	}
+	return nil, false
+}
+
+func (v *firstRunModelView) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+	v.savedPreset = preset
+	v.savedVals = maps.Clone(vals)
 	return nil
 }
 
-// 首次启动完整走通：开页 -> 改字段 -> 提交 -> 关页 -> 建立目标 -> 能提交对话。
-func TestFirstRunConfigToChatFlow(t *testing.T) {
-	fv := &firstRunView{}
-	tu := NewTui(fv, WithUserID("uid-new"))
+// 首次启动完整走通：无模型弹 Add Model(default) -> 填字段保存 -> 自动建 main 并直进对话（无 0-Agent 命名弹窗）。
+func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
+	fv := &firstRunModelView{}
+	var persisted []string
+	tu := NewTui(fv, WithUserID("uid-new"), WithOnAgentChange(func(id string) {
+		persisted = append(persisted, id)
+	}))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
@@ -249,47 +282,50 @@ func TestFirstRunConfigToChatFlow(t *testing.T) {
 	}
 
 	pull()
-	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
-		t.Fatal("first run must open the non-dismissible config page")
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd {
+		t.Fatalf("first run must open Add Model overlay, visible=%v mode=%v", tu.cfgPage.isVisible(), tu.cfgPage.mode)
 	}
 
-	// 逐字段输入：焦点移动与文本都必须在后续帧中存活
-	// （预填值是可编辑文本，键入追加在光标处；只有粘贴才清空预填，见 tui.go 的 PasteMsg 分支）
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // baseurl
-	for _, r := range "https://aigw.example/v1" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	// 依次填写 Model (1), Base URL (2), API Key (3)
+	typeText := func(s string) {
+		for _, r := range s {
+			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
 	}
-	typed := tu.cfgPage.values()["baseurl"]
-	if !strings.HasSuffix(typed, "https://aigw.example/v1") {
-		t.Fatalf("typed text not accepted: %q", typed)
-	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeText("gpt-4o")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeText("https://aigw.example/v1")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
+	typeText("sk-real-key")
+
+	// 后续帧不丢失输入
 	pull()
-	if got := tu.cfgPage.values()["baseurl"]; got != typed {
-		t.Fatalf("typed baseurl lost across frames: %q, want %q", got, typed)
-	}
-	if tu.cfgPage.focus != 1 {
-		t.Fatalf("focus lost across frames: %d", tu.cfgPage.focus)
+	if got := tu.cfgPage.values()[api.ModelFieldBaseURL]; got != "https://aigw.example/v1" {
+		t.Fatalf("typed baseurl lost across frames: %q", got)
 	}
 
-	// 提交保存
+	// 提交保存 -> modelSavedMsg 立即关页并自动切入 Gateway 创建的 main Agent
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
-		t.Fatal("enter must return the async save cmd")
+		t.Fatal("enter must return the async saveModelPresetCmd")
 	}
 	m, _ := tu.Update(cmd())
 	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() {
-		t.Fatal("config page must close after a successful save")
+	if tu.cfgPage.isVisible() || tu.agentCreate.isVisible() || tu.agentList.isVisible() {
+		t.Fatalf("after first model save all modals must close, cfg=%v create=%v list=%v",
+			tu.cfgPage.isVisible(), tu.agentCreate.isVisible(), tu.agentList.isVisible())
 	}
-	if fv.saved["baseurl"] != typed {
-		t.Fatalf("saved values = %+v, want baseurl %q", fv.saved, typed)
+	if fv.savedPreset != "default" || fv.savedVals[api.ModelFieldAPIKey] != "sk-real-key" {
+		t.Fatalf("saved model = (%q, %+v)", fv.savedPreset, fv.savedVals)
 	}
 
-	// 网关转 ready 后，TUI 建立自己的三元组并能提交对话
-	pull()
 	tgt := tu.currentTarget()
 	if !tgt.Valid() || tgt.AgentID != "main" || tgt.UserID != "uid-new" {
-		t.Fatalf("target after first run = %+v", tgt)
+		t.Fatalf("target after first model save = %+v, want main/uid-new", tgt)
+	}
+	if len(persisted) != 1 || persisted[0] != "main" {
+		t.Fatalf("onAgentChange calls = %v, want [main]", persisted)
 	}
 	if !tu.engine.SubmitInput(tu.currentTarget(), "hello") {
 		t.Fatal("SubmitInput after first run failed")
@@ -299,197 +335,39 @@ func TestFirstRunConfigToChatFlow(t *testing.T) {
 	}
 }
 
-type configToPickerView struct {
-	fakeView
-	saved map[string]string
-}
-
-func (v *configToPickerView) Bootstrap() api.BootstrapState {
-	agents := []api.AgentSummary{
-		{ID: "main", Name: "HyperBot", Model: "default"},
-		{ID: "ops", Name: "OpsBot", Model: "fast"},
+// 磁盘上已有部分填写的 default 预设（如缺少 apikey）：首启直接复用 Edit Model · default 预填已有字段。
+func TestFirstRunPartialPresetOpensEditOverlay(t *testing.T) {
+	fv := &fakeView{
+		bootstrap: &api.BootstrapState{Ready: true, HasModels: false, Agents: []api.AgentSummary{}},
+		models: []api.ModelPreset{
+			{Preset: "default", Model: "gpt-4o", APIType: "openai", ContextWindow: 128000},
+		},
+		modelPresets: map[string]map[string]string{
+			"default": {
+				api.ModelFieldModel:         "gpt-4o",
+				api.ModelFieldBaseURL:       "https://api.openai.com/v1",
+				api.ModelFieldAPIKey:        "",
+				api.ModelFieldAPIType:       "openai",
+				api.ModelFieldContextWindow: "128000",
+				api.ModelFieldVision:        "true",
+			},
+		},
 	}
-	if v.saved == nil {
-		return api.BootstrapState{State: api.BootConfigNeeded, Agents: agents}
-	}
-	return api.BootstrapState{State: api.BootReady, Agents: agents}
-}
-
-func (v *configToPickerView) ConfigState(agentID string) api.ConfigState {
-	if v.saved == nil {
-		return api.ConfigState{
-			State: api.BootConfigNeeded,
-			Fields: defaultTestModelFields("", "max"),
-		}
-	}
-	return api.ConfigState{State: api.BootReady}
-}
-
-func (v *configToPickerView) UpdateConfig(agentID string, vals map[string]string) error {
-	v.saved = vals
-	return nil
-}
-
-// 启动时模型未配且已配置多 Agent：先填 /config -> 保存 -> 再弹启动 Agent 选择 -> 选定进入对话。
-func TestFirstRunConfigToAgentPickerFlow(t *testing.T) {
-	fv := &configToPickerView{}
-	tu := NewTui(fv, WithUserID("uid-new"))
+	tu := NewTui(fv, WithUserID("uid-partial"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
-	pull := func() {
-		t.Helper()
-		frame, ok := tu.pullOnce(100)
-		if !ok {
-			t.Fatal("pullOnce failed")
-		}
-		m, _ := tu.applyFrame(frame)
-		tu = m.(*TUI)
+	frame, ok := tu.pullOnce(100)
+	if !ok {
+		t.Fatal("pullOnce failed")
 	}
-
-	pull()
-	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
-		t.Fatal("must open config page first when core model fields are incomplete")
-	}
-
-	// 填写 apikey 并保存
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // baseurl
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // apikey
-	for _, r := range "sk-real-key" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ := tu.Update(cmd())
+	m, _ := tu.applyFrame(frame)
 	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() {
-		t.Fatal("config page must close after save")
+	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit || tu.cfgPage.preset != "default" {
+		t.Fatalf("partial preset startup must open Edit Model · default, got visible=%v mode=%v preset=%q",
+			tu.cfgPage.isVisible(), tu.cfgPage.mode, tu.cfgPage.preset)
 	}
-
-	// 保存后进入启动 Agent 选择浮层，尚未建立会话目标
-	pull()
-	if tu.currentTarget().Valid() {
-		t.Fatalf("must wait for user agent selection, got %+v", tu.currentTarget())
-	}
-	if !tu.agentList.isVisible() || tu.agentList.dismissible {
-		t.Fatal("must show non-dismissible startup agent picker when configured agents exist")
-	}
-
-	// 选择 ops 并回车进入
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	tgt := tu.currentTarget()
-	if !tgt.Valid() || tgt.AgentID != "ops" || tgt.UserID != "uid-new" {
-		t.Fatalf("target after picking agent = %+v", tgt)
-	}
-	if !tu.engine.SubmitInput(tu.currentTarget(), "hello ops") {
-		t.Fatal("SubmitInput failed after picking agent")
-	}
-	if fv.lastKey != tgt {
-		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
-	}
-}
-
-type configToCreateView struct {
-	fakeView
-	saved   map[string]string
-	created string
-}
-
-func (v *configToCreateView) Bootstrap() api.BootstrapState {
-	if v.saved == nil {
-		return api.BootstrapState{State: api.BootConfigNeeded, Agents: []api.AgentSummary{}}
-	}
-	if v.created == "" {
-		return api.BootstrapState{State: api.BootReady, Agents: []api.AgentSummary{}}
-	}
-	return api.BootstrapState{
-		State:  api.BootReady,
-		Agents: []api.AgentSummary{{ID: "ops-bot", Name: "Ops Bot", Model: "default"}},
-	}
-}
-
-func (v *configToCreateView) ConfigState(agentID string) api.ConfigState {
-	if v.saved == nil {
-		return api.ConfigState{
-			State: api.BootConfigNeeded,
-			Fields: defaultTestModelFields("", "max"),
-		}
-	}
-	return api.ConfigState{State: api.BootReady}
-}
-
-func (v *configToCreateView) UpdateConfig(agentID string, vals map[string]string) error {
-	v.saved = vals
-	return nil
-}
-
-func (v *configToCreateView) CreateAgent(name string) (string, error) {
-	v.created = name
-	return "ops-bot", nil
-}
-
-// 启动时模型未配且无 Agent：先填 /config -> 保存 -> 再弹空白画布创建 Agent -> 创建后进入对话。
-func TestFirstRunConfigToCreateAgentFlow(t *testing.T) {
-	fv := &configToCreateView{}
-	tu := NewTui(fv, WithUserID("uid-zero"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
-	tu.width, tu.height = 100, 32
-
-	pull := func() {
-		t.Helper()
-		frame, ok := tu.pullOnce(100)
-		if !ok {
-			t.Fatal("pullOnce failed")
-		}
-		m, _ := tu.applyFrame(frame)
-		tu = m.(*TUI)
-	}
-
-	pull()
-	if !tu.cfgPage.isVisible() || tu.cfgPage.dismissible {
-		t.Fatal("must open config page first when core model fields are incomplete")
-	}
-
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
-	for _, r := range "sk-real-key" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ := tu.Update(cmd())
-	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() {
-		t.Fatal("config page must close after save")
-	}
-
-	pull()
-	if tu.currentTarget().Valid() {
-		t.Fatalf("must wait for agent creation, got %+v", tu.currentTarget())
-	}
-	if !tu.agentCreate.isVisible() {
-		t.Fatal("must open agent creation modal when no agents exist")
-	}
-
-	for _, r := range "Ops Bot" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	_, createCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if createCmd == nil {
-		t.Fatal("expected createAgentCmd on enter")
-	}
-	m, _ = tu.Update(createCmd())
-	tu = m.(*TUI)
-	if tu.agentCreate.isVisible() {
-		t.Fatal("create modal must close after creation")
-	}
-	tgt := tu.currentTarget()
-	if !tgt.Valid() || tgt.AgentID != "ops-bot" || tgt.UserID != "uid-zero" {
-		t.Fatalf("target after creating agent = %+v", tgt)
-	}
-	if !tu.engine.SubmitInput(tu.currentTarget(), "hello created") {
-		t.Fatal("SubmitInput failed after creating agent")
-	}
-	if fv.lastKey != tgt {
-		t.Fatalf("submit addressed %+v, want %+v", fv.lastKey, tgt)
+	if got := tu.cfgPage.values(); got[api.ModelFieldModel] != "gpt-4o" || got[api.ModelFieldAPIKey] != "" {
+		t.Fatalf("partial edit prefill = %+v", got)
 	}
 }

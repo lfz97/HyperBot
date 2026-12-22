@@ -233,8 +233,6 @@ func (p *imPage) openEdit(agentID, name string, types []api.IMTypeSpec, prefill 
 
 func (p *imPage) isVisible() bool { return p.visible }
 
-func (p *imPage) isDismissible() bool { return true }
-
 func (p *imPage) boxSize() (int, int) { return imFormBoxWidth, imFormBoxHeight }
 
 func (p *imPage) moveFocus(delta int) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -104,7 +103,6 @@ type fakeStreamSub struct {
 type fakeBackend struct {
 	mu           sync.Mutex
 	bootstrap    api.BootstrapState
-	configState  api.ConfigState
 	startup      map[string]api.StartupInfo
 	skills       []api.SkillItem
 	models       []api.ModelPreset
@@ -132,12 +130,9 @@ type fakeRoom struct {
 func newFakeBackend() *fakeBackend {
 	return &fakeBackend{
 		bootstrap: api.BootstrapState{
-			State:  api.BootReady,
-			Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "gpt-test"}},
-		},
-		configState: api.ConfigState{
-			State:  api.BootReady,
-			Fields: map[string]string{api.ModelFieldPreset: "default", api.ModelFieldModel: "gpt-test"},
+			Ready:     true,
+			HasModels: true,
+			Agents:    []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "gpt-test"}},
 		},
 		startup: map[string]api.StartupInfo{
 			"main": {Agent: "main", Model: "gpt-test", ContextWindow: 128000, CWD: "/ws"},
@@ -425,24 +420,6 @@ func (b *fakeBackend) StartGoal(_ api.SessionKey, objective string) error {
 		return b.goalErr
 	}
 	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeGoalStarted, Params: map[string]string{"obj": objective}, SetAt: time.Now()}
-	return nil
-}
-
-func (b *fakeBackend) ConfigState(string) api.ConfigState {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.configState
-}
-
-func (b *fakeBackend) UpdateConfig(_ string, vals map[string]string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if vals[api.ModelFieldAPIKey] == "" {
-		return errors.New("apikey is required")
-	}
-	b.bootstrap.State = api.BootReady
-	b.configState.State = api.BootReady
-	b.publishLocked(api.GatewayEvent{Type: api.EventCatalog})
 	return nil
 }
 
@@ -769,12 +746,6 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	})
 
 	// 覆盖剩余 api.Client 方法与错误透传。
-	if err := c1.UpdateConfig("", map[string]string{}); err == nil || err.Error() != "apikey is required" {
-		t.Fatalf("UpdateConfig error = %v", err)
-	}
-	if err := c1.UpdateConfig("", map[string]string{api.ModelFieldAPIKey: "sk-ok"}); err != nil {
-		t.Fatalf("UpdateConfig valid: %v", err)
-	}
 	if id, err := c1.CreateAgent("Coder"); err != nil || id != "worker-x" {
 		t.Fatalf("CreateAgent = (%q, %v)", id, err)
 	}
@@ -786,9 +757,6 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	}
 	if items := c1.SkillItems("main"); len(items) != 1 || items[0].Cmd != "review" {
 		t.Fatalf("SkillItems = %+v", items)
-	}
-	if cs := c1.ConfigState("main"); cs.State != api.BootReady {
-		t.Fatalf("ConfigState = %+v", cs)
 	}
 	if mdls := c1.Models("main"); len(mdls) != 1 || mdls[0].Preset != "default" {
 		t.Fatalf("Models = %+v", mdls)

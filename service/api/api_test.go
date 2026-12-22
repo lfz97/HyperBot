@@ -61,9 +61,10 @@ func TestDTOJSONRoundTripAndKeys(t *testing.T) {
 		Workspace: "/tmp/ws",
 	}, "id", "title", "updatedAt", "current", "running", "workspace")
 	assertJSONKeysAndRoundTrip(t, BootstrapState{
-		State:  BootReady,
-		Agents: []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default", Running: true}},
-	}, "state", "agents")
+		Ready:     true,
+		HasModels: true,
+		Agents:    []AgentSummary{{ID: "main", Name: "HyperBot", Model: "default", Running: true}},
+	}, "ready", "hasModels", "agents")
 	assertJSONKeysAndRoundTrip(t, ModelPreset{
 		Preset:        "claude",
 		Model:         "claude-sonnet-4-6",
@@ -72,10 +73,6 @@ func TestDTOJSONRoundTripAndKeys(t *testing.T) {
 		Vision:        true,
 		Current:       true,
 	}, "preset", "model", "apitype", "contextWindow", "vision", "current")
-	assertJSONKeysAndRoundTrip(t, ConfigState{
-		State:  BootConfigNeeded,
-		Fields: map[string]string{"model": "gpt-4o"},
-	}, "state", "fields")
 	assertJSONKeysAndRoundTrip(t, SkillItem{Cmd: "/help", Desc: "show help"}, "cmd", "desc")
 	assertJSONKeysAndRoundTrip(t, TodoItem{
 		Content:    "write tests",

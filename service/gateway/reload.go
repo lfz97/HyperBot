@@ -79,16 +79,16 @@ func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {
 func (g *Gateway) requireReady(op string, notify bool) error {
 	g.mu.Lock()
 	closing := g.closing
-	state := g.bootState
+	ready := g.ready
 	g.mu.Unlock()
 	if closing {
 		return fmt.Errorf("gateway is closing")
 	}
-	if state != api.BootReady {
+	if !ready {
 		if notify {
 			g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeEngineNotReady})
 		}
-		return fmt.Errorf("engine is not ready for %s (state=%q)", op, state)
+		return fmt.Errorf("engine is not ready for %s", op)
 	}
 	return nil
 }

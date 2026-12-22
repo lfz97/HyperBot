@@ -24,6 +24,22 @@ func WithUserID(userID string) Option {
 	}
 }
 
+// WithLastAgent 为 TUI 注入上次使用的 AgentID（来自 tui.json），启动时优先直接进入该 Agent。
+func WithLastAgent(agentID string) Option {
+	return func(t *TUI) {
+		id := strings.TrimSpace(agentID)
+		t.preferredAgent = id
+		t.lastSavedAgent = id
+	}
+}
+
+// WithOnAgentChange 注册当前 Agent 变更时的回调（用于将 last_agent 持久化回 tui.json）。
+func WithOnAgentChange(fn func(agentID string)) Option {
+	return func(t *TUI) {
+		t.onAgentChange = fn
+	}
+}
+
 // TUI 实现 bubbletea Model，事件循环只消费渲染帧与终端事件，重组渲染在 pullCmd goroutine 执行。
 type TUI struct {
 	engine api.Client
@@ -56,10 +72,13 @@ type TUI struct {
 	localNotice atomic.Pointer[api.Notice]
 	// agentLabel 缓存当前 Agent 展示名：事件循环写，pull goroutine 无锁读以扣减提示宽度。
 	agentLabel atomic.Pointer[string]
-	// userID 在启动时初始化并作为默认用户标识；cursor/agents 仅在事件循环内读写。
-	userID string
-	cursor map[string]string
-	agents []api.AgentSummary
+	// userID / preferredAgent 在启动期初始化后只读；cursor / agents / lastSavedAgent 仅事件循环读写。
+	userID         string
+	preferredAgent string
+	lastSavedAgent string
+	onAgentChange  func(agentID string)
+	cursor         map[string]string
+	agents         []api.AgentSummary
 
 	// expand 跨事件循环与 pull goroutine 并发访问（互斥锁保护），spans/anchor 仅在事件循环读写。
 	expand       *expandState
@@ -179,7 +198,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.recalcComponentSize()
 		return t, nil
 
-	case configAppliedMsg:
+	case modelSavedMsg:
 		page := t.cfgPage
 		page.busy = false
 		if m.err != nil {
@@ -188,7 +207,11 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		page.visible = false
 		page.returnToModels = false
-		t.refreshAfterMutation(true)
+		bs := t.syncBootstrapMeta()
+		if !t.currentTarget().Valid() && len(bs.Agents) > 0 {
+			t.enterAgent(selectInitialAgentFrom(bs.Agents, t.preferredAgent))
+		}
+		t.refreshAfterMutation(false)
 		return t, nil
 
 	case modelSwitchedMsg:

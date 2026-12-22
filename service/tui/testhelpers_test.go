@@ -25,12 +25,10 @@ type fakeView struct {
 	popCalls            int
 	drainCalls          int
 	interruptCalls      int
-	config              *api.ConfigState
 	models              []api.ModelPreset
 	modelPresets        map[string]map[string]string
 	bootstrap           *api.BootstrapState
 	resumeItems         []api.ResumeItem
-	updateConfig        func(vals map[string]string) error
 	switchModelCalls    [][2]string
 	switchModelErr      error
 	saveModelCalls      []fakeSaveModelCall
@@ -69,8 +67,9 @@ func (f *fakeView) key(k api.SessionKey) api.SessionKey {
 func (f *fakeView) Bootstrap() api.BootstrapState {
 	if f.bootstrap == nil {
 		return api.BootstrapState{
-			State:  api.BootReady,
-			Agents: []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
+			Ready:     true,
+			HasModels: true,
+			Agents:    []api.AgentSummary{{ID: "main", Name: "HyperBot", Model: "default"}},
 		}
 	}
 	return *f.bootstrap
@@ -160,18 +159,6 @@ func (f *fakeView) StartGoal(key api.SessionKey, objective string) error {
 	f.key(key)
 	return nil
 }
-func (f *fakeView) ConfigState(agentID string) api.ConfigState {
-	if f.config == nil {
-		return api.ConfigState{State: api.BootReady}
-	}
-	return *f.config
-}
-func (f *fakeView) UpdateConfig(agentID string, vals map[string]string) error {
-	if f.updateConfig != nil {
-		return f.updateConfig(vals)
-	}
-	return nil
-}
 func (f *fakeView) Models(agentID string) []api.ModelPreset {
 	if f.models == nil {
 		return []api.ModelPreset{{
@@ -190,6 +177,7 @@ func (f *fakeView) ModelPresetFields(preset string) (map[string]string, bool) {
 		if fields, ok := f.modelPresets[preset]; ok {
 			return fields, true
 		}
+		return nil, false
 	}
 	return defaultTestModelFields("sk-test", ""), true
 }

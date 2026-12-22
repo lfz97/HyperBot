@@ -41,20 +41,11 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.bootField != nil {
-		t.cfgPage.open(m.bootField)
-	}
-	t.recordBootstrapMeta(api.BootstrapState{Agents: m.agents})
+	t.recordBootstrapMeta(api.BootstrapState{Ready: true, Agents: m.agents})
 	if t.agentList.isVisible() && len(m.agents) > 0 {
 		t.agentList.updateItems(m.agents)
 	}
-	if m.bootCreateAgent && !t.currentTarget().Valid() {
-		t.agentCreate.open(false, false)
-	}
-	if m.bootNeedsPick && !t.currentTarget().Valid() && len(t.agents) > 0 {
-		t.openStartupAgentPicker()
-	}
-	// 网关就绪且无需选 Agent 时由 TUI 生成首个会话 ID 并建立视图目标（Gateway 不预建房间）
+	// 网关就绪且存在可用 Agent 时由 TUI 直接建立视图目标（跳过启动选择器）
 	if m.bootAgent != "" && !t.currentTarget().Valid() {
 		t.setTarget(api.SessionKey{
 			AgentID:   m.bootAgent,
@@ -63,8 +54,32 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 		})
 		t.resetExpand()
 	}
+	if m.bootPromptModel {
+		t.openInitialModelSetup()
+	}
 
 	return t, tea.Batch(cmds...)
+}
+
+// openInitialModelSetup 在尚无可用模型时直接复用 /model 的可取消表单（已有未填满预设走编辑，否则走新增并预填 default）。
+func (t *TUI) openInitialModelSetup() {
+	if models := t.engine.Models(t.currentTarget().AgentID); len(models) > 0 {
+		preset := models[0].Preset
+		for _, m := range models {
+			if m.Current {
+				preset = m.Preset
+				break
+			}
+			if m.Preset == "default" {
+				preset = m.Preset
+			}
+		}
+		if fields, ok := t.engine.ModelPresetFields(preset); ok {
+			t.cfgPage.openEdit(preset, fields, false)
+			return
+		}
+	}
+	t.cfgPage.openAddWithPreset("default", false)
 }
 
 // applyViewText 将视图全文写入 viewport 并维持底部跟随。

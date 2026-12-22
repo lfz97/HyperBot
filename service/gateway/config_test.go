@@ -205,20 +205,11 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		OutputDir:  filepath.Join(dir, "out"),
 	})
 
-	if res, err := store.Bootstrap(); err != nil || !res.NeedsConfig || res.Config != nil {
-		t.Fatalf("Bootstrap(missing) = (%+v, %v), want NeedsConfig=true nil cfg", res, err)
+	if res, err := store.Bootstrap(); err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
+		t.Fatalf("Bootstrap(missing) = (%+v, %v), want empty ready cfg", res, err)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("Bootstrap(missing) must not touch disk, stat err = %v", err)
-	}
-
-	// ModelFields 回退模板但不触盘
-	defaults := store.ModelFields("")
-	if defaults["model"] == "" || defaults["contextwindow"] != "1000000" {
-		t.Fatalf("unexpected default ModelFields: %+v", defaults)
-	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("ModelFields must not touch disk, stat err = %v", err)
 	}
 
 	// 校验失败不写盘
@@ -229,7 +220,7 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		t.Fatalf("failed saveModelPreset must not create file, stat err = %v", err)
 	}
 
-	// 首次保存从模板新建 gateway.json，不自动生成 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
+	// 首次保存新建 gateway.json 并自动创建默认 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
 	firstVals := map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.example.com",
@@ -244,8 +235,11 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveModelPreset(create): %v", err)
 	}
-	if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); !os.IsNotExist(err) {
-		t.Fatalf("agents/main/agent.json must NOT be auto-created by saveModelPreset, stat err=%v", err)
+	if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); err != nil {
+		t.Fatalf("agents/main/agent.json must be auto-created by first valid saveModelPreset, stat err=%v", err)
+	}
+	if mainAg, ok := saved.Agents[testAgentID]; !ok || mainAg.Model != DefaultModelPreset || mainAg.Name != DefaultAgentName {
+		t.Fatalf("auto-created main agent = (%+v, %v), want name=%q model=%q", mainAg, ok, DefaultAgentName, DefaultModelPreset)
 	}
 	rawSaved, _ := os.ReadFile(cfgPath)
 	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
@@ -415,7 +409,7 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 	t.Run("missing_file", func(t *testing.T) {
 		store, _, cfgPath := newStore(t)
 		res, err := store.Bootstrap()
-		if err != nil || !res.NeedsConfig || res.Config != nil {
+		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
 			t.Fatalf("Bootstrap(missing) = (%+v, %v)", res, err)
 		}
 		if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
@@ -423,8 +417,8 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		}
 	})
 
-	// 2. 部分填写（如占位 apikey）：NeedsConfig=true 且缓存草稿供 ModelFields 预填
-	t.Run("partial_model_cached", func(t *testing.T) {
+	// 2. 部分填写（如占位 apikey）：HasValidModels=false，不自动生成 main，且 ModelPresetFields 可预填已有字段（apikey 置空）
+	t.Run("partial_model_prefill", func(t *testing.T) {
 		store, cfgDir, cfgPath := newStore(t)
 		partial := DefaultGatewayConfig()
 		m := partial.Models[DefaultModelPreset]
@@ -440,17 +434,17 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		}
 
 		res, err := store.Bootstrap()
-		if err != nil || !res.NeedsConfig {
+		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Agents) != 0 {
 			t.Fatalf("Bootstrap(partial) = (%+v, %v)", res, err)
 		}
-		fields := store.ModelFields("")
-		if fields["model"] != "my-partial-model" || fields["baseurl"] != "https://partial.example/v1" {
-			t.Fatalf("ModelFields did not prefill cached partial draft: %+v", fields)
+		fields, ok := store.ModelPresetFields(DefaultModelPreset)
+		if !ok || fields["model"] != "my-partial-model" || fields["baseurl"] != "https://partial.example/v1" || fields["apikey"] != "" {
+			t.Fatalf("ModelPresetFields did not prefill partial draft: (%+v, %v)", fields, ok)
 		}
 	})
 
-	// 3. 模型完整但无 agents/：不自动生成 main 包，返回空 Agents 供客户端引导创建
-	t.Run("valid_without_agents_stays_empty", func(t *testing.T) {
+	// 3. 模型完整但无任何 agent.json：自动创建默认 agents/main/agent.json 指向有效预设
+	t.Run("valid_without_agents_creates_default_main", func(t *testing.T) {
 		store, cfgDir, cfgPath := newStore(t)
 		cfg := DefaultGatewayConfig()
 		m := cfg.Models[DefaultModelPreset]
@@ -465,18 +459,19 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		}
 
 		res, err := store.Bootstrap()
-		if err != nil || res.NeedsConfig || res.Config == nil {
+		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
 			t.Fatalf("Bootstrap(empty-agents) = (%+v, %v)", res, err)
 		}
-		if len(res.Config.Agents) != 0 {
-			t.Fatalf("expected empty agents, got %+v", res.Config)
+		mainAg, ok := res.Config.Agents[DefaultAgentID]
+		if !ok || mainAg.Name != DefaultAgentName || mainAg.Model != DefaultModelPreset {
+			t.Fatalf("expected auto-created main agent, got %+v", res.Config.Agents)
 		}
-		if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); !os.IsNotExist(err) {
-			t.Fatalf("agents/main/agent.json must NOT be auto-created on disk, stat err=%v", err)
+		if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); err != nil {
+			t.Fatalf("agents/main/agent.json must be auto-created on disk, stat err=%v", err)
 		}
 	})
 
-	// 4. 已有合法 agent 且含损坏兄弟目录：返回合法 Agent 与被忽略目录告警
+	// 4. 已有合法 agent 且含损坏兄弟目录：返回合法 Agent 与被忽略目录告警，不额外生成 main
 	t.Run("valid_with_existing_agents_and_warning", func(t *testing.T) {
 		store, cfgDir, cfgPath := newStore(t)
 		cfg := DefaultGatewayConfig()
@@ -502,11 +497,11 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 		}
 
 		res, err := store.Bootstrap()
-		if err != nil || res.NeedsConfig || res.Config == nil {
+		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
 			t.Fatalf("Bootstrap(existing) = (%+v, %v)", res, err)
 		}
-		if _, ok := res.Config.Agents["ops"]; !ok {
-			t.Fatalf("expected ops agent, got %+v", res.Config)
+		if _, ok := res.Config.Agents["ops"]; !ok || len(res.Config.Agents) != 1 {
+			t.Fatalf("expected only ops agent (no auto main), got %+v", res.Config.Agents)
 		}
 		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "badjson") {
 			t.Fatalf("Warnings = %v, want badjson warning", res.Warnings)

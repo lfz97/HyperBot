@@ -87,22 +87,7 @@ func (t *TUI) recalcComponentSize() {
 }
 
 // draw 组合主界面各组件并叠加可见浮层。
-func (t *TUI) blankCanvas() string {
-	if t.width > 0 && t.height > 0 {
-		return lipgloss.NewStyle().Width(t.width).Height(t.height).Render("")
-	}
-	return ""
-}
-
 func (t *TUI) draw() string {
-	// 首次启动未配置、0-Agent 创建或多 Agent 选择时以空白画布承载浮层，隐藏主界面组件。
-	for _, modal := range t.modals {
-		if modal.isVisible() && !modal.isDismissible() {
-			w, h := modal.boxSize()
-			return t.overlayCentered(w, h, t.blankCanvas(), modal.View(t.width, t.height))
-		}
-	}
-
 	messageView := t.vp.View()
 	textAreaView := t.ta.View()
 	bottomView := t.bottom.View()

@@ -790,21 +790,6 @@ func (c *RemoteClient) StartGoal(key api.SessionKey, objective string) error {
 	return err
 }
 
-func (c *RemoteClient) ConfigState(agentID string) api.ConfigState {
-	q := url.Values{}
-	q.Set("agentId", agentID)
-	var cs api.ConfigState
-	_ = c.doJSON(http.MethodGet, "/v1/config?"+q.Encode(), nil, &cs)
-	return cs
-}
-
-func (c *RemoteClient) UpdateConfig(agentID string, vals map[string]string) error {
-	err := c.doJSON(http.MethodPost, "/v1/config", agentValsRequest{AgentID: agentID, Vals: vals}, nil)
-	c.invalidateBootstrap()
-	c.refreshGlobalNotice()
-	return err
-}
-
 func (c *RemoteClient) Models(agentID string) []api.ModelPreset {
 	q := url.Values{}
 	q.Set("agentId", agentID)

@@ -73,14 +73,16 @@ func (s *ConfigStore) rescanAndCommitLocked(cfg *GatewayConfig) *GatewayConfig {
 	return s.commitCatalogLocked(cfg, warnings)
 }
 
-// BootstrapLoadResult 描述启动探测与首次目录扫描结果。
+// BootstrapLoadResult 描述启动加载与首次目录扫描结果。
 type BootstrapLoadResult struct {
-	Config      *GatewayConfig
-	Warnings    []string
-	NeedsConfig bool
+	Config   *GatewayConfig
+	Warnings []string
 }
 
-// Bootstrap 一次性探测 gateway.json、单次扫描 agents/ 目录，并区分未配模型（保留部分草稿供首次配置页预填）与语法/结构错误。
+// Bootstrap 一次性加载 gateway.json 与 agents/ 目录：
+// - gateway.json 不存在时以空白模型池进入就绪态（绝不写出含占位符的半成品文件）；
+// - 存在可用模型且 agents/ 下无任何 agent.json 时自动落盘默认 agents/main/agent.json；
+// - 配置文件语法或结构错误直接返回 error（绝不静默覆盖）。
 func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return BootstrapLoadResult{}, fmt.Errorf("gateway config path is not configured")
@@ -89,31 +91,61 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	var cfg *GatewayConfig
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
-		if os.IsNotExist(err) {
-			return BootstrapLoadResult{NeedsConfig: true}, nil
+		if !os.IsNotExist(err) {
+			return BootstrapLoadResult{}, fmt.Errorf("stat gateway config: %w", err)
 		}
-		return BootstrapLoadResult{}, fmt.Errorf("stat gateway config: %w", err)
+		cfg = EmptyGatewayConfig()
+	} else {
+		loaded, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
+		if err != nil {
+			return BootstrapLoadResult{}, err
+		}
+		if err := loaded.Validate(); err != nil {
+			return BootstrapLoadResult{}, fmt.Errorf("invalid gateway config: %w", err)
+		}
+		cfg = loaded
 	}
 
-	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
-	if err != nil {
-		return BootstrapLoadResult{}, err
-	}
 	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
-	if !HasValidCoreModelConfig(cfg) {
-		// 保留磁盘上已填的部分字段（如 model / baseurl）供首次配置表单预填
-		s.current = cfg
-		return BootstrapLoadResult{NeedsConfig: true}, nil
-	}
-	if err := cfg.Validate(); err != nil {
-		return BootstrapLoadResult{}, fmt.Errorf("invalid gateway config: %w", err)
+	if HasValidModels(cfg) && !hasAnyAgentManifest(s.configDir()) {
+		if err := s.ensureDefaultAgentLocked(cfg, defaultModelPresetFor(cfg.Models)); err != nil {
+			return BootstrapLoadResult{}, err
+		}
+		agents, warnings = scanAgentsDir(s.configDir(), cfg.Models)
+		cfg.Agents = agents
 	}
 
 	return BootstrapLoadResult{Config: s.commitCatalogLocked(cfg, warnings), Warnings: warnings}, nil
+}
+
+// ensureDefaultAgentLocked 在尚未存在任何 agent.json 时原子写入默认 agents/main/agent.json。
+// 调用方须持 s.mu 且已确认 HasValidModels(cfg) 与 !hasAnyAgentManifest(configDir)。
+func (s *ConfigStore) ensureDefaultAgentLocked(cfg *GatewayConfig, preferredPreset string) error {
+	configDir := s.configDir()
+	if configDir == "" || hasAnyAgentManifest(configDir) {
+		return nil
+	}
+	preset := strings.TrimSpace(preferredPreset)
+	if m, ok := cfg.Models[preset]; !ok || !IsCoreModelConfigured(m) {
+		preset = firstValidModelPreset(cfg.Models)
+	}
+	if preset == "" {
+		return nil
+	}
+	ag := AgentConfig{
+		Name:  DefaultAgentName,
+		Model: preset,
+	}
+	NormalizeAgentConfig(&ag)
+	if err := writeAgentManifestAtomic(configDir, DefaultAgentID, ag); err != nil {
+		return fmt.Errorf("create default %s agent: %w", DefaultAgentID, err)
+	}
+	return nil
 }
 
 // Reload 无条件重读磁盘上的 gateway.json 与 agents/ 目录，校验通过后更新内存快照与告警列表；
@@ -183,13 +215,19 @@ const (
 	presetSaveUpdate
 )
 
+// UpsertModelPreset 校验并新增或更新指定模型预设，且在无任何 Agent 时自动创建默认 main Agent（供 init 命令使用）。
+func (s *ConfigStore) UpsertModelPreset(presetName string, vals map[string]string) (*GatewayConfig, error) {
+	return s.saveModelPreset(presetName, vals, presetSaveUpsert)
+}
+
 // saveModelPreset 校验表单字段并按预设名新增或更新 gateway.json 中的模型条目，完整保留其余宿主段与各 Agent 清单。
+// 当磁盘上尚无任何 agent.json 且保存后存在有效模型时，自动创建默认 agents/main/agent.json 指向当前预设。
 func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
 	presetName = strings.TrimSpace(presetName)
-	if mode == presetSaveCreate {
+	if mode == presetSaveCreate || mode == presetSaveUpsert {
 		if err := ValidateModelPresetName(presetName); err != nil {
 			return nil, err
 		}
@@ -237,6 +275,11 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 		return nil, err
 	}
 
+	if HasValidModels(cfg) && !hasAnyAgentManifest(s.configDir()) {
+		if err := s.ensureDefaultAgentLocked(cfg, presetName); err != nil {
+			return nil, err
+		}
+	}
 	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
 	if len(agents) > 0 {
 		cfg.Agents = agents
@@ -346,13 +389,13 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	return s.rescanAndCommitLocked(cfg), nil
 }
 
-// loadGatewayFileLocked 读取已有宿主配置，文件不存在时回退默认模板，调用方须持 s.mu。
+// loadGatewayFileLocked 读取已有宿主配置，文件不存在时返回空白模型配置（不注入占位符预设），调用方须持 s.mu。
 func (s *ConfigStore) loadGatewayFileLocked(validate bool) (*GatewayConfig, error) {
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("stat gateway config: %w", err)
 		}
-		return DefaultGatewayConfig(), nil
+		return EmptyGatewayConfig(), nil
 	}
 	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
 	if err != nil {

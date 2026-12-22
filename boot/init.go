@@ -1,0 +1,482 @@
+package boot
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"HyperBot/service/api"
+	"HyperBot/service/daemon"
+	"HyperBot/service/engine/config"
+	"HyperBot/service/gateway"
+)
+
+const (
+	initAnthropicDefaultModel   = "claude-sonnet-4-5"
+	initAnthropicDefaultBaseURL = "https://api.anthropic.com"
+	initAnthropicDefaultCtxWin  = "200000"
+)
+
+// BootInit 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent、可选 IM 渠道与 serve.json。
+func BootInit() error {
+	return RunInit(os.Stdin, os.Stdout)
+}
+
+// RunInit 使用指定的输入/输出流执行交互式初始化向导，便于 CLI 与单元测试复用。
+func RunInit(in io.Reader, out io.Writer) error {
+	if in == nil {
+		in = os.Stdin
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+
+	homeDir, err := ResolveHomeDir()
+	if err != nil {
+		return err
+	}
+	if err := ensureInitDirectories(homeDir); err != nil {
+		return err
+	}
+
+	configPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	serveCfgPath := filepath.Join(homeDir, daemon.DefaultServeConfigFile)
+
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigPath: configPath,
+		ConfigDir:  homeDir,
+	})
+	res, err := store.Bootstrap()
+	if err != nil {
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", configPath, err)
+	}
+
+	p := &initPrompter{
+		r:   bufio.NewReader(in),
+		out: out,
+	}
+
+	fmt.Fprintf(out, "HyperBot setup (%s)\n\n", homeDir)
+
+	cfg := res.Config
+	alreadyConfigured := gateway.HasValidModels(cfg)
+	configureModel := true
+	if alreadyConfigured {
+		fmt.Fprintf(out, "Existing configuration detected:\n")
+		fmt.Fprintf(out, "  Models: %s\n", strings.Join(slices.Sorted(maps.Keys(cfg.Models)), ", "))
+		if len(cfg.Agents) > 0 {
+			fmt.Fprintf(out, "  Agents: %s\n", strings.Join(slices.Sorted(maps.Keys(cfg.Agents)), ", "))
+		}
+		fmt.Fprintln(out)
+		configureModel, err = p.promptYesNo("Add or update a model preset?", false)
+		if err != nil {
+			return err
+		}
+	}
+
+	if configureModel {
+		cfg, err = runInitModelWizard(p, store, cfg, alreadyConfigured)
+		if err != nil {
+			return err
+		}
+	}
+
+	if cfg != nil && len(cfg.Agents) > 0 {
+		fmt.Fprintln(out)
+		configureIM, err := p.promptYesNo("Configure an IM channel (qq / telegram) now?", false)
+		if err != nil {
+			return err
+		}
+		if configureIM {
+			targetAgent := selectInitIMAgent(cfg.Agents)
+			cfg, err = runInitIMWizard(p, store, targetAgent)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	serveCfg, err := daemon.LoadOrCreateServeConfig(serveCfgPath)
+	if err != nil {
+		return fmt.Errorf("initialize %s: %w", serveCfgPath, err)
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Setup complete:")
+	fmt.Fprintf(out, "  Home:     %s\n", homeDir)
+	if _, statErr := os.Stat(configPath); statErr == nil {
+		fmt.Fprintf(out, "  Gateway:  %s\n", configPath)
+	}
+	if cfg != nil && len(cfg.Agents) > 0 {
+		ids := slices.Sorted(maps.Keys(cfg.Agents))
+		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, gateway.DefaultAgentsFolder))
+	}
+	fmt.Fprintf(out, "  Daemon:   %s (addr=%s, token stored with mode 0600)\n", serveCfgPath, serveCfg.Addr)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Next steps:")
+	fmt.Fprintln(out, "  1. Start the daemon:  HyperBot serve")
+	fmt.Fprintln(out, "  2. Open the TUI:      HyperBot")
+	return nil
+}
+
+func ensureInitDirectories(homeDir string) error {
+	dirs := []string{
+		homeDir,
+		filepath.Join(homeDir, gateway.DefaultSkillsFolder),
+		filepath.Join(homeDir, gateway.DefaultStateFolder),
+		filepath.Join(homeDir, gateway.DefaultCacheFolder),
+		filepath.Join(homeDir, gateway.DefaultLogsFolder),
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create directory %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+func defaultInitPresetName(cfg *gateway.GatewayConfig, alreadyConfigured bool) string {
+	if !alreadyConfigured && cfg != nil && len(cfg.Models) > 0 {
+		if _, ok := cfg.Models[gateway.DefaultModelPreset]; ok {
+			return gateway.DefaultModelPreset
+		}
+		return slices.Sorted(maps.Keys(cfg.Models))[0]
+	}
+	return gateway.DefaultModelPreset
+}
+
+func selectInitIMAgent(agents map[string]gateway.AgentConfig) string {
+	if _, ok := agents[gateway.DefaultAgentID]; ok {
+		return gateway.DefaultAgentID
+	}
+	ids := slices.Sorted(maps.Keys(agents))
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
+}
+
+func runInitModelWizard(p *initPrompter, store *gateway.ConfigStore, cfg *gateway.GatewayConfig, alreadyConfigured bool) (*gateway.GatewayConfig, error) {
+	fmt.Fprintln(p.out, "Model preset configuration:")
+	defaultPreset := defaultInitPresetName(cfg, alreadyConfigured)
+
+	var preset string
+	for {
+		val, err := p.promptDefault("Preset name", defaultPreset)
+		if err != nil {
+			return nil, err
+		}
+		if err := gateway.ValidateModelPresetName(val); err != nil {
+			fmt.Fprintf(p.out, "  Invalid preset name: %v\n", err)
+			continue
+		}
+		preset = val
+		break
+	}
+
+	existingFields, hasExisting := store.ModelPresetFields(preset)
+	defModel := gateway.DefaultGatewayConfig().Models[gateway.DefaultModelPreset]
+	defAPIType := defModel.APIType
+	if hasExisting && strings.TrimSpace(existingFields[api.ModelFieldAPIType]) != "" {
+		defAPIType = existingFields[api.ModelFieldAPIType]
+	}
+
+	var apiType string
+	for {
+		val, err := p.promptDefault("API type (openai / anthropic)", defAPIType)
+		if err != nil {
+			return nil, err
+		}
+		val = strings.ToLower(strings.TrimSpace(val))
+		if err := gateway.ValidateAPIType(val); err != nil {
+			fmt.Fprintf(p.out, "  %v\n", err)
+			continue
+		}
+		apiType = val
+		break
+	}
+
+	defModelName := defModel.Model
+	defBaseURL := defModel.BaseURL
+	defCtxWin := strconv.Itoa(defModel.ContextWindow)
+	defReasoning := defModel.ReasoningEffort
+	defVision := defModel.Vision
+	existingAPIKey := ""
+
+	if hasExisting {
+		defModelName = existingFields[api.ModelFieldModel]
+		defBaseURL = existingFields[api.ModelFieldBaseURL]
+		defCtxWin = existingFields[api.ModelFieldContextWindow]
+		defReasoning = existingFields[api.ModelFieldReasoningEffort]
+		defVision = strings.EqualFold(strings.TrimSpace(existingFields[api.ModelFieldVision]), "true")
+		existingAPIKey = strings.TrimSpace(existingFields[api.ModelFieldAPIKey])
+	} else if apiType == config.APITypeAnthropic {
+		defModelName = initAnthropicDefaultModel
+		defBaseURL = initAnthropicDefaultBaseURL
+		defCtxWin = initAnthropicDefaultCtxWin
+	}
+
+	for {
+		modelName, err := p.promptRequiredDefault("Model", defModelName)
+		if err != nil {
+			return nil, err
+		}
+		baseURL, err := p.promptRequiredDefault("Base URL", defBaseURL)
+		if err != nil {
+			return nil, err
+		}
+
+		apiKey, err := promptInitAPIKey(p, existingAPIKey)
+		if err != nil {
+			return nil, err
+		}
+
+		ctxWin, err := promptInitContextWindow(p, defCtxWin)
+		if err != nil {
+			return nil, err
+		}
+
+		reasoning, err := p.promptOptionalDefault("Reasoning effort (optional, e.g. low/medium/high)", defReasoning)
+		if err != nil {
+			return nil, err
+		}
+
+		vision, err := p.promptYesNo("Enable vision support?", defVision)
+		if err != nil {
+			return nil, err
+		}
+
+		vals := map[string]string{
+			api.ModelFieldAPIType:         apiType,
+			api.ModelFieldModel:           modelName,
+			api.ModelFieldBaseURL:         baseURL,
+			api.ModelFieldAPIKey:          apiKey,
+			api.ModelFieldContextWindow:   ctxWin,
+			api.ModelFieldReasoningEffort: reasoning,
+			api.ModelFieldVision:          strconv.FormatBool(vision),
+		}
+		saved, err := store.UpsertModelPreset(preset, vals)
+		if err != nil {
+			fmt.Fprintf(p.out, "  Failed to save model preset: %v\n", err)
+			retry, retryErr := p.promptYesNo("Re-enter model fields?", true)
+			if retryErr != nil {
+				return nil, retryErr
+			}
+			if !retry {
+				return nil, err
+			}
+			defModelName = modelName
+			defBaseURL = baseURL
+			defCtxWin = ctxWin
+			defReasoning = reasoning
+			defVision = vision
+			existingAPIKey = apiKey
+			continue
+		}
+		fmt.Fprintf(p.out, "  Saved model preset %q (%s / %s).\n", preset, apiType, modelName)
+		return saved, nil
+	}
+}
+
+func promptInitAPIKey(p *initPrompter, existing string) (string, error) {
+	for {
+		var line string
+		var err error
+		if existing != "" {
+			line, err = p.promptLine("API key (literal or ${ENV_VAR}) [keep existing]: ")
+		} else {
+			line, err = p.promptLine("API key (literal or ${ENV_VAR}): ")
+		}
+		if err != nil {
+			return "", err
+		}
+		val := strings.TrimSpace(line)
+		if val == "" && existing != "" {
+			val = existing
+		}
+		if val == "" {
+			fmt.Fprintln(p.out, "  API key is required.")
+			continue
+		}
+		if val == gateway.PlaceholderAPIKey {
+			fmt.Fprintf(p.out, "  API key must not use placeholder %q.\n", gateway.PlaceholderAPIKey)
+			continue
+		}
+		return val, nil
+	}
+}
+
+func promptInitContextWindow(p *initPrompter, def string) (string, error) {
+	for {
+		val, err := p.promptDefault("Context window", def)
+		if err != nil {
+			return "", err
+		}
+		n, convErr := strconv.Atoi(strings.TrimSpace(val))
+		if convErr != nil || n <= 0 {
+			fmt.Fprintf(p.out, "  Context window must be a positive integer, got %q.\n", val)
+			continue
+		}
+		return strconv.Itoa(n), nil
+	}
+}
+
+func runInitIMWizard(p *initPrompter, store *gateway.ConfigStore, targetAgent string) (*gateway.GatewayConfig, error) {
+	fmt.Fprintf(p.out, "IM channel configuration (binding to agent %q):\n", targetAgent)
+	for {
+		var platform string
+		for {
+			val, err := p.promptDefault("Platform (qq / telegram)", api.IMPlatformQQ)
+			if err != nil {
+				return nil, err
+			}
+			val = strings.ToLower(strings.TrimSpace(val))
+			if val != api.IMPlatformQQ && val != api.IMPlatformTelegram {
+				fmt.Fprintf(p.out, "  Unsupported platform %q (choose qq or telegram).\n", val)
+				continue
+			}
+			platform = val
+			break
+		}
+
+		chName, err := p.promptOptionalDefault("Channel name (optional, Enter to auto-generate)", "")
+		if err != nil {
+			return nil, err
+		}
+
+		vals := map[string]string{
+			api.IMFieldType:    platform,
+			api.IMFieldEnabled: "true",
+		}
+		switch platform {
+		case api.IMPlatformQQ:
+			appID, err := p.promptRequired("QQ App ID")
+			if err != nil {
+				return nil, err
+			}
+			appSecret, err := p.promptRequired("QQ App Secret (literal or ${ENV_VAR})")
+			if err != nil {
+				return nil, err
+			}
+			vals[api.IMFieldAppID] = appID
+			vals[api.IMFieldAppSecret] = appSecret
+		case api.IMPlatformTelegram:
+			botToken, err := p.promptRequired("Telegram Bot Token (<bot_id>:<secret> or ${ENV_VAR})")
+			if err != nil {
+				return nil, err
+			}
+			proxy, err := p.promptOptionalDefault("Proxy URL (optional, e.g. http://127.0.0.1:7890)", "")
+			if err != nil {
+				return nil, err
+			}
+			vals[api.IMFieldBotToken] = botToken
+			vals[api.IMFieldProxy] = proxy
+		}
+
+		allowUsers, err := p.promptDefault("Allow users (comma-separated IDs, or * for all)", "*")
+		if err != nil {
+			return nil, err
+		}
+		vals[api.IMFieldAllowUsers] = allowUsers
+
+		saved, savedName, _, err := store.SaveIMChannel(targetAgent, chName, vals, true)
+		if err != nil {
+			fmt.Fprintf(p.out, "  Failed to save IM channel: %v\n", err)
+			retry, retryErr := p.promptYesNo("Re-enter IM channel?", true)
+			if retryErr != nil {
+				return nil, retryErr
+			}
+			if !retry {
+				return store.Snapshot(), nil
+			}
+			continue
+		}
+		fmt.Fprintf(p.out, "  Saved IM channel %q (%s) bound to agent %q.\n", savedName, platform, targetAgent)
+		return saved, nil
+	}
+}
+
+type initPrompter struct {
+	r   *bufio.Reader
+	out io.Writer
+}
+
+func (p *initPrompter) promptLine(label string) (string, error) {
+	fmt.Fprint(p.out, label)
+	line, err := p.r.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", fmt.Errorf("init aborted: unexpected end of input")
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func (p *initPrompter) promptDefault(label, def string) (string, error) {
+	prompt := fmt.Sprintf("%s [%s]: ", label, def)
+	if def == "" {
+		prompt = fmt.Sprintf("%s: ", label)
+	}
+	line, err := p.promptLine(prompt)
+	if err != nil {
+		return "", err
+	}
+	val := strings.TrimSpace(line)
+	if val == "" {
+		return def, nil
+	}
+	return val, nil
+}
+
+func (p *initPrompter) promptOptionalDefault(label, def string) (string, error) {
+	return p.promptDefault(label, def)
+}
+
+func (p *initPrompter) promptRequiredDefault(label, def string) (string, error) {
+	for {
+		val, err := p.promptDefault(label, def)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(val) == "" {
+			fmt.Fprintf(p.out, "  %s is required.\n", label)
+			continue
+		}
+		return strings.TrimSpace(val), nil
+	}
+}
+
+func (p *initPrompter) promptRequired(label string) (string, error) {
+	return p.promptRequiredDefault(label, "")
+}
+
+func (p *initPrompter) promptYesNo(label string, def bool) (bool, error) {
+	hint := "y/N"
+	if def {
+		hint = "Y/n"
+	}
+	for {
+		line, err := p.promptLine(fmt.Sprintf("%s [%s]: ", label, hint))
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "":
+			return def, nil
+		case "y", "yes", "true", "1":
+			return true, nil
+		case "n", "no", "false", "0":
+			return false, nil
+		default:
+			fmt.Fprintln(p.out, "  Please answer y or n.")
+		}
+	}
+}

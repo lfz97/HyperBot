@@ -14,11 +14,11 @@ const (
 	configBoxWidth     = 84
 	configBoxHeight    = 26
 	configMinTextW     = 30
-	configTitleFirst   = "First Startup · Model Config"
 	configTitleAdd     = "Add Model"
-	configHintFirst    = "←/→ toggle · tab/↑/↓ switch · enter save & start · esc quit"
 	configHintAdd      = "←/→ toggle · tab/↑/↓ switch · enter save & switch · esc back"
+	configHintAddClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
 	configHintEdit     = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
+	configHintEditClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
 	configAdvancedHint = "advanced (auth_header/langfuse/mcp): gateway.json & agents/<id>/agent.json"
 
 	configLabelW    = 15
@@ -30,8 +30,7 @@ const (
 type configPageMode int
 
 const (
-	configModeFirst configPageMode = iota
-	configModeAdd
+	configModeAdd configPageMode = iota
 	configModeEdit
 )
 
@@ -101,14 +100,13 @@ func (f *configField) value() string {
 	return f.input.Value()
 }
 
-// configPage 维护模型配置表单页状态与渲染（首次启动强制配置 / /model 新增与编辑浮层共用）。
+// configPage 维护模型配置表单页状态与渲染（首次无模型引导与 /model 新增/编辑浮层共用）。
 type configPage struct {
 	fields         []*configField
 	focus          int
 	errText        string
 	visible        bool
 	busy           bool // 提交中：引擎装配/保存期间忽略按键
-	dismissible    bool // false=首次启动强制配置（Esc 退出）；true=运行期浮层（Esc 返回或关闭）
 	mode           configPageMode
 	preset         string // configModeEdit 正在编辑的预设名
 	returnToModels bool   // true=按 Esc 退回 /model 选择浮层
@@ -147,33 +145,30 @@ func (p *configPage) loadFields(includePreset bool, prefill map[string]string) {
 	}
 }
 
-// open 清空旧状态并灌入预填值后打开不可取消的首次启动配置页。
-func (p *configPage) open(prefill map[string]string) {
-	p.dismissible = false
-	p.preset = ""
-	p.returnToModels = false
-	p.mode = configModeFirst
-	p.loadFields(false, prefill)
-	p.visible = true
-}
-
 // openAdd 以新增模型预设模式打开表单（8 字段，顶部包含 Preset 别名，保存后自动切换）。
 func (p *configPage) openAdd(returnToModels bool) {
-	p.dismissible = true
+	p.openAddWithPreset("", returnToModels)
+}
+
+// openAddWithPreset 以新增模型预设模式打开表单，可选预填 Preset 别名（如首启默认 "default"）。
+func (p *configPage) openAddWithPreset(defaultPreset string, returnToModels bool) {
 	p.mode = configModeAdd
 	p.preset = ""
 	p.returnToModels = returnToModels
-	p.loadFields(true, map[string]string{
+	prefill := map[string]string{
 		api.ModelFieldAPIType:       "openai",
 		api.ModelFieldContextWindow: "128000",
 		api.ModelFieldVision:        "false",
-	})
+	}
+	if name := strings.TrimSpace(defaultPreset); name != "" {
+		prefill[api.ModelFieldPreset] = name
+	}
+	p.loadFields(true, prefill)
 	p.visible = true
 }
 
 // openEdit 以编辑已有模型预设模式打开表单（7 字段，标题展示预设名）。
 func (p *configPage) openEdit(preset string, prefill map[string]string, returnToModels bool) {
-	p.dismissible = true
 	p.mode = configModeEdit
 	p.preset = strings.TrimSpace(preset)
 	p.returnToModels = returnToModels
@@ -182,8 +177,6 @@ func (p *configPage) openEdit(preset string, prefill map[string]string, returnTo
 }
 
 func (p *configPage) isVisible() bool { return p.visible }
-
-func (p *configPage) isDismissible() bool { return p.dismissible }
 
 func (p *configPage) boxSize() (int, int) { return configBoxWidth, configBoxHeight }
 
@@ -209,16 +202,20 @@ func (p *configPage) values() map[string]string {
 
 func (p *configPage) titleAndHint() (string, string) {
 	switch p.mode {
-	case configModeAdd:
-		return configTitleAdd, configHintAdd
 	case configModeEdit:
 		title := "Edit Model"
 		if p.preset != "" {
 			title = "Edit Model · " + p.preset
 		}
-		return title, configHintEdit
+		if p.returnToModels {
+			return title, configHintEdit
+		}
+		return title, configHintEditClose
 	default:
-		return configTitleFirst, configHintFirst
+		if p.returnToModels {
+			return configTitleAdd, configHintAdd
+		}
+		return configTitleAdd, configHintAddClose
 	}
 }
 
@@ -294,17 +291,16 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		return t, tea.Quit
 	case "esc":
-		if p.dismissible {
-			returnBack := p.returnToModels
-			p.visible = false
-			p.errText = ""
-			p.returnToModels = false
-			if returnBack {
-				t.openModelPicker()
-			}
-			return t, nil
+		returnBack := p.returnToModels
+		p.visible = false
+		p.errText = ""
+		p.returnToModels = false
+		if returnBack {
+			t.openModelPicker()
+		} else if !t.engine.Bootstrap().HasModels {
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeNoModelConfigured, nil)
 		}
-		return t, tea.Quit
+		return t, nil
 	case "tab", "down":
 		p.moveFocus(1)
 		return t, nil
@@ -315,14 +311,10 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		p.busy = true
 		p.errText = ""
 		vals := p.values()
-		switch p.mode {
-		case configModeAdd:
-			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, vals[api.ModelFieldPreset], vals, true)
-		case configModeEdit:
+		if p.mode == configModeEdit {
 			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, p.preset, vals, false)
-		default:
-			return t, t.updateConfigCmd(t.currentTarget().AgentID, vals)
 		}
+		return t, t.saveModelPresetCmd(t.currentTarget().AgentID, vals[api.ModelFieldPreset], vals, true)
 	default:
 		f := p.fields[p.focus]
 		if f.isChoice() {

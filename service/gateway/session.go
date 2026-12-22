@@ -80,7 +80,16 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 		return "", false, false
 	}
 	if !g.hasConfiguredAgentLocked(key.AgentID) {
+		hasModels := HasValidModels(g.catalog)
 		g.mu.Unlock()
+		if !hasModels {
+			g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeNoModelConfigured})
+		}
+		return "", false, false
+	}
+	if !g.agentModelReadyLocked(key.AgentID) {
+		g.mu.Unlock()
+		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeNoModelConfigured})
 		return "", false, false
 	}
 	room := g.rooms[key]

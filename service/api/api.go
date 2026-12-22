@@ -7,12 +7,6 @@ import (
 )
 
 const (
-	BootBooting      = "booting"
-	BootConfigNeeded = "config"
-	BootReady        = "ready"
-)
-
-const (
 	RecDelta   = "delta"
 	RecMessage = "message"
 	RecUser    = "user"
@@ -67,6 +61,7 @@ const (
 	NoticeCodeModelUpdated      = "model_updated"
 	NoticeCodeModelUnknown      = "model_unknown"
 	NoticeCodeModelSwitchFailed = "model_switch_failed"
+	NoticeCodeNoModelConfigured = "no_model_configured"
 
 	NoticeCodeIMBound      = "im_bound"
 	NoticeCodeIMUnbound    = "im_unbound"
@@ -208,10 +203,11 @@ type AgentSummary struct {
 	Running bool   `json:"running,omitempty"`
 }
 
-// BootstrapState 描述网关启动态与可选 Agent 列表。
+// BootstrapState 描述网关就绪态、是否已配置可用模型与可选 Agent 列表。
 type BootstrapState struct {
-	State  string         `json:"state"`
-	Agents []AgentSummary `json:"agents"`
+	Ready     bool           `json:"ready"`
+	HasModels bool           `json:"hasModels"`
+	Agents    []AgentSummary `json:"agents"`
 }
 
 // ModelPreset 描述 /model 选择浮层中的单个脱敏模型预设摘要。
@@ -240,12 +236,6 @@ type IMChannelSummary struct {
 	AllowAll        bool   `json:"allowAll,omitempty"`
 	BoundAgent      string `json:"boundAgent,omitempty"`
 	Current         bool   `json:"current,omitempty"`
-}
-
-// ConfigState 描述启动配置阶段与预填字段快照。
-type ConfigState struct {
-	State  string            `json:"state"`
-	Fields map[string]string `json:"fields,omitempty"`
 }
 
 // SkillItem 表示斜杠命令或技能帮助列表中的单个条目。
@@ -442,8 +432,6 @@ type Client interface {
 	ListResumeItems(key SessionKey, allWorkspaces bool) []ResumeItem
 	CheckoutSession(key SessionKey) error
 	StartGoal(key SessionKey, objective string) error
-	ConfigState(agentID string) ConfigState
-	UpdateConfig(agentID string, vals map[string]string) error
 	Models(agentID string) []ModelPreset
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error

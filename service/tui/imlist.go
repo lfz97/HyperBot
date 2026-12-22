@@ -33,8 +33,6 @@ func newIMList() *imList { return &imList{scrollList: newScrollList()} }
 
 func (m *imList) isVisible() bool { return m.visible }
 
-func (m *imList) isDismissible() bool { return true }
-
 func (m *imList) boxSize() (int, int) { return imBoxWidth, imBoxHeight }
 
 func (m *imList) hasCurrentBound() bool {

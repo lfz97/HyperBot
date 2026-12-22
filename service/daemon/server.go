@@ -65,8 +65,6 @@ func (s *Server) Handler() http.Handler {
 	v1.GET("/bootstrap", s.handleBootstrap)
 	v1.GET("/startup-info", s.handleStartupInfo)
 	v1.GET("/skills", s.handleSkills)
-	v1.GET("/config", s.handleGetConfig)
-	v1.POST("/config", s.handleUpdateConfig)
 	v1.GET("/models", s.handleModels)
 	v1.GET("/model-fields", s.handleModelFields)
 	v1.POST("/models/switch", s.handleSwitchModel)
@@ -255,22 +253,6 @@ func (s *Server) handleStartupInfo(c *gin.Context) {
 func (s *Server) handleSkills(c *gin.Context) {
 	items := s.backend.SkillItems(c.Query("agentId"))
 	c.JSON(http.StatusOK, skillsResponse{Items: items})
-}
-
-func (s *Server) handleGetConfig(c *gin.Context) {
-	c.JSON(http.StatusOK, s.backend.ConfigState(c.Query("agentId")))
-}
-
-func (s *Server) handleUpdateConfig(c *gin.Context) {
-	var req agentValsRequest
-	if !bindJSON(c, &req) {
-		return
-	}
-	if err := s.backend.UpdateConfig(req.AgentID, req.Vals); err != nil {
-		writeError(c, http.StatusBadRequest, err)
-		return
-	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleModels(c *gin.Context) {
@@ -565,11 +547,6 @@ type agentNameRequest struct {
 type agentPresetRequest struct {
 	AgentID string `json:"agentId"`
 	Preset  string `json:"preset"`
-}
-
-type agentValsRequest struct {
-	AgentID string            `json:"agentId"`
-	Vals    map[string]string `json:"vals"`
 }
 
 type savePresetRequest struct {

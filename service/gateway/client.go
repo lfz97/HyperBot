@@ -98,10 +98,10 @@ func sortedModelPresets(models map[string]config.Model, currentPreset string) []
 	return items
 }
 
-// Bootstrap 返回启动态与 Agent 列表，供客户端初始化视图路由。
+// Bootstrap 返回网关就绪态、是否已有可用模型及 Agent 列表，供客户端初始化视图路由。
 func (g *Gateway) Bootstrap() api.BootstrapState {
 	g.mu.Lock()
-	state := g.bootState
+	ready := g.ready
 	cfg := g.catalog
 	infos := make(map[string]engine.RuntimeInfo, len(g.agents))
 	for id, slot := range g.agents {
@@ -131,8 +131,9 @@ func (g *Gateway) Bootstrap() api.BootstrapState {
 		ids = sortedAgentIDs(cfg.Agents)
 	}
 	bs := api.BootstrapState{
-		State:  state,
-		Agents: make([]api.AgentSummary, 0, len(ids)),
+		Ready:     ready,
+		HasModels: HasValidModels(cfg),
+		Agents:    make([]api.AgentSummary, 0, len(ids)),
 	}
 	for _, id := range ids {
 		summary := api.AgentSummary{
@@ -187,19 +188,6 @@ func (g *Gateway) Notice(key api.SessionKey) api.Notice {
 	return toAPINotice(n)
 }
 
-// ConfigState 返回当前启动态及指定 Agent（模板或已生效）的模型配置字段。
-func (g *Gateway) ConfigState(agentID string) api.ConfigState {
-	g.mu.Lock()
-	state := g.bootState
-	g.mu.Unlock()
-
-	var fields map[string]string
-	if g.store != nil && (state == api.BootConfigNeeded || state == api.BootReady) {
-		fields = g.store.ModelFields(strings.TrimSpace(agentID))
-	}
-	return api.ConfigState{State: state, Fields: fields}
-}
-
 // Models 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
 func (g *Gateway) Models(agentID string) []api.ModelPreset {
 	g.mu.Lock()
@@ -231,20 +219,20 @@ func (g *Gateway) ModelPresetFields(preset string) (map[string]string, bool) {
 }
 
 // StartupInfo 返回指定 Agent 与会话的启动横幅数据与就绪标记；
-// 若目标 Agent 已配置但尚未启动，在后台异步拉起单飞惰性启动并暂返回 (zero, false)。
+// 若目标 Agent 已配置且模型参数完备但尚未启动，在后台异步拉起单飞惰性启动并暂返回 (zero, false)。
 func (g *Gateway) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
 		return api.StartupInfo{}, false
 	}
 	g.mu.Lock()
-	if g.bootState != api.BootReady || g.closing || g.catalog == nil {
+	if !g.ready || g.closing || g.catalog == nil {
 		g.mu.Unlock()
 		return api.StartupInfo{}, false
 	}
 	slot := g.agents[agentID]
 	if slot == nil || slot.eng == nil {
-		if g.hasConfiguredAgentLocked(agentID) && (slot == nil || (!slot.startFailed && slot.starting == nil)) {
+		if g.agentModelReadyLocked(agentID) && (slot == nil || (!slot.startFailed && slot.starting == nil)) {
 			_, _, _, _ = g.triggerStartLocked(agentID, true)
 		}
 		g.mu.Unlock()

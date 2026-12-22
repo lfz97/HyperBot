@@ -13,16 +13,28 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/channel/qqbot"
 	"HyperBot/service/channel/telegram"
-	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
+)
+
+// daemonBackend 在进程组合根把核心网关与外围适配器配置存储拼装为 httpapi.Backend，
+// 使 Gateway 与 Adapter 维持单向零依赖；同时用编译期断言确认 *gateway.Gateway 直接满足 adapter.Port。
+type daemonBackend struct {
+	*gateway.Gateway
+	*adapter.ConfigStore
+}
+
+var (
+	_ adapter.Port    = (*gateway.Gateway)(nil)
+	_ httpapi.Backend = (*daemonBackend)(nil)
 )
 
 // ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行临时覆盖参数（优先于 adapters.json 的 http 段）。
@@ -53,7 +65,7 @@ func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) 
 	return httpCfg.Addr, token, nil
 }
 
-// BootServe 启动唯一常驻的 HyperBot Gateway Daemon（HTTP+SSE 控制面与可选外围适配器）。
+// BootServe 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE 与可选 IM 适配器）。
 // 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 func BootServe(opts ServeOptions) error {
 	env, err := PrepareProcessEnvForMode(logx.ModeDaemon)
@@ -63,9 +75,9 @@ func BootServe(opts ServeOptions) error {
 	defer env.Close()
 
 	daemonPath := env.DaemonInfoPath
-	if existing, err := daemon.ReadDaemonInfo(daemonPath); err == nil {
+	if existing, err := httpapi.ReadDaemonInfo(daemonPath); err == nil {
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
-		probeErr := daemon.ProbeHealth(probeCtx, existing, nil)
+		probeErr := httpapi.ProbeHealth(probeCtx, existing, nil)
 		probeCancel()
 		if probeErr == nil {
 			return fmt.Errorf("HyperBot serve is already running (pid=%d, addr=%s)", existing.PID, existing.Addr)
@@ -117,8 +129,10 @@ func BootServe(opts ServeOptions) error {
 	}
 
 	bs := gw.Bootstrap()
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
+	adapters := []adapter.Adapter{srv}
+
 	var bindings []im.Binding
-	var adapters []adapter.Adapter
 	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && len(adapterCfg.IM.Bindings) > 0 {
 		bindings, err = buildChannelBindings(adapterCfg.IM, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
@@ -128,7 +142,7 @@ func BootServe(opts ServeOptions) error {
 		}
 		if len(bindings) > 0 {
 			mgr, err := im.NewManager(im.ManagerOptions{
-				Port:         newGatewayAdapterPort(gw),
+				Port:         gw,
 				Bindings:     bindings,
 				ConfigPath:   env.AdaptersCfgPath,
 				InboxDir:     filepath.Join(env.CacheDir, im.DefaultInboxFolder),
@@ -141,37 +155,29 @@ func BootServe(opts ServeOptions) error {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	runCtx, cancelRun := context.WithCancel(ctx)
-	defer cancelRun()
-
-	srv := daemon.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
-	boundAddr, srvErrCh, err := srv.ListenAndServe(runCtx, listenAddr)
+	boundAddr, err := srv.Bind(listenAddr)
 	if err != nil {
 		return fmt.Errorf("start daemon HTTP server: %w", err)
 	}
+	defer func() { _ = srv.Close() }()
 
 	pid := os.Getpid()
-	localAddr := daemon.LocalConnectAddr(boundAddr)
-	if err := daemon.WriteDaemonInfo(daemonPath, daemon.DaemonInfo{
+	localAddr := httpapi.LocalConnectAddr(boundAddr)
+	if err := httpapi.WriteDaemonInfo(daemonPath, httpapi.DaemonInfo{
 		PID:       pid,
 		Addr:      localAddr,
 		Token:     token,
 		StartedAt: time.Now().UTC(),
 	}); err != nil {
-		cancelRun()
-		<-srvErrCh
 		return err
 	}
 	defer func() {
 		logx.Daemon().Infof("daemon stopping: pid=%d addr=%s", pid, boundAddr)
-		_ = daemon.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
+		_ = httpapi.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d",
-		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(bindings))
+	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d",
+		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings))
 
 	if localAddr != boundAddr {
 		fmt.Fprintf(os.Stderr, "HyperBot daemon started (listen=%s, local=%s, agents=%d)\n", boundAddr, localAddr, len(bs.Agents))
@@ -194,27 +200,9 @@ func BootServe(opts ServeOptions) error {
 	}
 	fmt.Fprintf(os.Stderr, "Logs: %s\nRun 'HyperBot' in another terminal to attach TUI. Press Ctrl+C to stop.\n", env.LogsDir)
 
-	adapterErrCh := make(chan error, 1)
-	go func() {
-		adapterErrCh <- adapter.RunAll(runCtx, adapters...)
-	}()
-
-	var runErr error
-	select {
-	case err := <-srvErrCh:
-		runErr = err
-		cancelRun()
-		if aErr := <-adapterErrCh; runErr == nil && aErr != nil {
-			runErr = aErr
-		}
-	case err := <-adapterErrCh:
-		runErr = err
-		cancelRun()
-		if sErr := <-srvErrCh; runErr == nil && sErr != nil {
-			runErr = sErr
-		}
-	}
-	return runErr
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return adapter.RunAll(ctx, adapters...)
 }
 
 func buildChannelBindings(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, error) {

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/api"
-	"HyperBot/service/daemon"
 	"HyperBot/service/gateway"
 )
 
@@ -112,8 +112,8 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 	}
 
 	// 2. daemon.json 存在但指向的 Daemon 不可达 -> 拒绝回退内嵌并提示启动 HyperBot serve。
-	daemonPath := filepath.Join(cfgDir, daemon.DefaultDaemonFile)
-	if err := daemon.WriteDaemonInfo(daemonPath, daemon.DaemonInfo{
+	daemonPath := filepath.Join(cfgDir, httpapi.DefaultDaemonFile)
+	if err := httpapi.WriteDaemonInfo(daemonPath, httpapi.DaemonInfo{
 		PID:       99999,
 		Addr:      "127.0.0.1:19999",
 		Token:     "tok-1",
@@ -129,7 +129,7 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 	}
 
 	// 3. 当 Daemon 健康时正常返回发现信息。
-	srv := daemon.NewServer(nil, "tok-1")
+	srv := httpapi.NewServer(nil, "tok-1")
 	okHC := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, r)

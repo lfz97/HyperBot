@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
-	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
@@ -313,7 +313,7 @@ func findTool(tools []tool.Tool, name string) (tool.Tool, bool) {
 
 func startIMAdapter(t *testing.T, gw *gateway.Gateway, opts im.ManagerOptions) (*im.Manager, func() error) {
 	t.Helper()
-	opts.Port = newGatewayAdapterPort(gw)
+	opts.Port = gw
 	mgr, err := im.NewManager(opts)
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
@@ -840,7 +840,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 
 	const token = "e2e-token"
-	srv := daemon.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
 	hc := newHandlerHTTPClient(srv.Handler())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -898,8 +898,8 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		}
 	}()
 
-	term1 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc), daemon.WithUserID("tui-user"))
-	term2 := daemon.NewRemoteClient("127.0.0.1:18789", token, daemon.WithHTTPClient(hc), daemon.WithUserID("tui-user"))
+	term1 := httpapi.NewRemoteClient("127.0.0.1:18789", token, httpapi.WithHTTPClient(hc), httpapi.WithUserID("tui-user"))
+	term2 := httpapi.NewRemoteClient("127.0.0.1:18789", token, httpapi.WithHTTPClient(hc), httpapi.WithUserID("tui-user"))
 	term1.Start(ctx)
 	term2.Start(ctx)
 	defer term1.Close()

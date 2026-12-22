@@ -7,22 +7,22 @@ import (
 	"path/filepath"
 	"time"
 
-	"HyperBot/service/daemon"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/gateway"
 	"HyperBot/service/logx"
 	"HyperBot/service/tui"
 )
 
-func discoverHealthyDaemon(stateDir string, hc *http.Client) (daemon.DaemonInfo, error) {
-	daemonPath := filepath.Join(stateDir, daemon.DefaultDaemonFile)
-	info, err := daemon.ReadDaemonInfo(daemonPath)
+func discoverHealthyDaemon(stateDir string, hc *http.Client) (httpapi.DaemonInfo, error) {
+	daemonPath := filepath.Join(stateDir, httpapi.DefaultDaemonFile)
+	info, err := httpapi.ReadDaemonInfo(daemonPath)
 	if err != nil {
-		return daemon.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
+		return httpapi.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
 	}
 	probeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := daemon.ProbeHealth(probeCtx, info, hc); err != nil {
-		return daemon.DaemonInfo{}, fmt.Errorf("HyperBot serve is not reachable at %s (%v). Please start or restart: HyperBot serve", info.Addr, err)
+	if err := httpapi.ProbeHealth(probeCtx, info, hc); err != nil {
+		return httpapi.DaemonInfo{}, fmt.Errorf("HyperBot serve is not reachable at %s (%v). Please start or restart: HyperBot serve", info.Addr, err)
 	}
 	return info, nil
 }
@@ -54,7 +54,7 @@ func Boot() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	remote := daemon.NewRemoteClient(info.Addr, info.Token, daemon.WithUserID(tuiCfg.UserID))
+	remote := httpapi.NewRemoteClient(info.Addr, info.Token, httpapi.WithUserID(tuiCfg.UserID))
 	remote.Start(ctx)
 	defer remote.Close()
 

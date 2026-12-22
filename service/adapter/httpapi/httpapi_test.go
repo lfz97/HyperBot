@@ -1,4 +1,4 @@
-package daemon
+package httpapi
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 )
 
@@ -1107,12 +1108,31 @@ func (a *roundTripFuncAdapter) RoundTrip(r *http.Request) (*http.Response, error
 func TestServerSSEBaseContextCancelsPromptlyOnShutdown(t *testing.T) {
 	backend := newFakeBackend()
 	srv := NewServer(backend, "tok-shut")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	addr, errCh, err := srv.ListenAndServe(ctx, "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("ListenAndServe: %v", err)
+	if srv.Name() != "http" {
+		t.Fatalf("Server.Name() = %q, want http", srv.Name())
 	}
+
+	// 验证 Bind 后未调用 Run 直接 Close 能干净释放监听且幂等。
+	unused := NewServer(backend, "tok-shut")
+	if _, err := unused.Bind("127.0.0.1:0"); err != nil {
+		t.Fatalf("unused.Bind: %v", err)
+	}
+	if err := unused.Close(); err != nil {
+		t.Fatalf("unused.Close: %v", err)
+	}
+	if err := unused.Close(); err != nil {
+		t.Fatalf("unused.Close(idempotent): %v", err)
+	}
+
+	addr, err := srv.Bind("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- adapter.RunAll(ctx, srv)
+	}()
 
 	sseClient := NewDirectHTTPClient(0)
 	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/v1/events", nil)
@@ -1147,11 +1167,11 @@ func TestServerSSEBaseContextCancelsPromptlyOnShutdown(t *testing.T) {
 		t.Fatalf("SSE subscriber = (count=%d, cap=%d), want (1, %d)", subCount, subCap, sseStreamBufferSize)
 	}
 
-	// 取消 ListenAndServe ctx 后，即便未手动关闭 backend stream，SSE 请求也应迅速退出而不卡满 3s 超时。
+	// 取消 RunAll ctx 后，即便未手动关闭 backend stream，SSE 请求也应迅速退出而不卡满 3s 超时。
 	start := time.Now()
 	cancel()
 	if err := <-errCh; err != nil {
-		t.Fatalf("ListenAndServe exit err = %v", err)
+		t.Fatalf("adapter.RunAll exit err = %v", err)
 	}
 	readDone := make(chan struct{})
 	go func() {

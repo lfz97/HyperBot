@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
-	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
@@ -81,7 +81,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.TUICfgPath != filepath.Join(home, tui.DefaultConfigFile) {
 		t.Fatalf("TUICfgPath = %q", env.TUICfgPath)
 	}
-	if env.DaemonInfoPath != filepath.Join(home, gateway.DefaultStateFolder, daemon.DefaultDaemonFile) {
+	if env.DaemonInfoPath != filepath.Join(home, gateway.DefaultStateFolder, httpapi.DefaultDaemonFile) {
 		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
 	}
 	if env.IMBindingsPath != filepath.Join(home, gateway.DefaultStateFolder, im.DefaultBindingsFile) {

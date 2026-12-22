@@ -1,4 +1,4 @@
-package daemon
+package httpapi
 
 import (
 	"context"
@@ -10,10 +10,12 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
 )
@@ -28,26 +30,35 @@ func init() {
 	gin.SetMode(gin.ReleaseMode)
 }
 
-// Backend 定义 Daemon HTTP+SSE 控制面所需的后端网关最小契约。
+// Backend 定义 HTTP+SSE 适配器所需的后端控制面最小契约。
 type Backend interface {
 	api.Client
 	SessionSnapshot(key api.SessionKey) api.SessionSnapshot
 	SubscribeStream(userID string, buf int) (<-chan api.GatewayEvent, func())
 }
 
-// Server 将 Backend 暴露为带 Bearer 鉴权的本机 HTTP REST + SSE 控制面。
+// Server 将 Backend 暴露为带 Bearer 鉴权的本机 HTTP REST + SSE 适配器，并实现 adapter.Adapter。
 type Server struct {
 	backend Backend
 	token   string
+
+	mu   sync.Mutex
+	addr string
+	ln   net.Listener
 }
 
-// NewServer 构造 Daemon HTTP+SSE 服务器。
+var _ adapter.Adapter = (*Server)(nil)
+
+// NewServer 构造 HTTP+SSE 适配器服务端。
 func NewServer(backend Backend, token string) *Server {
 	return &Server{
 		backend: backend,
 		token:   strings.TrimSpace(token),
 	}
 }
+
+// Name 返回适配器名称。
+func (s *Server) Name() string { return "http" }
 
 // Handler 返回完整注册了鉴权与路由的 http.Handler。
 func (s *Server) Handler() http.Handler {
@@ -116,18 +127,60 @@ func (s *Server) accessLogMiddleware() gin.HandlerFunc {
 	}
 }
 
-// ListenAndServe 在指定地址（默认 127.0.0.1:18789）同步监听并在后台运行 HTTP 服务，直到 ctx 取消。
-func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, <-chan error, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+// Bind 在指定地址（默认 adapter.DefaultHTTPAddr）同步打开 TCP 监听，返回实际绑定地址（支持 :0 随机端口），
+// 供启动编排在调用 adapter.RunAll 之前完成端口冲突检查与 daemon.json 落盘。
+func (s *Server) Bind(addr string) (string, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
-		addr = "127.0.0.1:18789"
+		addr = adapter.DefaultHTTPAddr
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln != nil {
+		return s.ln.Addr().String(), nil
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return "", nil, err
+		return "", err
+	}
+	s.ln = ln
+	s.addr = ln.Addr().String()
+	return s.addr, nil
+}
+
+// Close 释放已通过 Bind 预绑定但尚未交给 Run 的监听器（可安全重复调用）。
+func (s *Server) Close() error {
+	s.mu.Lock()
+	ln := s.ln
+	s.ln = nil
+	s.mu.Unlock()
+	if ln == nil {
+		return nil
+	}
+	return ln.Close()
+}
+
+// Run 作为 adapter.Adapter 阻塞运行 HTTP/SSE 服务直至 ctx 取消或监听异常退出。
+// 若此前已调用 Bind，则直接复用预绑定监听器；否则按默认地址现场监听。
+func (s *Server) Run(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	ln := s.ln
+	s.ln = nil
+	addr := s.addr
+	s.mu.Unlock()
+
+	if ln == nil {
+		if addr == "" {
+			addr = adapter.DefaultHTTPAddr
+		}
+		var err error
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			return err
+		}
 	}
 
 	httpSrv := &http.Server{
@@ -137,24 +190,29 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) (string, <-cha
 			return ctx
 		},
 	}
-	errCh := make(chan error, 1)
+
+	stopWatcher := make(chan struct{})
+	shutDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := httpSrv.Shutdown(shutCtx); err != nil {
-			_ = httpSrv.Close()
+		defer close(shutDone)
+		select {
+		case <-ctx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := httpSrv.Shutdown(shutCtx); err != nil {
+				_ = httpSrv.Close()
+			}
+		case <-stopWatcher:
 		}
 	}()
-	go func() {
-		err := httpSrv.Serve(ln)
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
-		errCh <- err
-		close(errCh)
-	}()
-	return ln.Addr().String(), errCh, nil
+
+	err := httpSrv.Serve(ln)
+	close(stopWatcher)
+	<-shutDone
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func (s *Server) authMiddleware() gin.HandlerFunc {

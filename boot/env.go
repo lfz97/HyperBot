@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
-	"HyperBot/service/daemon"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/observability"
@@ -115,7 +115,7 @@ func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
 	env.SkillsDir = filepath.Join(env.HomeDir, gateway.DefaultSkillsFolder)
 	env.StateDir = filepath.Join(env.HomeDir, gateway.DefaultStateFolder)
-	env.DaemonInfoPath = filepath.Join(env.StateDir, daemon.DefaultDaemonFile)
+	env.DaemonInfoPath = filepath.Join(env.StateDir, httpapi.DefaultDaemonFile)
 	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
 	env.CacheDir = filepath.Join(env.HomeDir, gateway.DefaultCacheFolder)
 	env.OutputDir = env.CacheDir

@@ -25,6 +25,7 @@ type serviceManager struct {
 	isRoot      func() bool
 	resolveUser func(Scope) (string, string)
 	runCmd      func(ctx context.Context, name string, args ...string) (string, error)
+	runCmdEnv   func(ctx context.Context, extraEnv []string, name string, args ...string) (string, error)
 	lookPath    func(file string) (string, error)
 	removeFile  func(path string) error
 	mkdirAll    func(path string, perm os.FileMode) error
@@ -38,6 +39,7 @@ func defaultServiceManager() *serviceManager {
 		isRoot:      isRootUser,
 		resolveUser: ResolveEffectiveUser,
 		runCmd:      runExecCommand,
+		runCmdEnv:   runExecCommandEnv,
 		lookPath:    exec.LookPath,
 		removeFile:  os.Remove,
 		mkdirAll:    os.MkdirAll,
@@ -45,10 +47,17 @@ func defaultServiceManager() *serviceManager {
 }
 
 func runExecCommand(ctx context.Context, name string, args ...string) (string, error) {
+	return runExecCommandEnv(ctx, nil, name, args...)
+}
+
+func runExecCommandEnv(ctx context.Context, extraEnv []string, name string, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -178,6 +187,7 @@ func (m *serviceManager) install(ctx context.Context, cfg Config) (InstallResult
 			return InstallResult{}, fmt.Errorf("remove stale service file %s: %w", unitPath, rmErr)
 		}
 	}
+	m.stopOrphanedOpenRCSupervisor(ctx, platform, scope)
 
 	if err := s.Install(); err != nil {
 		return InstallResult{}, m.wrapActionErr(scope, platform, "install", err)
@@ -239,10 +249,12 @@ func (m *serviceManager) uninstall(ctx context.Context, scope Scope) (Status, er
 				return Status{}, fmt.Errorf("remove stale service file %s: %w", unitPath, rmErr)
 			}
 		}
+		m.stopOrphanedOpenRCSupervisor(ctx, platform, scope)
 		return notInstalled, nil
 	}
 
 	_ = s.Stop()
+	m.stopOrphanedOpenRCSupervisor(ctx, platform, scope)
 	if err := s.Uninstall(); err != nil {
 		if !isNotInstalledErr(err) {
 			// 若旧 unit 文件本身已损坏导致 systemctl disable 失败，尝试直接删除文件并确认卸载完成。
@@ -416,6 +428,22 @@ func notInstalledActionErr(scope Scope, platform string) error {
 	return fmt.Errorf("HyperBot service (%s, scope=%s) is not installed (%s)", platform, scope, hint)
 }
 
+// stopOrphanedOpenRCSupervisor 在 OpenRC 场景下兜底停止残留的 supervise-daemon 进程。
+// 当历史 init 脚本损坏导致首次 start 失败时，OpenRC 状态会停在 stopped 但 supervise-daemon 仍在后台运行，
+// 后续 rc-service stop 不会停止该孤儿进程，重装后的 rc-service start 会报 "already running"。
+func (m *serviceManager) stopOrphanedOpenRCSupervisor(ctx context.Context, platform string, scope Scope) {
+	if platform != "linux-openrc" || scope != ScopeSystem {
+		return
+	}
+	if m.lookPath == nil || m.runCmdEnv == nil {
+		return
+	}
+	if _, err := m.lookPath("supervise-daemon"); err != nil {
+		return
+	}
+	_, _ = m.runCmdEnv(ctx, []string{"RC_SVCNAME=" + DefaultLinuxServiceName}, "supervise-daemon", DefaultLinuxServiceName, "--stop")
+}
+
 func (m *serviceManager) wrapActionErr(scope Scope, platform, op string, err error) error {
 	if err == nil {
 		return nil
@@ -428,6 +456,12 @@ func (m *serviceManager) wrapActionErr(scope Scope, platform, op string, err err
 			msg += fmt.Sprintf("; hint: inspect with 'systemctl --user status %s' or 'journalctl --user -u %s -n 30' (or install system-wide with 'sudo HyperBot serve install --system')", DefaultLinuxUnitName, DefaultLinuxUnitName)
 		} else {
 			msg += fmt.Sprintf("; hint: inspect with 'systemctl status %s' or 'journalctl -u %s -n 30'", DefaultLinuxUnitName, DefaultLinuxUnitName)
+		}
+	case "linux-openrc":
+		if scope == ScopeUser {
+			msg += "; hint: OpenRC only supports system-level services; re-run with 'sudo HyperBot serve install --system'"
+		} else {
+			msg += fmt.Sprintf("; hint: inspect with 'rc-service %s status'", DefaultLinuxServiceName)
 		}
 	case "windows-service":
 		if strings.Contains(lower, "access is denied") {

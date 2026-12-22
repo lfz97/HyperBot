@@ -229,6 +229,11 @@ func unitPathForPlatform(goos, platform string, scope Scope, userHome string) st
 			return ""
 		}
 		return filepath.Join(userHome, ".config", "systemd", "user", DefaultLinuxUnitName)
+	case "linux-openrc", "linux-sysv":
+		if scope == ScopeSystem {
+			return "/etc/init.d/" + DefaultLinuxServiceName
+		}
+		return ""
 	case "darwin-launchd":
 		if scope == ScopeSystem {
 			return "/Library/LaunchDaemons/" + DefaultDarwinLabel + ".plist"
@@ -280,16 +285,25 @@ func buildKardianosConfig(goos, platform string, cfg Config, forInstall bool) *s
 		if cfg.UserHome != "" {
 			envVars["HOME"] = cfg.UserHome
 		}
-		envPath := cfg.EnvPath
-		if goos == "darwin" {
-			envPath = mergeDarwinPath(envPath)
+		// OpenRC 的 /etc/init.d 脚本会被 openrc-run 直接 source，覆盖 PATH 会冲掉
+		// /usr/libexec/rc/bin（及各发行版的 rc helper 路径），导致 service_started/einfo 等命令找不到。
+		if platform != "linux-openrc" {
+			envPath := cfg.EnvPath
+			if goos == "darwin" {
+				envPath = mergeDarwinPath(envPath)
+			}
+			if envPath != "" {
+				envVars["PATH"] = envPath
+			}
 		}
-		if envPath != "" {
-			envVars["PATH"] = envPath
-		}
-		if platform == "linux-systemd" {
+		switch platform {
+		case "linux-systemd":
 			for k, v := range envVars {
 				envVars[k] = escapeSystemdEnvValue(v)
+			}
+		case "linux-openrc":
+			for k, v := range envVars {
+				envVars[k] = escapeShellEnvValue(v)
 			}
 		}
 		if len(envVars) > 0 {
@@ -361,6 +375,15 @@ func escapeSystemdEnvValue(v string) string {
 	v = strings.ReplaceAll(v, `\`, `\\`)
 	v = strings.ReplaceAll(v, `"`, `\"`)
 	return `"` + v + `"`
+}
+
+// escapeShellEnvValue 对 kardianos OpenRC 模板生成的 `export KEY=VALUE` 中的 VALUE 做 POSIX sh 安全转义：
+// 常规绝对路径（如 /root、/home/alice）保持原样，包含空白或 shell 元字符时使用单引号包裹。
+func escapeShellEnvValue(v string) string {
+	if !strings.ContainsAny(v, " \t\r\n\"'\\$`!&|;<>()*?[]#~") {
+		return v
+	}
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }
 
 func mergeDarwinPath(envPath string) string {

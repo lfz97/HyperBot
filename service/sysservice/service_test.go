@@ -217,6 +217,55 @@ func TestBuildKardianosConfigAcrossPlatforms(t *testing.T) {
 		}
 	})
 
+	t.Run("linux openrc system", func(t *testing.T) {
+		sc := buildKardianosConfig("linux", "linux-openrc", Config{
+			Scope:      ScopeSystem,
+			Executable: "/usr/local/bin/HyperBot",
+			HomeDir:    "/root/.hyperbot",
+			WorkDir:    "/root",
+			UserHome:   "/root",
+			UserName:   "root",
+			EnvPath:    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		}, true)
+		if sc.Name != DefaultLinuxServiceName {
+			t.Fatalf("Name = %q, want %q", sc.Name, DefaultLinuxServiceName)
+		}
+		if sc.UserName != "" {
+			t.Fatalf("root system service must not set UserName, got %q", sc.UserName)
+		}
+		if _, has := sc.Option["UserService"]; has {
+			t.Fatalf("system scope must not set UserService option")
+		}
+		if sc.EnvVars["HOME"] != "/root" {
+			t.Fatalf("HOME = %q, want /root", sc.EnvVars["HOME"])
+		}
+		if gotPath, hasPath := sc.EnvVars["PATH"]; hasPath {
+			t.Fatalf("linux-openrc must not overwrite PATH (would clobber openrc-run /usr/libexec/rc/bin), got PATH=%q", gotPath)
+		}
+		if got := unitPathForPlatform("linux", "linux-openrc", ScopeSystem, "/root"); got != "/etc/init.d/hyperbot" {
+			t.Fatalf("unitPathForPlatform(openrc system) = %q, want /etc/init.d/hyperbot", got)
+		}
+		if got := unitPathForPlatform("linux", "linux-openrc", ScopeUser, "/home/alice"); got != "" {
+			t.Fatalf("unitPathForPlatform(openrc user) = %q, want empty", got)
+		}
+
+		// 验证包含空格/单引号的 HOME 在 OpenRC shell export 中被安全转义。
+		scSpaced := buildKardianosConfig("linux", "linux-openrc", Config{
+			Scope:      ScopeSystem,
+			Executable: "/usr/local/bin/HyperBot",
+			HomeDir:    "/home/a b/.hyperbot",
+			WorkDir:    "/home/a b",
+			UserHome:   "/home/alice's dir",
+			EnvPath:    "/usr/bin:/bin",
+		}, true)
+		if want := `'/home/alice'\''s dir'`; scSpaced.EnvVars["HOME"] != want {
+			t.Fatalf("escaped OpenRC HOME = %q, want %q", scSpaced.EnvVars["HOME"], want)
+		}
+		if _, hasPath := scSpaced.EnvVars["PATH"]; hasPath {
+			t.Fatalf("linux-openrc must never emit PATH")
+		}
+	})
+
 	t.Run("darwin launchd user", func(t *testing.T) {
 		sc := buildKardianosConfig("darwin", "darwin-launchd", Config{
 			Scope:      ScopeUser,
@@ -587,3 +636,112 @@ func TestServiceProgramStartStopAndErrorPropagation(t *testing.T) {
 		}
 	})
 }
+
+func TestManagerOpenRCReinstallAndOrphanSupervisorRecovery(t *testing.T) {
+	tmp := t.TempDir()
+	orphanAlive := true
+
+	fake := &fakeService{
+		platform:  "linux-openrc",
+		name:      DefaultLinuxServiceName,
+		status:    service.StatusUnknown,
+		statusErr: errors.New("exit status 1"), // 模拟旧损坏脚本导致 rc-service status 异常退出
+		stopErr:   errors.New("WARNING: hyperbot has not yet been started"),
+	}
+	// 仅当孤儿 supervise-daemon 已被停止后 Start 才成功，模拟真实 OpenRC 的 "already running" 恢复链路。
+	fake.startErr = errors.New("supervise-daemon: already running")
+
+	var capturedCfg *service.Config
+	var removedPaths []string
+	var cmdCalls []string
+	mgr := &serviceManager{
+		goos:     "linux",
+		platform: func() string { return "linux-openrc" },
+		newService: func(_ service.Interface, c *service.Config) (service.Service, error) {
+			capturedCfg = c
+			return fake, nil
+		},
+		isRoot:      func() bool { return true },
+		resolveUser: func(Scope) (string, string) { return "root", "/root" },
+		lookPath:    func(file string) (string, error) { return "/sbin/" + file, nil },
+		runCmd:      func(context.Context, string, ...string) (string, error) { return "", nil },
+		runCmdEnv: func(_ context.Context, extraEnv []string, name string, args ...string) (string, error) {
+			cmdCalls = append(cmdCalls, strings.Join(append(append([]string{}, extraEnv...), append([]string{name}, args...)...), " "))
+			if name == "supervise-daemon" && len(args) == 2 && args[0] == DefaultLinuxServiceName && args[1] == "--stop" {
+				orphanAlive = false
+				fake.mu.Lock()
+				fake.startErr = nil
+				fake.mu.Unlock()
+			}
+			return "", nil
+		},
+		removeFile: func(path string) error {
+			removedPaths = append(removedPaths, path)
+			return os.ErrNotExist
+		},
+		mkdirAll: os.MkdirAll,
+	}
+
+	homeDir := filepath.Join(tmp, ".hyperbot")
+	res, err := mgr.install(context.Background(), Config{
+		Scope:      ScopeSystem,
+		Executable: filepath.Join(tmp, "HyperBot"),
+		HomeDir:    homeDir,
+		WorkDir:    tmp,
+		UserHome:   "/root",
+		EnvPath:    "/bin:/sbin:/usr/bin:/usr/sbin",
+	})
+	if err != nil {
+		t.Fatalf("OpenRC recovery install failed: %v", err)
+	}
+	if orphanAlive {
+		t.Fatal("expected orphaned supervise-daemon to be stopped before Install/Start")
+	}
+	if capturedCfg == nil {
+		t.Fatal("expected kardianos config to be captured")
+	}
+	if _, hasPath := capturedCfg.EnvVars["PATH"]; hasPath {
+		t.Fatalf("OpenRC config must not set PATH, got %v", capturedCfg.EnvVars)
+	}
+	if capturedCfg.EnvVars["HOME"] != "/root" {
+		t.Fatalf("OpenRC HOME = %q, want /root", capturedCfg.EnvVars["HOME"])
+	}
+	if !res.Installed || !res.Running || res.State != "running" {
+		t.Fatalf("unexpected OpenRC install status: %+v", res.Status)
+	}
+	if res.UnitPath != "/etc/init.d/hyperbot" {
+		t.Fatalf("UnitPath = %q, want /etc/init.d/hyperbot", res.UnitPath)
+	}
+	wantCall := "RC_SVCNAME=hyperbot supervise-daemon hyperbot --stop"
+	if len(cmdCalls) != 1 || cmdCalls[0] != wantCall {
+		t.Fatalf("runCmdEnv calls = %v, want [%q]", cmdCalls, wantCall)
+	}
+	if len(removedPaths) == 0 || removedPaths[0] != "/etc/init.d/hyperbot" {
+		t.Fatalf("expected stale /etc/init.d/hyperbot cleanup, got %v", removedPaths)
+	}
+
+	// Uninstall 也应顺带清理可能残留的 supervise-daemon。
+	cmdCalls = nil
+	fake.stopErr = nil
+	st, err := mgr.uninstall(context.Background(), ScopeSystem)
+	if err != nil {
+		t.Fatalf("OpenRC uninstall failed: %v", err)
+	}
+	if st.Installed || st.Running || st.UnitPath != "/etc/init.d/hyperbot" {
+		t.Fatalf("unexpected OpenRC uninstall status: %+v", st)
+	}
+	if len(cmdCalls) != 1 || cmdCalls[0] != wantCall {
+		t.Fatalf("uninstall runCmdEnv calls = %v, want [%q]", cmdCalls, wantCall)
+	}
+
+	// 校验 OpenRC 错误提示文案（user scope 与 system scope）。
+	userHint := mgr.wrapActionErr(ScopeUser, "linux-openrc", "install", errors.New("user services are not supported on OpenRC"))
+	if !strings.Contains(userHint.Error(), "--system") {
+		t.Fatalf("expected --system hint for OpenRC user scope, got %q", userHint.Error())
+	}
+	sysHint := mgr.wrapActionErr(ScopeSystem, "linux-openrc", "start", errors.New("exit status 1"))
+	if !strings.Contains(sysHint.Error(), "rc-service hyperbot status") {
+		t.Fatalf("expected rc-service hint for OpenRC system scope, got %q", sysHint.Error())
+	}
+}
+

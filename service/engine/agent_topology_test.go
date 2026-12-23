@@ -11,6 +11,7 @@ import (
 	hyperbotsession "HyperBot/service/engine/session"
 	"HyperBot/service/engine/taskrun"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/toolsets"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -130,6 +131,13 @@ func TestMainAndWorkerShareExecutionToolNames(t *testing.T) {
 // TestMainAndWorkerUseIsolatedLocalExecJobTables 锁定 localexec 按角色分离：两边的 command_* 作业表互不可见，且 Worker 不得混入主 agent 的 localexec。
 func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	e := newAgentTopologyEngine(t)
+	pool := toolsets.NewPool()
+	t.Cleanup(pool.Close)
+	leased, err := pool.Acquire(1, "main", t.TempDir(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("pool.Acquire: %v", err)
+	}
+	e.runtime.borrowedTools = leased
 	e.runtime.buildBuiltinAssets()
 	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
 		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))

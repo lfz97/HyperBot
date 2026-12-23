@@ -166,6 +166,11 @@ func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string)
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("invalid test GatewayConfig: %v", err)
 		}
+		if len(cfg.MCPs) > 0 {
+			if err := writeMCPFileAtomic(cfgDir, cfg.MCPs); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, id := range sortedAgentIDs(cfg.Agents) {
 			if err := writeAgentManifestAtomic(cfgDir, id, cfg.Agents[id]); err != nil {
 				t.Fatal(err)

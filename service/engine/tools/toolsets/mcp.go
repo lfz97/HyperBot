@@ -16,6 +16,12 @@ import (
 // defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在配置中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
 
+// NamedMCP 将宿主 mcp.json 中的稳定服务 ID 与其统一配置绑定传给 ToolPool。
+type NamedMCP struct {
+	ID     string
+	Config config.MCPServer
+}
+
 func mcpTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return defaultMCPTimeout
@@ -23,39 +29,57 @@ func mcpTimeout(seconds int) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+func normalizedMCPType(cfg config.MCPServer) config.MCPType {
+	t := strings.ToLower(strings.TrimSpace(string(cfg.Type)))
+	switch t {
+	case "stdio", string(config.MCPTypeStdin):
+		return config.MCPTypeStdin
+	case string(config.MCPTypeSSE):
+		return config.MCPTypeSSE
+	case string(config.MCPTypeStreamableHTTP):
+		return config.MCPTypeStreamableHTTP
+	case "":
+		if strings.TrimSpace(cfg.Command) != "" && strings.TrimSpace(cfg.Endpoint) == "" {
+			return config.MCPTypeStdin
+		}
+		return config.MCPTypeStreamableHTTP
+	default:
+		return config.MCPType(t)
+	}
+}
+
 func wrapMCP(name string, conn mcp.ConnectionConfig, timeoutSec int) tool.ToolSet {
 	timeout := mcpTimeout(timeoutSec)
 	conn.Timeout = timeout
 	inner := mcp.NewMCPToolSet(
 		conn,
-		mcp.WithName(name), // 决定 {Name}_{toolName} 前缀，多 server 须唯一以防重名冲突
+		mcp.WithName(name), // 决定 {id}_{toolName} 前缀，多 server 须唯一以防重名冲突
 		mcp.WithSessionReconnect(3),
 	)
 	return &friendlyToolSet{inner: inner, timeout: timeout}
 }
 
-// HttpMCP 创建 HTTP/SSE 类型 MCP 工具集，并包装超时错误提示。
-func HttpMCP(cfg config.HttpMCP) tool.ToolSet {
-	return wrapMCP(cfg.Name, mcp.ConnectionConfig{
-		Transport:   string(cfg.Type),
+// MCP 按统一 MCPServer 配置创建单个 MCP 工具集（支持 sse / streamable_http / stdin），并包装超时错误提示。
+func MCP(id string, cfg config.MCPServer) tool.ToolSet {
+	t := normalizedMCPType(cfg)
+	if t == config.MCPTypeStdin {
+		return wrapMCP(id, mcp.ConnectionConfig{
+			Transport:   "stdio",
+			Command:     cfg.Command,
+			Args:        cfg.Args,
+			Description: cfg.Description,
+		}, cfg.Timeout)
+	}
+	return wrapMCP(id, mcp.ConnectionConfig{
+		Transport:   string(t),
 		ServerURL:   cfg.Endpoint,
 		Headers:     cfg.Headers,
 		Description: cfg.Description,
 	}, cfg.Timeout)
 }
 
-// StdinMCP 创建 stdio 类型 MCP 工具集，并包装超时错误提示。
-func StdinMCP(cfg config.StdinMCP) tool.ToolSet {
-	return wrapMCP(cfg.Name, mcp.ConnectionConfig{
-		Transport:   "stdio",
-		Command:     cfg.Command,
-		Args:        cfg.Args,
-		Description: cfg.Description,
-	}, cfg.Timeout)
-}
-
 type resolvedMCP struct {
-	name        string
+	id          string
 	fingerprint string
 	build       func() tool.ToolSet
 }
@@ -64,108 +88,63 @@ func effectiveMCPTimeoutSeconds(seconds int) int {
 	return int(mcpTimeout(seconds) / time.Second)
 }
 
-func httpMCPFingerprint(cfg config.HttpMCP) string {
-	headers := cfg.Headers
-	if len(headers) == 0 {
-		headers = nil
-	}
+func mcpFingerprint(id string, cfg config.MCPServer) string {
+	t := normalizedMCPType(cfg)
 	payload := struct {
-		Kind        string            `json:"kind"`
-		Name        string            `json:"name"`
-		Type        config.MCPtype    `json:"type"`
-		Endpoint    string            `json:"endpoint"`
+		ID          string            `json:"id"`
+		Type        config.MCPType    `json:"type"`
+		Endpoint    string            `json:"endpoint,omitempty"`
 		Headers     map[string]string `json:"headers,omitempty"`
+		Command     string            `json:"command,omitempty"`
+		Args        []string          `json:"args,omitempty"`
 		Description string            `json:"description,omitempty"`
 		Timeout     int               `json:"timeout"`
 	}{
-		Kind:        "http",
-		Name:        cfg.Name,
-		Type:        cfg.Type,
-		Endpoint:    cfg.Endpoint,
-		Headers:     headers,
+		ID:          id,
+		Type:        t,
 		Description: cfg.Description,
 		Timeout:     effectiveMCPTimeoutSeconds(cfg.Timeout),
+	}
+	if t == config.MCPTypeStdin {
+		payload.Command = cfg.Command
+		if len(cfg.Args) > 0 {
+			payload.Args = cfg.Args
+		}
+	} else {
+		payload.Endpoint = cfg.Endpoint
+		if len(cfg.Headers) > 0 {
+			payload.Headers = cfg.Headers
+		}
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
 }
 
-func stdinMCPFingerprint(cfg config.StdinMCP) string {
-	args := cfg.Args
-	if len(args) == 0 {
-		args = nil
-	}
-	payload := struct {
-		Kind        string   `json:"kind"`
-		Name        string   `json:"name"`
-		Command     string   `json:"command"`
-		Args        []string `json:"args,omitempty"`
-		Description string   `json:"description,omitempty"`
-		Timeout     int      `json:"timeout"`
-	}{
-		Kind:        "stdin",
-		Name:        cfg.Name,
-		Command:     cfg.Command,
-		Args:        args,
-		Description: cfg.Description,
-		Timeout:     effectiveMCPTimeoutSeconds(cfg.Timeout),
-	}
-	b, _ := json.Marshal(payload)
-	return string(b)
-}
-
-// resolveEnabledMCPs 过滤启用项、补全默认 server 名并计算规范化配置指纹。
+// resolveEnabledMCPs 过滤启用项、去重并计算规范化配置指纹。
 func resolveEnabledMCPs(
-	httpMCPs []config.HttpMCP,
-	stdinMCPs []config.StdinMCP,
-	newHTTP func(config.HttpMCP) tool.ToolSet,
-	newStdin func(config.StdinMCP) tool.ToolSet,
+	mcps []NamedMCP,
+	newMCP func(id string, cfg config.MCPServer) tool.ToolSet,
 ) []resolvedMCP {
 	var out []resolvedMCP
-	idx := 0
-	for _, cfg := range httpMCPs {
-		if !cfg.Enabled {
+	seen := make(map[string]bool, len(mcps))
+	for _, m := range mcps {
+		if !m.Config.Enabled {
 			continue
 		}
-		if strings.TrimSpace(cfg.Name) == "" { // 缺省名称按序号补全，避免工具前缀冲突
-			cfg.Name = fmt.Sprintf("mcp_%d", idx)
-		}
-		idx++
-		c := cfg
-		out = append(out, resolvedMCP{
-			name:        c.Name,
-			fingerprint: httpMCPFingerprint(c),
-			build: func() tool.ToolSet {
-				return newHTTP(c)
-			},
-		})
-	}
-	for _, cfg := range stdinMCPs {
-		if !cfg.Enabled {
+		id := strings.TrimSpace(m.ID)
+		if id == "" || seen[id] {
 			continue
 		}
-		if strings.TrimSpace(cfg.Name) == "" {
-			cfg.Name = fmt.Sprintf("mcp_%d", idx)
-		}
-		idx++
-		c := cfg
+		seen[id] = true
+		c := m.Config.Clone()
+		c.Type = normalizedMCPType(c)
 		out = append(out, resolvedMCP{
-			name:        c.Name,
-			fingerprint: stdinMCPFingerprint(c),
+			id:          id,
+			fingerprint: mcpFingerprint(id, c),
 			build: func() tool.ToolSet {
-				return newStdin(c)
+				return newMCP(id, c)
 			},
 		})
-	}
-	return out
-}
-
-// BuildMCPToolSets 为独立 Engine（未注入外部 ToolPool 时）按启用配置创建 MCP 工具集列表。
-func BuildMCPToolSets(httpMCPs []config.HttpMCP, stdinMCPs []config.StdinMCP) []tool.ToolSet {
-	resolved := resolveEnabledMCPs(httpMCPs, stdinMCPs, HttpMCP, StdinMCP)
-	out := make([]tool.ToolSet, 0, len(resolved))
-	for _, r := range resolved {
-		out = append(out, r.build())
 	}
 	return out
 }

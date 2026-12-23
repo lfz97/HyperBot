@@ -47,15 +47,8 @@ func newFakePool() (*ToolPool, *sync.Mutex, *[]*fakeManagedToolSet, *[]*fakeMana
 			mu.Unlock()
 			return f
 		},
-		NewHttpMCP: func(cfg config.HttpMCP) tool.ToolSet {
-			f := &fakeManagedToolSet{name: cfg.Name, desc: cfg.Description}
-			mu.Lock()
-			mcps = append(mcps, f)
-			mu.Unlock()
-			return f
-		},
-		NewStdinMCP: func(cfg config.StdinMCP) tool.ToolSet {
-			f := &fakeManagedToolSet{name: cfg.Name, desc: cfg.Description}
+		NewMCP: func(id string, cfg config.MCPServer) tool.ToolSet {
+			f := &fakeManagedToolSet{name: id, desc: cfg.Description}
 			mu.Lock()
 			mcps = append(mcps, f)
 			mu.Unlock()
@@ -65,33 +58,37 @@ func newFakePool() (*ToolPool, *sync.Mutex, *[]*fakeManagedToolSet, *[]*fakeMana
 	return pool, &mu, &localExecs, &mcps
 }
 
-func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
+func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 	pool, _, localExecs, mcps := newFakePool()
 	defer pool.Close()
 
-	http1 := config.HttpMCP{
+	docsCfg := config.MCPServer{
 		Enabled:     true,
-		Name:        "docs",
-		Type:        config.Streamable_HTTP,
+		Type:        config.MCPTypeStreamableHTTP,
 		Endpoint:    "http://127.0.0.1:8080/mcp",
 		Headers:     map[string]string{"Authorization": "Bearer a"},
 		Description: "docs server",
 		Timeout:     0,
 	}
-	stdin1 := config.StdinMCP{
+	fetchCfg := config.MCPServer{
 		Enabled: true,
-		Name:    "fetch",
+		Type:    config.MCPTypeStdin,
 		Command: "uvx",
 		Args:    []string{"mcp-server-fetch"},
 		Timeout: 60,
 	}
+	list := []NamedMCP{
+		{ID: "docs", Config: docsCfg},
+		{ID: "fetch", Config: fetchCfg},
+		{ID: "docs", Config: docsCfg}, // duplicate ID is ignored preserving first-seen
+	}
 
-	got1, err := pool.Acquire(1, "main", "/ws", "/out", []config.HttpMCP{http1}, []config.StdinMCP{stdin1})
+	got1, err := pool.Acquire(1, "main", "/ws", "/out", list)
 	if err != nil {
 		t.Fatalf("Acquire 1: %v", err)
 	}
-	if !got1.Managed || len(got1.MCPs) != 2 {
-		t.Fatalf("unexpected leased tools: %+v", got1)
+	if len(got1.MCPs) != 2 {
+		t.Fatalf("unexpected leased MCP count: %d", len(got1.MCPs))
 	}
 	mainLE := unwrapToolSet(got1.MainLocalExec)
 	workerLE := unwrapToolSet(got1.WorkerLocalExec)
@@ -114,10 +111,13 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 		t.Fatal("borrowed Close() must not close pooled instances")
 	}
 
-	// Re-acquire with equivalent normalized config (default timeout 0 vs 120, nil vs empty args) must reuse all instances.
-	http1Equiv := http1
-	http1Equiv.Timeout = 120
-	got2, err := pool.Acquire(1, "main", "/ws", "/out", []config.HttpMCP{http1Equiv}, []config.StdinMCP{stdin1})
+	// Re-acquire with equivalent normalized config (default timeout 0 vs 120) must reuse all instances.
+	docsEquiv := docsCfg
+	docsEquiv.Timeout = 120
+	got2, err := pool.Acquire(1, "main", "/ws", "/out", []NamedMCP{
+		{ID: "docs", Config: docsEquiv},
+		{ID: "fetch", Config: fetchCfg},
+	})
 	if err != nil {
 		t.Fatalf("Acquire 2: %v", err)
 	}
@@ -129,10 +129,25 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 		t.Fatalf("unexpected allocations: localExecs=%d mcps=%d", len(*localExecs), len(*mcps))
 	}
 
-	// Change only header on docs: docs must rebuild and close old, while fetch and localexec stay alive.
-	http1Header := http1
-	http1Header.Headers = map[string]string{"Authorization": "Bearer b"}
-	got3, err := pool.Acquire(2, "main", "/ws", "/out", []config.HttpMCP{http1Header}, []config.StdinMCP{stdin1})
+	// Another agent referencing the exact same MCP ID "docs" must receive a completely isolated pool (localexec + MCP).
+	opsGot, err := pool.Acquire(1, "ops", "/ws", "/out", []NamedMCP{{ID: "docs", Config: docsCfg}})
+	if err != nil {
+		t.Fatalf("Acquire ops: %v", err)
+	}
+	opsLE := unwrapToolSet(opsGot.MainLocalExec)
+	opsWorkerLE := unwrapToolSet(opsGot.WorkerLocalExec)
+	opsDocs := unwrapToolSet(opsGot.MCPs[0])
+	if opsLE == mainLE || opsWorkerLE == workerLE || opsDocs == docs1 {
+		t.Fatal("distinct agents must have isolated localexec and MCP instances even for the same MCP ID")
+	}
+
+	// Change only header on docs for main: main's docs rebuilds and closes old; main's fetch/localexec and ops's pool stay alive.
+	docsHeader := docsCfg
+	docsHeader.Headers = map[string]string{"Authorization": "Bearer b"}
+	got3, err := pool.Acquire(2, "main", "/ws", "/out", []NamedMCP{
+		{ID: "docs", Config: docsHeader},
+		{ID: "fetch", Config: fetchCfg},
+	})
 	if err != nil {
 		t.Fatalf("Acquire 3: %v", err)
 	}
@@ -140,13 +155,16 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 	if docs2 == docs1 {
 		t.Fatal("header change must rebuild docs MCP")
 	}
-	if docs1.closed.Load() != 1 || fetch1.closed.Load() != 0 || mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 {
-		t.Fatalf("unexpected closes after header change: docs1=%d fetch1=%d mainLE=%d workerLE=%d",
-			docs1.closed.Load(), fetch1.closed.Load(), mainLE.closed.Load(), workerLE.closed.Load())
+	if docs1.closed.Load() != 1 || fetch1.closed.Load() != 0 || mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 || opsDocs.closed.Load() != 0 {
+		t.Fatalf("unexpected closes after header change: docs1=%d fetch1=%d mainLE=%d workerLE=%d opsDocs=%d",
+			docs1.closed.Load(), fetch1.closed.Load(), mainLE.closed.Load(), workerLE.closed.Load(), opsDocs.closed.Load())
 	}
 
-	// Change workspace: localexec pair rebuilds and closes old, MCPs stay alive.
-	got4, err := pool.Acquire(3, "main", "/ws-2", "/out", []config.HttpMCP{http1Header}, []config.StdinMCP{stdin1})
+	// Change workspace for main: main's localexec pair rebuilds and closes old, MCPs stay alive.
+	got4, err := pool.Acquire(3, "main", "/ws-2", "/out", []NamedMCP{
+		{ID: "docs", Config: docsHeader},
+		{ID: "fetch", Config: fetchCfg},
+	})
 	if err != nil {
 		t.Fatalf("Acquire 4: %v", err)
 	}
@@ -161,11 +179,15 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 	}
 
 	// Disable fetch via SyncExisting: fetch1 closes immediately, docs2 & new localexec stay alive, new MCP is NOT eagerly created.
-	newAdded := config.HttpMCP{Enabled: true, Name: "extra", Type: config.Streamable_HTTP, Endpoint: "http://127.0.0.1:9090/mcp"}
-	stdinDisabled := stdin1
-	stdinDisabled.Enabled = false
+	newAdded := config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:9090/mcp"}
+	fetchDisabled := fetchCfg
+	fetchDisabled.Enabled = false
 	beforeMCPCount := len(*mcps)
-	pool.SyncExisting(4, "main", "/ws-2", "/out", []config.HttpMCP{http1Header, newAdded}, []config.StdinMCP{stdinDisabled})
+	pool.SyncExisting(4, "main", "/ws-2", "/out", []NamedMCP{
+		{ID: "docs", Config: docsHeader},
+		{ID: "extra", Config: newAdded},
+		{ID: "fetch", Config: fetchDisabled},
+	})
 	if len(*mcps) != beforeMCPCount {
 		t.Fatalf("SyncExisting must not eagerly construct new MCPs: %d -> %d", beforeMCPCount, len(*mcps))
 	}
@@ -175,42 +197,22 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 	}
 
 	// SyncExisting on unstarted agent must not allocate.
-	pool.SyncExisting(1, "unstarted", "/ws", "/out", []config.HttpMCP{http1}, nil)
-	if len(*localExecs) != 4 || len(*mcps) != beforeMCPCount {
-		t.Fatalf("SyncExisting must ignore unstarted agents: localExecs=%d mcps=%d", len(*localExecs), len(*mcps))
+	beforeLE := len(*localExecs)
+	pool.SyncExisting(1, "unstarted", "/ws", "/out", []NamedMCP{{ID: "docs", Config: docsCfg}})
+	if len(*localExecs) != beforeLE || len(*mcps) != beforeMCPCount {
+		t.Fatalf("SyncExisting must ignore unstarted agents: localExecs=%d->%d mcps=%d->%d",
+			beforeLE, len(*localExecs), beforeMCPCount, len(*mcps))
 	}
 
 	// Per-agent minGen: stale gen for main is rejected, concurrent acquire for ops still succeeds.
-	if _, err := pool.Acquire(3, "main", "/ws-2", "/out", []config.HttpMCP{http1Header}, nil); !errors.Is(err, ErrStaleGeneration) {
+	if _, err := pool.Acquire(3, "main", "/ws-2", "/out", []NamedMCP{{ID: "docs", Config: docsHeader}}); !errors.Is(err, ErrStaleGeneration) {
 		t.Fatalf("stale Acquire(main, gen=3) err = %v, want ErrStaleGeneration", err)
 	}
-	if _, err := pool.Acquire(1, "ops", "/ws-ops", "/out", []config.HttpMCP{http1}, nil); err != nil {
+	if _, err := pool.Acquire(1, "ops", "/ws", "/out", []NamedMCP{{ID: "docs", Config: docsCfg}}); err != nil {
 		t.Fatalf("Acquire(ops, gen=1) must not be blocked by main minGen=4: %v", err)
 	}
 
-	// Change transport kind / args / description / timeout all produce distinct fingerprints.
-	stdinArgs := stdin1
-	stdinArgs.Args = []string{"mcp-server-fetch", "--debug"}
-	if stdinMCPFingerprint(stdin1) == stdinMCPFingerprint(stdinArgs) {
-		t.Fatal("stdin args change must change fingerprint")
-	}
-	httpDesc := http1
-	httpDesc.Description = "changed"
-	if httpMCPFingerprint(http1) == httpMCPFingerprint(httpDesc) {
-		t.Fatal("http description change must change fingerprint")
-	}
-	httpType := http1
-	httpType.Type = config.SSE
-	if httpMCPFingerprint(http1) == httpMCPFingerprint(httpType) {
-		t.Fatal("http type change must change fingerprint")
-	}
-
 	// PruneRemovedAgents closes ops only; ReleaseAgent closes main.
-	opsEntry := pool.agents["ops"]
-	opsLE := opsEntry.mainLocalExec.(*fakeManagedToolSet)
-	opsWorkerLE := opsEntry.workerLocalExec.(*fakeManagedToolSet)
-	opsDocs := opsEntry.mcps["docs"].ts.(*fakeManagedToolSet)
-
 	pool.PruneRemovedAgents(5, func(id string) bool { return id == "main" })
 	if opsLE.closed.Load() != 1 || opsWorkerLE.closed.Load() != 1 || opsDocs.closed.Load() != 1 {
 		t.Fatal("PruneRemovedAgents must close removed agent resources")
@@ -227,7 +229,7 @@ func TestToolPoolReuseDiffAndBorrowedClose(t *testing.T) {
 	// Close is idempotent and rejects future Acquire.
 	pool.Close()
 	pool.Close()
-	if _, err := pool.Acquire(10, "main", "/ws", "/out", nil, nil); !errors.Is(err, ErrPoolClosed) {
+	if _, err := pool.Acquire(10, "main", "/ws", "/out", nil); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("Acquire after Close err = %v, want ErrPoolClosed", err)
 	}
 }
@@ -236,7 +238,7 @@ func TestToolPoolConcurrentAccess(t *testing.T) {
 	pool, _, _, _ := newFakePool()
 	defer pool.Close()
 
-	httpCfg := []config.HttpMCP{{Enabled: true, Name: "h", Type: config.Streamable_HTTP, Endpoint: "http://127.0.0.1:8080/mcp"}}
+	mcps := []NamedMCP{{ID: "h", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:8080/mcp"}}}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -244,9 +246,9 @@ func TestToolPoolConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
 				gen := uint64(j)
-				_, _ = pool.Acquire(gen, "main", "/ws", "/out", httpCfg, nil)
+				_, _ = pool.Acquire(gen, "main", "/ws", "/out", mcps)
 				if j%5 == 0 {
-					pool.SyncExisting(gen, "main", "/ws", "/out", httpCfg, nil)
+					pool.SyncExisting(gen, "main", "/ws", "/out", mcps)
 				}
 				if id%2 == 0 && j%7 == 0 {
 					pool.ReleaseAgent(gen, "other")

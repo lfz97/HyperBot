@@ -16,8 +16,6 @@ import (
 	s "HyperBot/service/engine/session"
 	"HyperBot/service/engine/taskrun"
 	"HyperBot/service/engine/tools/functions"
-	"HyperBot/service/engine/tools/toolsets"
-	"HyperBot/service/engine/tools/toolsets/localexec"
 
 	ag "trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
@@ -114,24 +112,17 @@ func (r *runtimeState) buildMemoryService() error {
 	return nil
 }
 
-// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具；按各自工作目录与输出目录隔离。
-// 注入外部 ToolPool 借用句柄时直接复用，否则按独立模式自建并在 close() 时销毁。
+// buildBuiltinAssets 装配主 agent 与 Worker 共用的内置文件工具，并挂载外部 ToolPool 注入的 localexec 句柄。
 func (r *runtimeState) buildBuiltinAssets() {
 	var tools []tool.Tool
 	var sets []tool.ToolSet
 	var workerSets []tool.ToolSet
 
-	if r.borrowedTools.Managed {
-		if r.borrowedTools.MainLocalExec != nil {
-			sets = append(sets, r.borrowedTools.MainLocalExec)
-		}
-		if r.borrowedTools.WorkerLocalExec != nil {
-			workerSets = append(workerSets, r.borrowedTools.WorkerLocalExec)
-		}
-	} else {
-		sets = append(sets, localexec.LocalExecWithOptions(r.workspace, r.outputDir))
-		// Worker 使用独立实例：两边 command_* 的作业表互不可见
-		workerSets = []tool.ToolSet{localexec.LocalExecWithOptions(r.workspace, r.outputDir)}
+	if r.borrowedTools.MainLocalExec != nil {
+		sets = append(sets, r.borrowedTools.MainLocalExec)
+	}
+	if r.borrowedTools.WorkerLocalExec != nil {
+		workerSets = append(workerSets, r.borrowedTools.WorkerLocalExec)
 	}
 
 	fileopsTools := functions.GetFileOperationsToolsInDir(r.workspace)
@@ -244,14 +235,6 @@ func (r *runtimeState) newRunner() error {
 	}
 	r.tasks = tasks
 	return nil
-}
-
-func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
-	cfg := r.config.Load()
-	if cfg == nil {
-		return nil
-	}
-	return toolsets.BuildMCPToolSets(cfg.HttpMcp, cfg.StdinMcp)
 }
 
 // loadSkills 按优先级顺序叠加多个技能目录（先出现者覆盖同名），并更新技能列表。

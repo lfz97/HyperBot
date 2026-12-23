@@ -830,9 +830,9 @@ func TestGatewayQueuedInputSteerAndTailContinuation(t *testing.T) {
 		t.Fatal("queued SubmitInput failed")
 	}
 	// 运行中经 turn 内宿主工具持久化 MCP 配置但不打断/退役 fe1，本轮结束后在同一引擎续跑合并队列
-	if _, err := gw.newHostToolset().upsertMCP(testAgentID, mcpUpsertRequest{
-		Kind:     "http",
-		Name:     "docs",
+	if _, err := gw.newHostToolset().upsertMCP(mcpUpsertRequest{
+		ID:       "docs",
+		Type:     "streamable_http",
 		Endpoint: "https://mcp.example.com",
 	}); err != nil {
 		t.Fatalf("toolUpsertMCP during active turn failed: %v", err)

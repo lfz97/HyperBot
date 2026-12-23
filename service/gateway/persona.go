@@ -199,13 +199,13 @@ func hostContext(agentID, name string, p agentPaths) string {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
 	if p.configDir != "" {
-		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
+		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
 	} else {
-		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
+		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
 	}
 	if p.dataDir != "" {
 		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, `" + PersonaWorkerFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "` or `adapters.json` directly with file or shell tools. Use the provided host tools for adding agents and managing MCP servers, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, or `adapters.json` directly with file or shell tools. Use the provided host tools for adding/updating agents and managing MCP servers, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
 	return sb.String()
 }

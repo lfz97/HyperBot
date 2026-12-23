@@ -72,7 +72,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 		"123bad":   `{"model":"default"}`,
 		"badjson":  `{not-json`,
 		"badmodel": `{"model":"ghost-preset"}`,
-		"badmcp":   `{"model":"default","http_mcp":[{"enabled":true,"name":"srv"}]}`,
+		"badmcp":   `{"model":"default","mcps":["unknown-mcp"]}`,
 	} {
 		p := filepath.Join(agentsRoot, id, DefaultAgentFile)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -131,6 +131,18 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 			t.Fatalf("notes/README.txt must be silently skipped, got warning %q", w)
 		}
 	}
+
+	// 损坏的 mcp.json 必须在 Bootstrap / Reload 时显式报错，绝不静默忽略
+	mcpPath := mcpConfigPath(cfgDir)
+	if err := os.WriteFile(mcpPath, []byte(`{"servers":{"bad":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Bootstrap(); err == nil {
+		t.Fatal("Bootstrap with corrupt mcp.json must fail")
+	}
+	if err := gw.Reload(""); err == nil {
+		t.Fatal("Reload with corrupt mcp.json must fail")
+	}
 }
 
 func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
@@ -139,7 +151,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
 
 	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 允许以 0 Agent Ready 进入并绝不覆盖损坏文件
-	brokenBody := `{"model":"default","http_mcp":[`
+	brokenBody := `{"model":"default","mcps":[`
 	mainPath := agentManifestPath(cfgDir, testAgentID)
 	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
 		t.Fatal(err)

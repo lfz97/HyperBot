@@ -116,15 +116,12 @@ func New(opts Options) *Gateway {
 	factory := opts.EngineFactory
 	if factory == nil {
 		factory = func(_ string, eo EngineOptions) Engine {
-			engOpts := []engine.Option{
+			return engine.New(
 				engine.WithHostTools(eo.HostTools...),
 				engine.WithBuiltinSkills(eo.BuiltinSkills),
 				engine.WithToolFilter(eo.ToolFilter),
-			}
-			if eo.BorrowedTools.Managed {
-				engOpts = append(engOpts, engine.WithBorrowedTools(eo.BorrowedTools))
-			}
-			return engine.New(engOpts...)
+				engine.WithBorrowedTools(eo.BorrowedTools),
+			)
 		}
 	}
 	toolPool := opts.ToolPool
@@ -560,7 +557,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	} else {
 		var leased toolsets.AgentTools
 		if g.tools != nil {
-			leased, err = g.tools.Acquire(startGen, agentID, engCfg.Workspace, engCfg.OutputDir, engCfg.HttpMcp, engCfg.StdinMcp)
+			leased, err = g.tools.Acquire(startGen, agentID, engCfg.Workspace, engCfg.OutputDir, cfg.ResolveAgentMCPs(agentID))
 			if err != nil {
 				if errors.Is(err, toolsets.ErrStaleGeneration) || errors.Is(err, toolsets.ErrPoolClosed) {
 					staleAcquire = true

@@ -198,9 +198,8 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		})
 		opts := g.store.Options()
 		for _, id := range syncedIDs {
-			ag := cfg.Agents[id]
 			p := resolveAgentPaths(id, opts)
-			g.tools.SyncExisting(newGen, id, p.workspace, strings.TrimSpace(opts.OutputDir), ag.HttpMcp, ag.StdinMcp)
+			g.tools.SyncExisting(newGen, id, p.workspace, strings.TrimSpace(opts.OutputDir), cfg.ResolveAgentMCPs(id))
 		}
 	}
 	if dispatch != nil {

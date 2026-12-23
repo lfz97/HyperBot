@@ -45,12 +45,12 @@ var paramMappers = []ToolMapper{
 
 	// 宿主管理。
 	{Name: "gateway_list_agents", In: []string{}, Out: []string{"agents", "models"}},
-	{Name: "gateway_add_agent", In: []string{"id", "name", "model"}, Out: []string{"id", "name", "model", "status"}},
-	{Name: "gateway_update_agent", In: []string{"agent_id", "name", "model"}, Out: []string{"agent", "name", "model", "status"}},
+	{Name: "gateway_add_agent", In: []string{"id", "name", "model", "mcps"}, Out: []string{"id", "name", "model", "status"}},
+	{Name: "gateway_update_agent", In: []string{"agent_id", "name", "model", "mcps"}, Out: []string{"agent", "name", "model", "mcps", "status"}},
 	{Name: "gateway_list_im_channels", In: []string{"agent_id"}, Out: []string{"agent_id", "channels"}},
-	{Name: "mcp_list", In: []string{"agent_id"}, Out: []string{"agent_id", "servers"}},
-	{Name: "mcp_upsert", In: []string{"name", "kind", "agent_id", "enabled", "endpoint", "command"}, Out: []string{"status", "agent", "name", "kind"}},
-	{Name: "mcp_remove", In: []string{"name", "kind", "agent_id"}, Out: []string{"status", "agent", "name", "kind"}},
+	{Name: "mcp_list", In: []string{}, Out: []string{"servers"}},
+	{Name: "mcp_upsert", In: []string{"id", "type", "enabled", "endpoint", "command"}, Out: []string{"status", "id", "type"}},
+	{Name: "mcp_remove", In: []string{"id"}, Out: []string{"status", "id"}},
 }
 
 // ParamMappers 返回展示字段映射的副本，供契约测试校验字段与真实工具声明一致。

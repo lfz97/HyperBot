@@ -48,44 +48,54 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 		AgentID:      "main",
 		AgentName:    "HyperBot",
 		Workspace:    "/ws/main",
+		SkillDirs:    []string{"/skills/a"},
 		AgentPrompt:  "main prompt",
 		WorkerPrompt: "worker extra",
 		Model: Model{
 			Model:         "deepseek-chat",
 			MaxViewImages: &limit,
 		},
-		HttpMcp: []HttpMCP{{
-			Enabled: true,
-			Name:    "http1",
-			Headers: map[string]string{"Authorization": "Bearer secret"},
-		}},
-		StdinMcp: []StdinMCP{{
-			Enabled: true,
-			Name:    "stdio1",
-			Command: "npx",
-			Args:    []string{"-y", "pkg"},
-		}},
 	}
 
 	cloned := orig.Clone()
 	*orig.Model.MaxViewImages = 99
-	orig.HttpMcp[0].Headers["Authorization"] = "mutated"
-	orig.HttpMcp[0].Headers["Extra"] = "x"
-	orig.StdinMcp[0].Args[0] = "mutated-arg"
+	orig.SkillDirs[0] = "/skills/mutated"
 
 	if cloned.Model.MaxViewImages == nil || *cloned.Model.MaxViewImages != 12 {
 		t.Fatalf("cloned MaxViewImages was mutated: %v", cloned.Model.MaxViewImages)
 	}
-	if got := cloned.HttpMcp[0].Headers["Authorization"]; got != "Bearer secret" {
-		t.Fatalf("cloned Headers mutated: %q", got)
-	}
-	if _, exists := cloned.HttpMcp[0].Headers["Extra"]; exists {
-		t.Fatal("cloned Headers shared map with original")
-	}
-	if cloned.StdinMcp[0].Args[0] != "-y" {
-		t.Fatalf("cloned Args mutated: %v", cloned.StdinMcp[0].Args)
+	if cloned.SkillDirs[0] != "/skills/a" {
+		t.Fatalf("cloned SkillDirs mutated: %v", cloned.SkillDirs)
 	}
 	if cloned.AgentPrompt != "main prompt" || cloned.WorkerPrompt != "worker extra" {
 		t.Fatalf("cloned prompts = (%q, %q), want preserved", cloned.AgentPrompt, cloned.WorkerPrompt)
+	}
+
+	origMCPs := map[string]MCPServer{
+		"http1": {
+			Enabled: true,
+			Type:    MCPTypeStreamableHTTP,
+			Headers: map[string]string{"Authorization": "Bearer secret"},
+		},
+		"stdio1": {
+			Enabled: true,
+			Type:    MCPTypeStdin,
+			Command: "npx",
+			Args:    []string{"-y", "pkg"},
+		},
+	}
+	clonedMCPs := CloneMCPServers(origMCPs)
+	origMCPs["http1"].Headers["Authorization"] = "mutated"
+	origMCPs["http1"].Headers["Extra"] = "x"
+	origMCPs["stdio1"].Args[0] = "mutated-arg"
+
+	if got := clonedMCPs["http1"].Headers["Authorization"]; got != "Bearer secret" {
+		t.Fatalf("cloned Headers mutated: %q", got)
+	}
+	if _, exists := clonedMCPs["http1"].Headers["Extra"]; exists {
+		t.Fatal("cloned Headers shared map with original")
+	}
+	if clonedMCPs["stdio1"].Args[0] != "-y" {
+		t.Fatalf("cloned Args mutated: %v", clonedMCPs["stdio1"].Args)
 	}
 }

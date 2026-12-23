@@ -61,6 +61,8 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"schedules.json",
 		"serve install",
 		"agent.json",
+		"mcp.json",
+		"mcps",
 		"agent_ignored",
 		"headers",
 		"***",

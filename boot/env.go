@@ -46,6 +46,7 @@ type ProcessEnv struct {
 	HomeDir         string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
 	ConfigDir       string // 与 HomeDir 一致
 	ConfigPath      string // <HomeDir>/gateway.json
+	MCPCfgPath      string // <HomeDir>/mcp.json
 	AdaptersCfgPath string // <HomeDir>/adapters.json
 	TUICfgPath      string // <HomeDir>/tui.json
 	SkillsDir       string // <HomeDir>/skills
@@ -132,6 +133,7 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	}
 
 	env.ConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
+	env.MCPCfgPath = filepath.Join(env.HomeDir, gateway.DefaultMCPFile)
 	env.AdaptersCfgPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
 	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
 	env.SkillsDir = filepath.Join(env.HomeDir, api.DefaultSkillsFolder)

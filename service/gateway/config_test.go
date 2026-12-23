@@ -54,10 +54,15 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeMCPFileAtomic(dir, map[string]config.MCPServer{
+		"srv": {Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:8080/mcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
-		Name:    "HyperBot",
-		Model:   "default",
-		HttpMcp: []config.HttpMCP{{Enabled: true, Name: "srv", Type: config.Streamable_HTTP, Endpoint: "http://127.0.0.1:8080/mcp"}},
+		Name:  "HyperBot",
+		Model: "default",
+		MCPs:  []string{"srv"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -255,10 +260,15 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeMCPFileAtomic(cfgDir, map[string]config.MCPServer{
+		"docs": {Enabled: true, Type: config.MCPTypeSSE, Endpoint: "http://127.0.0.1:8080/sse"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeAgentManifestAtomic(cfgDir, "main", AgentConfig{
-		Name:    "HyperBot",
-		Model:   DefaultModelPreset,
-		HttpMcp: []config.HttpMCP{{Enabled: true, Name: "docs", Type: config.SSE, Endpoint: "http://127.0.0.1:8080/sse"}},
+		Name:  "HyperBot",
+		Model: DefaultModelPreset,
+		MCPs:  []string{"docs"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +303,7 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	}
 	if !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
 		afterPatch.Models["default"].AuthHeader != "Authorization" ||
-		len(afterPatch.Agents["main"].HttpMcp) != 1 {
+		len(afterPatch.Agents["main"].MCPs) != 1 || len(afterPatch.MCPs) != 1 {
 		t.Fatalf("saveModelPreset clobbered preserved sections: %+v", afterPatch)
 	}
 
@@ -350,38 +360,68 @@ func TestAgentMCPValidation(t *testing.T) {
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	cfg.Models[DefaultModelPreset] = m
+	cfg.MCPs = map[string]config.MCPServer{
+		"docs": {
+			Enabled:  true,
+			Type:     config.MCPTypeStreamableHTTP,
+			Endpoint: "http://127.0.0.1/mcp",
+		},
+		"fetch": {
+			Enabled: true,
+			Type:    config.MCPTypeStdin,
+			Command: "uvx",
+			Args:    []string{"mcp-server-fetch"},
+		},
+	}
+	ag := cfg.Agents[testAgentID]
+	ag.MCPs = []string{" docs ", "fetch", "docs", ""}
+	cfg.Agents[testAgentID] = ag
 	cfg.Normalize()
+	if got := cfg.Agents[testAgentID].MCPs; len(got) != 2 || got[0] != "docs" || got[1] != "fetch" {
+		t.Fatalf("NormalizeAgentConfig must trim, drop empties, and deduplicate mcps, got %v", got)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
 	if _, err := cfg.ResolveAgentConfig(testAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
 		t.Fatalf("ResolveAgentConfig: %v", err)
 	}
+	if resolved := cfg.ResolveAgentMCPs(testAgentID); len(resolved) != 2 || resolved[0].ID != "docs" || resolved[1].ID != "fetch" {
+		t.Fatalf("ResolveAgentMCPs = %+v, want [docs fetch]", resolved)
+	}
 
-	// MCP 校验：空名称、缺 endpoint/command、跨类型重名均须报错
+	// mcp.json 校验：非法 ID、缺 endpoint/command、非法 type、负 timeout、Agent 引用未知 ID 均须报错
 	for _, tc := range []struct {
 		name string
-		edit func(*AgentConfig)
+		edit func(*GatewayConfig)
 	}{
-		{"empty http name", func(a *AgentConfig) {
-			a.HttpMcp = []config.HttpMCP{{Enabled: true, Endpoint: "http://127.0.0.1/mcp"}}
+		{"invalid mcp id", func(c *GatewayConfig) {
+			c.MCPs["bad id!"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1/mcp"}
 		}},
-		{"empty http endpoint", func(a *AgentConfig) {
-			a.HttpMcp = []config.HttpMCP{{Enabled: true, Name: "h1"}}
+		{"whitespace mcp id", func(c *GatewayConfig) {
+			c.MCPs[" docs "] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1/mcp"}
 		}},
-		{"empty stdin command", func(a *AgentConfig) {
-			a.StdinMcp = []config.StdinMCP{{Enabled: true, Name: "s1"}}
+		{"empty http endpoint", func(c *GatewayConfig) {
+			c.MCPs["h1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP}
 		}},
-		{"duplicate across http and stdin", func(a *AgentConfig) {
-			a.HttpMcp = []config.HttpMCP{{Enabled: true, Name: "dup", Endpoint: "http://127.0.0.1/mcp"}}
-			a.StdinMcp = []config.StdinMCP{{Enabled: true, Name: "dup", Command: "echo"}}
+		{"empty stdin command", func(c *GatewayConfig) {
+			c.MCPs["s1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStdin}
+		}},
+		{"unsupported type", func(c *GatewayConfig) {
+			c.MCPs["g1"] = config.MCPServer{Enabled: true, Type: "grpc", Endpoint: "http://127.0.0.1/mcp"}
+		}},
+		{"negative timeout", func(c *GatewayConfig) {
+			c.MCPs["t1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeSSE, Endpoint: "http://127.0.0.1/sse", Timeout: -1}
+		}},
+		{"agent unknown mcp id", func(c *GatewayConfig) {
+			a := c.Agents[testAgentID]
+			a.MCPs = []string{"missing-mcp"}
+			c.Agents[testAgentID] = a
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := cfg.Clone()
-			ag := bad.Agents[testAgentID]
-			tc.edit(&ag)
-			bad.Agents[testAgentID] = ag
+			tc.edit(bad)
 			bad.Normalize()
 			if err := bad.Validate(); err == nil {
 				t.Fatalf("expected MCP validation error for %s", tc.name)

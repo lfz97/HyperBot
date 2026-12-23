@@ -5,56 +5,44 @@ import (
 	"slices"
 )
 
-type MCPtype string
+// MCPType 区分 MCP 服务的传输协议类型。
+type MCPType string
 
 const (
-	SSE             MCPtype = "sse"
-	Streamable_HTTP MCPtype = "streamable_http"
+	MCPTypeSSE            MCPType = "sse"
+	MCPTypeStreamableHTTP MCPType = "streamable_http"
+	MCPTypeStdin          MCPType = "stdin"
 )
 
-type HttpMCP struct {
+// MCPServer 描述宿主 mcp.json 中单个具名 MCP 服务的统一配置。
+type MCPServer struct {
 	Enabled     bool              `json:"enabled"`
-	Name        string            `json:"name"` // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
-	Type        MCPtype           `json:"type"`
-	Endpoint    string            `json:"endpoint"`
+	Type        MCPType           `json:"type"`
+	Endpoint    string            `json:"endpoint,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	Args        []string          `json:"args,omitempty"`
 	Description string            `json:"description,omitempty"`
 	// Timeout 单次工具调用超时（秒），<=0 时使用默认值 defaultMCPTimeout。
 	Timeout int `json:"timeout,omitempty"`
 }
 
-type StdinMCP struct {
-	Enabled     bool     `json:"enabled"`
-	Name        string   `json:"name"` // 决定工具前缀 {Name}_{toolName}，多 server 间须唯一
-	Command     string   `json:"command"`
-	Args        []string `json:"args,omitempty"`
-	Description string   `json:"description,omitempty"`
-	// Timeout 同 HttpMCP.Timeout
-	Timeout int `json:"timeout,omitempty"`
+// Clone 返回 MCPServer 的深拷贝（保留 Headers 与 Args 的 nil/空语义）。
+func (s MCPServer) Clone() MCPServer {
+	cp := s
+	cp.Headers = maps.Clone(s.Headers)
+	cp.Args = slices.Clone(s.Args)
+	return cp
 }
 
-// CloneHttpMCPs 返回 HttpMCP 切片及内部 Headers 的深拷贝（保留 nil 与空切片语义）。
-func CloneHttpMCPs(in []HttpMCP) []HttpMCP {
+// CloneMCPServers 返回 MCPServer 映射的深拷贝（保留 nil 与空映射语义）。
+func CloneMCPServers(in map[string]MCPServer) map[string]MCPServer {
 	if in == nil {
 		return nil
 	}
-	out := make([]HttpMCP, len(in))
-	for i, h := range in {
-		out[i] = h
-		out[i].Headers = maps.Clone(h.Headers)
-	}
-	return out
-}
-
-// CloneStdinMCPs 返回 StdinMCP 切片及内部 Args 的深拷贝（保留 nil 与空切片语义）。
-func CloneStdinMCPs(in []StdinMCP) []StdinMCP {
-	if in == nil {
-		return nil
-	}
-	out := make([]StdinMCP, len(in))
-	for i, s := range in {
-		out[i] = s
-		out[i].Args = slices.Clone(s.Args)
+	out := make(map[string]MCPServer, len(in))
+	for id, srv := range in {
+		out[id] = srv.Clone()
 	}
 	return out
 }

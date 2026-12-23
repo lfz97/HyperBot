@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,9 +19,10 @@ import (
 const maskedSecret = "***"
 
 type agentSummary struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Model string   `json:"model"`
+	MCPs  []string `json:"mcps,omitempty"`
 }
 
 type modelPresetSummary struct {
@@ -39,20 +41,20 @@ type listAgentsResult struct {
 type listAgentsRequest struct{}
 
 type addAgentRequest struct {
-	ID       string            `json:"id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
-	Name     string            `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
-	Model    string            `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json."`
-	Soul     string            `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
-	Rules    string            `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
-	Worker   string            `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
-	HttpMcp  []config.HttpMCP  `json:"http_mcp,omitempty" jsonschema:"description=Optional HTTP MCP servers for the new agent."`
-	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty" jsonschema:"description=Optional stdin MCP servers for the new agent."`
+	ID     string   `json:"id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
+	Name   string   `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
+	Model  string   `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json."`
+	Soul   string   `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
+	Rules  string   `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
+	Worker string   `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
+	MCPs   []string `json:"mcps,omitempty" jsonschema:"description=Optional list of MCP server IDs from mcp.json to attach to the new agent."`
 }
 
 type updateAgentRequest struct {
-	AgentID string  `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
-	Name    *string `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
-	Model   *string `json:"model,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
+	AgentID string    `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
+	Name    *string   `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
+	Model   *string   `json:"model,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
+	MCPs    *[]string `json:"mcps,omitempty" jsonschema:"description=Full replacement list of MCP server IDs from mcp.json to attach to this agent. Pass [] to detach all MCPs; omit to keep unchanged."`
 }
 
 type listIMChannelsRequest struct {
@@ -65,45 +67,38 @@ type listIMChannelsResult struct {
 }
 
 type mcpServerSummary struct {
-	Kind        string            `json:"kind"`
-	Name        string            `json:"name"`
+	ID          string            `json:"id"`
+	Type        string            `json:"type"`
 	Enabled     bool              `json:"enabled"`
-	Type        string            `json:"type,omitempty"`
 	Endpoint    string            `json:"endpoint,omitempty"`
 	Command     string            `json:"command,omitempty"`
 	Args        []string          `json:"args,omitempty"`
 	Description string            `json:"description,omitempty"`
 	Timeout     int               `json:"timeout,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
+	UsedBy      []string          `json:"used_by,omitempty"`
 }
 
-type mcpListRequest struct {
-	AgentID string `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
-}
+type mcpListRequest struct{}
 
 type mcpListResult struct {
-	AgentID string             `json:"agent_id"`
 	Servers []mcpServerSummary `json:"servers"`
 }
 
 type mcpUpsertRequest struct {
-	AgentID     string            `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
-	Kind        string            `json:"kind" jsonschema:"description=Transport family.,enum=http,enum=stdin"`
-	Name        string            `json:"name" jsonschema:"description=Server name, unique across both transport families for this agent. Determines the tool prefix {name}_{toolName}."`
+	ID          string            `json:"id" jsonschema:"description=MCP server id in mcp.json (letters/digits/underscore/dash, starting with letter or digit, max 64). Determines the tool prefix {id}_{toolName}."`
+	Type        string            `json:"type,omitempty" jsonschema:"description=Transport type (required when creating).,enum=streamable_http,enum=sse,enum=stdin"`
 	Enabled     *bool             `json:"enabled,omitempty" jsonschema:"description=Whether the server is active. Defaults to true when creating."`
-	Type        string            `json:"type,omitempty" jsonschema:"description=HTTP transport type. Defaults to streamable_http.,enum=sse,enum=streamable_http"`
-	Endpoint    string            `json:"endpoint,omitempty" jsonschema:"description=HTTP MCP endpoint URL. Required when creating an http server."`
+	Endpoint    string            `json:"endpoint,omitempty" jsonschema:"description=HTTP MCP endpoint URL (for streamable_http or sse)."`
 	Headers     map[string]string `json:"headers,omitempty" jsonschema:"description=HTTP headers. Omit entirely to keep the stored values; the masked placeholder *** is rejected."`
-	Command     string            `json:"command,omitempty" jsonschema:"description=Stdin MCP executable. Required when creating a stdin server."`
-	Args        []string          `json:"args,omitempty" jsonschema:"description=Stdin MCP arguments."`
+	Command     string            `json:"command,omitempty" jsonschema:"description=Stdin MCP executable (for stdin)."`
+	Args        []string          `json:"args,omitempty" jsonschema:"description=Stdin MCP arguments. Omit to keep stored values when updating."`
 	Description *string           `json:"description,omitempty" jsonschema:"description=Optional server description; pass empty string to clear."`
 	Timeout     *int              `json:"timeout,omitempty" jsonschema:"description=Per-call timeout in seconds. <=0 uses the default."`
 }
 
 type mcpRemoveRequest struct {
-	AgentID string `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
-	Kind    string `json:"kind" jsonschema:"description=Transport family.,enum=http,enum=stdin"`
-	Name    string `json:"name" jsonschema:"description=Server name to remove."`
+	ID string `json:"id" jsonschema:"description=MCP server id in mcp.json to remove (must not be referenced by any agent)."`
 }
 
 // hostToolset 聚合宿主工具所需的最小依赖（不触碰房间锁或在途 Engine，变更统一下次 /reload 生效）。
@@ -123,7 +118,7 @@ func (g *Gateway) newHostToolset() *hostToolset {
 	}
 }
 
-// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 目录，不碰 gateway.json 与 adapters.json）。
+// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 与 mcp.json，绝不碰 gateway.json 与 adapters.json）。
 func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return g.newHostToolset().tools(agentID)
 }
@@ -135,14 +130,14 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.listAgents()
 			},
 			function.WithName("gateway_list_agents"),
-			function.WithDescription("List every agent on this HyperBot host (id, display name, model preset) and the available model presets. Credentials are never returned."),
+			function.WithDescription("List every agent on this HyperBot host (id, display name, model preset, attached MCP IDs) and the available model presets. Credentials are never returned."),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req addAgentRequest) (map[string]string, error) {
 				return h.addAgent(req)
 			},
 			function.WithName("gateway_add_agent"),
-			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset and optional MCP server IDs from mcp.json, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -150,30 +145,30 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.updateAgent(agentID, req)
 			},
 			function.WithName("gateway_update_agent"),
-			function.WithDescription("Update an existing agent's display name and/or switch its model preset to another existing preset in gateway.json, writing atomically to agents/<id>/agent.json while preserving MCP servers. Never modifies gateway.json or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
+			function.WithDescription("Update an existing agent's display name, model preset (existing preset in gateway.json), and/or attached MCP server ID list (existing IDs in mcp.json; pass [] to detach all), writing atomically to agents/<id>/agent.json. Never modifies gateway.json, mcp.json, or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
-			func(_ context.Context, req mcpListRequest) (mcpListResult, error) {
-				return h.listMCP(agentID, req.AgentID)
+			func(_ context.Context, _ mcpListRequest) (mcpListResult, error) {
+				return h.listMCP()
 			},
 			function.WithName("mcp_list"),
-			function.WithDescription("List an agent's HTTP and stdin MCP servers. Header values are masked; use mcp_upsert without the headers field to keep the stored values."),
+			function.WithDescription("List every MCP server defined in mcp.json along with which agents reference each ID. Header values are masked; use mcp_upsert without the headers field to keep the stored values."),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req mcpUpsertRequest) (map[string]string, error) {
-				return h.upsertMCP(agentID, req)
+				return h.upsertMCP(req)
 			},
 			function.WithName("mcp_upsert"),
-			function.WithDescription("Add or update one MCP server in an agent's agent.json and validate atomically without touching gateway.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Ask the user to run /reload (or /reload all) to apply the MCP change."),
+			function.WithDescription("Add or update one named MCP server in host-wide mcp.json and validate atomically without touching gateway.json or agent.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Attach IDs to agents via gateway_update_agent and ask the user to run /reload (or /reload all) to apply changes."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req mcpRemoveRequest) (map[string]string, error) {
-				return h.removeMCP(agentID, req)
+				return h.removeMCP(req)
 			},
 			function.WithName("mcp_remove"),
-			function.WithDescription("Remove one MCP server from an agent's agent.json and validate atomically without touching gateway.json. Ask the user to run /reload (or /reload all) to apply the MCP change."),
+			function.WithDescription("Remove one MCP server from mcp.json (refuses if any agent still references its ID; detach with gateway_update_agent first). Never touches gateway.json or agent.json."),
 			function.WithConcurrencySafe(false),
 		),
 	}
@@ -217,6 +212,7 @@ func (h *hostToolset) listAgents() (listAgentsResult, error) {
 			ID:    id,
 			Name:  cfg.AgentDisplayName(id),
 			Model: ag.Model,
+			MCPs:  slices.Clone(ag.MCPs),
 		})
 	}
 	// 刻意不含 apikey / auth_header / baseurl 值：密钥与含鉴权参数的 URL 只归人管
@@ -239,10 +235,9 @@ func (h *hostToolset) addAgent(req addAgentRequest) (map[string]string, error) {
 	}
 
 	ag := AgentConfig{
-		Name:     strings.TrimSpace(req.Name),
-		Model:    preset,
-		HttpMcp:  config.CloneHttpMCPs(req.HttpMcp),
-		StdinMcp: config.CloneStdinMCPs(req.StdinMcp),
+		Name:  strings.TrimSpace(req.Name),
+		Model: preset,
+		MCPs:  slices.Clone(req.MCPs),
 	}
 	if ag.Name == "" {
 		ag.Name = id
@@ -268,14 +263,15 @@ func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[st
 	if err != nil {
 		return nil, err
 	}
-	if req.Name == nil && req.Model == nil {
-		return nil, fmt.Errorf("at least one of name or model must be provided")
+	if req.Name == nil && req.Model == nil && req.MCPs == nil {
+		return nil, fmt.Errorf("at least one of name, model, or mcps must be provided")
 	}
 	if req.Model != nil && strings.TrimSpace(*req.Model) == "" {
 		return nil, fmt.Errorf("model preset name cannot be empty")
 	}
 
 	var updatedName, updatedModel string
+	var updatedMCPs []string
 	err = h.commitCatalog(func() (*GatewayConfig, error) {
 		return h.store.PatchAgent(id, func(ag *AgentConfig) error {
 			if req.Name != nil {
@@ -284,11 +280,16 @@ func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[st
 			if req.Model != nil {
 				ag.Model = strings.TrimSpace(*req.Model)
 			}
+			if req.MCPs != nil {
+				ag.MCPs = slices.Clone(*req.MCPs)
+			}
+			NormalizeAgentConfig(ag)
 			updatedName = ag.Name
 			if updatedName == "" {
 				updatedName = id
 			}
 			updatedModel = ag.Model
+			updatedMCPs = slices.Clone(ag.MCPs)
 			return nil
 		})
 	}, fmt.Sprintf("agent %q updated on disk but catalog update failed", id))
@@ -300,6 +301,7 @@ func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[st
 		"agent":  id,
 		"name":   updatedName,
 		"model":  updatedModel,
+		"mcps":   strings.Join(updatedMCPs, ","),
 		"note":   "Agent manifest updated. Ask the user to run /reload (or /reload all) to apply changes to the running instance.",
 	}, nil
 }
@@ -338,24 +340,31 @@ func (h *hostToolset) resolveAgentID(caller, requested string) (string, *Gateway
 	return id, cfg, nil
 }
 
-func (h *hostToolset) listMCP(caller, requested string) (mcpListResult, error) {
-	id, cfg, err := h.resolveAgentID(caller, requested)
-	if err != nil {
-		return mcpListResult{}, err
+func (h *hostToolset) listMCP() (mcpListResult, error) {
+	cfg := h.store.Snapshot()
+	if cfg == nil {
+		return mcpListResult{}, fmt.Errorf("gateway config is not loaded")
 	}
-	ag := cfg.Agents[id]
-	res := mcpListResult{AgentID: id, Servers: make([]mcpServerSummary, 0, len(ag.HttpMcp)+len(ag.StdinMcp))}
-	for _, hSrv := range ag.HttpMcp {
-		res.Servers = append(res.Servers, mcpServerSummary{
-			Kind: "http", Name: hSrv.Name, Enabled: hSrv.Enabled, Type: string(hSrv.Type),
-			Endpoint: hSrv.Endpoint, Description: hSrv.Description, Timeout: hSrv.Timeout,
-			Headers: maskHeaders(hSrv.Headers),
-		})
+	usedBy := make(map[string][]string, len(cfg.MCPs))
+	for _, agentID := range sortedAgentIDs(cfg.Agents) {
+		for _, mcpID := range cfg.Agents[agentID].MCPs {
+			usedBy[mcpID] = append(usedBy[mcpID], agentID)
+		}
 	}
-	for _, s := range ag.StdinMcp {
+	res := mcpListResult{Servers: make([]mcpServerSummary, 0, len(cfg.MCPs))}
+	for _, id := range slices.Sorted(maps.Keys(cfg.MCPs)) {
+		srv := cfg.MCPs[id]
 		res.Servers = append(res.Servers, mcpServerSummary{
-			Kind: "stdin", Name: s.Name, Enabled: s.Enabled, Command: s.Command,
-			Args: s.Args, Description: s.Description, Timeout: s.Timeout,
+			ID:          id,
+			Type:        string(srv.Type),
+			Enabled:     srv.Enabled,
+			Endpoint:    srv.Endpoint,
+			Command:     srv.Command,
+			Args:        slices.Clone(srv.Args),
+			Description: srv.Description,
+			Timeout:     srv.Timeout,
+			Headers:     maskHeaders(srv.Headers),
+			UsedBy:      slices.Clone(usedBy[id]),
 		})
 	}
 	return res, nil
@@ -372,41 +381,9 @@ func maskHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
-func parseMCPTarget(caller, requested, rawKind, rawName string) (targetID, kind, name string, err error) {
-	kind = strings.ToLower(strings.TrimSpace(rawKind))
-	name = strings.TrimSpace(rawName)
-	if kind != "http" && kind != "stdin" {
-		return "", "", "", fmt.Errorf("kind must be http or stdin, got %q", rawKind)
-	}
-	if name == "" {
-		return "", "", "", fmt.Errorf("server name is required")
-	}
-	targetID = strings.TrimSpace(requested)
-	if targetID == "" {
-		targetID = caller
-	}
-	return targetID, kind, name, nil
-}
-
-func applyCommonMCPFields(req mcpUpsertRequest, enabled *bool, desc *string, timeout *int) error {
-	if req.Enabled != nil {
-		*enabled = *req.Enabled
-	}
-	if req.Description != nil {
-		*desc = strings.TrimSpace(*req.Description)
-	}
-	if req.Timeout != nil {
-		if *req.Timeout < 0 {
-			return fmt.Errorf("timeout must be >= 0, got %d", *req.Timeout)
-		}
-		*timeout = *req.Timeout
-	}
-	return nil
-}
-
-func (h *hostToolset) upsertMCP(caller string, req mcpUpsertRequest) (map[string]string, error) {
-	targetID, kind, name, err := parseMCPTarget(caller, req.AgentID, req.Kind, req.Name)
-	if err != nil {
+func (h *hostToolset) upsertMCP(req mcpUpsertRequest) (map[string]string, error) {
+	id := strings.TrimSpace(req.ID)
+	if err := ValidateMCPID(id); err != nil {
 		return nil, err
 	}
 	for k, v := range req.Headers {
@@ -415,128 +392,95 @@ func (h *hostToolset) upsertMCP(caller string, req mcpUpsertRequest) (map[string
 		}
 	}
 
-	err = h.commitCatalog(func() (*GatewayConfig, error) {
-		return h.store.PatchAgent(targetID, func(ag *AgentConfig) error {
-			// 工具前缀按名字全局唯一，跨 transport 也不允许撞名
-			for _, hSrv := range ag.HttpMcp {
-				if hSrv.Name == name && kind != "http" {
-					return fmt.Errorf("server %q already exists as http; remove it first or reuse kind=http", name)
+	var savedType config.MCPType
+	err := h.commitCatalog(func() (*GatewayConfig, error) {
+		return h.store.UpsertMCPServer(id, func(existing *config.MCPServer, exists bool) (config.MCPServer, error) {
+			srv := config.MCPServer{Enabled: true}
+			if exists && existing != nil {
+				srv = existing.Clone()
+			}
+			rawType := strings.ToLower(strings.TrimSpace(req.Type))
+			if rawType == "stdio" {
+				rawType = string(config.MCPTypeStdin)
+			}
+			if !exists && rawType == "" {
+				return config.MCPServer{}, fmt.Errorf("type is required when creating MCP server %q (streamable_http, sse, or stdin)", id)
+			}
+			if rawType != "" {
+				nextType := config.MCPType(rawType)
+				if nextType != config.MCPTypeStreamableHTTP && nextType != config.MCPTypeSSE && nextType != config.MCPTypeStdin {
+					return config.MCPServer{}, fmt.Errorf("type must be %s, %s, or %s, got %q",
+						config.MCPTypeStreamableHTTP, config.MCPTypeSSE, config.MCPTypeStdin, req.Type)
+				}
+				if exists && (srv.Type == config.MCPTypeStdin) != (nextType == config.MCPTypeStdin) {
+					if nextType == config.MCPTypeStdin {
+						srv.Endpoint = ""
+						srv.Headers = nil
+					} else {
+						srv.Command = ""
+						srv.Args = nil
+					}
+				}
+				srv.Type = nextType
+			}
+			if srv.Type == config.MCPTypeStdin {
+				if c := strings.TrimSpace(req.Command); c != "" {
+					srv.Command = c
+				}
+				if req.Args != nil {
+					srv.Args = slices.Clone(req.Args)
+				}
+			} else {
+				if e := strings.TrimSpace(req.Endpoint); e != "" {
+					srv.Endpoint = e
+				}
+				// headers 为 nil 表示未提供，保留已存密钥；显式给出则整份替换
+				if req.Headers != nil {
+					srv.Headers = maps.Clone(req.Headers)
 				}
 			}
-			for _, s := range ag.StdinMcp {
-				if s.Name == name && kind != "stdin" {
-					return fmt.Errorf("server %q already exists as stdin; remove it first or reuse kind=stdin", name)
+			if req.Enabled != nil {
+				srv.Enabled = *req.Enabled
+			}
+			if req.Description != nil {
+				srv.Description = strings.TrimSpace(*req.Description)
+			}
+			if req.Timeout != nil {
+				if *req.Timeout < 0 {
+					return config.MCPServer{}, fmt.Errorf("timeout must be >= 0, got %d", *req.Timeout)
 				}
+				srv.Timeout = *req.Timeout
 			}
-			if kind == "http" {
-				return upsertHTTPMCP(ag, name, req)
-			}
-			return upsertStdinMCP(ag, name, req)
+			savedType = srv.Type
+			return srv, nil
 		})
 	}, "MCP change persisted but failed to register")
 	if err != nil {
 		return nil, err
 	}
 	return map[string]string{
-		"agent_id": targetID,
-		"kind":     kind,
-		"name":     name,
-		"status":   "saved",
-		"note":     "Run /reload to apply MCP changes.",
+		"id":     id,
+		"type":   string(savedType),
+		"status": "saved",
+		"note":   "Saved to mcp.json. Attach it via gateway_update_agent if needed, then ask the user to run /reload (or /reload all) to apply.",
 	}, nil
 }
 
-func upsertHTTPMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
-	idx := slices.IndexFunc(ag.HttpMcp, func(h config.HttpMCP) bool { return h.Name == name })
-	srv := config.HttpMCP{Enabled: true, Name: name, Type: config.Streamable_HTTP}
-	if idx >= 0 {
-		srv = ag.HttpMcp[idx]
-	}
-	if t := strings.TrimSpace(req.Type); t != "" {
-		if t != string(config.SSE) && t != string(config.Streamable_HTTP) {
-			return fmt.Errorf("type must be %s or %s, got %q", config.SSE, config.Streamable_HTTP, req.Type)
-		}
-		srv.Type = config.MCPtype(t)
-	}
-	if e := strings.TrimSpace(req.Endpoint); e != "" {
-		srv.Endpoint = e
-	}
-	if srv.Endpoint == "" {
-		return fmt.Errorf("endpoint is required for http MCP server %q", name)
-	}
-	// headers 为 nil 表示未提供，保留已存密钥；显式给出则整份替换
-	if req.Headers != nil {
-		srv.Headers = req.Headers
-	}
-	if err := applyCommonMCPFields(req, &srv.Enabled, &srv.Description, &srv.Timeout); err != nil {
-		return err
-	}
-	if idx >= 0 {
-		ag.HttpMcp[idx] = srv
-	} else {
-		ag.HttpMcp = append(ag.HttpMcp, srv)
-	}
-	return nil
-}
-
-func upsertStdinMCP(ag *AgentConfig, name string, req mcpUpsertRequest) error {
-	idx := slices.IndexFunc(ag.StdinMcp, func(s config.StdinMCP) bool { return s.Name == name })
-	srv := config.StdinMCP{Enabled: true, Name: name}
-	if idx >= 0 {
-		srv = ag.StdinMcp[idx]
-	}
-	if c := strings.TrimSpace(req.Command); c != "" {
-		srv.Command = c
-	}
-	if srv.Command == "" {
-		return fmt.Errorf("command is required for stdin MCP server %q", name)
-	}
-	if req.Args != nil {
-		srv.Args = req.Args
-	}
-	if err := applyCommonMCPFields(req, &srv.Enabled, &srv.Description, &srv.Timeout); err != nil {
-		return err
-	}
-	if idx >= 0 {
-		ag.StdinMcp[idx] = srv
-	} else {
-		ag.StdinMcp = append(ag.StdinMcp, srv)
-	}
-	return nil
-}
-
-func (h *hostToolset) removeMCP(caller string, req mcpRemoveRequest) (map[string]string, error) {
-	targetID, kind, name, err := parseMCPTarget(caller, req.AgentID, req.Kind, req.Name)
-	if err != nil {
+func (h *hostToolset) removeMCP(req mcpRemoveRequest) (map[string]string, error) {
+	id := strings.TrimSpace(req.ID)
+	if err := ValidateMCPID(id); err != nil {
 		return nil, err
 	}
 
-	err = h.commitCatalog(func() (*GatewayConfig, error) {
-		return h.store.PatchAgent(targetID, func(ag *AgentConfig) error {
-			found := false
-			if kind == "http" {
-				before := len(ag.HttpMcp)
-				ag.HttpMcp = slices.DeleteFunc(ag.HttpMcp, func(srv config.HttpMCP) bool { return srv.Name == name })
-				found = len(ag.HttpMcp) < before
-			} else {
-				before := len(ag.StdinMcp)
-				ag.StdinMcp = slices.DeleteFunc(ag.StdinMcp, func(srv config.StdinMCP) bool { return srv.Name == name })
-				found = len(ag.StdinMcp) < before
-			}
-			if !found {
-				return fmt.Errorf("%s MCP server %q not found on agent %q", kind, name, targetID)
-			}
-			return nil
-		})
+	err := h.commitCatalog(func() (*GatewayConfig, error) {
+		return h.store.RemoveMCPServer(id)
 	}, "MCP removal persisted but failed to register")
 	if err != nil {
 		return nil, err
 	}
 	return map[string]string{
-		"agent_id": targetID,
-		"kind":     kind,
-		"name":     name,
-		"status":   "removed",
-		"note":     "Run /reload to apply MCP changes.",
+		"id":     id,
+		"status": "removed",
+		"note":   "Removed from mcp.json.",
 	}, nil
 }

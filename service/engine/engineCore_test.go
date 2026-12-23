@@ -140,8 +140,8 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	if mem.closes != 1 {
 		t.Fatalf("memory Close count = %d, want 1", mem.closes)
 	}
-	if !mcpTS.closed || !builtinTS.closed || !workerTS.closed {
-		t.Fatalf("toolsets closed = (%v,%v,%v), want all true", mcpTS.closed, builtinTS.closed, workerTS.closed)
+	if mcpTS.closed || builtinTS.closed || workerTS.closed {
+		t.Fatalf("Engine.Shutdown must not close externally managed toolsets: (%v,%v,%v)", mcpTS.closed, builtinTS.closed, workerTS.closed)
 	}
 	// 退出路径只关不清：在途回调仍无锁读取这些字段，置 nil 会形成数据竞争
 	if e.runtime.agentRunner == nil || e.runtime.sessionService == nil || e.runtime.memoryService == nil {
@@ -261,7 +261,9 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 }
 
 func TestStartLifecycleAndImmutableConfig(t *testing.T) {
-	e := New()
+	e := New(WithBorrowedTools(toolsets.AgentTools{
+		MCPs: []tool.ToolSet{&countingToolSet{name: "http1"}},
+	}))
 	if _, _, err := e.Start(context.Background(), nil); err == nil {
 		t.Fatal("Start with nil config must fail")
 	}
@@ -286,11 +288,11 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	}
 
 	initialCfg := &config.Config{
-		AgentID:     "main",
-		AgentName:   "HyperBot",
-		Workspace:   cwd,
-		DataDir:     dataDir,
-		SkillDirs:   []string{skillsDir},
+		AgentID:      "main",
+		AgentName:    "HyperBot",
+		Workspace:    cwd,
+		DataDir:      dataDir,
+		SkillDirs:    []string{skillsDir},
 		OutputDir:    outDir,
 		AgentPrompt:  "initial role extra",
 		WorkerPrompt: "worker domain consensus {{NAME}}",
@@ -305,13 +307,6 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 			ReasoningEffort: "high",
 			Vision:          true,
 		},
-		HttpMcp: []config.HttpMCP{{
-			Enabled:  true,
-			Name:     "http1",
-			Type:     config.Streamable_HTTP,
-			Endpoint: "http://127.0.0.1:19999/mcp",
-			Headers:  map[string]string{"Authorization": "Bearer secret"},
-		}},
 	}
 
 	t.Cleanup(e.Shutdown)
@@ -321,13 +316,12 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	}
 	// 注入后修改调用方配置不应污染引擎内部快照
 	initialCfg.Model.Model = "mutated-by-caller"
-	initialCfg.HttpMcp[0].Headers["Authorization"] = "mutated"
 	initialCfg.SkillDirs[0] = "mutated-dir"
 
 	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.CWD != cwd {
 		t.Fatalf("unexpected RuntimeInfo: %+v", info)
 	}
-	if snap := e.runtime.config.Load(); snap == nil || snap.Model.Model != "claude-opus-4-6" || snap.HttpMcp[0].Headers["Authorization"] != "Bearer secret" {
+	if snap := e.runtime.config.Load(); snap == nil || snap.Model.Model != "claude-opus-4-6" {
 		t.Fatalf("Start did not deep-clone config: %+v", snap)
 	}
 	if snap := e.runtime.config.Load(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
@@ -421,15 +415,11 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 			ContextWindow: 64000,
 			MaxTokens:     16384,
 		},
-		HttpMcp: []config.HttpMCP{{
-			Name:     "http1",
-			Enabled:  true,
-			Type:     config.Streamable_HTTP,
-			Endpoint: "http://127.0.0.1:19999/mcp",
-		}},
 	}
 
-	e := New()
+	e := New(WithBorrowedTools(toolsets.AgentTools{
+		MCPs: []tool.ToolSet{&countingToolSet{name: "http1"}},
+	}))
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -491,7 +481,6 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	workerLE := &countingToolSet{name: ""}
 	mcpTS := &countingToolSet{name: "http1"}
 	borrowed := toolsets.AgentTools{
-		Managed:         true,
 		MainLocalExec:   mainLE,
 		WorkerLocalExec: workerLE,
 		MCPs:            []tool.ToolSet{mcpTS},

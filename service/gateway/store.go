@@ -70,7 +70,7 @@ func (s *ConfigStore) commitCatalogLocked(cfg *GatewayConfig, warnings []string)
 }
 
 func (s *ConfigStore) rescanAndCommitLocked(cfg *GatewayConfig) *GatewayConfig {
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
 	cfg.Agents = agents
 	return s.commitCatalogLocked(cfg, warnings)
 }
@@ -81,10 +81,10 @@ type BootstrapLoadResult struct {
 	Warnings []string
 }
 
-// Bootstrap 一次性加载 gateway.json 与 agents/ 目录：
+// Bootstrap 一次性加载 gateway.json、mcp.json 与 agents/ 目录：
 // - gateway.json 不存在时以空白模型池进入就绪态（绝不写出含占位符的半成品文件）；
 // - 存在可用模型且 agents/ 下无任何 agent.json 时自动落盘默认 agents/main/agent.json；
-// - 配置文件语法或结构错误直接返回 error（绝不静默覆盖）。
+// - gateway.json / mcp.json 语法或结构错误直接返回 error（绝不静默覆盖）。
 func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return BootstrapLoadResult{}, fmt.Errorf("gateway config path is not configured")
@@ -110,7 +110,13 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 		cfg = loaded
 	}
 
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+	mcps, err := loadMCPFile(s.configDir())
+	if err != nil {
+		return BootstrapLoadResult{}, err
+	}
+	cfg.MCPs = mcps
+
+	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
@@ -118,7 +124,7 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 		if err := s.ensureDefaultAgentLocked(cfg, defaultModelPresetFor(cfg.Models)); err != nil {
 			return BootstrapLoadResult{}, err
 		}
-		agents, warnings = scanAgentsDir(s.configDir(), cfg.Models)
+		agents, warnings = scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
 		cfg.Agents = agents
 	}
 
@@ -323,7 +329,7 @@ func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string
 		}
 		ag.Model = presetName
 		NormalizeAgentConfig(&ag)
-		if err := ValidateAgentConfig(bindAgentID, ag, cfg.Models); err != nil {
+		if err := ValidateAgentConfig(bindAgentID, ag, cfg.Models, cfg.MCPs); err != nil {
 			return nil, err
 		}
 		bindManifest = &ag
@@ -346,7 +352,7 @@ func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string
 		return s.rescanAndCommitLocked(cfg), nil
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models)
+	agents, warnings := scanAgentsDir(configDir, cfg.Models, cfg.MCPs)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
@@ -386,7 +392,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 	if _, ok := cfg.Models[cp.Model]; !ok {
 		return nil, fmt.Errorf("unknown model preset %q; use gateway_list_agents to see the available presets", cp.Model)
 	}
-	if err := ValidateAgentConfig(agentID, cp, cfg.Models); err != nil {
+	if err := ValidateAgentConfig(agentID, cp, cfg.Models, cfg.MCPs); err != nil {
 		return nil, err
 	}
 
@@ -445,7 +451,7 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 		return nil, err
 	}
 	NormalizeAgentConfig(&ag)
-	if err := ValidateAgentConfig(agentID, ag, cfg.Models); err != nil {
+	if err := ValidateAgentConfig(agentID, ag, cfg.Models, cfg.MCPs); err != nil {
 		return nil, err
 	}
 	if err := writeAgentManifestAtomic(configDir, agentID, ag); err != nil {
@@ -455,23 +461,112 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	return s.rescanAndCommitLocked(cfg), nil
 }
 
-// loadGatewayFileLocked 读取已有宿主配置，文件不存在时返回空白模型配置（不注入占位符预设），调用方须持 s.mu。
+// UpsertMCPServer 在 <ConfigDir>/mcp.json 中原子新增或更新单个具名 MCP 服务，绝不改写 gateway.json 或 agent.json。
+func (s *ConfigStore) UpsertMCPServer(id string, mutate func(existing *config.MCPServer, exists bool) (config.MCPServer, error)) (*GatewayConfig, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	id = strings.TrimSpace(id)
+	if err := ValidateMCPID(id); err != nil {
+		return nil, err
+	}
+	if mutate == nil {
+		return nil, fmt.Errorf("mcp mutate function is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadGatewayFileLocked(true)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.MCPs == nil {
+		cfg.MCPs = map[string]config.MCPServer{}
+	}
+	var existingPtr *config.MCPServer
+	existing, exists := cfg.MCPs[id]
+	if exists {
+		cp := existing.Clone()
+		existingPtr = &cp
+	}
+	srv, err := mutate(existingPtr, exists)
+	if err != nil {
+		return nil, err
+	}
+	NormalizeMCPServer(&srv)
+	if err := ValidateMCPServer(id, srv); err != nil {
+		return nil, err
+	}
+	cfg.MCPs[id] = srv
+	if err := writeMCPFileAtomic(s.configDir(), cfg.MCPs); err != nil {
+		return nil, err
+	}
+	return s.rescanAndCommitLocked(cfg), nil
+}
+
+// RemoveMCPServer 从 <ConfigDir>/mcp.json 中移除未被任何 Agent 引用的 MCP 服务，绝不改写 gateway.json 或 agent.json。
+func (s *ConfigStore) RemoveMCPServer(id string) (*GatewayConfig, error) {
+	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
+		return nil, fmt.Errorf("gateway config path is not configured")
+	}
+	id = strings.TrimSpace(id)
+	if err := ValidateMCPID(id); err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadGatewayFileLocked(true)
+	if err != nil {
+		return nil, err
+	}
+	if _, exists := cfg.MCPs[id]; !exists {
+		return nil, fmt.Errorf("MCP server %q not found in %s", id, DefaultMCPFile)
+	}
+	agents, _ := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
+	var refs []string
+	for _, agentID := range sortedAgentIDs(agents) {
+		if slices.Contains(agents[agentID].MCPs, id) {
+			refs = append(refs, agentID)
+		}
+	}
+	if len(refs) > 0 {
+		return nil, fmt.Errorf("MCP server %q is still referenced by agents (%s); detach it with gateway_update_agent first", id, strings.Join(refs, ", "))
+	}
+	delete(cfg.MCPs, id)
+	if err := writeMCPFileAtomic(s.configDir(), cfg.MCPs); err != nil {
+		return nil, err
+	}
+	return s.rescanAndCommitLocked(cfg), nil
+}
+
+// loadGatewayFileLocked 读取已有宿主配置及 mcp.json，gateway.json 不存在时返回空白模型配置（不注入占位符预设），调用方须持 s.mu。
 func (s *ConfigStore) loadGatewayFileLocked(validate bool) (*GatewayConfig, error) {
+	var cfg *GatewayConfig
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("stat gateway config: %w", err)
 		}
-		return EmptyGatewayConfig(), nil
+		cfg = EmptyGatewayConfig()
+	} else {
+		loaded, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		if validate {
+			if err := loaded.Validate(); err != nil {
+				return nil, fmt.Errorf("invalid gateway config: %w", err)
+			}
+		}
+		cfg = loaded
 	}
-	cfg, err := LoadGatewayConfigRaw(s.opts.ConfigPath)
+	mcps, err := loadMCPFile(s.configDir())
 	if err != nil {
 		return nil, err
 	}
-	if validate {
-		if err := cfg.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid gateway config: %w", err)
-		}
-	}
+	cfg.MCPs = mcps
 	return cfg, nil
 }
 

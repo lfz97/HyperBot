@@ -11,6 +11,7 @@ HyperBot 采用单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--h
 ```text
 ~/.hyperbot/                             # 可通过 --home / HYPERBOT_HOME 覆盖
 ├── gateway.json                         # 宿主核心配置：models 模型预设池 + observability
+├── mcp.json                             # 宿主级 MCP 服务定义池（servers map，0600）
 ├── adapters.json                        # 外部适配器配置：http 服务 + im 渠道/绑定（0600）
 ├── tui.json                             # TUI 客户端标识与偏好（userid / last_agent，0600）
 ├── USER.md                              # 全局用户画像（Agent 无私有 USER.md 时回落读取）
@@ -30,7 +31,7 @@ HyperBot 采用单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--h
 │       └── <agent-id>.log               # 对应 Agent 的轮次、记忆、上下文压缩与后台 Worker 日志
 └── agents/
     └── <agent-id>/                      # 目录式 Agent 包（ID 须匹配 ^[a-z][a-z0-9_-]{0,31}$）
-        ├── agent.json                   # 必需：name / model / http_mcp / stdin_mcp（空 {} 亦有效）
+        ├── agent.json                   # 必需：name / model / mcps（引用 mcp.json 中的服务 ID；空 {} 亦有效）
         ├── SOUL.md                      # 可选：人设语气（缺失时启用内置默认人设）
         ├── AGENTS.md                    # 可选：作业规范
         ├── USER.md                      # 可选：Agent 私有用户画像（覆盖全局 USER.md）
@@ -112,18 +113,17 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 ---
 
-## 2. `agents/<agent-id>/agent.json`（目录式 Agent 清单）
+## 2. `mcp.json` 与 `agents/<agent-id>/agent.json`
 
-`~/.hyperbot/agents/` 下每个包含 `agent.json` 的合法目录都会被自动发现为一个独立 Agent。空对象 `{}` 即合法配置（展示名默认 `<agent-id>`，模型预设默认 `"default"`）：
+### 宿主级 `mcp.json`（MCP 服务定义池）
+
+所有 MCP 服务统一在 `~/.hyperbot/mcp.json` 中定义（`0600` 原子写入），支持 `streamable_http`、`sse` 与 `stdin` 三种类型。运行时每个 Agent 仍各自拥有**独立**的 MCP 实例与 `localexec` 工具池，互不串扰：
 
 ```json
 {
-  "name": "代码助手",
-  "model": "default",
-  "http_mcp": [
-    {
+  "servers": {
+    "my-tools": {
       "enabled": true,
-      "name": "my-tools",
       "type": "streamable_http",
       "endpoint": "http://127.0.0.1:8080/mcp",
       "headers": {
@@ -131,29 +131,39 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
       },
       "description": "示例 HTTP MCP server",
       "timeout": 120
-    }
-  ],
-  "stdin_mcp": [
-    {
+    },
+    "fetch": {
       "enabled": true,
-      "name": "fetch",
+      "type": "stdin",
       "command": "uvx",
       "args": ["mcp-server-fetch"],
       "description": "示例 stdio MCP server",
       "timeout": 120
     }
-  ]
+  }
 }
 ```
 
 | MCP 字段 | 说明 |
 |----------|------|
+| `<id>` | `servers` 的键，须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`；挂载后工具名自动带 `{id}_` 前缀 |
 | `enabled` | `false` 时不挂载，保留配置条目 |
-| `name` | 同 Agent 内唯一；实际工具名自动带 `{name}_` 前缀避免冲突 |
-| `type` | `sse` 或 `streamable_http`（仅 `http_mcp`，默认 `streamable_http`） |
+| `type` | `streamable_http`、`sse` 或 `stdin`（兼容 `stdio` 别名） |
 | `timeout` | **单次工具调用**超时（秒，默认 `120`）；长耗时分析/扫描类 Server 建议调大 |
 
-主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `mcp_list` / `mcp_upsert` / `mcp_remove` 宿主工具，可直接通过自然语言创建新 Agent 或维护自身 MCP 清单（绝不修改 `gateway.json`）；变更后在 TUI 执行 `/reload` 生效。
+### `agents/<agent-id>/agent.json`（目录式 Agent 清单）
+
+`~/.hyperbot/agents/` 下每个包含 `agent.json` 的合法目录都会被自动发现为一个独立 Agent。空对象 `{}` 即合法配置（展示名默认 `<agent-id>`，模型预设默认 `"default"`），只需通过 `mcps` 引用 `mcp.json` 中已定义的服务 ID：
+
+```json
+{
+  "name": "代码助手",
+  "model": "default",
+  "mcps": ["my-tools", "fetch"]
+}
+```
+
+主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `gateway_update_agent` / `mcp_list` / `mcp_upsert` / `mcp_remove` 宿主工具：通过 `mcp_*` 维护 `mcp.json`（被任一 Agent 引用时拒绝删除），通过 `gateway_add_agent` / `gateway_update_agent` 绑定 `mcps` 列表（绝不修改 `gateway.json`）；变更后在 TUI 执行 `/reload` 或 `/reload all` 生效。
 
 ---
 

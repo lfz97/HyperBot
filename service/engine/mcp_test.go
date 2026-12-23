@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -31,36 +32,51 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func TestLoadMCPFromConfig(t *testing.T) {
-	e := New()
-	e.runtime.config.Store(&config.Config{
-		HttpMcp: []config.HttpMCP{
-			{Name: "http1", Enabled: true, Type: config.Streamable_HTTP, Endpoint: "http://x"},
-			{Name: "off", Enabled: false, Type: config.Streamable_HTTP, Endpoint: "http://z"},
-			{Enabled: true, Type: config.Streamable_HTTP, Endpoint: "http://y"},
-		},
-		StdinMcp: []config.StdinMCP{
-			{Name: "stdio1", Enabled: true, Command: "npx", Args: []string{"-y", "mcp"}},
-		},
-	})
-
-	latest := e.runtime.loadMCPFromConfig()
-
-	if got := namesOf(latest); !equalStrings(got, []string{"http1", "mcp_1", "stdio1"}) {
-		t.Fatalf("应构建 http1/mcp_1/stdio1（禁用跳过、未命名给默认名），得到 %v", got)
-	}
-}
-
-func TestStartPopulatesMCPCountForStartupBanner(t *testing.T) {
+func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, ".hyperbot")
 	skillsDir := filepath.Join(cfgDir, "skills")
 	dataDir := filepath.Join(cfgDir, "agents", "main")
 	cwd := filepath.Join(root, "cwd")
-	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {
+	outDir := filepath.Join(root, "output")
+	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd, outDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	pool := toolsets.NewPool()
+	t.Cleanup(pool.Close)
+
+	leased, err := pool.Acquire(1, "main", cwd, outDir, []toolsets.NamedMCP{
+		{
+			ID: "http1",
+			Config: config.MCPServer{
+				Enabled:  true,
+				Type:     config.MCPTypeStreamableHTTP,
+				Endpoint: "http://127.0.0.1:19999/mcp",
+			},
+		},
+		{
+			ID: "http_off",
+			Config: config.MCPServer{
+				Enabled:  false,
+				Type:     config.MCPTypeStreamableHTTP,
+				Endpoint: "http://127.0.0.1:19998/mcp",
+			},
+		},
+		{
+			ID: "stdio1",
+			Config: config.MCPServer{
+				Enabled: true,
+				Type:    config.MCPTypeStdin,
+				Command: "definitely-not-invoked-at-flush",
+				Args:    []string{"--flag"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("pool.Acquire: %v", err)
 	}
 
 	cfg := &config.Config{
@@ -69,7 +85,7 @@ func TestStartPopulatesMCPCountForStartupBanner(t *testing.T) {
 		Workspace: cwd,
 		DataDir:   dataDir,
 		SkillDirs: []string{skillsDir},
-		OutputDir: filepath.Join(root, "output"),
+		OutputDir: outDir,
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",
@@ -78,41 +94,34 @@ func TestStartPopulatesMCPCountForStartupBanner(t *testing.T) {
 			ContextWindow: 64000,
 			MaxTokens:     16384,
 		},
-		HttpMcp: []config.HttpMCP{
-			{
-				Name:     "http1",
-				Enabled:  true,
-				Type:     config.Streamable_HTTP,
-				Endpoint: "http://127.0.0.1:19999/mcp",
-			},
-			{
-				Name:     "http_off",
-				Enabled:  false,
-				Type:     config.Streamable_HTTP,
-				Endpoint: "http://127.0.0.1:19998/mcp",
-			},
-		},
-		StdinMcp: []config.StdinMCP{
-			{
-				Name:    "stdio1",
-				Enabled: true,
-				Command: "definitely-not-invoked-at-flush",
-				Args:    []string{"--flag"},
-			},
-		},
 	}
 
-	e := New()
+	e := New(WithBorrowedTools(leased))
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
 
-	if len(e.runtime.mcpToolsets) != 2 {
-		t.Fatalf("Start 应装载 2 个启用的 MCP（惰性未连接），实际 %d (%v)", len(e.runtime.mcpToolsets), namesOf(e.runtime.mcpToolsets))
+	if got := namesOf(e.runtime.mcpToolsets); !equalStrings(got, []string{"http1", "stdio1"}) {
+		t.Fatalf("Start 应挂载 2 个启用的借用 MCP（禁用跳过），实际 %v", got)
 	}
-	info := e.StartupInfo()
-	if info.MCP != 2 {
+	if info := e.StartupInfo(); info.MCP != 2 {
 		t.Fatalf("StartupInfo 应包含正确的 mcp 计数 2，实际 %d", info.MCP)
+	}
+
+	hasTool := func(tools []tool.Tool, name string) bool {
+		for _, tl := range tools {
+			if tl != nil && tl.Declaration() != nil && tl.Declaration().Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
+		t.Fatalf("expected 1 main and 1 worker borrowed localexec, got %d/%d", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))
+	}
+	if !hasTool(e.runtime.builtinToolsets[0].Tools(context.Background()), "command_run") ||
+		!hasTool(e.runtime.workerToolsets[0].Tools(context.Background()), "command_run") {
+		t.Fatal("main and worker must both mount borrowed localexec command_run")
 	}
 }

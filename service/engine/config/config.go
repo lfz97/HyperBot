@@ -15,8 +15,6 @@ type Config struct {
 	AgentPrompt  string
 	WorkerPrompt string
 	Model        Model
-	HttpMcp      []HttpMCP
-	StdinMcp     []StdinMCP
 }
 
 // Clone 返回 Config 的深拷贝，防止调用方后续修改底层切片/map/指针影响已发布的快照。
@@ -27,8 +25,6 @@ func (c *Config) Clone() *Config {
 	cp := *c
 	cp.SkillDirs = slices.Clone(c.SkillDirs)
 	cp.Model = c.Model.Clone()
-	cp.HttpMcp = CloneHttpMCPs(c.HttpMcp)
-	cp.StdinMcp = CloneStdinMCPs(c.StdinMcp)
 	return &cp
 }
 

@@ -75,6 +75,9 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.ConfigPath != filepath.Join(home, gateway.DefaultConfigFile) {
 		t.Fatalf("ConfigPath = %q", env.ConfigPath)
 	}
+	if env.MCPCfgPath != filepath.Join(home, gateway.DefaultMCPFile) {
+		t.Fatalf("MCPCfgPath = %q", env.MCPCfgPath)
+	}
 	if env.AdaptersCfgPath != filepath.Join(home, adapter.DefaultConfigFile) {
 		t.Fatalf("AdaptersCfgPath = %q", env.AdaptersCfgPath)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 )
 
 // modelPresetPattern 约束通过 UI 新增的模型预设别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
@@ -33,6 +34,7 @@ func ValidateModelPresetName(name string) error {
 const (
 	DefaultConfigFolder = api.DefaultConfigFolder
 	DefaultConfigFile   = "gateway.json"
+	DefaultMCPFile      = "mcp.json"
 	DefaultAgentsFolder = api.DefaultAgentsFolder
 	DefaultAgentFile    = "agent.json"
 	DefaultAgentID      = "main"
@@ -45,21 +47,22 @@ const (
 	PlaceholderAPIKey   = "your-api-key"
 )
 
-// GatewayConfig 描述 gateway.json 的宿主级配置模型与从 agents/ 扫描得到的 Agent 映射。
+// GatewayConfig 描述 gateway.json 的宿主级配置模型，以及从 mcp.json / agents/ 加载的运行映射。
 type GatewayConfig struct {
 	Observability config.Observability    `json:"observability"`
 	Models        map[string]config.Model `json:"models"`
 
+	// MCPs 由磁盘 <ConfigDir>/mcp.json 加载，不写入 gateway.json。
+	MCPs map[string]config.MCPServer `json:"-"`
 	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
 }
 
 // AgentConfig 描述单个具名 Agent 在 agents/<id>/agent.json 中的清单配置。
 type AgentConfig struct {
-	Name     string            `json:"name,omitempty"`
-	Model    string            `json:"model,omitempty"`
-	HttpMcp  []config.HttpMCP  `json:"http_mcp,omitempty"`
-	StdinMcp []config.StdinMCP `json:"stdin_mcp,omitempty"`
+	Name  string   `json:"name,omitempty"`
+	Model string   `json:"model,omitempty"`
+	MCPs  []string `json:"mcps,omitempty"`
 }
 
 // StoreOptions 描述宿主向 ConfigStore 注入的路径基准。
@@ -124,7 +127,13 @@ func loadDiskConfig(path string) (*GatewayConfig, []string, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("invalid gateway config: %w", err)
 	}
-	agents, warnings := scanAgentsDir(filepath.Dir(path), cfg.Models)
+	configDir := filepath.Dir(path)
+	mcps, err := loadMCPFile(configDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg.MCPs = mcps
+	agents, warnings := scanAgentsDir(configDir, cfg.Models, cfg.MCPs)
 	cfg.Agents = agents
 	return cfg, warnings, nil
 }
@@ -196,13 +205,18 @@ func (c *GatewayConfig) Normalize() {
 		c.Models[name] = m
 	}
 
+	for id, srv := range c.MCPs {
+		NormalizeMCPServer(&srv)
+		c.MCPs[id] = srv
+	}
+
 	for id, ag := range c.Agents {
 		NormalizeAgentConfig(&ag)
 		c.Agents[id] = ag
 	}
 }
 
-// Validate 校验宿主模型以及（当内存映射非空时）各 Agent 配置的语义一致性。
+// Validate 校验宿主模型、MCP 服务定义以及（当内存映射非空时）各 Agent 配置的语义一致性。
 func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
@@ -216,8 +230,12 @@ func (c *GatewayConfig) Validate() error {
 		}
 	}
 
+	if err := validateMCPServers(c.MCPs); err != nil {
+		return err
+	}
+
 	for _, id := range sortedAgentIDs(c.Agents) {
-		if err := ValidateAgentConfig(id, c.Agents[id], c.Models); err != nil {
+		if err := ValidateAgentConfig(id, c.Agents[id], c.Models, c.MCPs); err != nil {
 			return err
 		}
 	}
@@ -236,6 +254,7 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 			cp.Models[k] = m.Clone()
 		}
 	}
+	cp.MCPs = config.CloneMCPServers(c.MCPs)
 	if c.Agents != nil {
 		cp.Agents = make(map[string]AgentConfig, len(c.Agents))
 		for id, ag := range c.Agents {
@@ -264,6 +283,26 @@ func (c *GatewayConfig) AgentDisplayName(agentID string) string {
 		}
 	}
 	return agentID
+}
+
+// ResolveAgentMCPs 按 Agent 的 mcps 引用顺序从宿主 mcp.json 映射解析出完整的 NamedMCP 列表。
+func (c *GatewayConfig) ResolveAgentMCPs(agentID string) []toolsets.NamedMCP {
+	if c == nil {
+		return nil
+	}
+	ag, ok := c.Agents[strings.TrimSpace(agentID)]
+	if !ok || len(ag.MCPs) == 0 {
+		return nil
+	}
+	out := make([]toolsets.NamedMCP, 0, len(ag.MCPs))
+	for _, id := range ag.MCPs {
+		srv, exists := c.MCPs[id]
+		if !exists {
+			continue
+		}
+		out = append(out, toolsets.NamedMCP{ID: id, Config: srv.Clone()})
+	}
+	return out
 }
 
 // ResolveAgentConfig 合并模型预设、约定目录与分层人设文件，生成供单个 Engine 使用的只读配置。
@@ -309,8 +348,6 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		AgentPrompt:  agentPrompt,
 		WorkerPrompt: workerPrompt,
 		Model:        mdl,
-		HttpMcp:      config.CloneHttpMCPs(ag.HttpMcp),
-		StdinMcp:     config.CloneStdinMCPs(ag.StdinMcp),
 	}, nil
 }
 
@@ -319,6 +356,7 @@ func EmptyGatewayConfig() *GatewayConfig {
 	return &GatewayConfig{
 		Observability: DefaultGatewayConfig().Observability,
 		Models:        map[string]config.Model{},
+		MCPs:          map[string]config.MCPServer{},
 	}
 }
 

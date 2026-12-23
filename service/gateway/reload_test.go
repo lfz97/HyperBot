@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -507,11 +508,10 @@ func unwrapTracked(ts tool.ToolSet) *trackedToolSet {
 }
 
 type poolTracker struct {
-	mu      sync.Mutex
-	pool    *toolsets.ToolPool
-	execs   []*trackedToolSet
-	httpmcp []*trackedToolSet
-	stdmcp  []*trackedToolSet
+	mu    sync.Mutex
+	pool  *toolsets.ToolPool
+	execs []*trackedToolSet
+	mcps  []*trackedToolSet
 }
 
 func newPoolTracker() *poolTracker {
@@ -524,17 +524,10 @@ func newPoolTracker() *poolTracker {
 			pt.mu.Unlock()
 			return ts
 		},
-		NewHttpMCP: func(cfg config.HttpMCP) tool.ToolSet {
-			ts := &trackedToolSet{name: cfg.Name, kind: "http"}
+		NewMCP: func(id string, cfg config.MCPServer) tool.ToolSet {
+			ts := &trackedToolSet{name: id, kind: string(cfg.Type)}
 			pt.mu.Lock()
-			pt.httpmcp = append(pt.httpmcp, ts)
-			pt.mu.Unlock()
-			return ts
-		},
-		NewStdinMCP: func(cfg config.StdinMCP) tool.ToolSet {
-			ts := &trackedToolSet{name: cfg.Name, kind: "stdin"}
-			pt.mu.Lock()
-			pt.stdmcp = append(pt.stdmcp, ts)
+			pt.mcps = append(pt.mcps, ts)
 			pt.mu.Unlock()
 			return ts
 		},
@@ -580,21 +573,23 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := writeMCPFileAtomic(dir, map[string]config.MCPServer{
+		"docs": {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://mcp.example.com", Enabled: true},
+		"fs":   {Type: config.MCPTypeStdin, Command: "mcp-fs", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
 		Name:  "Main",
 		Model: DefaultModelPreset,
-		HttpMcp: []config.HttpMCP{
-			{Name: "docs", Endpoint: "https://mcp.example.com", Enabled: true},
-		},
+		MCPs:  []string{"docs"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{
 		Name:  "Ops",
 		Model: "claude",
-		StdinMcp: []config.StdinMCP{
-			{Name: "fs", Command: "mcp-fs", Enabled: true},
-		},
+		MCPs:  []string{"fs"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -659,8 +654,8 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	mainBt1 := borrowed["main"]
 	opsBt1 := borrowed["ops"]
 	mu.Unlock()
-	if !mainBt1.Managed || !opsBt1.Managed || len(mainBt1.MCPs) != 1 || len(opsBt1.MCPs) != 1 {
-		t.Fatalf("expected managed borrowed tools, got main=%+v ops=%+v", mainBt1, opsBt1)
+	if len(mainBt1.MCPs) != 1 || len(opsBt1.MCPs) != 1 {
+		t.Fatalf("expected borrowed MCP tools, got main=%+v ops=%+v", mainBt1, opsBt1)
 	}
 	mainExec1 := unwrapTracked(mainBt1.MainLocalExec)
 	mainWorker1 := unwrapTracked(mainBt1.WorkerLocalExec)
@@ -740,9 +735,9 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if unwrapTracked(opsBt2.MainLocalExec) != opsExec1 || unwrapTracked(opsBt2.WorkerLocalExec) != opsWorker1 || unwrapTracked(opsBt2.MCPs[0]) != opsMCP1 {
 		t.Fatal("shared preset edit must reuse ops pooled localexec and MCP instances")
 	}
-	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.httpmcp) != 0 || tracker.totalCloses(tracker.stdmcp) != 0 {
-		t.Fatalf("shared preset edit must close 0 pooled tools, got exec=%d http=%d stdin=%d",
-			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.httpmcp), tracker.totalCloses(tracker.stdmcp))
+	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.mcps) != 0 {
+		t.Fatalf("shared preset edit must close 0 pooled tools, got exec=%d mcp=%d",
+			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.mcps))
 	}
 
 	// 5. 新增预设（禁止重名，合法名落盘 gateway.json + 自动切换当前 Agent main + 重建轻壳并复用工具）。
@@ -780,9 +775,9 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if unwrapTracked(mainBt4.MainLocalExec) != mainExec1 || unwrapTracked(mainBt4.WorkerLocalExec) != mainWorker1 || unwrapTracked(mainBt4.MCPs[0]) != mainMCP1 {
 		t.Fatal("add+auto-switch must reuse main pooled tools")
 	}
-	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.httpmcp) != 0 || tracker.totalCloses(tracker.stdmcp) != 0 {
-		t.Fatalf("add+auto-switch must close 0 pooled tools, got exec=%d http=%d stdin=%d",
-			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.httpmcp), tracker.totalCloses(tracker.stdmcp))
+	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.mcps) != 0 {
+		t.Fatalf("add+auto-switch must close 0 pooled tools, got exec=%d mcp=%d",
+			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.mcps))
 	}
 
 	// 6. main 运行中拒绝 SwitchModel 与 SaveModelPreset(isNew=true / edit gpt4o)，不污染磁盘。
@@ -816,23 +811,21 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	m := cfg.Models[DefaultModelPreset]
 	m.APIKey = "sk-pool"
 	cfg.Models[DefaultModelPreset] = m
+	cfg.MCPs = map[string]config.MCPServer{
+		"keep-http":  {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://keep.example.com", Enabled: true},
+		"drop-http":  {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://drop.example.com", Enabled: true},
+		"edit-stdin": {Type: config.MCPTypeStdin, Command: "mcp-a", Args: []string{"--v1"}, Enabled: true},
+		"temp-http":  {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://temp.example.com", Enabled: true},
+	}
 	cfg.Agents["main"] = AgentConfig{
 		Name:  "Main",
 		Model: DefaultModelPreset,
-		HttpMcp: []config.HttpMCP{
-			{Name: "keep-http", Endpoint: "https://keep.example.com", Enabled: true},
-			{Name: "drop-http", Endpoint: "https://drop.example.com", Enabled: true},
-		},
-		StdinMcp: []config.StdinMCP{
-			{Name: "edit-stdin", Command: "mcp-a", Args: []string{"--v1"}, Enabled: true},
-		},
+		MCPs:  []string{"keep-http", "drop-http", "edit-stdin"},
 	}
 	cfg.Agents["temp"] = AgentConfig{
 		Name:  "Temp",
 		Model: DefaultModelPreset,
-		HttpMcp: []config.HttpMCP{
-			{Name: "temp-http", Endpoint: "https://temp.example.com", Enabled: true},
-		},
+		MCPs:  []string{"keep-http", "temp-http"},
 	}
 	store, _ := newTestConfigStore(t, cfg)
 	cfgDir := store.configDir()
@@ -886,14 +879,24 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	mainMCPs1 := byName(mainBt1.MCPs)
 	tempExec1 := unwrapTracked(tempBt1.MainLocalExec)
 	tempWorker1 := unwrapTracked(tempBt1.WorkerLocalExec)
-	tempMCP1 := byName(tempBt1.MCPs)["temp-http"]
+	tempMCPs1 := byName(tempBt1.MCPs)
+	tempKeep1 := tempMCPs1["keep-http"]
+	tempMCP1 := tempMCPs1["temp-http"]
 
-	// 1. 仅改显示名/提示词并新增 1 个 MCP：Reload 复用 localexec 与全部未变 MCP（0 close）。
+	// 0. 两个 Agent 引用同一个 mcp.json ID "keep-http"，各自拥有完全独立的池（localexec + MCP 实例）。
+	if mainExec1 == tempExec1 || mainWorker1 == tempWorker1 || mainMCPs1["keep-http"] == tempKeep1 {
+		t.Fatal("distinct agents referencing the same MCP ID must have isolated pool instances")
+	}
+
+	// 1. 仅改显示名并在 mcp.json 新增 1 个 MCP 挂到 main：Reload 复用 localexec 与全部未变 MCP（0 close）。
+	mcps := config.CloneMCPServers(cfg.MCPs)
+	mcps["added-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://added.example.com", Enabled: true}
+	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
+		t.Fatal(err)
+	}
 	agMain := cfg.Agents["main"]
 	agMain.Name = "Main Renamed"
-	agMain.HttpMcp = append(agMain.HttpMcp, config.HttpMCP{
-		Name: "added-http", Endpoint: "https://added.example.com", Enabled: true,
-	})
+	agMain.MCPs = append(slices.Clone(agMain.MCPs), "added-http")
 	if err := writeAgentManifestAtomic(cfgDir, "main", agMain); err != nil {
 		t.Fatal(err)
 	}
@@ -902,7 +905,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	}
 	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 ||
 		mainMCPs1["keep-http"].closeCount() != 0 || mainMCPs1["drop-http"].closeCount() != 0 ||
-		mainMCPs1["edit-stdin"].closeCount() != 0 {
+		mainMCPs1["edit-stdin"].closeCount() != 0 || tempKeep1.closeCount() != 0 {
 		t.Fatal("Reload adding MCP must not close existing localexec or unchanged MCPs")
 	}
 
@@ -917,24 +920,29 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatalf("Reload adding MCP must reuse existing handles and add new MCP: %+v", mainMCPs2)
 	}
 
-	// 2. 改 1 个 MCP 参数、禁用 1 个 MCP：Reload 当场（下次 Start 前）仅关闭这两个旧 MCP，其余与 localexec 继续存活。
-	agMain.HttpMcp[1].Enabled = false
-	agMain.StdinMcp[0].Args = []string{"--v2"}
-	if err := writeAgentManifestAtomic(cfgDir, "main", agMain); err != nil {
+	// 2. 在 mcp.json 改 1 个 MCP 参数、禁用 1 个 MCP 并修改 keep-http：Reload("main") 仅影响 main，temp 的 keep-http 仍不受影响。
+	drop := mcps["drop-http"]
+	drop.Enabled = false
+	mcps["drop-http"] = drop
+	edit := mcps["edit-stdin"]
+	edit.Args = []string{"--v2"}
+	mcps["edit-stdin"] = edit
+	keep := mcps["keep-http"]
+	keep.Description = "updated for reload"
+	mcps["keep-http"] = keep
+	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err != nil {
 		t.Fatalf("Reload(main modify/disable mcp): %v", err)
 	}
-	if mainMCPs1["drop-http"].closeCount() != 1 {
-		t.Fatalf("disabled drop-http must close immediately on Reload, closes=%d", mainMCPs1["drop-http"].closeCount())
-	}
-	if mainMCPs1["edit-stdin"].closeCount() != 1 {
-		t.Fatalf("modified edit-stdin must close immediately on Reload, closes=%d", mainMCPs1["edit-stdin"].closeCount())
+	if mainMCPs1["drop-http"].closeCount() != 1 || mainMCPs1["edit-stdin"].closeCount() != 1 || mainMCPs1["keep-http"].closeCount() != 1 {
+		t.Fatalf("modified/disabled MCPs for main must close immediately on Reload: drop=%d edit=%d keep=%d",
+			mainMCPs1["drop-http"].closeCount(), mainMCPs1["edit-stdin"].closeCount(), mainMCPs1["keep-http"].closeCount())
 	}
 	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 ||
-		mainMCPs1["keep-http"].closeCount() != 0 || mainMCPs2["added-http"].closeCount() != 0 {
-		t.Fatal("Reload must keep localexec and unchanged MCPs alive")
+		mainMCPs2["added-http"].closeCount() != 0 || tempKeep1.closeCount() != 0 || tempMCP1.closeCount() != 0 {
+		t.Fatal("Reload(main) must keep localexec, unchanged main MCPs, and temp's isolated MCP pool alive")
 	}
 
 	mustEnsureAgent(t, gw, "main")
@@ -943,7 +951,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	mu.Unlock()
 	mainMCPs3 := byName(mainBt3.MCPs)
 	if len(mainMCPs3) != 3 || mainMCPs3["drop-http"] != nil || mainMCPs3["edit-stdin"] == mainMCPs1["edit-stdin"] ||
-		mainMCPs3["keep-http"] != mainMCPs1["keep-http"] || mainMCPs3["added-http"] != mainMCPs2["added-http"] {
+		mainMCPs3["keep-http"] == mainMCPs1["keep-http"] || mainMCPs3["added-http"] != mainMCPs2["added-http"] {
 		t.Fatalf("unexpected MCP handles after rebuild: %+v", mainMCPs3)
 	}
 
@@ -962,7 +970,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	if _, stillInStore := store.Snapshot().Agents["temp"]; !stillInStore {
 		t.Fatal("rejected Reload must not mutate store.Snapshot()")
 	}
-	if tempExec1.closeCount() != 0 || tempWorker1.closeCount() != 0 || tempMCP1.closeCount() != 0 {
+	if tempExec1.closeCount() != 0 || tempWorker1.closeCount() != 0 || tempKeep1.closeCount() != 0 || tempMCP1.closeCount() != 0 {
 		t.Fatal("rejected Reload must not close busy deleted agent's pooled tools")
 	}
 
@@ -973,26 +981,27 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	if err := gw.Reload(""); err != nil {
 		t.Fatalf("Reload(\"\") after temp idle: %v", err)
 	}
-	if tempExec1.closeCount() != 1 || tempWorker1.closeCount() != 1 || tempMCP1.closeCount() != 1 {
-		t.Fatalf("deleted temp pooled tools must close immediately on Reload: exec=%d worker=%d mcp=%d",
-			tempExec1.closeCount(), tempWorker1.closeCount(), tempMCP1.closeCount())
+	if tempExec1.closeCount() != 1 || tempWorker1.closeCount() != 1 || tempKeep1.closeCount() != 1 || tempMCP1.closeCount() != 1 {
+		t.Fatalf("deleted temp pooled tools must close immediately on Reload: exec=%d worker=%d keep=%d mcp=%d",
+			tempExec1.closeCount(), tempWorker1.closeCount(), tempKeep1.closeCount(), tempMCP1.closeCount())
 	}
 	if _, exists := store.Snapshot().Agents["temp"]; exists {
 		t.Fatal("successful Reload must commit removal of temp into store.Snapshot()")
 	}
 
-	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被删档后 Reload 同样会被 ReleaseAgent/PruneRemovedAgents 释放。
+	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被删档后 Reload 同样会被释放。
+	mcps["ghost-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://ghost.example.com", Enabled: true}
+	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := gw.CreateAgent("Ghost"); err != nil {
 		t.Fatal(err)
 	}
-	agGhost := AgentConfig{
+	if err := writeAgentManifestAtomic(cfgDir, "ghost", AgentConfig{
 		Name:  "Ghost",
 		Model: DefaultModelPreset,
-		HttpMcp: []config.HttpMCP{
-			{Name: "ghost-http", Endpoint: "https://ghost.example.com", Enabled: true},
-		},
-	}
-	if err := writeAgentManifestAtomic(cfgDir, "ghost", agGhost); err != nil {
+		MCPs:  []string{"ghost-http"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("ghost"); err != nil {
@@ -1005,14 +1014,12 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	ghostExec := unwrapTracked(ghostBt.MainLocalExec)
 	ghostWorker := unwrapTracked(ghostBt.WorkerLocalExec)
 	ghostMCP := byName(ghostBt.MCPs)["ghost-http"]
-	// 先做一次无变更 Reload("ghost") 驱逐 g.agents["ghost"] 但保留池中工具。
 	if err := gw.Reload("ghost"); err != nil {
 		t.Fatal(err)
 	}
 	if ghostExec.closeCount() != 0 || ghostMCP.closeCount() != 0 {
 		t.Fatal("unchanged Reload(ghost) must keep pooled tools alive even after slot eviction")
 	}
-	// 现在删档并 Reload("")，池内残留的 ghost 工具必须立即关闭。
 	if err := os.RemoveAll(agentDir(cfgDir, "ghost")); err != nil {
 		t.Fatal(err)
 	}
@@ -1027,11 +1034,11 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	// 5. Gateway.Close() 关闭所有剩余池化 localexec 与 MCP 实例。
 	gw.Close()
 	if mainExec1.closeCount() != 1 || mainWorker1.closeCount() != 1 ||
-		mainMCPs1["keep-http"].closeCount() != 1 || mainMCPs2["added-http"].closeCount() != 1 ||
+		mainMCPs3["keep-http"].closeCount() != 1 || mainMCPs2["added-http"].closeCount() != 1 ||
 		mainMCPs3["edit-stdin"].closeCount() != 1 {
 		t.Fatalf("Gateway.Close must close all remaining pooled tools: exec=%d worker=%d keep=%d added=%d edit=%d",
 			mainExec1.closeCount(), mainWorker1.closeCount(),
-			mainMCPs1["keep-http"].closeCount(), mainMCPs2["added-http"].closeCount(),
+			mainMCPs3["keep-http"].closeCount(), mainMCPs2["added-http"].closeCount(),
 			mainMCPs3["edit-stdin"].closeCount())
 	}
 }

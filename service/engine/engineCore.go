@@ -136,9 +136,6 @@ func WithBorrowedTools(tools toolsets.AgentTools) Option {
 	return func(e *Engine) {
 		cp := tools
 		cp.MCPs = append([]tool.ToolSet(nil), tools.MCPs...)
-		if cp.MainLocalExec != nil || cp.WorkerLocalExec != nil || len(cp.MCPs) > 0 {
-			cp.Managed = true
-		}
 		e.runtime.borrowedTools = cp
 	}
 }
@@ -233,11 +230,7 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	}
 	r.buildBuiltinAssets()
 	r.loadSkills()
-	if r.borrowedTools.Managed {
-		r.mcpToolsets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
-	} else {
-		r.mcpToolsets = r.loadMCPFromConfig()
-	}
+	r.mcpToolsets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
@@ -269,25 +262,14 @@ func (r *runtimeState) initAgents(m config.Model) error {
 // close 按依赖逆序关闭当前运行时资产，但不置空字段。
 // 退出路径使用：框架的 flow goroutine 可能晚于事件通道退出并继续执行回调，
 // 回调会无锁读取 tasks/agentRunner，此处置 nil 会与其形成数据竞争。
-// 若有状态工具集由外部 ToolPool 托管，此处跳过 Close() 以保持后台命令与 MCP 会话存活。
+// 有状态工具集（localexec / MCP）统一由外部 ToolPool 托管，Engine 不负责关闭。
 func (r *runtimeState) close() {
-	// 先停 tasks 等待 Worker 退出，再关闭 runner、自有工具集与存储服务
+	// 先停 tasks 等待 Worker 退出，再关闭 runner 与存储服务
 	if r.tasks != nil {
 		r.tasks.Close()
 	}
 	if r.agentRunner != nil {
 		r.agentRunner.Close()
-	}
-	if !r.borrowedTools.Managed {
-		for _, ts := range r.mcpToolsets {
-			ts.Close()
-		}
-		for _, ts := range r.builtinToolsets {
-			ts.Close()
-		}
-		for _, ts := range r.workerToolsets {
-			ts.Close()
-		}
 	}
 	if r.sessionService != nil {
 		_ = r.sessionService.Close()

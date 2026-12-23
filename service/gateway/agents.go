@@ -25,32 +25,36 @@ func agentManifestPath(configDir, agentID string) string {
 	return filepath.Join(agentDir(configDir, agentID), DefaultAgentFile)
 }
 
-// NormalizeAgentConfig 规范化单个 Agent 的目录清单字段，并补齐默认模型预设与 MCP 类型默认值。
+// NormalizeAgentConfig 规范化单个 Agent 的目录清单字段，去重 MCP ID 引用并补齐默认模型预设。
 func NormalizeAgentConfig(ag *AgentConfig) {
 	if ag == nil {
 		return
 	}
 	ag.Name = strings.TrimSpace(ag.Name)
 	ag.Model = ag.modelPreset()
-	for i := range ag.HttpMcp {
-		ag.HttpMcp[i].Name = strings.TrimSpace(ag.HttpMcp[i].Name)
-		ag.HttpMcp[i].Endpoint = strings.TrimSpace(ag.HttpMcp[i].Endpoint)
-		ag.HttpMcp[i].Description = strings.TrimSpace(ag.HttpMcp[i].Description)
-		t := strings.ToLower(strings.TrimSpace(string(ag.HttpMcp[i].Type)))
-		if t == "" {
-			t = string(config.Streamable_HTTP)
+	if len(ag.MCPs) == 0 {
+		ag.MCPs = nil
+		return
+	}
+	seen := make(map[string]bool, len(ag.MCPs))
+	out := make([]string, 0, len(ag.MCPs))
+	for _, raw := range ag.MCPs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
 		}
-		ag.HttpMcp[i].Type = config.MCPtype(t)
+		seen[id] = true
+		out = append(out, id)
 	}
-	for i := range ag.StdinMcp {
-		ag.StdinMcp[i].Name = strings.TrimSpace(ag.StdinMcp[i].Name)
-		ag.StdinMcp[i].Command = strings.TrimSpace(ag.StdinMcp[i].Command)
-		ag.StdinMcp[i].Description = strings.TrimSpace(ag.StdinMcp[i].Description)
+	if len(out) == 0 {
+		ag.MCPs = nil
+		return
 	}
+	ag.MCPs = out
 }
 
-// ValidateAgentConfig 校验单个目录式 Agent 的 ID、模型预设引用与 MCP 定义。
-func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]config.Model) error {
+// ValidateAgentConfig 校验单个目录式 Agent 的 ID、模型预设引用与 mcp.json 服务引用。
+func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]config.Model, mcps map[string]config.MCPServer) error {
 	if err := api.ValidateAgentID(agentID); err != nil {
 		return fmt.Errorf("agent %q: %w", agentID, err)
 	}
@@ -62,38 +66,12 @@ func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]confi
 	if err := ValidateModel(preset); err != nil {
 		return fmt.Errorf("agent %q: %w", agentID, err)
 	}
-	return validateAgentMCP(agentID, ag)
-}
-
-func validateAgentMCP(agentID string, ag AgentConfig) error {
-	seen := make(map[string]string, len(ag.HttpMcp)+len(ag.StdinMcp))
-	for _, h := range ag.HttpMcp {
-		name := strings.TrimSpace(h.Name)
-		if name == "" {
-			return fmt.Errorf("agent %q: http_mcp server name is required", agentID)
+	for _, mcpID := range ag.MCPs {
+		if err := ValidateMCPID(mcpID); err != nil {
+			return fmt.Errorf("agent %q: %w", agentID, err)
 		}
-		if prev, dup := seen[name]; dup {
-			return fmt.Errorf("agent %q: duplicate MCP server name %q (already used as %s)", agentID, name, prev)
-		}
-		seen[name] = "http"
-		if strings.TrimSpace(h.Endpoint) == "" {
-			return fmt.Errorf("agent %q: http_mcp[%q]: endpoint is required", agentID, name)
-		}
-		if h.Type != "" && h.Type != config.SSE && h.Type != config.Streamable_HTTP {
-			return fmt.Errorf("agent %q: http_mcp[%q]: unsupported type %q", agentID, name, h.Type)
-		}
-	}
-	for _, s := range ag.StdinMcp {
-		name := strings.TrimSpace(s.Name)
-		if name == "" {
-			return fmt.Errorf("agent %q: stdin_mcp server name is required", agentID)
-		}
-		if prev, dup := seen[name]; dup {
-			return fmt.Errorf("agent %q: duplicate MCP server name %q (already used as %s)", agentID, name, prev)
-		}
-		seen[name] = "stdin"
-		if strings.TrimSpace(s.Command) == "" {
-			return fmt.Errorf("agent %q: stdin_mcp[%q]: command is required", agentID, name)
+		if _, ok := mcps[mcpID]; !ok {
+			return fmt.Errorf("agent %q: unknown MCP server %q", agentID, mcpID)
 		}
 	}
 	return nil
@@ -147,8 +125,8 @@ func writePersonaSeed(dataDir, soul, rules, worker string) error {
 }
 
 // scanAgentsDir 按「约定大于配置」扫描 <configDir>/agents/<agent-id>/agent.json。
-// 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法或模型引用无效的文件夹记录告警并忽略。
-func scanAgentsDir(configDir string, models map[string]config.Model) (map[string]AgentConfig, []string) {
+// 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法、模型或 MCP 引用无效的文件夹记录告警并忽略。
+func scanAgentsDir(configDir string, models map[string]config.Model, mcps map[string]config.MCPServer) (map[string]AgentConfig, []string) {
 	agents := make(map[string]AgentConfig)
 	agentsRoot := filepath.Join(configDir, DefaultAgentsFolder)
 	entries, err := os.ReadDir(agentsRoot)
@@ -192,7 +170,7 @@ func scanAgentsDir(configDir string, models map[string]config.Model) (map[string
 			warnings = append(warnings, msg)
 			continue
 		}
-		if err := ValidateAgentConfig(name, ag, models); err != nil {
+		if err := ValidateAgentConfig(name, ag, models, mcps); err != nil {
 			msg := err.Error()
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
@@ -240,8 +218,7 @@ func defaultModelPresetFor(models map[string]config.Model) string {
 
 func cloneAgentConfig(ag AgentConfig) AgentConfig {
 	cp := ag
-	cp.HttpMcp = config.CloneHttpMCPs(ag.HttpMcp)
-	cp.StdinMcp = config.CloneStdinMCPs(ag.StdinMcp)
+	cp.MCPs = slices.Clone(ag.MCPs)
 	return cp
 }
 

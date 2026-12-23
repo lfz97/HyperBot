@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 	"HyperBot/service/logx"
 )
 
@@ -29,6 +31,7 @@ type IMChannelLister func(agentID string) []api.IMChannelSummary
 type Options struct {
 	Store           *ConfigStore
 	EngineFactory   EngineFactory
+	ToolPool        *toolsets.ToolPool
 	InitialNotices  []api.Notice
 	OnObservability func(config.Observability) []api.Notice
 	Schedule        api.ScheduleService
@@ -41,6 +44,7 @@ type Options struct {
 type Gateway struct {
 	store           *ConfigStore
 	factory         EngineFactory
+	tools           *toolsets.ToolPool
 	hub             *eventHub
 	initialNotices  []api.Notice
 	onObservability func(config.Observability) []api.Notice
@@ -55,8 +59,9 @@ type Gateway struct {
 	mu       sync.Mutex
 	closing  bool
 
-	catalog *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
-	agents  map[string]*agentSlot
+	catalogGen uint64
+	catalog    *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
+	agents     map[string]*agentSlot
 
 	rooms map[api.SessionKey]*sessionRoom
 
@@ -95,13 +100,14 @@ type agentSlot struct {
 }
 
 // newEngine 为每个主 Agent 注入宿主工具、通用出站发送工具、定时任务工具及内置运维技能，再经工厂构造实例。
-func (g *Gateway) newEngine(agentID string) Engine {
+func (g *Gateway) newEngine(agentID string, leased toolsets.AgentTools) Engine {
 	tools := append(g.hostTools(agentID), g.outboundTools(agentID)...)
 	tools = append(tools, g.scheduleTools(agentID)...)
 	return g.factory(agentID, EngineOptions{
 		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
 		ToolFilter:    g.outboundToolFilter(agentID),
+		BorrowedTools: leased,
 	})
 }
 
@@ -110,12 +116,20 @@ func New(opts Options) *Gateway {
 	factory := opts.EngineFactory
 	if factory == nil {
 		factory = func(_ string, eo EngineOptions) Engine {
-			return engine.New(
+			engOpts := []engine.Option{
 				engine.WithHostTools(eo.HostTools...),
 				engine.WithBuiltinSkills(eo.BuiltinSkills),
 				engine.WithToolFilter(eo.ToolFilter),
-			)
+			}
+			if eo.BorrowedTools.Managed {
+				engOpts = append(engOpts, engine.WithBorrowedTools(eo.BorrowedTools))
+			}
+			return engine.New(engOpts...)
 		}
+	}
+	toolPool := opts.ToolPool
+	if toolPool == nil {
+		toolPool = toolsets.NewPool()
 	}
 	roomIdleTTL := opts.RoomIdleTTL
 	if roomIdleTTL <= 0 {
@@ -125,6 +139,7 @@ func New(opts Options) *Gateway {
 	g := &Gateway{
 		store:           opts.Store,
 		factory:         factory,
+		tools:           toolPool,
 		initialNotices:  append([]api.Notice(nil), opts.InitialNotices...),
 		onObservability: opts.OnObservability,
 		schedule:        opts.Schedule,
@@ -334,6 +349,7 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 		g.mu.Unlock()
 		return fmt.Errorf("gateway is closing")
 	}
+	g.catalogGen++
 	g.catalog = cfg.Clone()
 	for _, slot := range g.agents {
 		slot.startFailed = false
@@ -405,6 +421,9 @@ func (g *Gateway) Close() {
 		waitWithTimeout(&g.wg, turnShutdownTimeout)
 		for _, eng := range allEngines {
 			eng.Shutdown()
+		}
+		if g.tools != nil {
+			g.tools.Close()
 		}
 		g.bus.Close()
 		logx.Gateway().Infof("gateway closed")
@@ -485,12 +504,13 @@ func (g *Gateway) triggerStartLocked(agentID string, notifyOnErr bool) (Engine, 
 		return nil, nil, nil, engine.ErrEngineNotReady
 	}
 	cfg := g.catalog
+	startGen := g.catalogGen
 	slot := g.getOrCreateAgentSlotLocked(agentID)
 	done := make(chan struct{})
 	slot.starting = done
 	slot.startErr = nil
 	g.wg.Add(1)
-	go g.startAgentAsync(agentID, slot, done, cfg, notifyOnErr)
+	go g.startAgentAsync(agentID, slot, done, cfg, startGen, notifyOnErr)
 	return nil, slot, done, nil
 }
 
@@ -525,29 +545,43 @@ func (g *Gateway) ensureAgent(ctx context.Context, agentID string) (Engine, erro
 	}
 }
 
-func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan struct{}, cfg *GatewayConfig, notifyOnErr bool) {
+func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan struct{}, cfg *GatewayConfig, startGen uint64, notifyOnErr bool) {
 	defer g.wg.Done()
 
 	var eng Engine
 	var info engine.RuntimeInfo
 	var notices []engine.Notice
 	var startErr error
+	var staleAcquire bool
 
 	engCfg, err := cfg.ResolveAgentConfig(agentID, g.store.Options())
 	if err != nil {
 		startErr = err
 	} else {
-		eng = g.newEngine(agentID)
-		if eng == nil {
-			startErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)
-		} else {
-			eng.SetSink(g.hub.agentSink(agentID))
-			info, notices, err = eng.Start(g.closeCtx, engCfg)
+		var leased toolsets.AgentTools
+		if g.tools != nil {
+			leased, err = g.tools.Acquire(startGen, agentID, engCfg.Workspace, engCfg.OutputDir, engCfg.HttpMcp, engCfg.StdinMcp)
 			if err != nil {
-				eng.SetSink(nil)
-				eng.Shutdown()
-				eng = nil
-				startErr = fmt.Errorf("start agent %q: %w", agentID, err)
+				if errors.Is(err, toolsets.ErrStaleGeneration) || errors.Is(err, toolsets.ErrPoolClosed) {
+					staleAcquire = true
+				} else {
+					startErr = fmt.Errorf("acquire tools for agent %q: %w", agentID, err)
+				}
+			}
+		}
+		if startErr == nil && !staleAcquire {
+			eng = g.newEngine(agentID, leased)
+			if eng == nil {
+				startErr = fmt.Errorf("engine factory returned nil for agent %q", agentID)
+			} else {
+				eng.SetSink(g.hub.agentSink(agentID))
+				info, notices, err = eng.Start(g.closeCtx, engCfg)
+				if err != nil {
+					eng.SetSink(nil)
+					eng.Shutdown()
+					eng = nil
+					startErr = fmt.Errorf("start agent %q: %w", agentID, err)
+				}
 			}
 		}
 	}
@@ -555,7 +589,13 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	var discard Engine
 	var batch eventBatch
 	g.mu.Lock()
-	if startErr != nil {
+	if staleAcquire {
+		slot.startErr = fmt.Errorf("agent %q not available", agentID)
+		slot.starting = nil
+		if g.agents[agentID] == slot && !g.hasConfiguredAgentLocked(agentID) {
+			delete(g.agents, agentID)
+		}
+	} else if startErr != nil {
 		slot.startErr = startErr
 		slot.startFailed = true
 		slot.starting = nil
@@ -597,7 +637,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 
 	if startErr != nil {
 		logx.Gateway().Warnf("lazy start agent failed: agent=%s err=%v", agentID, startErr)
-	} else if discard == nil {
+	} else if !staleAcquire && discard == nil {
 		logx.Gateway().Infof("lazy start agent ready: agent=%s model=%s mcp=%d skills=%d",
 			agentID, info.Model, info.MCP, info.Skills)
 	}

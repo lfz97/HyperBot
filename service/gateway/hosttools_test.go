@@ -13,6 +13,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -461,7 +462,7 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 
 	// 默认 EngineFactory 透传 EngineOptions
 	defGw := New(Options{Store: gw.store})
-	eng := defGw.newEngine(testAgentID)
+	eng := defGw.newEngine(testAgentID, toolsets.AgentTools{})
 	if eng == nil {
 		t.Fatal("default EngineFactory returned nil")
 	}

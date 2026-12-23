@@ -24,8 +24,6 @@ type fakeEngine struct {
 	startErr       error
 	startCalls     int
 	startedCfgs    []*config.Config
-	updatedModels  []config.Model
-	updateModelErr error
 	skills         []engine.SkillItem
 	sessions       []engine.SessionMeta
 	listErr        error
@@ -86,20 +84,6 @@ func (f *fakeEngine) Start(ctx context.Context, cfg *config.Config) (engine.Runt
 		info.Model = cfg.Model.Model
 	}
 	return info, notices, nil
-}
-
-func (f *fakeEngine) UpdateModel(m config.Model) (engine.RuntimeInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.updateModelErr != nil {
-		return engine.RuntimeInfo{}, f.updateModelErr
-	}
-	f.updatedModels = append(f.updatedModels, m)
-	info := f.startInfo
-	info.Model = m.Model
-	info.ContextWindow = m.ContextWindow
-	f.startInfo = info
-	return info, nil
 }
 
 func (f *fakeEngine) RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome {

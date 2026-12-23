@@ -69,16 +69,6 @@ func (f *stubGatewayEngine) Start(_ context.Context, cfg *config.Config) (engine
 	return info, nil, nil
 }
 
-func (f *stubGatewayEngine) UpdateModel(m config.Model) (engine.RuntimeInfo, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	info := f.startInfo
-	info.Model = m.Model
-	info.ContextWindow = m.ContextWindow
-	f.startInfo = info
-	return info, nil
-}
-
 func (f *stubGatewayEngine) RunTurn(ctx context.Context, req engine.TurnRequest) engine.TurnOutcome {
 	f.mu.Lock()
 	handler := f.runHandler

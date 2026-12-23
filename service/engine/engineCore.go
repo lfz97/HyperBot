@@ -11,6 +11,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/taskrun"
+	"HyperBot/service/engine/tools/toolsets"
 	"HyperBot/service/logx"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
@@ -59,11 +60,10 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 	return e.runtime.runtimeInfo()
 }
 
-// runtimeState 拥有配置快照、常驻基础设施与可热替换的模型层（mainAgent/worker 与 config.Model）。
-// SQLite/localexec/MCP/Runner/skills/prompt 在 Start 一次性装配后只读；模型变更经 applyModel 纯内存热换。
+// runtimeState 拥有启动期一次性装配的只读配置快照与运行资产；
+// 若通过 WithBorrowedTools 注入外部 ToolPool 句柄，则仅借用不关闭。
 type runtimeState struct {
 	config            atomic.Pointer[config.Config]
-	modelMu           sync.Mutex // 串行化运行期 UpdateModel，避免并发替换错序
 	agentID           string
 	agentName         string
 	workspace         string
@@ -74,6 +74,7 @@ type runtimeState struct {
 	workerExtraPrompt string
 	hostTools         []tool.Tool
 	toolFilter        tool.FilterFunc
+	borrowedTools     toolsets.AgentTools
 
 	skillRepo       skill.Repository
 	builtinSkills   skill.Repository
@@ -129,6 +130,19 @@ func WithBuiltinSkills(repos ...skill.Repository) Option {
 	}
 }
 
+// WithBorrowedTools 注入由外部 ToolPool 托管的有状态工具集（主/Worker localexec 与 MCP）。
+// 借用工具的关闭生命周期归 ToolPool 管理，Engine.Shutdown() 不会关闭它们。
+func WithBorrowedTools(tools toolsets.AgentTools) Option {
+	return func(e *Engine) {
+		cp := tools
+		cp.MCPs = append([]tool.ToolSet(nil), tools.MCPs...)
+		if cp.MainLocalExec != nil || cp.WorkerLocalExec != nil || len(cp.MCPs) > 0 {
+			cp.Managed = true
+		}
+		e.runtime.borrowedTools = cp
+	}
+}
+
 // New 创建尚未启动的纯执行内核实例（默认不触盘、零进程全局副作用）。
 func New(opts ...Option) *Engine {
 	sink := &sinkHolder{}
@@ -152,8 +166,8 @@ func (r *runtimeState) agentContext(ctx context.Context) context.Context {
 	return logx.WithAgentID(ctx, r.agentID)
 }
 
-// Start 使用注入的配置快照一次性装配常驻基础设施并完成首次模型装配；
-// 结构性变更（MCP/技能/人设等）由上层重建新 Engine，纯模型切换走 UpdateModel 原地热换。
+// Start 使用注入的配置快照一次性装配运行资产与 LLMAgent；
+// 配置变更（模型、人设、技能或 MCP）由上层关闭旧轻壳并借用 ToolPool 重建新 Engine。
 func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []Notice, error) {
 	if e.ready.Load() {
 		return RuntimeInfo{}, nil, fmt.Errorf("engine already started")
@@ -187,25 +201,6 @@ func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []
 	return info, notices, nil
 }
 
-// UpdateModel 在进程内纯内存热替换当前 Engine 的模型层：
-// 用新配置重建一对 *llmagent.LLMAgent（mainAgent + worker）并原子更新 r.config.Model 与原子指针，
-// 不重建 Runner，不重启已连上的 MCP 子进程，不关闭 SQLite、localexec 作业表或 taskrun.Manager。
-// 构造任一 Agent 失败时保持旧模型与旧 Agent 完整不变。
-func (e *Engine) UpdateModel(m config.Model) (RuntimeInfo, error) {
-	if !e.ready.Load() {
-		return RuntimeInfo{}, ErrEngineNotReady
-	}
-	e.runtime.modelMu.Lock()
-	defer e.runtime.modelMu.Unlock()
-	if err := e.runtime.applyModel(m); err != nil {
-		logx.Agent(e.runtime.agentID).Warnf("engine update model failed (model=%s): %v", m.Model, err)
-		return RuntimeInfo{}, err
-	}
-	info := e.runtime.runtimeInfo()
-	logx.Agent(e.runtime.agentID).Infof("engine model hot-swapped: model=%s api_type=%s", m.Model, m.APIType)
-	return info, nil
-}
-
 func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	if id := strings.TrimSpace(cfg.AgentID); id != "" {
 		r.agentID = id
@@ -224,11 +219,11 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 	r.config.Store(cfg)
 }
 
-// initWithConfig 仅在 Start 时调用一次：先建立全部常驻基础设施，再经 applyModel 装配初始模型层。
+// initWithConfig 仅在 Start 时调用一次：装配基础设施（或复用借用工具集）及一对初始 LLMAgent。
 func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) ([]Notice, error) {
 	r.applyStartupConfig(cfg)
 
-	// 1. 一次性常驻基础设施（SQLite / localexec / skills / MCP / Runner + taskrun）
+	// 1. 装配会话/记忆/技能/工具集/Runner（主 Agent 依赖 tasks.Tools）
 	r.buildSystemPrompt()
 	r.buildWorkerPrompt()
 	sessSvc, notices := r.buildSessionService()
@@ -238,21 +233,24 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	}
 	r.buildBuiltinAssets()
 	r.loadSkills()
-	r.mcpToolsets = r.loadMCPFromConfig()
+	if r.borrowedTools.Managed {
+		r.mcpToolsets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
+	} else {
+		r.mcpToolsets = r.loadMCPFromConfig()
+	}
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
 
-	// 2. 装配可热替换的模型层（mainAgent + worker + r.config.Model）
-	if err := r.applyModel(cfg.Model); err != nil {
+	// 2. 装配 mainAgent + worker
+	if err := r.initAgents(cfg.Model); err != nil {
 		return notices, err
 	}
 	return notices, nil
 }
 
-// applyModel 纯内存构造新的一对 LLMAgent（mainAgent + worker）并原子发布模型快照与指针；
-// 由 initWithConfig（首次启动）与 Engine.UpdateModel（运行期热换）共用，任一步失败均不污染旧状态。
-func (r *runtimeState) applyModel(m config.Model) error {
+// initAgents 构造 mainAgent 与 worker 并发布指针。
+func (r *runtimeState) initAgents(m config.Model) error {
 	nextModel := m.Clone()
 	counter := newTokenCounter(nextModel.Model)
 	mainAgent, err := r.initMainAgentWith(nextModel, counter)
@@ -263,9 +261,6 @@ func (r *runtimeState) applyModel(m config.Model) error {
 	if err != nil {
 		return err
 	}
-	nextCfg := r.config.Load().Clone()
-	nextCfg.Model = nextModel
-	r.config.Store(nextCfg)
 	r.mainAgent.Store(mainAgent)
 	r.worker.Store(worker)
 	return nil
@@ -274,22 +269,25 @@ func (r *runtimeState) applyModel(m config.Model) error {
 // close 按依赖逆序关闭当前运行时资产，但不置空字段。
 // 退出路径使用：框架的 flow goroutine 可能晚于事件通道退出并继续执行回调，
 // 回调会无锁读取 tasks/agentRunner，此处置 nil 会与其形成数据竞争。
+// 若有状态工具集由外部 ToolPool 托管，此处跳过 Close() 以保持后台命令与 MCP 会话存活。
 func (r *runtimeState) close() {
-	// 先停 tasks 等待 Worker 退出，再关闭 runner、工具集与存储服务
+	// 先停 tasks 等待 Worker 退出，再关闭 runner、自有工具集与存储服务
 	if r.tasks != nil {
 		r.tasks.Close()
 	}
 	if r.agentRunner != nil {
 		r.agentRunner.Close()
 	}
-	for _, ts := range r.mcpToolsets {
-		ts.Close()
-	}
-	for _, ts := range r.builtinToolsets {
-		ts.Close()
-	}
-	for _, ts := range r.workerToolsets {
-		ts.Close()
+	if !r.borrowedTools.Managed {
+		for _, ts := range r.mcpToolsets {
+			ts.Close()
+		}
+		for _, ts := range r.builtinToolsets {
+			ts.Close()
+		}
+		for _, ts := range r.workerToolsets {
+			ts.Close()
+		}
 	}
 	if r.sessionService != nil {
 		_ = r.sessionService.Close()

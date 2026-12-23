@@ -3,8 +3,10 @@ package toolsets
 import (
 	"HyperBot/service/engine/config"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -52,6 +54,122 @@ func StdinMCP(cfg config.StdinMCP) tool.ToolSet {
 	}, cfg.Timeout)
 }
 
+type resolvedMCP struct {
+	name        string
+	fingerprint string
+	build       func() tool.ToolSet
+}
+
+func effectiveMCPTimeoutSeconds(seconds int) int {
+	return int(mcpTimeout(seconds) / time.Second)
+}
+
+func httpMCPFingerprint(cfg config.HttpMCP) string {
+	headers := cfg.Headers
+	if len(headers) == 0 {
+		headers = nil
+	}
+	payload := struct {
+		Kind        string            `json:"kind"`
+		Name        string            `json:"name"`
+		Type        config.MCPtype    `json:"type"`
+		Endpoint    string            `json:"endpoint"`
+		Headers     map[string]string `json:"headers,omitempty"`
+		Description string            `json:"description,omitempty"`
+		Timeout     int               `json:"timeout"`
+	}{
+		Kind:        "http",
+		Name:        cfg.Name,
+		Type:        cfg.Type,
+		Endpoint:    cfg.Endpoint,
+		Headers:     headers,
+		Description: cfg.Description,
+		Timeout:     effectiveMCPTimeoutSeconds(cfg.Timeout),
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}
+
+func stdinMCPFingerprint(cfg config.StdinMCP) string {
+	args := cfg.Args
+	if len(args) == 0 {
+		args = nil
+	}
+	payload := struct {
+		Kind        string   `json:"kind"`
+		Name        string   `json:"name"`
+		Command     string   `json:"command"`
+		Args        []string `json:"args,omitempty"`
+		Description string   `json:"description,omitempty"`
+		Timeout     int      `json:"timeout"`
+	}{
+		Kind:        "stdin",
+		Name:        cfg.Name,
+		Command:     cfg.Command,
+		Args:        args,
+		Description: cfg.Description,
+		Timeout:     effectiveMCPTimeoutSeconds(cfg.Timeout),
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}
+
+// resolveEnabledMCPs 过滤启用项、补全默认 server 名并计算规范化配置指纹。
+func resolveEnabledMCPs(
+	httpMCPs []config.HttpMCP,
+	stdinMCPs []config.StdinMCP,
+	newHTTP func(config.HttpMCP) tool.ToolSet,
+	newStdin func(config.StdinMCP) tool.ToolSet,
+) []resolvedMCP {
+	var out []resolvedMCP
+	idx := 0
+	for _, cfg := range httpMCPs {
+		if !cfg.Enabled {
+			continue
+		}
+		if strings.TrimSpace(cfg.Name) == "" { // 缺省名称按序号补全，避免工具前缀冲突
+			cfg.Name = fmt.Sprintf("mcp_%d", idx)
+		}
+		idx++
+		c := cfg
+		out = append(out, resolvedMCP{
+			name:        c.Name,
+			fingerprint: httpMCPFingerprint(c),
+			build: func() tool.ToolSet {
+				return newHTTP(c)
+			},
+		})
+	}
+	for _, cfg := range stdinMCPs {
+		if !cfg.Enabled {
+			continue
+		}
+		if strings.TrimSpace(cfg.Name) == "" {
+			cfg.Name = fmt.Sprintf("mcp_%d", idx)
+		}
+		idx++
+		c := cfg
+		out = append(out, resolvedMCP{
+			name:        c.Name,
+			fingerprint: stdinMCPFingerprint(c),
+			build: func() tool.ToolSet {
+				return newStdin(c)
+			},
+		})
+	}
+	return out
+}
+
+// BuildMCPToolSets 为独立 Engine（未注入外部 ToolPool 时）按启用配置创建 MCP 工具集列表。
+func BuildMCPToolSets(httpMCPs []config.HttpMCP, stdinMCPs []config.StdinMCP) []tool.ToolSet {
+	resolved := resolveEnabledMCPs(httpMCPs, stdinMCPs, HttpMCP, StdinMCP)
+	out := make([]tool.ToolSet, 0, len(resolved))
+	for _, r := range resolved {
+		out = append(out, r.build())
+	}
+	return out
+}
+
 // friendlyToolSet 包装 ToolSet，为其中的可调用工具注入超时错误提示改写。
 type friendlyToolSet struct {
 	inner   tool.ToolSet
@@ -73,6 +191,13 @@ func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
 
 func (t *friendlyToolSet) Close() error { return t.inner.Close() }
 func (t *friendlyToolSet) Name() string { return t.inner.Name() }
+
+func (t *friendlyToolSet) Description() string {
+	if d, ok := t.inner.(interface{ Description() string }); ok {
+		return d.Description()
+	}
+	return ""
+}
 
 // friendlyTool 包装 MCP 工具调用以改写超时错误，并转发 ToolMetadata 保留并发安全等元数据（mcpTool 无流式调用）。
 type friendlyTool struct {

@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
@@ -463,12 +465,19 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	}
 }
 
-func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) {
-	e := New()
-	if _, err := e.UpdateModel(config.Model{Model: "x", APIType: config.APITypeOpenAI}); !errors.Is(err, ErrEngineNotReady) {
-		t.Fatalf("UpdateModel before Start = %v, want ErrEngineNotReady", err)
-	}
+type countingToolSet struct {
+	name   string
+	closed atomic.Int32
+}
 
+func (c *countingToolSet) Name() string                      { return c.name }
+func (c *countingToolSet) Tools(context.Context) []tool.Tool { return nil }
+func (c *countingToolSet) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "agents", "main")
 	cwd := filepath.Join(root, "cwd")
@@ -477,6 +486,17 @@ func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+
+	mainLE := &countingToolSet{name: ""}
+	workerLE := &countingToolSet{name: ""}
+	mcpTS := &countingToolSet{name: "http1"}
+	borrowed := toolsets.AgentTools{
+		Managed:         true,
+		MainLocalExec:   mainLE,
+		WorkerLocalExec: workerLE,
+		MCPs:            []tool.ToolSet{mcpTS},
+	}
+
 	initialCfg := &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
@@ -492,42 +512,30 @@ func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) 
 			MaxTokens:     25600,
 			Vision:        false,
 		},
-		HttpMcp: []config.HttpMCP{{
-			Name:     "http1",
-			Enabled:  true,
-			Type:     config.Streamable_HTTP,
-			Endpoint: "http://127.0.0.1:19999/mcp",
-		}},
-	}
-	if _, _, err := e.Start(context.Background(), initialCfg); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(e.Shutdown)
-
-	// 记录基础设施实例与初代 LLMAgent 指针，确认热换只换 LLMAgent 不动 Runner/MCP/DB/localexec/tasks。
-	origRunner := e.runtime.agentRunner
-	origSess := e.runtime.sessionService
-	origMem := e.runtime.memoryService
-	origTasks := e.runtime.tasks
-	origMCP := e.runtime.mcpToolsets[0]
-	origLocalExec := e.runtime.builtinToolsets[0]
-	origMain := e.runtime.mainAgent.Load()
-	origWorker := e.runtime.worker.Load()
-
-	// 1. 非法协议更新必须失败且零副作用：旧模型与旧 Agent 保持原样。
-	if _, err := e.UpdateModel(config.Model{Model: "bad", APIType: "bogus"}); err == nil {
-		t.Fatal("UpdateModel with unsupported APIType must fail")
-	}
-	if e.runtime.mainAgent.Load() != origMain || e.runtime.worker.Load() != origWorker {
-		t.Fatal("failed UpdateModel must not replace mainAgent or worker")
-	}
-	if got := e.StartupInfo().Model; got != "deepseek-reasoner" {
-		t.Fatalf("failed UpdateModel mutated StartupInfo.Model = %q", got)
 	}
 
-	// 2. 合法模型更新（切协议 + 开 Vision + 改 ContextWindow）：重建一对 LLMAgent，基础设施原样复用。
+	e1 := New(WithBorrowedTools(borrowed))
+	info1, _, err := e1.Start(context.Background(), initialCfg)
+	if err != nil {
+		t.Fatalf("e1.Start: %v", err)
+	}
+	if info1.MCP != 1 {
+		t.Fatalf("e1 StartupInfo.MCP = %d, want 1", info1.MCP)
+	}
+	if e1.runtime.builtinToolsets[0] != mainLE || e1.runtime.workerToolsets[0] != workerLE || e1.runtime.mcpToolsets[0] != mcpTS {
+		t.Fatal("e1 must mount exact borrowed toolsets")
+	}
+
+	e1.Shutdown()
+	if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 || mcpTS.closed.Load() != 0 {
+		t.Fatalf("Engine.Shutdown must not close borrowed toolsets: mainLE=%d workerLE=%d mcp=%d",
+			mainLE.closed.Load(), workerLE.closed.Load(), mcpTS.closed.Load())
+	}
+
+	// Rebuild a fresh lightweight Engine shell with a different model reusing the exact same borrowed tools.
 	maxImg := 42
-	nextModel := config.Model{
+	rebuiltCfg := initialCfg.Clone()
+	rebuiltCfg.Model = config.Model{
 		Model:           "claude-sonnet-4-6",
 		BaseURL:         "https://api.anthropic.com",
 		APIKey:          "sk-ant",
@@ -538,29 +546,24 @@ func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) 
 		Vision:          true,
 		MaxViewImages:   &maxImg,
 	}
-	info, err := e.UpdateModel(nextModel)
+	e2 := New(WithBorrowedTools(borrowed))
+	info2, _, err := e2.Start(context.Background(), rebuiltCfg)
 	if err != nil {
-		t.Fatalf("UpdateModel: %v", err)
+		t.Fatalf("e2.Start: %v", err)
 	}
-	// 写后篡改调用方指针不应污染内部快照
+	defer e2.Shutdown()
 	maxImg = 999
 
-	if info.Model != "claude-sonnet-4-6" || info.ContextWindow != 200000 || info.Endpoint != "api.anthropic.com" {
-		t.Fatalf("StartupInfo after UpdateModel = %+v", info)
+	if info2.Model != "claude-sonnet-4-6" || info2.ContextWindow != 200000 || info2.Endpoint != "api.anthropic.com" || info2.MCP != 1 {
+		t.Fatalf("e2 StartupInfo = %+v", info2)
 	}
-	if e.runtime.mainAgent.Load() == origMain || e.runtime.worker.Load() == origWorker {
-		t.Fatal("UpdateModel must publish fresh mainAgent and worker instances")
+	if e2.runtime.builtinToolsets[0] != mainLE || e2.runtime.workerToolsets[0] != workerLE || e2.runtime.mcpToolsets[0] != mcpTS {
+		t.Fatal("rebuilt Engine must reuse exact borrowed toolsets")
 	}
-	if e.runtime.agentRunner != origRunner || e.runtime.sessionService != origSess ||
-		e.runtime.memoryService != origMem || e.runtime.tasks != origTasks ||
-		e.runtime.mcpToolsets[0] != origMCP || e.runtime.builtinToolsets[0] != origLocalExec {
-		t.Fatal("UpdateModel must preserve Runner, SQLite, tasks, MCP, and localexec instances")
-	}
-	if got := e.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {
-		t.Fatalf("MaxViewImagesLimit after UpdateModel = %d, want 42 (deep-cloned)", got)
+	if got := e2.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {
+		t.Fatalf("MaxViewImagesLimit after rebuild = %d, want 42 (deep-cloned)", got)
 	}
 
-	// Vision=true 后新主 Agent 必须挂上 view_image 工具，Worker 依然不挂。
 	hasTool := func(tools []tool.Tool, name string) bool {
 		for _, tl := range tools {
 			if tl != nil && tl.Declaration() != nil && tl.Declaration().Name == name {
@@ -569,10 +572,10 @@ func TestUpdateModelHotSwapsAgentsWithoutRebuildingInfrastructure(t *testing.T) 
 		}
 		return false
 	}
-	if !hasTool(e.runtime.mainAgent.Load().Tools(), "view_image") {
-		t.Fatal("mainAgent must expose view_image after UpdateModel(Vision=true)")
+	if !hasTool(e2.runtime.mainAgent.Load().Tools(), "view_image") {
+		t.Fatal("rebuilt mainAgent must expose view_image when Vision=true")
 	}
-	if hasTool(e.runtime.worker.Load().Tools(), "view_image") {
-		t.Fatal("worker must not expose view_image even when Vision=true")
+	if hasTool(e2.runtime.worker.Load().Tools(), "view_image") {
+		t.Fatal("rebuilt worker must not expose view_image even when Vision=true")
 	}
 }

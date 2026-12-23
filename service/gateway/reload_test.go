@@ -12,6 +12,9 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/tools/toolsets"
+
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
@@ -472,6 +475,81 @@ func TestReloadAndModelPresetBusyScopeIsolation(t *testing.T) {
 	}
 }
 
+type trackedToolSet struct {
+	name   string
+	kind   string
+	mu     sync.Mutex
+	closes int
+}
+
+func (s *trackedToolSet) Name() string                      { return s.name }
+func (s *trackedToolSet) Tools(context.Context) []tool.Tool { return nil }
+func (s *trackedToolSet) Close() error {
+	s.mu.Lock()
+	s.closes++
+	s.mu.Unlock()
+	return nil
+}
+func (s *trackedToolSet) closeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closes
+}
+
+func unwrapTracked(ts tool.ToolSet) *trackedToolSet {
+	if u, ok := ts.(interface{ Unwrap() tool.ToolSet }); ok {
+		ts = u.Unwrap()
+	}
+	if t, ok := ts.(*trackedToolSet); ok {
+		return t
+	}
+	return nil
+}
+
+type poolTracker struct {
+	mu      sync.Mutex
+	pool    *toolsets.ToolPool
+	execs   []*trackedToolSet
+	httpmcp []*trackedToolSet
+	stdmcp  []*trackedToolSet
+}
+
+func newPoolTracker() *poolTracker {
+	pt := &poolTracker{}
+	pt.pool = toolsets.NewPoolWithOptions(toolsets.PoolOptions{
+		NewLocalExec: func(_, _ string) tool.ToolSet {
+			ts := &trackedToolSet{name: "localexec", kind: "localexec"}
+			pt.mu.Lock()
+			pt.execs = append(pt.execs, ts)
+			pt.mu.Unlock()
+			return ts
+		},
+		NewHttpMCP: func(cfg config.HttpMCP) tool.ToolSet {
+			ts := &trackedToolSet{name: cfg.Name, kind: "http"}
+			pt.mu.Lock()
+			pt.httpmcp = append(pt.httpmcp, ts)
+			pt.mu.Unlock()
+			return ts
+		},
+		NewStdinMCP: func(cfg config.StdinMCP) tool.ToolSet {
+			ts := &trackedToolSet{name: cfg.Name, kind: "stdin"}
+			pt.mu.Lock()
+			pt.stdmcp = append(pt.stdmcp, ts)
+			pt.mu.Unlock()
+			return ts
+		},
+	})
+	return pt
+}
+
+func (pt *poolTracker) totalCloses(list []*trackedToolSet) int {
+	total := 0
+	for _, ts := range list {
+		total += ts.closeCount()
+	}
+	return total
+}
+
 func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, DefaultConfigFile)
@@ -502,21 +580,36 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{Name: "Main", Model: DefaultModelPreset}); err != nil {
+	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
+		Name:  "Main",
+		Model: DefaultModelPreset,
+		HttpMcp: []config.HttpMCP{
+			{Name: "docs", Endpoint: "https://mcp.example.com", Enabled: true},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{Name: "Ops", Model: "claude"}); err != nil {
+	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{
+		Name:  "Ops",
+		Model: "claude",
+		StdinMcp: []config.StdinMCP{
+			{Name: "fs", Command: "mcp-fs", Enabled: true},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 
+	tracker := newPoolTracker()
 	engines := map[string]*fakeEngine{}
+	borrowed := map[string]toolsets.AgentTools{}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
 	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, WorkDir: dir, OutputDir: filepath.Join(dir, "out")})
 	gw := New(Options{
-		Store: store,
-		EngineFactory: func(agentID string, _ EngineOptions) Engine {
+		Store:    store,
+		ToolPool: tracker.pool,
+		EngineFactory: func(agentID string, eo EngineOptions) Engine {
 			fe := newFakeEngine()
 			fe.startInfo.Model = ""
 			if agentID == "main" {
@@ -528,6 +621,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 			}
 			mu.Lock()
 			engines[agentID] = fe
+			borrowed[agentID] = eo.BorrowedTools
 			mu.Unlock()
 			return fe
 		},
@@ -550,7 +644,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatalf("unexpected ModelPresetFields: %+v (ok=%v)", fields, ok)
 	}
 
-	// 启动 main 与 ops 两个 Engine，以便验证热换不断旧 Engine。
+	// 启动 main 与 ops 两个 Engine，记录其借用的底层有状态工具指针。
 	vMain := openTestView(gw, "s-main")
 	if _, ok := waitStartupInfo(t, vMain); !ok {
 		t.Fatal("main failed to warm up")
@@ -559,8 +653,23 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if _, ok := waitStartupInfo(t, vOps); !ok {
 		t.Fatal("ops failed to warm up")
 	}
+	mu.Lock()
+	mainEng1 := engines["main"]
+	opsEng1 := engines["ops"]
+	mainBt1 := borrowed["main"]
+	opsBt1 := borrowed["ops"]
+	mu.Unlock()
+	if !mainBt1.Managed || !opsBt1.Managed || len(mainBt1.MCPs) != 1 || len(opsBt1.MCPs) != 1 {
+		t.Fatalf("expected managed borrowed tools, got main=%+v ops=%+v", mainBt1, opsBt1)
+	}
+	mainExec1 := unwrapTracked(mainBt1.MainLocalExec)
+	mainWorker1 := unwrapTracked(mainBt1.WorkerLocalExec)
+	mainMCP1 := unwrapTracked(mainBt1.MCPs[0])
+	opsExec1 := unwrapTracked(opsBt1.MainLocalExec)
+	opsWorker1 := unwrapTracked(opsBt1.WorkerLocalExec)
+	opsMCP1 := unwrapTracked(opsBt1.MCPs[0])
 
-	// 3. SwitchModel(main -> claude)：写回 agents/main/agent.json，并原地热换 main Engine（不 Shutdown）。
+	// 3. SwitchModel(main -> claude)：写回 agents/main/agent.json，驱逐旧轻壳并在重建时复用同一组池化工具（0 close）。
 	if err := gw.SwitchModel("main", "claude"); err != nil {
 		t.Fatalf("SwitchModel(main, claude): %v", err)
 	}
@@ -568,21 +677,25 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err != nil || agMain.Model != "claude" {
 		t.Fatalf("agent.json after SwitchModel = %+v (err=%v), want model=claude", agMain, err)
 	}
-	mu.Lock()
-	mainEng := engines["main"]
-	opsEng := engines["ops"]
-	mu.Unlock()
-	if _, sh := fakeStats(mainEng); sh != 0 {
-		t.Fatalf("SwitchModel must hot-swap without shutdown, got shutdowns=%d", sh)
+	if _, sh := fakeStats(mainEng1); sh != 1 {
+		t.Fatalf("SwitchModel must evict old engine shell, got shutdowns=%d", sh)
 	}
-	mainEng.mu.Lock()
-	gotUpdates := append([]config.Model(nil), mainEng.updatedModels...)
-	mainEng.mu.Unlock()
-	if len(gotUpdates) != 1 || gotUpdates[0].Model != "claude-sonnet-4-6" {
-		t.Fatalf("mainEng updatedModels = %+v, want claude-sonnet-4-6", gotUpdates)
-	}
-	if info, ok := gw.StartupInfo("main", "s-main"); !ok || info.Model != "claude-sonnet-4-6" {
+	if info, ok := waitStartupInfo(t, vMain); !ok || info.Model != "claude-sonnet-4-6" {
 		t.Fatalf("StartupInfo after SwitchModel = (%+v, %v)", info, ok)
+	}
+	mu.Lock()
+	mainEng2 := engines["main"]
+	mainBt2 := borrowed["main"]
+	mu.Unlock()
+	if mainEng2 == mainEng1 {
+		t.Fatal("SwitchModel must rebuild a new Engine shell")
+	}
+	if unwrapTracked(mainBt2.MainLocalExec) != mainExec1 || unwrapTracked(mainBt2.WorkerLocalExec) != mainWorker1 || unwrapTracked(mainBt2.MCPs[0]) != mainMCP1 {
+		t.Fatal("SwitchModel must reuse pooled localexec and MCP instances")
+	}
+	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 || mainMCP1.closeCount() != 0 {
+		t.Fatalf("SwitchModel must not close pooled tools: main=%d worker=%d mcp=%d",
+			mainExec1.closeCount(), mainWorker1.closeCount(), mainMCP1.closeCount())
 	}
 
 	// 未知预设必须报错并推 model_unknown 警告。
@@ -593,7 +706,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatalf("notice after unknown preset = %+v", n)
 	}
 
-	// 4. 编辑共享预设 claude（同时被 main 和 ops 使用）：两个已启动 Engine 均原地热换且保留 auth_header。
+	// 4. 编辑共享预设 claude（同时被 main 和 ops 使用）：两个轻壳均驱逐重建，保留 auth_header 与全部池化工具。
 	if err := gw.SaveModelPreset("main", "claude", map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.anthropic.com",
@@ -608,20 +721,31 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if got := store.Snapshot().Models["claude"].AuthHeader; got != "X-Custom-Auth" {
 		t.Fatalf("edit preset must preserve auth_header, got %q", got)
 	}
-	if _, shM := fakeStats(mainEng); shM != 0 {
-		t.Fatalf("edit preset must not shutdown mainEng, got %d", shM)
+	if _, shM := fakeStats(mainEng2); shM != 1 {
+		t.Fatalf("edit preset must evict mainEng2, got %d", shM)
 	}
-	if _, shO := fakeStats(opsEng); shO != 0 {
-		t.Fatalf("edit preset must not shutdown opsEng, got %d", shO)
+	if _, shO := fakeStats(opsEng1); shO != 1 {
+		t.Fatalf("edit preset must evict opsEng1, got %d", shO)
 	}
-	opsEng.mu.Lock()
-	opsUpdates := append([]config.Model(nil), opsEng.updatedModels...)
-	opsEng.mu.Unlock()
-	if len(opsUpdates) != 1 || opsUpdates[0].Model != "claude-opus-4-6" {
-		t.Fatalf("opsEng updatedModels after shared edit = %+v, want claude-opus-4-6", opsUpdates)
+	if info, ok := waitStartupInfo(t, vMain); !ok || info.Model != "claude-opus-4-6" {
+		t.Fatalf("main StartupInfo after shared edit = (%+v, %v)", info, ok)
+	}
+	if info, ok := waitStartupInfo(t, vOps); !ok || info.Model != "claude-opus-4-6" {
+		t.Fatalf("ops StartupInfo after shared edit = (%+v, %v)", info, ok)
+	}
+	mu.Lock()
+	mainEng3 := engines["main"]
+	opsBt2 := borrowed["ops"]
+	mu.Unlock()
+	if unwrapTracked(opsBt2.MainLocalExec) != opsExec1 || unwrapTracked(opsBt2.WorkerLocalExec) != opsWorker1 || unwrapTracked(opsBt2.MCPs[0]) != opsMCP1 {
+		t.Fatal("shared preset edit must reuse ops pooled localexec and MCP instances")
+	}
+	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.httpmcp) != 0 || tracker.totalCloses(tracker.stdmcp) != 0 {
+		t.Fatalf("shared preset edit must close 0 pooled tools, got exec=%d http=%d stdin=%d",
+			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.httpmcp), tracker.totalCloses(tracker.stdmcp))
 	}
 
-	// 5. 新增预设（禁止重名，合法名落盘 gateway.json + 自动切换当前 Agent main + 热换）。
+	// 5. 新增预设（禁止重名，合法名落盘 gateway.json + 自动切换当前 Agent main + 重建轻壳并复用工具）。
 	if err := gw.SaveModelPreset("main", "claude", map[string]string{
 		"model":   "dup",
 		"baseurl": "https://x.example.com",
@@ -644,8 +768,21 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err != nil || agMain.Model != "gpt4o" {
 		t.Fatalf("agent.json after add+auto-switch = %+v (err=%v), want model=gpt4o", agMain, err)
 	}
-	if info, ok := gw.StartupInfo("main", "s-main"); !ok || info.Model != "gpt-4o" {
+	if _, shM := fakeStats(mainEng3); shM != 1 {
+		t.Fatalf("add+auto-switch must evict mainEng3, got %d", shM)
+	}
+	if info, ok := waitStartupInfo(t, vMain); !ok || info.Model != "gpt-4o" {
 		t.Fatalf("StartupInfo after add+auto-switch = (%+v, %v)", info, ok)
+	}
+	mu.Lock()
+	mainBt4 := borrowed["main"]
+	mu.Unlock()
+	if unwrapTracked(mainBt4.MainLocalExec) != mainExec1 || unwrapTracked(mainBt4.WorkerLocalExec) != mainWorker1 || unwrapTracked(mainBt4.MCPs[0]) != mainMCP1 {
+		t.Fatal("add+auto-switch must reuse main pooled tools")
+	}
+	if tracker.totalCloses(tracker.execs) != 0 || tracker.totalCloses(tracker.httpmcp) != 0 || tracker.totalCloses(tracker.stdmcp) != 0 {
+		t.Fatalf("add+auto-switch must close 0 pooled tools, got exec=%d http=%d stdin=%d",
+			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.httpmcp), tracker.totalCloses(tracker.stdmcp))
 	}
 
 	// 6. main 运行中拒绝 SwitchModel 与 SaveModelPreset(isNew=true / edit gpt4o)，不污染磁盘。
@@ -672,4 +809,229 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	}
 	close(release)
 	waitRoomIdle(t, gw, "s-main")
+}
+
+func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
+	cfg := newTestGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-pool"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["main"] = AgentConfig{
+		Name:  "Main",
+		Model: DefaultModelPreset,
+		HttpMcp: []config.HttpMCP{
+			{Name: "keep-http", Endpoint: "https://keep.example.com", Enabled: true},
+			{Name: "drop-http", Endpoint: "https://drop.example.com", Enabled: true},
+		},
+		StdinMcp: []config.StdinMCP{
+			{Name: "edit-stdin", Command: "mcp-a", Args: []string{"--v1"}, Enabled: true},
+		},
+	}
+	cfg.Agents["temp"] = AgentConfig{
+		Name:  "Temp",
+		Model: DefaultModelPreset,
+		HttpMcp: []config.HttpMCP{
+			{Name: "temp-http", Endpoint: "https://temp.example.com", Enabled: true},
+		},
+	}
+	store, _ := newTestConfigStore(t, cfg)
+	cfgDir := store.configDir()
+
+	tracker := newPoolTracker()
+	var mu sync.Mutex
+	borrowed := map[string]toolsets.AgentTools{}
+	tempEntered := make(chan struct{})
+	tempRelease := make(chan struct{})
+
+	gw := New(Options{
+		Store:    store,
+		ToolPool: tracker.pool,
+		EngineFactory: func(agentID string, eo EngineOptions) Engine {
+			fe := newFakeEngine()
+			if agentID == "temp" {
+				fe.runHandler = func(ctx context.Context, _ engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+					close(tempEntered)
+					<-tempRelease
+					return engine.TurnOutcomeCompleted
+				}
+			}
+			mu.Lock()
+			borrowed[agentID] = eo.BorrowedTools
+			mu.Unlock()
+			return fe
+		},
+	})
+	if err := gw.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	mustEnsureAgent(t, gw, "main")
+	mustEnsureAgent(t, gw, "temp")
+
+	byName := func(list []tool.ToolSet) map[string]*trackedToolSet {
+		res := make(map[string]*trackedToolSet, len(list))
+		for _, ts := range list {
+			tr := unwrapTracked(ts)
+			res[tr.name] = tr
+		}
+		return res
+	}
+
+	mu.Lock()
+	mainBt1 := borrowed["main"]
+	tempBt1 := borrowed["temp"]
+	mu.Unlock()
+	mainExec1 := unwrapTracked(mainBt1.MainLocalExec)
+	mainWorker1 := unwrapTracked(mainBt1.WorkerLocalExec)
+	mainMCPs1 := byName(mainBt1.MCPs)
+	tempExec1 := unwrapTracked(tempBt1.MainLocalExec)
+	tempWorker1 := unwrapTracked(tempBt1.WorkerLocalExec)
+	tempMCP1 := byName(tempBt1.MCPs)["temp-http"]
+
+	// 1. 仅改显示名/提示词并新增 1 个 MCP：Reload 复用 localexec 与全部未变 MCP（0 close）。
+	agMain := cfg.Agents["main"]
+	agMain.Name = "Main Renamed"
+	agMain.HttpMcp = append(agMain.HttpMcp, config.HttpMCP{
+		Name: "added-http", Endpoint: "https://added.example.com", Enabled: true,
+	})
+	if err := writeAgentManifestAtomic(cfgDir, "main", agMain); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Reload("main"); err != nil {
+		t.Fatalf("Reload(main add mcp): %v", err)
+	}
+	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 ||
+		mainMCPs1["keep-http"].closeCount() != 0 || mainMCPs1["drop-http"].closeCount() != 0 ||
+		mainMCPs1["edit-stdin"].closeCount() != 0 {
+		t.Fatal("Reload adding MCP must not close existing localexec or unchanged MCPs")
+	}
+
+	mustEnsureAgent(t, gw, "main")
+	mu.Lock()
+	mainBt2 := borrowed["main"]
+	mu.Unlock()
+	mainMCPs2 := byName(mainBt2.MCPs)
+	if unwrapTracked(mainBt2.MainLocalExec) != mainExec1 || unwrapTracked(mainBt2.WorkerLocalExec) != mainWorker1 ||
+		mainMCPs2["keep-http"] != mainMCPs1["keep-http"] || mainMCPs2["drop-http"] != mainMCPs1["drop-http"] ||
+		mainMCPs2["edit-stdin"] != mainMCPs1["edit-stdin"] || mainMCPs2["added-http"] == nil {
+		t.Fatalf("Reload adding MCP must reuse existing handles and add new MCP: %+v", mainMCPs2)
+	}
+
+	// 2. 改 1 个 MCP 参数、禁用 1 个 MCP：Reload 当场（下次 Start 前）仅关闭这两个旧 MCP，其余与 localexec 继续存活。
+	agMain.HttpMcp[1].Enabled = false
+	agMain.StdinMcp[0].Args = []string{"--v2"}
+	if err := writeAgentManifestAtomic(cfgDir, "main", agMain); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Reload("main"); err != nil {
+		t.Fatalf("Reload(main modify/disable mcp): %v", err)
+	}
+	if mainMCPs1["drop-http"].closeCount() != 1 {
+		t.Fatalf("disabled drop-http must close immediately on Reload, closes=%d", mainMCPs1["drop-http"].closeCount())
+	}
+	if mainMCPs1["edit-stdin"].closeCount() != 1 {
+		t.Fatalf("modified edit-stdin must close immediately on Reload, closes=%d", mainMCPs1["edit-stdin"].closeCount())
+	}
+	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 ||
+		mainMCPs1["keep-http"].closeCount() != 0 || mainMCPs2["added-http"].closeCount() != 0 {
+		t.Fatal("Reload must keep localexec and unchanged MCPs alive")
+	}
+
+	mustEnsureAgent(t, gw, "main")
+	mu.Lock()
+	mainBt3 := borrowed["main"]
+	mu.Unlock()
+	mainMCPs3 := byName(mainBt3.MCPs)
+	if len(mainMCPs3) != 3 || mainMCPs3["drop-http"] != nil || mainMCPs3["edit-stdin"] == mainMCPs1["edit-stdin"] ||
+		mainMCPs3["keep-http"] != mainMCPs1["keep-http"] || mainMCPs3["added-http"] != mainMCPs2["added-http"] {
+		t.Fatalf("unexpected MCP handles after rebuild: %+v", mainMCPs3)
+	}
+
+	// 3. 删除正在运行中的 temp 并执行 Reload：必须拒绝、不关 temp 池化工具、且 store.Snapshot() 不发生漂移。
+	tempKey := api.SessionKey{AgentID: "temp", UserID: "uid-pool", SessionID: "s-temp"}
+	if _, _, ok := gw.Submit(tempKey, "hold temp"); !ok {
+		t.Fatal("Submit on temp failed")
+	}
+	<-tempEntered
+	if err := os.RemoveAll(agentDir(cfgDir, "temp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Reload("main"); err == nil {
+		t.Fatal("Reload while deleted temp agent is busy must fail")
+	}
+	if _, stillInStore := store.Snapshot().Agents["temp"]; !stillInStore {
+		t.Fatal("rejected Reload must not mutate store.Snapshot()")
+	}
+	if tempExec1.closeCount() != 0 || tempWorker1.closeCount() != 0 || tempMCP1.closeCount() != 0 {
+		t.Fatal("rejected Reload must not close busy deleted agent's pooled tools")
+	}
+
+	// 4. temp 空闲后执行 Reload("")，验证已删除 Agent 立即释放全部池化资源并提交新快照。
+	close(tempRelease)
+	waitKeyIdle(t, gw, tempKey)
+
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload(\"\") after temp idle: %v", err)
+	}
+	if tempExec1.closeCount() != 1 || tempWorker1.closeCount() != 1 || tempMCP1.closeCount() != 1 {
+		t.Fatalf("deleted temp pooled tools must close immediately on Reload: exec=%d worker=%d mcp=%d",
+			tempExec1.closeCount(), tempWorker1.closeCount(), tempMCP1.closeCount())
+	}
+	if _, exists := store.Snapshot().Agents["temp"]; exists {
+		t.Fatal("successful Reload must commit removal of temp into store.Snapshot()")
+	}
+
+	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被删档后 Reload 同样会被 ReleaseAgent/PruneRemovedAgents 释放。
+	if _, err := gw.CreateAgent("Ghost"); err != nil {
+		t.Fatal(err)
+	}
+	agGhost := AgentConfig{
+		Name:  "Ghost",
+		Model: DefaultModelPreset,
+		HttpMcp: []config.HttpMCP{
+			{Name: "ghost-http", Endpoint: "https://ghost.example.com", Enabled: true},
+		},
+	}
+	if err := writeAgentManifestAtomic(cfgDir, "ghost", agGhost); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Reload("ghost"); err != nil {
+		t.Fatal(err)
+	}
+	mustEnsureAgent(t, gw, "ghost")
+	mu.Lock()
+	ghostBt := borrowed["ghost"]
+	mu.Unlock()
+	ghostExec := unwrapTracked(ghostBt.MainLocalExec)
+	ghostWorker := unwrapTracked(ghostBt.WorkerLocalExec)
+	ghostMCP := byName(ghostBt.MCPs)["ghost-http"]
+	// 先做一次无变更 Reload("ghost") 驱逐 g.agents["ghost"] 但保留池中工具。
+	if err := gw.Reload("ghost"); err != nil {
+		t.Fatal(err)
+	}
+	if ghostExec.closeCount() != 0 || ghostMCP.closeCount() != 0 {
+		t.Fatal("unchanged Reload(ghost) must keep pooled tools alive even after slot eviction")
+	}
+	// 现在删档并 Reload("")，池内残留的 ghost 工具必须立即关闭。
+	if err := os.RemoveAll(agentDir(cfgDir, "ghost")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Reload(""); err != nil {
+		t.Fatalf("Reload(\"\") after removing evicted ghost: %v", err)
+	}
+	if ghostExec.closeCount() != 1 || ghostWorker.closeCount() != 1 || ghostMCP.closeCount() != 1 {
+		t.Fatalf("evicted deleted ghost pooled tools must close on Reload: exec=%d worker=%d mcp=%d",
+			ghostExec.closeCount(), ghostWorker.closeCount(), ghostMCP.closeCount())
+	}
+
+	// 5. Gateway.Close() 关闭所有剩余池化 localexec 与 MCP 实例。
+	gw.Close()
+	if mainExec1.closeCount() != 1 || mainWorker1.closeCount() != 1 ||
+		mainMCPs1["keep-http"].closeCount() != 1 || mainMCPs2["added-http"].closeCount() != 1 ||
+		mainMCPs3["edit-stdin"].closeCount() != 1 {
+		t.Fatalf("Gateway.Close must close all remaining pooled tools: exec=%d worker=%d keep=%d added=%d edit=%d",
+			mainExec1.closeCount(), mainWorker1.closeCount(),
+			mainMCPs1["keep-http"].closeCount(), mainMCPs2["added-http"].closeCount(),
+			mainMCPs3["edit-stdin"].closeCount())
+	}
 }

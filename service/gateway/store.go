@@ -150,37 +150,51 @@ func (s *ConfigStore) ensureDefaultAgentLocked(cfg *GatewayConfig, preferredPres
 	return nil
 }
 
+type diskReloadState struct {
+	cfg      *GatewayConfig
+	warnings []string
+}
+
 // Reload 无条件重读磁盘上的 gateway.json 与 agents/ 目录，校验通过后更新内存快照与告警列表；
 // gateway.json 解析/校验失败或全部 Agent 均不可用时保留已有快照，直接返回错误。
 func (s *ConfigStore) Reload() (*GatewayConfig, error) {
-	return s.reloadFromDisk(nil)
+	st, err := s.readDiskForReload(nil)
+	if err != nil {
+		return nil, err
+	}
+	return s.commitLoaded(st), nil
 }
 
-func (s *ConfigStore) reloadFromDisk(accept func(*GatewayConfig) error) (*GatewayConfig, error) {
+// readDiskForReload 读取并校验磁盘配置，但不提交 s.current/s.warnings，
+// 以便网关先完成忙碌校验与引擎驱逐后再提交快照，避免失败时 store 与 gateway 撕裂。
+func (s *ConfigStore) readDiskForReload(accept func(*GatewayConfig) error) (diskReloadState, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
-		return nil, fmt.Errorf("gateway config path is not configured")
+		return diskReloadState{}, fmt.Errorf("gateway config path is not configured")
 	}
 	if _, err := os.Stat(s.opts.ConfigPath); err != nil {
-		return nil, fmt.Errorf("stat gateway config: %w", err)
+		return diskReloadState{}, fmt.Errorf("stat gateway config: %w", err)
 	}
 
 	cfg, warnings, err := loadDiskConfig(s.opts.ConfigPath)
 	if err != nil {
-		return nil, err
+		return diskReloadState{}, err
 	}
 	if len(cfg.Agents) == 0 {
-		return nil, fmt.Errorf("no valid agents found in %s", filepath.Join(s.configDir(), DefaultAgentsFolder))
+		return diskReloadState{}, fmt.Errorf("no valid agents found in %s", filepath.Join(s.configDir(), DefaultAgentsFolder))
 	}
 	if accept != nil {
 		if err := accept(cfg); err != nil {
-			return nil, err
+			return diskReloadState{}, err
 		}
 	}
+	return diskReloadState{cfg: cfg, warnings: warnings}, nil
+}
 
+func (s *ConfigStore) commitLoaded(st diskReloadState) *GatewayConfig {
 	s.mu.Lock()
-	cloned := s.commitCatalogLocked(cfg, warnings)
+	cloned := s.commitCatalogLocked(st.cfg, st.warnings)
 	s.mu.Unlock()
-	return cloned, nil
+	return cloned
 }
 
 // Snapshot 返回当前内存缓存的网关配置快照副本。
@@ -219,16 +233,32 @@ const (
 
 // UpsertModelPreset 校验并新增或更新指定模型预设，且在无任何 Agent 时自动创建默认 main Agent（供 init 命令使用）。
 func (s *ConfigStore) UpsertModelPreset(presetName string, vals map[string]string) (*GatewayConfig, error) {
-	return s.saveModelPreset(presetName, vals, presetSaveUpsert)
+	return s.saveModelPresetInternal(presetName, vals, presetSaveUpsert, "")
+}
+
+// saveModelPresetAndBindAgent 在单次锁与单次目录扫描内新增预设并绑定到指定 Agent（若尚无任何 Agent 则创建默认 main）。
+func (s *ConfigStore) saveModelPresetAndBindAgent(presetName string, vals map[string]string, bindAgentID string) (*GatewayConfig, bool, error) {
+	var bound bool
+	cfg, err := s.saveModelPresetWithBind(presetName, vals, presetSaveCreate, bindAgentID, &bound)
+	return cfg, bound, err
 }
 
 // saveModelPreset 校验表单字段并按预设名新增或更新 gateway.json 中的模型条目，完整保留其余宿主段与各 Agent 清单。
 // 当磁盘上尚无任何 agent.json 且保存后存在有效模型时，自动创建默认 agents/main/agent.json 指向当前预设。
 func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
+	return s.saveModelPresetInternal(presetName, vals, mode, "")
+}
+
+func (s *ConfigStore) saveModelPresetInternal(presetName string, vals map[string]string, mode presetSaveMode, bindAgentID string) (*GatewayConfig, error) {
+	return s.saveModelPresetWithBind(presetName, vals, mode, bindAgentID, nil)
+}
+
+func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string]string, mode presetSaveMode, bindAgentID string, boundOut *bool) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
 	presetName = strings.TrimSpace(presetName)
+	bindAgentID = strings.TrimSpace(bindAgentID)
 	if mode == presetSaveCreate || mode == presetSaveUpsert {
 		if err := ValidateModelPresetName(presetName); err != nil {
 			return nil, err
@@ -277,12 +307,46 @@ func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string,
 		return nil, err
 	}
 
-	if HasValidModels(cfg) && !hasAnyAgentManifest(s.configDir()) {
+	configDir := s.configDir()
+	hasAgents := hasAnyAgentManifest(configDir)
+	var bindManifest *AgentConfig
+	if mode == presetSaveCreate && bindAgentID != "" && hasAgents {
+		if err := api.ValidateAgentID(bindAgentID); err != nil {
+			return nil, err
+		}
+		ag, err := loadAgentManifest(agentManifestPath(configDir, bindAgentID))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("agent %q not found", bindAgentID)
+			}
+			return nil, fmt.Errorf("agent %q load %s: %w", bindAgentID, DefaultAgentFile, err)
+		}
+		ag.Model = presetName
+		NormalizeAgentConfig(&ag)
+		if err := ValidateAgentConfig(bindAgentID, ag, cfg.Models); err != nil {
+			return nil, err
+		}
+		bindManifest = &ag
+	} else if HasValidModels(cfg) && !hasAgents {
 		if err := s.ensureDefaultAgentLocked(cfg, presetName); err != nil {
 			return nil, err
 		}
 	}
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models)
+
+	if bindManifest != nil {
+		if err := s.writeGatewayFileLocked(cfg); err != nil {
+			return nil, err
+		}
+		if err := writeAgentManifestAtomic(configDir, bindAgentID, *bindManifest); err != nil {
+			return nil, err
+		}
+		if boundOut != nil {
+			*boundOut = true
+		}
+		return s.rescanAndCommitLocked(cfg), nil
+	}
+
+	agents, warnings := scanAgentsDir(configDir, cfg.Models)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
@@ -411,15 +475,19 @@ func (s *ConfigStore) loadGatewayFileLocked(validate bool) (*GatewayConfig, erro
 	return cfg, nil
 }
 
-// persistLocked 原子写盘 gateway.json 并刷新缓存与告警，调用方须持 s.mu 且 cfg 已通过校验。
-func (s *ConfigStore) persistLocked(cfg *GatewayConfig, warnings []string) (*GatewayConfig, error) {
+// writeGatewayFileLocked 将已校验的 cfg 原子写盘到 gateway.json，调用方须持 s.mu。
+func (s *ConfigStore) writeGatewayFileLocked(cfg *GatewayConfig) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return nil, fmt.Errorf("marshal gateway config: %w", err)
+		return fmt.Errorf("marshal gateway config: %w", err)
 	}
 	data = append(data, '\n')
+	return fsutil.WriteFileAtomic(s.opts.ConfigPath, data, 0o600)
+}
 
-	if err := fsutil.WriteFileAtomic(s.opts.ConfigPath, data, 0o600); err != nil {
+// persistLocked 原子写盘 gateway.json 并刷新缓存与告警，调用方须持 s.mu 且 cfg 已通过校验。
+func (s *ConfigStore) persistLocked(cfg *GatewayConfig, warnings []string) (*GatewayConfig, error) {
+	if err := s.writeGatewayFileLocked(cfg); err != nil {
 		return nil, err
 	}
 	return s.commitCatalogLocked(cfg, warnings), nil

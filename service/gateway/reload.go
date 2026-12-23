@@ -114,6 +114,7 @@ func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
 		g.mu.Unlock()
 		return fmt.Errorf("gateway is closing")
 	}
+	g.catalogGen++
 	g.catalog = cfg.Clone()
 	dispatch := g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog})
 	g.mu.Unlock()
@@ -123,8 +124,9 @@ func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
 	return nil
 }
 
-// evictAgentsLocked 校验目标与被删除 Agent 均空闲后，删除对应运行槽位并立即关闭其 Engine 实例，
-// 同时更新目录快照；后续请求再经惰性启动按新配置拉起。调用方须持 reloadMu。
+// evictAgentsLocked 校验目标与被删除 Agent 均空闲后，推进目录代次、删除对应运行槽位并立即关闭其 Engine 轻壳，
+// 然后在锁外释放已删除 Agent 的池化资源并对仍在目录中的目标 Agent 做增量清理（保留未变 MCP 与 localexec）。
+// 调用方须持 reloadMu。
 func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool) error {
 	evict := make(map[string]bool, len(evictIDs))
 	for _, id := range evictIDs {
@@ -139,15 +141,28 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		return fmt.Errorf("gateway is closing")
 	}
 
+	deletedSeen := make(map[string]bool)
+	var deletedIDs []string
+	addDeleted := func(id string) {
+		if _, stillValid := cfg.Agents[id]; !stillValid && !deletedSeen[id] {
+			deletedSeen[id] = true
+			deletedIDs = append(deletedIDs, id)
+		}
+	}
+	if g.catalog != nil {
+		for id := range g.catalog.Agents {
+			addDeleted(id)
+		}
+	}
+	for id := range g.agents {
+		addDeleted(id)
+	}
+
 	checkAll := evictAll
 	var checkIDs []string
 	if !checkAll {
 		checkIDs = append(checkIDs, evictIDs...)
-		for id := range g.agents {
-			if _, stillValid := cfg.Agents[id]; !stillValid {
-				checkIDs = append(checkIDs, id)
-			}
-		}
+		checkIDs = append(checkIDs, deletedIDs...)
 	}
 	if busy := g.busyAgentIDsLocked(checkIDs, checkAll); len(busy) > 0 {
 		g.mu.Unlock()
@@ -158,11 +173,36 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		_, stillValid := cfg.Agents[id]
 		return !stillValid || evictAll || evict[id]
 	})
+
+	var syncedIDs []string
+	for id := range cfg.Agents {
+		if evictAll || evict[id] {
+			syncedIDs = append(syncedIDs, id)
+		}
+	}
+
+	g.catalogGen++
+	newGen := g.catalogGen
 	g.catalog = cfg.Clone()
 	dispatch := g.enqueueEventLocked(api.GatewayEvent{Type: api.EventCatalog})
 	g.mu.Unlock()
 
 	shutdownEngines(toShutdown)
+	if g.tools != nil {
+		for _, id := range deletedIDs {
+			g.tools.ReleaseAgent(newGen, id)
+		}
+		g.tools.PruneRemovedAgents(newGen, func(id string) bool {
+			_, ok := cfg.Agents[id]
+			return ok
+		})
+		opts := g.store.Options()
+		for _, id := range syncedIDs {
+			ag := cfg.Agents[id]
+			p := resolveAgentPaths(id, opts)
+			g.tools.SyncExisting(newGen, id, p.workspace, strings.TrimSpace(opts.OutputDir), ag.HttpMcp, ag.StdinMcp)
+		}
+	}
 	if dispatch != nil {
 		dispatch()
 	}
@@ -208,7 +248,7 @@ func (g *Gateway) Reload(agentID string) error {
 		}
 	}
 
-	cfg, err := g.store.reloadFromDisk(accept)
+	st, err := g.store.readDiskForReload(accept)
 	if err != nil {
 		logx.Gateway().Warnf("reload failed: target=%q err=%v", agentID, err)
 		if errors.Is(err, errReloadAgentNotFound) {
@@ -227,8 +267,8 @@ func (g *Gateway) Reload(agentID string) error {
 		return err
 	}
 
-	_, inNew := cfg.Agents[agentID]
-	if err := g.evictAgentsLocked(cfg, evictIDs, evictAll); err != nil {
+	_, inNew := st.cfg.Agents[agentID]
+	if err := g.evictAgentsLocked(st.cfg, evictIDs, evictAll); err != nil {
 		logx.Gateway().Warnf("reload evict failed: target=%q err=%v", agentID, err)
 		var busyErr *agentsBusyError
 		if errors.As(err, &busyErr) {
@@ -242,10 +282,11 @@ func (g *Gateway) Reload(agentID string) error {
 		return err
 	}
 
-	logx.Gateway().Infof("reload succeeded: target=%q agents=%v warnings=%d", agentID, sortedAgentIDs(cfg.Agents), len(g.store.Warnings()))
+	cfg := g.store.commitLoaded(st)
+	logx.Gateway().Infof("reload succeeded: target=%q agents=%v warnings=%d", agentID, sortedAgentIDs(cfg.Agents), len(st.warnings))
 
-	if warnings := g.store.Warnings(); len(warnings) > 0 {
-		g.setGlobalNotice(agentIgnoredNotice(warnings))
+	if len(st.warnings) > 0 {
+		g.setGlobalNotice(agentIgnoredNotice(st.warnings))
 	} else if agentID != "" && inNew {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeSuccess,

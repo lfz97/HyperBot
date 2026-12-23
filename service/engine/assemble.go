@@ -115,13 +115,24 @@ func (r *runtimeState) buildMemoryService() error {
 }
 
 // buildBuiltinAssets 装配主 agent 与 Worker 共用的内置工具；按各自工作目录与输出目录隔离。
+// 注入外部 ToolPool 借用句柄时直接复用，否则按独立模式自建并在 close() 时销毁。
 func (r *runtimeState) buildBuiltinAssets() {
 	var tools []tool.Tool
 	var sets []tool.ToolSet
+	var workerSets []tool.ToolSet
 
-	sets = append(sets, localexec.LocalExecWithOptions(r.workspace, r.outputDir))
-	// Worker 使用独立实例：两边 command_* 的作业表互不可见
-	workerSets := []tool.ToolSet{localexec.LocalExecWithOptions(r.workspace, r.outputDir)}
+	if r.borrowedTools.Managed {
+		if r.borrowedTools.MainLocalExec != nil {
+			sets = append(sets, r.borrowedTools.MainLocalExec)
+		}
+		if r.borrowedTools.WorkerLocalExec != nil {
+			workerSets = append(workerSets, r.borrowedTools.WorkerLocalExec)
+		}
+	} else {
+		sets = append(sets, localexec.LocalExecWithOptions(r.workspace, r.outputDir))
+		// Worker 使用独立实例：两边 command_* 的作业表互不可见
+		workerSets = []tool.ToolSet{localexec.LocalExecWithOptions(r.workspace, r.outputDir)}
+	}
 
 	fileopsTools := functions.GetFileOperationsToolsInDir(r.workspace)
 	fileSystemTools := functions.GetFileSystemToolsInDir(r.workspace)
@@ -195,9 +206,8 @@ func (r *runtimeState) applyPromptPlaceholders(prompt string) string {
 	return prompt
 }
 
-// newRunner 创建常驻 Runner 骨架与后台 taskrun.Manager（必须在首次 applyModel 前调用，主 Agent 依赖 tasks.Tools）。
-// 通过 AgentFactory 每次按需读取原子指针 mainAgent/worker，既解开 Runner->tasks->mainAgent 构造顺序，
-// 也支撑运行期 UpdateModel 仅热替换 LLMAgent 而不重建 Runner/MCP/SQLite。
+// newRunner 创建 Runner 骨架与后台 taskrun.Manager（必须在首次 initAgents 前调用，主 Agent 依赖 tasks.Tools）。
+// 通过 AgentFactory 延迟读取 mainAgent/worker 原子指针，解开 Runner->tasks->mainAgent 构造顺序。
 func (r *runtimeState) newRunner() error {
 	Runner := runner.NewRunnerWithAgentFactory(
 		r.agentID,
@@ -241,31 +251,7 @@ func (r *runtimeState) loadMCPFromConfig() []tool.ToolSet {
 	if cfg == nil {
 		return nil
 	}
-	latestmcps := []tool.ToolSet{}
-	idx := 0
-	if len(cfg.HttpMcp) != 0 {
-		for _, mcpConfig := range cfg.HttpMcp {
-			if mcpConfig.Enabled {
-				if mcpConfig.Name == "" { // 缺省名称按序号补全，避免工具前缀冲突
-					mcpConfig.Name = fmt.Sprintf("mcp_%d", idx)
-				}
-				latestmcps = append(latestmcps, toolsets.HttpMCP(mcpConfig))
-				idx++
-			}
-		}
-	}
-	if len(cfg.StdinMcp) != 0 {
-		for _, stdinMcpConfig := range cfg.StdinMcp {
-			if stdinMcpConfig.Enabled {
-				if stdinMcpConfig.Name == "" {
-					stdinMcpConfig.Name = fmt.Sprintf("mcp_%d", idx)
-				}
-				latestmcps = append(latestmcps, toolsets.StdinMCP(stdinMcpConfig))
-				idx++
-			}
-		}
-	}
-	return latestmcps
+	return toolsets.BuildMCPToolSets(cfg.HttpMcp, cfg.StdinMcp)
 }
 
 // loadSkills 按优先级顺序叠加多个技能目录（先出现者覆盖同名），并更新技能列表。

@@ -1,13 +1,13 @@
 package gateway
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
-	"HyperBot/service/engine/config"
 
 	"github.com/google/uuid"
 )
@@ -43,89 +43,8 @@ func agentsUsingPreset(cfg *GatewayConfig, presetName string) []string {
 	return affected
 }
 
-// applyModelUpdateLocked 更新目录快照，并对受影响且已启动的 Agent 仅在进程内调用 Engine.UpdateModel
-// 热换 LLMAgent 与模型快照（不重建 Runner、不杀 MCP、不断 localexec 作业）；
-// 正在惰性启动中的槽位直接移出映射（旧启动完成后自动丢弃），已从目录消失且空闲的 Agent 立即关闭。调用方须持 reloadMu。
-func (g *Gateway) applyModelUpdateLocked(cfg *GatewayConfig, affectedIDs []string) error {
-	type hotTarget struct {
-		id    string
-		eng   Engine
-		model config.Model
-	}
-	var targets []hotTarget
-
-	g.mu.Lock()
-	if g.closing {
-		g.mu.Unlock()
-		return fmt.Errorf("gateway is closing")
-	}
-
-	// 清理本次目录同步中已消失且空闲的 Agent 槽位
-	toShutdown := g.evictMatchingAgentsLocked(func(id string) bool {
-		_, stillValid := cfg.Agents[id]
-		return !stillValid
-	})
-
-	g.catalog = cfg.Clone()
-	seen := make(map[string]bool, len(affectedIDs))
-	for _, id := range affectedIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ag, ok := cfg.Agents[id]
-		if !ok {
-			continue
-		}
-		mdl, ok := cfg.Models[ag.modelPreset()]
-		if !ok {
-			continue
-		}
-		slot := g.agents[id]
-		if slot == nil {
-			continue
-		}
-		if slot.starting != nil {
-			delete(g.agents, id)
-			continue
-		}
-		if slot.eng != nil {
-			targets = append(targets, hotTarget{
-				id:    id,
-				eng:   slot.eng,
-				model: mdl,
-			})
-		}
-	}
-	g.mu.Unlock()
-
-	shutdownEngines(toShutdown)
-
-	var firstErr error
-	for _, tgt := range targets {
-		info, err := tgt.eng.UpdateModel(tgt.model)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			// 兜底：若热换异常，驱逐该槽位保证下次使用从干净状态重建
-			_ = g.evictAgentsLocked(cfg, []string{tgt.id}, false)
-			continue
-		}
-		g.mu.Lock()
-		if slot := g.agents[tgt.id]; slot != nil && slot.eng == tgt.eng {
-			slot.info = info
-			slot.startFailed = false
-		}
-		g.mu.Unlock()
-	}
-	g.publishEvent(api.GatewayEvent{Type: api.EventCatalog})
-	return firstErr
-}
-
 // SwitchModel 将指定 Agent 切换到已有模型预设：校验空闲后原子写回 agents/<id>/agent.json，
-// 并对已启动的 Engine 原地热换模型层（不重建 Runner、不断 MCP 与 localexec）。
+// 并经 evictAgentsLocked 驱逐旧轻壳（池化 localexec 与未变 MCP 在后续重建时原样复用）。
 func (g *Gateway) SwitchModel(agentID, preset string) error {
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)
@@ -191,7 +110,11 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 		})
 		return err
 	}
-	if err := g.applyModelUpdateLocked(updated, []string{agentID}); err != nil {
+	if err := g.evictAgentsLocked(updated, []string{agentID}, false); err != nil {
+		var busyErr *agentsBusyError
+		if errors.As(err, &busyErr) {
+			return g.rejectBusyAgents(api.NoticeCodeBusyModel, "/model", busyErr.ids)
+		}
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
 			Code:   api.NoticeCodeModelSwitchFailed,
@@ -208,8 +131,9 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 }
 
 // SaveModelPreset 在运行期新增或编辑 gateway.json 中的具名模型预设：
-// isNew=true 时校验不重名、写入 gateway.json，并自动把 agentID 切换到该新预设且原地热换；
-// isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.json 并对受影响已启动 Agent 原地热换。
+// isNew=true 时校验不重名、在单次目录扫描内写入 gateway.json 并绑定到 agentID，随后驱逐受影响轻壳；
+// isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.json 并驱逐受影响轻壳。
+// 池化 localexec 与未变 MCP 在后续重建时原样复用。
 func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)
@@ -244,26 +168,19 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 				return fmt.Errorf("agent %q not found", agentID)
 			}
 		}
-		cfg, err := g.store.saveModelPreset(preset, vals, presetSaveCreate)
+		finalCfg, bound, err := g.store.saveModelPresetAndBindAgent(preset, vals, agentID)
 		if err != nil {
 			return err
 		}
-		finalCfg := cfg
 		var affected []string
-		if agentID != "" {
-			if _, ok := cfg.Agents[agentID]; ok {
-				patched, err := g.store.PatchAgent(agentID, func(a *AgentConfig) error {
-					a.Model = preset
-					return nil
-				})
-				if err != nil {
-					return err
-				}
-				finalCfg = patched
-				affected = []string{agentID}
-			}
+		if bound {
+			affected = []string{agentID}
 		}
-		if err := g.applyModelUpdateLocked(finalCfg, affected); err != nil {
+		if err := g.evictAgentsLocked(finalCfg, affected, false); err != nil {
+			var busyErr *agentsBusyError
+			if errors.As(err, &busyErr) {
+				return g.rejectBusyAgents(api.NoticeCodeBusyModel, "/model", busyErr.ids)
+			}
 			return err
 		}
 		g.setModelPresetNotice(api.NoticeCodeModelAdded, preset, finalCfg.Models[preset].Model)
@@ -275,7 +192,11 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 		return err
 	}
 	affected := agentsUsingPreset(cfg, preset)
-	if err := g.applyModelUpdateLocked(cfg, affected); err != nil {
+	if err := g.evictAgentsLocked(cfg, affected, false); err != nil {
+		var busyErr *agentsBusyError
+		if errors.As(err, &busyErr) {
+			return g.rejectBusyAgents(api.NoticeCodeBusyModel, "/model", busyErr.ids)
+		}
 		return err
 	}
 	g.setModelPresetNotice(api.NoticeCodeModelUpdated, preset, cfg.Models[preset].Model)

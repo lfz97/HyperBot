@@ -78,6 +78,7 @@ func (p *fakePort) count() int {
 }
 
 func (p *fakePort) StartGoal(api.SessionKey, string) error                         { return nil }
+func (p *fakePort) RunState(api.SessionKey) api.RunState                           { return api.RunState{} }
 func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool)        { return nil, false }
 func (p *fakePort) Reload(string) error                                            { return nil }
 func (p *fakePort) SubscribeEvents(func(context.Context, api.GatewayEvent)) func() { return func() {} }
@@ -456,5 +457,141 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	}
 	if byID["daily"].NextRunAt == nil || !byID["daily"].NextRunAt.After(now) {
 		t.Fatalf("daily cron NextRunAt = %v, want strictly after %v", byID["daily"].NextRunAt, now)
+	}
+}
+
+func TestRebindSessionAndLiveTarget(t *testing.T) {
+	baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	storePath := filepath.Join(t.TempDir(), DefaultSchedulesFile)
+	port := newFakePort("main", "ops")
+	mgr, err := NewManager(Options{
+		Port:      port,
+		StorePath: storePath,
+		Now:       func() time.Time { return baseNow },
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	oldKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u1", SessionID: "qq:1:u1:old"}
+	newKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u1", SessionID: "qq:1:u1:new"}
+	otherSession := api.SessionKey{AgentID: "main", UserID: "qq:1:u1", SessionID: "qq:1:u1:other"}
+	opsKey := api.SessionKey{AgentID: "ops", UserID: "qq:2:u1", SessionID: "qq:2:u1:old"}
+
+	jobEnabled, err := mgr.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: oldKey,
+		Name:      strPtr("enabled-job"),
+		Cron:      strPtr("0 9 * * *"),
+		Timezone:  strPtr("UTC"),
+		Prompt:    strPtr("morning"),
+	})
+	if err != nil {
+		t.Fatalf("Upsert enabled: %v", err)
+	}
+	jobPaused, err := mgr.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: oldKey,
+		Name:      strPtr("paused-job"),
+		Cron:      strPtr("0 10 * * *"),
+		Timezone:  strPtr("UTC"),
+		Prompt:    strPtr("noon"),
+		Enabled:   boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("Upsert paused: %v", err)
+	}
+	jobOther, err := mgr.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: otherSession,
+		Name:      strPtr("other-job"),
+		Cron:      strPtr("0 11 * * *"),
+		Timezone:  strPtr("UTC"),
+		Prompt:    strPtr("other"),
+	})
+	if err != nil {
+		t.Fatalf("Upsert other: %v", err)
+	}
+	jobOps, err := mgr.Upsert(api.SchedulePatch{
+		AgentID:   "ops",
+		TargetKey: opsKey,
+		Name:      strPtr("ops-job"),
+		Cron:      strPtr("0 12 * * *"),
+		Timezone:  strPtr("UTC"),
+		Prompt:    strPtr("ops"),
+	})
+	if err != nil {
+		t.Fatalf("Upsert ops: %v", err)
+	}
+
+	// Cross-agent rebind must be rejected.
+	if _, err := mgr.RebindSession(oldKey, opsKey); err == nil {
+		t.Fatal("cross-agent RebindSession must fail")
+	}
+
+	// Same key is a no-op.
+	if count, err := mgr.RebindSession(oldKey, oldKey); err != nil || count != 0 {
+		t.Fatalf("same-key RebindSession = (%d, %v), want (0, nil)", count, err)
+	}
+
+	// Rebind migrates both enabled and paused jobs matching oldKey, leaving others intact.
+	count, err := mgr.RebindSession(oldKey, newKey)
+	if err != nil || count != 2 {
+		t.Fatalf("RebindSession = (%d, %v), want (2, nil)", count, err)
+	}
+
+	// Reload from disk to verify persistence.
+	mgr2, err := NewManager(Options{
+		Port:      port,
+		StorePath: storePath,
+		Now:       func() time.Time { return baseNow },
+	})
+	if err != nil {
+		t.Fatalf("NewManager reload: %v", err)
+	}
+	byID := make(map[string]api.ScheduleJob)
+	for _, j := range mgr2.List("") {
+		byID[j.ID] = j
+	}
+	if byID[jobEnabled.ID].TargetKey != newKey || byID[jobPaused.ID].TargetKey != newKey {
+		t.Fatalf("migrated jobs target mismatch: enabled=%+v paused=%+v", byID[jobEnabled.ID].TargetKey, byID[jobPaused.ID].TargetKey)
+	}
+	if byID[jobOther.ID].TargetKey != otherSession || byID[jobOps.ID].TargetKey != opsKey {
+		t.Fatalf("unrelated jobs must not move: other=%+v ops=%+v", byID[jobOther.ID].TargetKey, byID[jobOps.ID].TargetKey)
+	}
+
+	// In-flight command finishing after RebindSession must deliver to the live TargetKey.
+	slowKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u2", SessionID: "qq:1:u2:old"}
+	slowNewKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u2", SessionID: "qq:1:u2:new"}
+	slowJob, err := mgr2.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: slowKey,
+		Name:      strPtr("slow-check"),
+		Cron:      strPtr("0 13 * * *"),
+		Timezone:  strPtr("UTC"),
+		Command:   strPtr("sleep 0.25 && echo alert"),
+		Prompt:    strPtr("check"),
+	})
+	if err != nil {
+		t.Fatalf("Upsert slowJob: %v", err)
+	}
+	snapshot := slowJob
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mgr2.executeJob(context.Background(), snapshot)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if n, err := mgr2.RebindSession(slowKey, slowNewKey); err != nil || n != 1 {
+		t.Fatalf("concurrent RebindSession = (%d, %v), want (1, nil)", n, err)
+	}
+	<-done
+	select {
+	case call := <-port.subCh:
+		if call.Key != slowNewKey {
+			t.Fatalf("in-flight job submitted to %+v, want %+v", call.Key, slowNewKey)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-flight job delivery")
 	}
 }

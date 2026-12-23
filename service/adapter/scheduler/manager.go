@@ -301,16 +301,23 @@ func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
 		}
 	}
 
+	targetKey := job.TargetKey
+	m.mu.Lock()
+	if live, ok := m.jobs[job.ID]; ok && live.TargetKey.Valid() {
+		targetKey = live.TargetKey
+	}
+	m.mu.Unlock()
+
 	prompt := buildTriggerPrompt(job, runAt, cmdRes)
-	if !m.submitWithRetry(ctx, job.TargetKey, prompt) {
+	if !m.submitWithRetry(ctx, targetKey, prompt) {
 		status = "error"
 		errText = "failed to submit scheduled trigger to target session (busy/unavailable)"
-		logx.Adapter().Warnf("scheduler submit failed: id=%s name=%q target=%+v", job.ID, job.Name, job.TargetKey)
+		logx.Adapter().Warnf("scheduler submit failed: id=%s name=%q target=%+v", job.ID, job.Name, targetKey)
 		return
 	}
 	triggered = true
 	logx.Adapter().Infof("scheduler triggered main session: id=%s name=%q target=%s/%s",
-		job.ID, job.Name, job.TargetKey.AgentID, job.TargetKey.SessionID)
+		job.ID, job.Name, targetKey.AgentID, targetKey.SessionID)
 }
 
 func (m *Manager) submitWithRetry(ctx context.Context, key api.SessionKey, prompt string) bool {

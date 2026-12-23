@@ -171,11 +171,12 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		}
 		if len(bindings) > 0 {
 			mgr, err := im.NewManager(im.ManagerOptions{
-				Port:         gw,
-				Bindings:     bindings,
-				ConfigPath:   env.AdaptersCfgPath,
-				InboxDir:     filepath.Join(env.CacheDir, im.DefaultInboxFolder),
-				BindingsPath: env.IMBindingsPath,
+				Port:            gw,
+				Bindings:        bindings,
+				ConfigPath:      env.AdaptersCfgPath,
+				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
+				BindingsPath:    env.IMBindingsPath,
+				OnSessionRotate: schedMgr.RebindSession,
 			})
 			if err != nil {
 				return err

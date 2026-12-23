@@ -68,14 +68,20 @@ func waitMsg(t *testing.T, ch *fakeChannel) OutboundMessage {
 }
 
 type fakePort struct {
-	submitted chan string
+	submitted     chan string
+	mu            sync.Mutex
+	submittedKeys []api.SessionKey
+	runningFn     func(api.SessionKey) bool
 }
 
 func (p *fakePort) HasAgent(agentID string) bool {
 	return agentID == "main" || agentID == "ops"
 }
 
-func (p *fakePort) Submit(_ api.SessionKey, prompt string) (string, bool, bool) {
+func (p *fakePort) Submit(key api.SessionKey, prompt string) (string, bool, bool) {
+	p.mu.Lock()
+	p.submittedKeys = append(p.submittedKeys, key)
+	p.mu.Unlock()
 	p.submitted <- prompt
 	return "req-1", false, true
 }
@@ -85,6 +91,12 @@ func (p *fakePort) SubmitDeferred(api.SessionKey, string) (string, bool, bool) {
 }
 
 func (p *fakePort) StartGoal(api.SessionKey, string) error { return nil }
+func (p *fakePort) RunState(key api.SessionKey) api.RunState {
+	if p.runningFn != nil {
+		return api.RunState{Running: p.runningFn(key)}
+	}
+	return api.RunState{}
+}
 func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool) {
 	return nil, false
 }
@@ -94,6 +106,15 @@ func (p *fakePort) SubscribeEvents(func(context.Context, api.GatewayEvent)) func
 }
 func (p *fakePort) RegisterOutboundHandler(api.OutboundHandler) func() {
 	return func() {}
+}
+
+func (p *fakePort) lastKey() api.SessionKey {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.submittedKeys) == 0 {
+		return api.SessionKey{}
+	}
+	return p.submittedKeys[len(p.submittedKeys)-1]
 }
 
 func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing.T) {

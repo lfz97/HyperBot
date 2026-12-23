@@ -27,10 +27,17 @@ const (
 )
 
 var builtinCommands = []Command{
+	{Command: "/new", Description: "开启新会话（保留长期记忆）"},
 	{Command: "/goal", Description: "启动目标任务（/goal <目标>）"},
 	{Command: "/stop", Description: "中断当前运行并清空排队"},
 	{Command: "/reload", Description: "重载当前 Agent 配置"},
 	{Command: "/help", Description: "查看可用指令"},
+}
+
+type peerKey struct {
+	ChannelID string
+	ChatType  string
+	PeerID    string
 }
 
 type boundChannel struct {
@@ -56,16 +63,17 @@ type turnTracker struct {
 }
 
 // Manager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、持久化回邮表与兜底回复状态。
-// 锁序约束：allowRefreshMu / bindingsMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Port、渠道网络发送、HTTP 下载或触盘 I/O。
+// 锁序约束：allowRefreshMu / bindingsMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、渠道网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
-	port         adapter.Port
-	channels     map[string]*boundChannel
-	boundAgents  map[string][]string
-	configPath   string
-	inboxDir     string
-	bindingsPath string
-	httpClient   *http.Client
-	retryBase    time.Duration
+	port            adapter.Port
+	channels        map[string]*boundChannel
+	boundAgents     map[string][]string
+	configPath      string
+	inboxDir        string
+	bindingsPath    string
+	httpClient      *http.Client
+	retryBase       time.Duration
+	onSessionRotate func(oldKey, newKey api.SessionKey) (int, error)
 
 	allowRefreshMu sync.Mutex
 	bindingsMu     sync.Mutex
@@ -73,12 +81,13 @@ type Manager struct {
 	lastConfigMod  time.Time
 	lastConfigSize int64
 
-	mu            sync.Mutex
-	now           func() time.Time
-	replyBindings map[api.SessionKey]replyBinding
-	turns         map[string]*turnTracker
-	dedupeOrder   []string
-	dedupeSet     map[string]struct{}
+	mu             sync.Mutex
+	now            func() time.Time
+	activeSessions map[peerKey]string
+	replyBindings  map[api.SessionKey]replyBinding
+	turns          map[string]*turnTracker
+	dedupeOrder    []string
+	dedupeSet      map[string]struct{}
 }
 
 // NewManager 构造并校验一个跨平台 IM 适配器实例。
@@ -163,21 +172,23 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	m := &Manager{
-		port:           opts.Port,
-		channels:       channels,
-		boundAgents:    boundAgents,
-		configPath:     configPath,
-		inboxDir:       inboxDir,
-		bindingsPath:   bindingsPath,
-		httpClient:     httpClient,
-		retryBase:      retryBase,
-		now:            nowFn,
-		hasConfigStat:  hasConfigStat,
-		lastConfigMod:  lastConfigMod,
-		lastConfigSize: lastConfigSize,
-		replyBindings:  make(map[api.SessionKey]replyBinding),
-		turns:          make(map[string]*turnTracker),
-		dedupeSet:      make(map[string]struct{}),
+		port:            opts.Port,
+		channels:        channels,
+		boundAgents:     boundAgents,
+		configPath:      configPath,
+		inboxDir:        inboxDir,
+		bindingsPath:    bindingsPath,
+		httpClient:      httpClient,
+		retryBase:       retryBase,
+		onSessionRotate: opts.OnSessionRotate,
+		now:             nowFn,
+		hasConfigStat:   hasConfigStat,
+		lastConfigMod:   lastConfigMod,
+		lastConfigSize:  lastConfigSize,
+		activeSessions:  make(map[peerKey]string),
+		replyBindings:   make(map[api.SessionKey]replyBinding),
+		turns:           make(map[string]*turnTracker),
+		dedupeSet:       make(map[string]struct{}),
 	}
 	m.loadPersistedBindings()
 	return m, nil

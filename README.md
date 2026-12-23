@@ -65,7 +65,7 @@ HyperBot 内置原生 IM 桥接适配器，无需公网回调域名即可把本�
 | **支持平台** | **QQ 官方机器人**（WebSocket）与 **Telegram Bot**（HTTP 长轮询，支持 HTTP / SOCKS5 代理） |
 | **独立绑定与共享记忆** | 按 `Agent ↔ 渠道` 一对一绑定，共用同一套人设、长期记忆、本地文件与 MCP 工具 |
 | **富媒体与主动推送** | 支持入站图片/附件与引用消息；绑定会话自动启用 `send_message` 主动发图发文件，配合计划任务实现结果直推手机 |
-| **安全白名单与快捷指令** | `allow_users` 默认拒绝（fail-closed）并支持**免重启热重载**；私聊支持 `/goal`、`/stop`、`/reload`、`/help` 且自动同步平台指令面板 |
+| **安全白名单与快捷指令** | `allow_users` 默认拒绝（fail-closed）并支持**免重启热重载**；私聊支持 `/new`（保留记忆并自动迁移计划任务）、`/goal`、`/stop`、`/reload`、`/help` 且自动同步平台指令面板 |
 
 > 在 `HyperBot init` 向导或 TUI 内输入 `/im` 即可完成渠道新增与绑定；完整配置示例见 [IM 渠道与计划任务指南](docs/im-and-scheduler.md)。
 

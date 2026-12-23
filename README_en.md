@@ -65,7 +65,7 @@ HyperBot ships with built-in IM adapters — no public webhook domain required t
 | **Supported Platforms** | **QQ Official Bot** (WebSocket) and **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy) |
 | **Per-Agent Binding** | Bind each agent to a dedicated IM channel sharing the exact same personas, memory, workspace, and MCP tools |
 | **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
-| **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **hot-reloads without restarting**; supports `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
+| **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **hot-reloads without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
 
 > Configure and bind channels via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for full `adapters.json` examples.
 

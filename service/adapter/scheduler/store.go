@@ -463,6 +463,52 @@ func (m *Manager) Delete(agentID, id string) error {
 	return nil
 }
 
+// RebindSession 将归属于 oldKey 的全部定时任务（含暂停项）原子改绑到 newKey 并落盘。
+func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
+	oldKey = oldKey.Normalize()
+	newKey = newKey.Normalize()
+	if !oldKey.Valid() || !newKey.Valid() {
+		return 0, fmt.Errorf("valid old and new session keys are required")
+	}
+	if oldKey.AgentID != newKey.AgentID {
+		return 0, fmt.Errorf("cannot rebind schedule across agents (%q -> %q)", oldKey.AgentID, newKey.AgentID)
+	}
+	if oldKey == newKey {
+		return 0, nil
+	}
+
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+
+	var migratedIDs []string
+	m.mu.Lock()
+	for id, j := range m.jobs {
+		if j.TargetKey == oldKey {
+			j.TargetKey = newKey
+			migratedIDs = append(migratedIDs, id)
+		}
+	}
+	m.mu.Unlock()
+	if len(migratedIDs) == 0 {
+		return 0, nil
+	}
+
+	if err := m.persistLocked(); err != nil {
+		m.mu.Lock()
+		for _, id := range migratedIDs {
+			if j, ok := m.jobs[id]; ok && j.TargetKey == newKey {
+				j.TargetKey = oldKey
+			}
+		}
+		m.mu.Unlock()
+		return 0, err
+	}
+
+	logx.Adapter().Infof("scheduler rebind session: agent=%s old=%s new=%s count=%d",
+		newKey.AgentID, oldKey.SessionID, newKey.SessionID, len(migratedIDs))
+	return len(migratedIDs), nil
+}
+
 func (m *Manager) newJobIDLocked() string {
 	for range 8 {
 		candidate := uuid.NewString()[:8]

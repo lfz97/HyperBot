@@ -53,6 +53,8 @@ func (m *Manager) loadPersistedBindings() {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	bestKey := make(map[peerKey]api.SessionKey)
+	bestUpdated := make(map[peerKey]time.Time)
 	for _, entry := range doc.Bindings {
 		key := (api.SessionKey{
 			AgentID:   entry.AgentID,
@@ -75,6 +77,17 @@ func (m *Manager) loadPersistedBindings() {
 		if chatType == "" {
 			chatType = ChatTypeC2C
 		}
+		pk := peerKey{
+			ChannelID: bc.ch.ID(),
+			ChatType:  chatType,
+			PeerID:    peerID,
+		}
+		if prevKey, exists := bestKey[pk]; exists {
+			if entry.UpdatedAt.Before(bestUpdated[pk]) {
+				continue
+			}
+			delete(m.replyBindings, prevKey)
+		}
 		// 刻意不持久化 ReplyToMsgID：进程重启后触发的主动推送不附带过期的被动回复消息 ID。
 		m.replyBindings[key] = replyBinding{
 			ChannelID:    bc.ch.ID(),
@@ -83,6 +96,9 @@ func (m *Manager) loadPersistedBindings() {
 			ReplyToMsgID: "",
 			UpdatedAt:    entry.UpdatedAt,
 		}
+		m.activeSessions[pk] = key.SessionID
+		bestKey[pk] = key
+		bestUpdated[pk] = entry.UpdatedAt
 	}
 }
 

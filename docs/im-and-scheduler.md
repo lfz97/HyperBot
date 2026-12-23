@@ -61,8 +61,8 @@
 | **连接方式** | 官方 Bot WebSocket（`GoQQBot`） | 零三方依赖 HTTP 长轮询（`getUpdates`），支持 `http`/`https`/`socks5` 代理 |
 | **主动发消息 / 附件** | 动态暴露 `send_message` 工具，支持文本、图片与分片上传文件 | 动态暴露 `send_message` 工具，自动 Markdown → HTML 分片与流式附件上传 |
 | **入站媒体与引用** | 支持图片/附件流式下载及引用消息上下文还原 | 支持 `getFile` 附件下载（自动脱敏 `bot_token`）及引用消息上下文还原 |
-| **会话隔离** | 按 `qq:<app_id>:<user_openid>` 独立会话与记忆 | 按 `telegram:<bot_id>:<user_id>` 独立会话与记忆 |
-| **内置私聊指令** | `/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） |
+| **会话隔离** | 按 `qq:<app_id>:<user_openid>` 独立用户记忆与会话（`/new` 生成 `<channelId>:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务） | 按 `telegram:<bot_id>:<user_id>` 独立用户记忆与会话（`/new` 规则同左） |
+| **内置私聊指令** | `/new`（空闲时开启新会话，保留长期记忆并迁移计划任务）、`/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） |
 
 > 仅绑定了已启用 IM 渠道的会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
 

@@ -12,6 +12,8 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
+
+	"github.com/google/uuid"
 )
 
 func formatHelpText() string {
@@ -93,15 +95,27 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	logx.Adapter().Infof("im inbound: channel=%s peer=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
 		msg.ChannelID, msg.PeerID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
 
+	pk := peerKey{
+		ChannelID: msg.ChannelID,
+		ChatType:  msg.ChatType,
+		PeerID:    msg.PeerID,
+	}
+
+	m.mu.Lock()
+	sessionID := m.activeSessions[pk]
+	sessionCreated := false
+	if sessionID == "" {
+		sessionID = newIMSessionID(msg.ChannelID, msg.PeerID)
+		m.activeSessions[pk] = sessionID
+		sessionCreated = true
+	}
 	key := (api.SessionKey{
 		AgentID:   bc.agentID,
 		UserID:    msg.ChannelID + ":" + msg.SenderID,
-		SessionID: msg.ChannelID + ":" + msg.PeerID,
+		SessionID: sessionID,
 	}).Normalize()
-
-	m.mu.Lock()
 	prev, existed := m.replyBindings[key]
-	routeChanged := !existed ||
+	routeChanged := sessionCreated || !existed ||
 		prev.ChannelID != binding.ChannelID ||
 		prev.ChatType != binding.ChatType ||
 		prev.PeerID != binding.PeerID
@@ -198,6 +212,30 @@ func (m *Manager) handleSlashCommand(
 		return false, ""
 	}
 	switch strings.ToLower(fields[0]) {
+	case "/new":
+		if len(fields) != 1 {
+			m.sendText(ctx, bc.ch, binding, "用法: /new（开启新会话，保留长期记忆）")
+			return true, ""
+		}
+		if m.port.RunState(key).Running {
+			m.sendText(ctx, bc.ch, binding, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
+			return true, ""
+		}
+		newKey, migrated, err := m.rotateSession(key, binding)
+		if err != nil {
+			logx.Adapter().Warnf("im session rotate failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
+			m.sendText(ctx, bc.ch, binding, "开启新会话失败: "+err.Error())
+			return true, ""
+		}
+		logx.Adapter().Infof("im session rotated: channel=%s peer=%s old=%s new=%s migrated_schedules=%d",
+			binding.ChannelID, binding.PeerID, key.SessionID, newKey.SessionID, migrated)
+		if migrated > 0 {
+			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已开启新会话（已同步迁移 %d 个计划任务）。", migrated))
+		} else {
+			m.sendText(ctx, bc.ch, binding, "已开启新会话。")
+		}
+		return true, ""
+
 	case "/help", "/", "/?":
 		if len(fields) != 1 {
 			return false, ""
@@ -235,6 +273,91 @@ func (m *Manager) handleSlashCommand(
 		return true, ""
 	}
 	return false, ""
+}
+
+func newIMSessionID(channelID, peerID string) string {
+	return channelID + ":" + peerID + ":" + shortID(uuid.NewString())
+}
+
+func (m *Manager) rotateSession(oldKey api.SessionKey, binding replyBinding) (api.SessionKey, int, error) {
+	pk := peerKey{
+		ChannelID: binding.ChannelID,
+		ChatType:  binding.ChatType,
+		PeerID:    binding.PeerID,
+	}
+
+	m.mu.Lock()
+	var newSessionID string
+	for {
+		candidate := newIMSessionID(binding.ChannelID, binding.PeerID)
+		if candidate != oldKey.SessionID {
+			newSessionID = candidate
+			break
+		}
+	}
+	newKey := (api.SessionKey{
+		AgentID:   oldKey.AgentID,
+		UserID:    oldKey.UserID,
+		SessionID: newSessionID,
+	}).Normalize()
+	prevSessionID := m.activeSessions[pk]
+	m.activeSessions[pk] = newKey.SessionID
+	// 暂留 oldKey 直至 onSessionRotate 成功，确保过渡期 newKey 已可投递且失败可回滚。
+	m.replyBindings[newKey] = binding
+	m.mu.Unlock()
+
+	var migrated int
+	if m.onSessionRotate != nil {
+		var err error
+		migrated, err = m.onSessionRotate(oldKey, newKey)
+		if err != nil {
+			m.mu.Lock()
+			delete(m.replyBindings, newKey)
+			if prevSessionID == "" {
+				delete(m.activeSessions, pk)
+			} else {
+				m.activeSessions[pk] = prevSessionID
+			}
+			m.mu.Unlock()
+			return api.SessionKey{}, 0, err
+		}
+	}
+
+	removed := make(map[api.SessionKey]replyBinding)
+	m.mu.Lock()
+	for k, b := range m.replyBindings {
+		if k == newKey {
+			continue
+		}
+		if k == oldKey || (b.ChannelID == pk.ChannelID && b.ChatType == pk.ChatType && b.PeerID == pk.PeerID) {
+			removed[k] = b
+			delete(m.replyBindings, k)
+		}
+	}
+	m.mu.Unlock()
+
+	if err := m.persistBindings(); err != nil {
+		m.mu.Lock()
+		delete(m.replyBindings, newKey)
+		for k, b := range removed {
+			m.replyBindings[k] = b
+		}
+		if prevSessionID == "" {
+			delete(m.activeSessions, pk)
+		} else {
+			m.activeSessions[pk] = prevSessionID
+		}
+		m.mu.Unlock()
+		if migrated > 0 && m.onSessionRotate != nil {
+			if _, revErr := m.onSessionRotate(newKey, oldKey); revErr != nil {
+				logx.Adapter().Warnf("im session rotate rollback schedules failed: channel=%s peer=%s err=%v",
+					binding.ChannelID, binding.PeerID, revErr)
+			}
+		}
+		return api.SessionKey{}, 0, err
+	}
+
+	return newKey, migrated, nil
 }
 
 func (m *Manager) channelFetcher(channelID string) AttachmentFetcher {

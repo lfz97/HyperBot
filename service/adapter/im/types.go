@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
+	"HyperBot/service/api"
 )
 
 // ErrPermanentDownload 标识不可重试的入站附件下载错误（例如 4xx 或 Telegram 20 MB 官方下载上限）。
@@ -110,14 +111,15 @@ type Binding struct {
 
 // ManagerOptions 描述构造 IM 运行时适配器 Manager 所需的依赖与配置。
 type ManagerOptions struct {
-	Port         adapter.Port
-	Bindings     []Binding
-	ConfigPath   string
-	InboxDir     string
-	BindingsPath string
-	HTTPClient   *http.Client
-	RetryBase    time.Duration
+	Port            adapter.Port
+	Bindings        []Binding
+	ConfigPath      string
+	InboxDir        string
+	BindingsPath    string
+	HTTPClient      *http.Client
+	RetryBase       time.Duration
 	Now             func() time.Time
+	OnSessionRotate func(oldKey, newKey api.SessionKey) (int, error)
 }
 
 // ParseAllowUsers 将配置中的 allow_users 列表归一化为集合及全量放行标记（"*"）。

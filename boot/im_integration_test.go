@@ -19,6 +19,7 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
+	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
@@ -357,10 +358,12 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 	prompts := make(chan string, 16)
 	modeMu := sync.Mutex{}
 	mode := "fallback"
+	var lastMainSessionID string
 	mainEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
 		prompts <- req.Prompt
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
 		modeMu.Lock()
+		lastMainSessionID = req.SessionID
 		m := mode
 		modeMu.Unlock()
 
@@ -531,7 +534,7 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 
 	// 6. 内置指令：/help, /reload, /stop。
 	ch.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000001", PeerID: "owner-openid", SenderID: "owner-openid", MessageID: "m-help", Text: "/help"})
-	if help := waitOutbound(t, ch); strings.Contains(help.Text, "/new") || !strings.Contains(help.Text, "/stop") || !strings.Contains(help.Text, "/reload") {
+	if help := waitOutbound(t, ch); !strings.Contains(help.Text, "/new") || !strings.Contains(help.Text, "/stop") || !strings.Contains(help.Text, "/reload") {
 		t.Fatalf("help reply = %+v", help)
 	}
 	if _, err := os.Stat(filepath.Join(cfgDir, "im_sessions.json")); !os.IsNotExist(err) {
@@ -559,7 +562,13 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 	if !ok {
 		t.Fatal("gateway_list_agents tool missing")
 	}
-	imKey := api.SessionKey{AgentID: "main", UserID: "qq:102000001:owner-openid", SessionID: "qq:102000001:owner-openid"}
+	modeMu.Lock()
+	imSessionID := lastMainSessionID
+	modeMu.Unlock()
+	if !strings.HasPrefix(imSessionID, "qq:102000001:owner-openid:") {
+		t.Fatalf("imSessionID = %q, want prefix qq:102000001:owner-openid:", imSessionID)
+	}
+	imKey := api.SessionKey{AgentID: "main", UserID: "qq:102000001:owner-openid", SessionID: imSessionID}
 	imInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: imKey.UserID, ID: imKey.SessionID}))
 	imInvCtx := agent.NewInvocationContext(context.Background(), imInv)
 	tuiKey := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "tui-sess"}
@@ -681,7 +690,12 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	})
 
 	qPrompts := make(chan string, 8)
+	var qSessMu sync.Mutex
+	var lastQSessionID string
 	qEng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		qSessMu.Lock()
+		lastQSessionID = req.SessionID
+		qSessMu.Unlock()
 		qPrompts <- req.Prompt
 		if strings.Contains(req.Prompt, "send report") {
 			tl, _ := findTool(qTools["main"], api.SendMessageToolName)
@@ -708,7 +722,13 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	if sent.FilePath != origPath {
 		t.Fatalf("sent outbound = %+v, want %q", sent, origPath)
 	}
-	qKey := api.SessionKey{AgentID: "main", UserID: "qq:origin-ref:u1", SessionID: "qq:origin-ref:u1"}
+	qSessMu.Lock()
+	qSessionID := lastQSessionID
+	qSessMu.Unlock()
+	if !strings.HasPrefix(qSessionID, "qq:origin-ref:u1:") {
+		t.Fatalf("qSessionID = %q, want prefix qq:origin-ref:u1:", qSessionID)
+	}
+	qKey := api.SessionKey{AgentID: "main", UserID: "qq:origin-ref:u1", SessionID: qSessionID}
 	deadline := time.Now().Add(2 * time.Second)
 	for qGW.RunState(qKey).Running && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -717,7 +737,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	qCh.pushInbound(t, im.InboundMessage{
 		ChannelID: "qq:origin-ref", PeerID: "u1", SenderID: "u1", MessageID: "m-q-orig", Text: "/goal check report",
 		Quote: &im.InboundQuote{
-			RefID: "ref-media-1",
+			RefID:       "ref-media-1",
 			Attachments: []im.InboundAttachment{{URL: "http://att.local/report.txt", Filename: "report.txt", ContentType: "text/plain"}},
 		},
 	})
@@ -727,7 +747,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 		t.Fatalf("origin pointer quote hits=%d prompt=%q", hits.Load(), qPrompt1)
 	}
 	qEng.mu.Lock()
-	goalObj := qEng.goals["qq:origin-ref:u1|qq:origin-ref:u1"]
+	goalObj := qEng.goals["qq:origin-ref:u1|"+qSessionID]
 	qEng.mu.Unlock()
 	if goalObj != "check report" {
 		t.Fatalf("goal = %q, want check report", goalObj)
@@ -738,7 +758,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	qCh.pushInbound(t, im.InboundMessage{
 		ChannelID: "qq:origin-ref", PeerID: "u1", SenderID: "u1", MessageID: "m-q-del", Text: "recheck",
 		Quote: &im.InboundQuote{
-			RefID: "ref-media-1",
+			RefID:       "ref-media-1",
 			Attachments: []im.InboundAttachment{{URL: "http://att.local/report.txt", Filename: "report.txt", ContentType: "text/plain"}},
 		},
 	})
@@ -1015,5 +1035,173 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 	if !sawTUI {
 		t.Fatalf("expected tui-user events in SSE stream, got %+v", rawEvents)
+	}
+}
+
+func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
+	eng := newStubGatewayEngine()
+	gw, _, cfgPath, inboxDir, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": eng})
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	setNow := func(next time.Time) {
+		clockMu.Lock()
+		now = next
+		clockMu.Unlock()
+	}
+
+	schedPath := filepath.Join(t.TempDir(), scheduler.DefaultSchedulesFile)
+	schedMgr, err := scheduler.NewManager(scheduler.Options{
+		Port:            gw,
+		StorePath:       schedPath,
+		TickInterval:    10 * time.Millisecond,
+		MinCronInterval: time.Minute,
+		SubmitRetryBase: 10 * time.Millisecond,
+		Now:             getNow,
+	})
+	if err != nil {
+		t.Fatalf("scheduler.NewManager: %v", err)
+	}
+	gw.SetScheduleService(schedMgr)
+
+	ch := newFakeIMChannel("qq:102000777")
+	imMgr, err := im.NewManager(im.ManagerOptions{
+		Port:            gw,
+		Bindings:        []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-1"}}},
+		ConfigPath:      cfgPath,
+		InboxDir:        inboxDir,
+		OnSessionRotate: schedMgr.RebindSession,
+	})
+	if err != nil {
+		t.Fatalf("im.NewManager: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- adapter.RunAll(ctx, imMgr, schedMgr)
+	}()
+	defer func() {
+		cancel()
+		if err := <-runDone; err != nil {
+			t.Errorf("RunAll exit error: %v", err)
+		}
+	}()
+
+	var (
+		modeMu sync.Mutex
+		mode   = "reply"
+		turns  = make(chan engine.TurnRequest, 8)
+	)
+	eng.runHandler = func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		turns <- req
+		modeMu.Lock()
+		m := mode
+		modeMu.Unlock()
+		if m == "block" {
+			<-ctx.Done()
+			return engine.TurnOutcomeCancelled
+		}
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "echo:" + req.SessionID},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+
+	// 1. 首次入站建立老会话。
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000777", PeerID: "owner-1", SenderID: "owner-1", MessageID: "m1", Text: "hello",
+	})
+	firstTurn := <-turns
+	_ = waitOutbound(t, ch)
+	oldKey := api.SessionKey{AgentID: "main", UserID: firstTurn.UserID, SessionID: firstTurn.SessionID}
+
+	// 2. 在老会话上创建一条一次性计划任务（5 分钟后触发）。
+	name := "ping-later"
+	runAfter := "5m"
+	prompt := "scheduled check"
+	job, err := schedMgr.Upsert(api.SchedulePatch{
+		AgentID:   "main",
+		TargetKey: oldKey,
+		Name:      &name,
+		RunAfter:  &runAfter,
+		Prompt:    &prompt,
+	})
+	if err != nil {
+		t.Fatalf("schedMgr.Upsert: %v", err)
+	}
+
+	// 3. 启动阻塞轮次 -> 发 /new 应被拒绝并提示先 /stop。
+	modeMu.Lock()
+	mode = "block"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000777", PeerID: "owner-1", SenderID: "owner-1", MessageID: "m-blk", Text: "hold",
+	})
+	<-turns
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000777", PeerID: "owner-1", SenderID: "owner-1", MessageID: "m-new-busy", Text: "/new",
+	})
+	if reply := waitOutbound(t, ch); !strings.Contains(reply.Text, "/stop") {
+		t.Fatalf("busy /new reply = %+v, want /stop hint", reply)
+	}
+
+	// 4. 发 /stop 并等待旧轮次退出空闲。
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000777", PeerID: "owner-1", SenderID: "owner-1", MessageID: "m-stop", Text: "/stop",
+	})
+	if reply := waitOutbound(t, ch); !strings.Contains(reply.Text, "中断") {
+		t.Fatalf("/stop reply = %+v", reply)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for gw.RunState(oldKey).Running && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if gw.RunState(oldKey).Running {
+		t.Fatal("old session still running after /stop")
+	}
+
+	// 5. 空闲发 /new -> 切换会话并迁移 1 个计划任务。
+	modeMu.Lock()
+	mode = "reply"
+	modeMu.Unlock()
+	ch.pushInbound(t, im.InboundMessage{
+		ChannelID: "qq:102000777", PeerID: "owner-1", SenderID: "owner-1", MessageID: "m-new", Text: "/new",
+	})
+	newReply := waitOutbound(t, ch)
+	if !strings.Contains(newReply.Text, "已开启新会话") || !strings.Contains(newReply.Text, "1 个计划任务") {
+		t.Fatalf("idle /new reply = %+v", newReply)
+	}
+
+	jobs := schedMgr.List("main")
+	if len(jobs) != 1 || jobs[0].ID != job.ID {
+		t.Fatalf("unexpected jobs after /new: %+v", jobs)
+	}
+	newKey := jobs[0].TargetKey
+	if newKey.SessionID == oldKey.SessionID || newKey.UserID != oldKey.UserID || newKey.AgentID != oldKey.AgentID {
+		t.Fatalf("migrated TargetKey = %+v, old = %+v", newKey, oldKey)
+	}
+
+	// 6. 推进时钟触发计划任务，确认投递进新会话并成功推回 IM。
+	setNow(now.Add(6 * time.Minute))
+	select {
+	case schedTurn := <-turns:
+		if schedTurn.SessionID != newKey.SessionID || schedTurn.UserID != newKey.UserID {
+			t.Fatalf("scheduled turn routed to (%q, %q), want (%q, %q)",
+				schedTurn.UserID, schedTurn.SessionID, newKey.UserID, newKey.SessionID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for migrated scheduled turn")
+	}
+	pushed := waitOutbound(t, ch)
+	if pushed.Text != "echo:"+newKey.SessionID {
+		t.Fatalf("scheduled IM push = %+v, want echo:%s", pushed, newKey.SessionID)
 	}
 }

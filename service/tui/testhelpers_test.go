@@ -207,11 +207,88 @@ type fakeSaveIMCall struct {
 	isNew   bool
 }
 
+func defaultTestQQIMTypeSpec() api.IMTypeSpec {
+	return api.IMTypeSpec{
+		Type:          api.IMPlatformQQ,
+		DisplayName:   "QQ Bot",
+		SenderIDLabel: "user_openid",
+		Fields: []api.IMFieldSpec{
+			{
+				Key:         api.IMFieldAppID,
+				Label:       "App ID",
+				Placeholder: "e.g. 102000001",
+				Prompt:      "QQ App ID",
+				Required:    true,
+			},
+			{
+				Key:         api.IMFieldAppSecret,
+				Label:       "App Secret",
+				Placeholder: "secret or ${QQBOT_APP_SECRET}",
+				Prompt:      "QQ App Secret (literal or ${ENV_VAR})",
+				Required:    true,
+				Secret:      true,
+			},
+			{
+				Key:         api.IMFieldAllowUsers,
+				Label:       "Allow Users",
+				Placeholder: "openid1, openid2 (empty=reply openid, *=all)",
+				Prompt:      "Allow users (comma-separated IDs, or * for all)",
+				Default:     "*",
+				AppendPaste: true,
+			},
+			{
+				Key:     api.IMFieldEnabled,
+				Label:   "Enabled",
+				Choices: []string{"true", "false"},
+				Default: "true",
+			},
+		},
+	}
+}
+
+func defaultTestTelegramIMTypeSpec() api.IMTypeSpec {
+	return api.IMTypeSpec{
+		Type:          api.IMPlatformTelegram,
+		DisplayName:   "Telegram",
+		SenderIDLabel: "user_id",
+		Fields: []api.IMFieldSpec{
+			{
+				Key:         api.IMFieldBotToken,
+				Label:       "Bot Token",
+				Placeholder: "123456:ABC... or ${TELEGRAM_BOT_TOKEN}",
+				Prompt:      "Telegram Bot Token (<bot_id>:<secret> or ${ENV_VAR})",
+				Required:    true,
+				Secret:      true,
+			},
+			{
+				Key:         api.IMFieldProxy,
+				Label:       "Proxy",
+				Placeholder: "optional: http:// or socks5:// (empty=env)",
+				Prompt:      "Proxy URL (optional, e.g. http://127.0.0.1:7890)",
+			},
+			{
+				Key:         api.IMFieldAllowUsers,
+				Label:       "Allow Users",
+				Placeholder: "user_id1, user_id2 (empty=reply id, *=all)",
+				Prompt:      "Allow users (comma-separated IDs, or * for all)",
+				Default:     "*",
+				AppendPaste: true,
+			},
+			{
+				Key:     api.IMFieldEnabled,
+				Label:   "Enabled",
+				Choices: []string{"true", "false"},
+				Default: "true",
+			},
+		},
+	}
+}
+
 func (f *fakeView) IMTypes() []api.IMTypeSpec {
 	if f.imTypes != nil {
 		return append([]api.IMTypeSpec(nil), f.imTypes...)
 	}
-	return []api.IMTypeSpec{{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"}}
+	return []api.IMTypeSpec{defaultTestQQIMTypeSpec()}
 }
 func (f *fakeView) IMChannels(agentID string) []api.IMChannelSummary {
 	if f.imChannels != nil {

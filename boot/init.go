@@ -348,20 +348,34 @@ func promptInitContextWindow(p *initPrompter, def string) (string, error) {
 }
 
 func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetAgent string) error {
+	types := adapterStore.IMTypes()
+	if len(types) == 0 {
+		return fmt.Errorf("no IM platform types registered")
+	}
+	typeNames := make([]string, len(types))
+	specByType := make(map[string]api.IMTypeSpec, len(types))
+	for i, spec := range types {
+		typeNames[i] = spec.Type
+		specByType[spec.Type] = spec
+	}
+	platformPrompt := fmt.Sprintf("Platform (%s)", strings.Join(typeNames, " / "))
+	platformChoices := strings.Join(typeNames, " or ")
+
 	fmt.Fprintf(p.out, "IM channel configuration (binding to agent %q):\n", targetAgent)
 	for {
-		var platform string
+		var selectedSpec api.IMTypeSpec
 		for {
-			val, err := p.promptDefault("Platform (qq / telegram)", api.IMPlatformQQ)
+			val, err := p.promptDefault(platformPrompt, types[0].Type)
 			if err != nil {
 				return err
 			}
 			val = strings.ToLower(strings.TrimSpace(val))
-			if val != api.IMPlatformQQ && val != api.IMPlatformTelegram {
-				fmt.Fprintf(p.out, "  Unsupported platform %q (choose qq or telegram).\n", val)
+			spec, ok := specByType[val]
+			if !ok {
+				fmt.Fprintf(p.out, "  Unsupported platform %q (choose %s).\n", val, platformChoices)
 				continue
 			}
-			platform = val
+			selectedSpec = spec
 			break
 		}
 
@@ -371,39 +385,38 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 		}
 
 		vals := map[string]string{
-			api.IMFieldType:    platform,
+			api.IMFieldType:    selectedSpec.Type,
 			api.IMFieldEnabled: "true",
 		}
-		switch platform {
-		case api.IMPlatformQQ:
-			appID, err := p.promptRequired("QQ App ID")
+		for _, field := range selectedSpec.Fields {
+			if field.Key == api.IMFieldEnabled {
+				continue
+			}
+			promptLabel := strings.TrimSpace(field.Prompt)
+			if promptLabel == "" {
+				promptLabel = strings.TrimSpace(field.Label)
+			}
+			if promptLabel == "" {
+				promptLabel = field.Key
+			}
+			var val string
+			switch {
+			case field.Key == api.IMFieldAllowUsers:
+				def := field.Default
+				if def == "" {
+					def = "*"
+				}
+				val, err = p.promptDefault(promptLabel, def)
+			case field.Required:
+				val, err = p.promptRequired(promptLabel)
+			default:
+				val, err = p.promptOptionalDefault(promptLabel, field.Default)
+			}
 			if err != nil {
 				return err
 			}
-			appSecret, err := p.promptRequired("QQ App Secret (literal or ${ENV_VAR})")
-			if err != nil {
-				return err
-			}
-			vals[api.IMFieldAppID] = appID
-			vals[api.IMFieldAppSecret] = appSecret
-		case api.IMPlatformTelegram:
-			botToken, err := p.promptRequired("Telegram Bot Token (<bot_id>:<secret> or ${ENV_VAR})")
-			if err != nil {
-				return err
-			}
-			proxy, err := p.promptOptionalDefault("Proxy URL (optional, e.g. http://127.0.0.1:7890)", "")
-			if err != nil {
-				return err
-			}
-			vals[api.IMFieldBotToken] = botToken
-			vals[api.IMFieldProxy] = proxy
+			vals[field.Key] = val
 		}
-
-		allowUsers, err := p.promptDefault("Allow users (comma-separated IDs, or * for all)", "*")
-		if err != nil {
-			return err
-		}
-		vals[api.IMFieldAllowUsers] = allowUsers
 
 		_, savedName, _, err := adapterStore.SaveIMChannelDetail(targetAgent, chName, vals, true)
 		if err != nil {
@@ -417,7 +430,7 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 			}
 			continue
 		}
-		fmt.Fprintf(p.out, "  Saved IM channel %q (%s) bound to agent %q.\n", savedName, platform, targetAgent)
+		fmt.Fprintf(p.out, "  Saved IM channel %q (%s) bound to agent %q.\n", savedName, selectedSpec.Type, targetAgent)
 		return nil
 	}
 }

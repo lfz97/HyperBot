@@ -39,19 +39,20 @@ type configFieldSpec struct {
 	label       string
 	placeholder string
 	choices     []string
+	appendPaste bool
 }
 
-var presetFieldSpec = configFieldSpec{api.ModelFieldPreset, "Preset", "e.g. claude", nil}
+var presetFieldSpec = configFieldSpec{api.ModelFieldPreset, "Preset", "e.g. claude", nil, false}
 
 // configFieldSpecs 定义模型核心配置表单字段及 Tab 焦点顺序。
 var configFieldSpecs = []configFieldSpec{
-	{api.ModelFieldModel, "Model", "deepseek-reasoner", nil},
-	{api.ModelFieldBaseURL, "Base URL", "https://api.deepseek.com", nil},
-	{api.ModelFieldAPIKey, "API Key", "sk-...", nil},
-	{api.ModelFieldAPIType, "API Type", "", []string{"openai", "anthropic"}},
-	{api.ModelFieldContextWindow, "Context Window", "1000000", nil},
-	{api.ModelFieldReasoningEffort, "Reasoning", "low/medium/high/xhigh/max (empty to omit)", nil},
-	{api.ModelFieldVision, "Vision", "", []string{"false", "true"}},
+	{api.ModelFieldModel, "Model", "deepseek-reasoner", nil, false},
+	{api.ModelFieldBaseURL, "Base URL", "https://api.deepseek.com", nil, false},
+	{api.ModelFieldAPIKey, "API Key", "sk-...", nil, false},
+	{api.ModelFieldAPIType, "API Type", "", []string{"openai", "anthropic"}, false},
+	{api.ModelFieldContextWindow, "Context Window", "1000000", nil, false},
+	{api.ModelFieldReasoningEffort, "Reasoning", "low/medium/high/xhigh/max (empty to omit)", nil, false},
+	{api.ModelFieldVision, "Vision", "", []string{"false", "true"}, false},
 }
 
 // configField 表示单个配置项（文本输入或二选一）。
@@ -62,10 +63,17 @@ type configField struct {
 	input       textinput.Model
 	choices     []string
 	choiceIdx   int
+	appendPaste bool
 }
 
 func newConfigField(spec configFieldSpec) *configField {
-	f := &configField{key: spec.key, label: spec.label, placeholder: spec.placeholder, choices: spec.choices}
+	f := &configField{
+		key:         spec.key,
+		label:       spec.label,
+		placeholder: spec.placeholder,
+		choices:     spec.choices,
+		appendPaste: spec.appendPaste,
+	}
 	if !f.isChoice() {
 		f.input = newModalTextInput(configCharLimit)
 	}

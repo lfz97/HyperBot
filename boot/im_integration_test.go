@@ -565,10 +565,10 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 	modeMu.Lock()
 	imSessionID := lastMainSessionID
 	modeMu.Unlock()
-	if !strings.HasPrefix(imSessionID, "qq:102000001:owner-openid:") {
-		t.Fatalf("imSessionID = %q, want prefix qq:102000001:owner-openid:", imSessionID)
+	if !strings.HasPrefix(imSessionID, "qq:102000001:c2c:owner-openid:") {
+		t.Fatalf("imSessionID = %q, want prefix qq:102000001:c2c:owner-openid:", imSessionID)
 	}
-	imKey := api.SessionKey{AgentID: "main", UserID: "qq:102000001:owner-openid", SessionID: imSessionID}
+	imKey := api.SessionKey{AgentID: "main", UserID: "qq:102000001:c2c:owner-openid", SessionID: imSessionID}
 	imInv := agent.NewInvocation(agent.WithInvocationSession(&session.Session{UserID: imKey.UserID, ID: imKey.SessionID}))
 	imInvCtx := agent.NewInvocationContext(context.Background(), imInv)
 	tuiKey := api.SessionKey{AgentID: "main", UserID: "tui-user", SessionID: "tui-sess"}
@@ -725,10 +725,10 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	qSessMu.Lock()
 	qSessionID := lastQSessionID
 	qSessMu.Unlock()
-	if !strings.HasPrefix(qSessionID, "qq:origin-ref:u1:") {
-		t.Fatalf("qSessionID = %q, want prefix qq:origin-ref:u1:", qSessionID)
+	if !strings.HasPrefix(qSessionID, "qq:origin-ref:c2c:u1:") {
+		t.Fatalf("qSessionID = %q, want prefix qq:origin-ref:c2c:u1:", qSessionID)
 	}
-	qKey := api.SessionKey{AgentID: "main", UserID: "qq:origin-ref:u1", SessionID: qSessionID}
+	qKey := api.SessionKey{AgentID: "main", UserID: "qq:origin-ref:c2c:u1", SessionID: qSessionID}
 	deadline := time.Now().Add(2 * time.Second)
 	for qGW.RunState(qKey).Running && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -747,7 +747,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 		t.Fatalf("origin pointer quote hits=%d prompt=%q", hits.Load(), qPrompt1)
 	}
 	qEng.mu.Lock()
-	goalObj := qEng.goals["qq:origin-ref:u1|"+qSessionID]
+	goalObj := qEng.goals["qq:origin-ref:c2c:u1|"+qSessionID]
 	qEng.mu.Unlock()
 	if goalObj != "check report" {
 		t.Fatalf("goal = %q, want check report", goalObj)

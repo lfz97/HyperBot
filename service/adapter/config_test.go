@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,7 +64,7 @@ func TestHTTPConfigEnsurePersistenceAndTokenResolution(t *testing.T) {
 		t.Fatalf("partial HTTPConfig = %+v", partial)
 	}
 	snap := partialStore.Snapshot()
-	if snap.IM == nil || snap.IM.Bindings["main"] != "qq-main" || snap.IM.Channels["qq-main"].AppID != "102000001" {
+	if snap.IM == nil || snap.IM.Bindings["main"] != "qq-main" || snap.IM.Channels["qq-main"].Option(api.IMFieldAppID) != "102000001" {
 		t.Fatalf("EnsureHTTPConfig must preserve im section: %+v", snap)
 	}
 	partialAgain, err := partialStore.EnsureHTTPConfig()
@@ -134,7 +135,7 @@ func TestIMConfigValidationResolveSecretAndParseAllowUsers(t *testing.T) {
 		t.Fatalf("im config = %+v", cfg.IM)
 	}
 	ch := cfg.IM.Channels["qq-main"]
-	if ch.Type != api.IMPlatformQQ || ch.AppID != "102000001" || ch.AppSecret != "${TEST_QQ_SECRET}" {
+	if ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "102000001" || ch.Option(api.IMFieldAppSecret) != "${TEST_QQ_SECRET}" {
 		t.Fatalf("unexpected normalized channel = %+v", ch)
 	}
 	if !reflect.DeepEqual(ch.AllowUsers, []string{"user-a", "user-b"}) {
@@ -153,29 +154,30 @@ func TestIMConfigValidationResolveSecretAndParseAllowUsers(t *testing.T) {
 		t.Fatalf("ParseIMAllowUsers = %+v", parsedAllow)
 	}
 
-	// Clone 必须深拷贝 AllowUsers 与 Bindings
+	// Clone 必须深拷贝 AllowUsers、Options 与 Bindings
 	cloned := cfg.Clone()
 	clonedCh := cloned.IM.Channels["qq-main"]
 	clonedCh.AllowUsers[0] = "mutated"
+	clonedCh.Options[api.IMFieldAppID] = "mutated"
 	cloned.IM.Bindings["main"] = "mutated"
-	if cfg.IM.Channels["qq-main"].AllowUsers[0] != "user-a" || cfg.IM.Bindings["main"] != "qq-main" {
-		t.Fatal("Clone must deep-copy channels AllowUsers and bindings")
+	if cfg.IM.Channels["qq-main"].AllowUsers[0] != "user-a" || cfg.IM.Channels["qq-main"].Option(api.IMFieldAppID) != "102000001" || cfg.IM.Bindings["main"] != "qq-main" {
+		t.Fatal("Clone must deep-copy channels AllowUsers, Options, and bindings")
 	}
 
 	// 验证 RuntimeID 与 DisplayAccount
-	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: " 102000001 "}).RuntimeID(); got != "qq:102000001" {
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, Options: map[string]string{api.IMFieldAppID: " 102000001 "}}).RuntimeID(); got != "qq:102000001" {
 		t.Fatalf("QQ RuntimeID = %q", got)
 	}
-	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: "   "}).RuntimeID(); got != "" {
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, Options: map[string]string{api.IMFieldAppID: "   "}}).RuntimeID(); got != "" {
 		t.Fatalf("empty QQ RuntimeID = %q", got)
 	}
-	if got := (IMChannelConfig{Type: "irc", AppID: "x"}).RuntimeID(); got != "" {
+	if got := (IMChannelConfig{Type: "irc", Options: map[string]string{api.IMFieldAppID: "x"}}).RuntimeID(); got != "" {
 		t.Fatalf("unsupported type RuntimeID = %q", got)
 	}
-	if got := (IMChannelConfig{Type: api.IMPlatformQQ, AppID: " 102000001 "}).DisplayAccount(); got != "102000001" {
+	if got := (IMChannelConfig{Type: api.IMPlatformQQ, Options: map[string]string{api.IMFieldAppID: " 102000001 "}}).DisplayAccount(); got != "102000001" {
 		t.Fatalf("QQ DisplayAccount = %q", got)
 	}
-	if got := (IMChannelConfig{Type: "irc", AppID: "x"}).DisplayAccount(); got != "" {
+	if got := (IMChannelConfig{Type: "irc", Options: map[string]string{api.IMFieldAppID: "x"}}).DisplayAccount(); got != "" {
 		t.Fatalf("unsupported type DisplayAccount = %q", got)
 	}
 
@@ -191,21 +193,25 @@ func TestIMConfigValidationResolveSecretAndParseAllowUsers(t *testing.T) {
 			c.IM.Channels["other"] = IMChannelConfig{Type: "irc", Enabled: false}
 		}},
 		{"duplicate app_id", func(c *AdapterConfig) {
-			c.IM.Channels["qq-dup"] = IMChannelConfig{Type: "qq", Enabled: true, AppID: "102000001", AppSecret: "sec-2"}
+			c.IM.Channels["qq-dup"] = IMChannelConfig{
+				Type:    "qq",
+				Enabled: true,
+				Options: map[string]string{api.IMFieldAppID: "102000001", api.IMFieldAppSecret: "sec-2"},
+			}
 		}},
 		{"app_id whitespace", func(c *AdapterConfig) {
 			x := c.IM.Channels["qq-main"]
-			x.AppID = "102 001"
+			x.SetOption(api.IMFieldAppID, "102 001")
 			c.IM.Channels["qq-main"] = x
 		}},
 		{"enabled missing app_id", func(c *AdapterConfig) {
 			x := c.IM.Channels["qq-main"]
-			x.AppID = ""
+			x.SetOption(api.IMFieldAppID, "")
 			c.IM.Channels["qq-main"] = x
 		}},
 		{"enabled missing app_secret", func(c *AdapterConfig) {
 			x := c.IM.Channels["qq-main"]
-			x.AppSecret = ""
+			x.SetOption(api.IMFieldAppSecret, "")
 			c.IM.Channels["qq-main"] = x
 		}},
 		{"binding invalid agent id", func(c *AdapterConfig) {
@@ -372,15 +378,15 @@ func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
 func TestTelegramIMChannelConfigAndCRUD(t *testing.T) {
 	t.Setenv("TEST_TG_ENV_TOKEN", "777888999:env-secret-value")
 
-	lit := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "123456:secret-part"}
+	lit := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "123456:secret-part"}}
 	if lit.RuntimeID() != "telegram:123456" || lit.DisplayAccount() != "123456" {
 		t.Fatalf("literal TG identity = (%q, %q)", lit.RuntimeID(), lit.DisplayAccount())
 	}
-	envSet := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "${TEST_TG_ENV_TOKEN}"}
+	envSet := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${TEST_TG_ENV_TOKEN}"}}
 	if envSet.RuntimeID() != "telegram:777888999" || envSet.DisplayAccount() != "777888999" {
 		t.Fatalf("env-set TG identity = (%q, %q)", envSet.RuntimeID(), envSet.DisplayAccount())
 	}
-	envMiss := IMChannelConfig{Type: api.IMPlatformTelegram, BotToken: "${MISSING_TG_ENV_TOKEN}"}
+	envMiss := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${MISSING_TG_ENV_TOKEN}"}}
 	if envMiss.RuntimeID() != "" || envMiss.DisplayAccount() != "${MISSING_TG_ENV_TOKEN}" {
 		t.Fatalf("env-miss TG identity = (%q, %q)", envMiss.RuntimeID(), envMiss.DisplayAccount())
 	}
@@ -467,20 +473,22 @@ func TestComponentNormalizeAndValidate(t *testing.T) {
 
 	// 2. IMChannelConfig 独立 Normalize & Validate（含未调用 Normalize 直接 Validate 的场景）。
 	ch := IMChannelConfig{
-		Type:       " QQ ",
-		Enabled:    true,
-		AppID:      " 102000001 ",
-		AppSecret:  " sec ",
+		Type:    " QQ ",
+		Enabled: true,
+		Options: map[string]string{
+			api.IMFieldAppID:     " 102000001 ",
+			api.IMFieldAppSecret: " sec ",
+		},
 		AllowUsers: []string{" u1 ", "", "  ", "u2"},
 	}
 	if err := ch.Validate(); err != nil {
 		t.Fatalf("IMChannelConfig.Validate before Normalize: %v", err)
 	}
 	ch.Normalize()
-	if ch.Type != api.IMPlatformQQ || ch.AppID != "102000001" || ch.AppSecret != "sec" || !reflect.DeepEqual(ch.AllowUsers, []string{"u1", "u2"}) {
+	if ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "102000001" || ch.Option(api.IMFieldAppSecret) != "sec" || !reflect.DeepEqual(ch.AllowUsers, []string{"u1", "u2"}) {
 		t.Fatalf("IMChannelConfig.Normalize = %+v", ch)
 	}
-	if err := (IMChannelConfig{Type: "telegram", Enabled: true, BotToken: "bad"}).Validate(); err == nil {
+	if err := (IMChannelConfig{Type: "telegram", Enabled: true, Options: map[string]string{api.IMFieldBotToken: "bad"}}).Validate(); err == nil {
 		t.Fatal("expected invalid telegram bot_token to fail")
 	}
 
@@ -491,7 +499,12 @@ func TestComponentNormalizeAndValidate(t *testing.T) {
 	}
 	imCfg := &IMConfig{
 		Channels: map[string]IMChannelConfig{
-			"qq-main": {Type: " QQ ", Enabled: true, AppID: " 102000001 ", AppSecret: " sec ", AllowUsers: []string{" u1 "}},
+			"qq-main": {
+				Type:    " QQ ",
+				Enabled: true,
+				Options: map[string]string{api.IMFieldAppID: " 102000001 ", api.IMFieldAppSecret: " sec "},
+				AllowUsers: []string{" u1 "},
+			},
 		},
 		Bindings: map[string]string{"main": " qq-main "},
 	}
@@ -503,5 +516,173 @@ func TestComponentNormalizeAndValidate(t *testing.T) {
 	imCopy.Bindings["main"] = "mutated"
 	if imCfg.Bindings["main"] != "qq-main" {
 		t.Fatal("IMConfig.Clone must deep-copy bindings")
+	}
+}
+
+func TestIMChannelJSONFlatAndNestedOptions(t *testing.T) {
+	// 1. MarshalJSON 扁平展开、保留 enabled:false、忽略空值与保留键。
+	ch := IMChannelConfig{
+		Type:    api.IMPlatformQQ,
+		Enabled: false,
+		Options: map[string]string{
+			api.IMFieldAppID:     "102000001",
+			api.IMFieldAppSecret: "sec-1",
+			"empty":              "   ",
+			"type":               "hijack",
+			"enabled":            "true",
+			"allow_users":        "hijack",
+			"options":            "hijack",
+		},
+	}
+	encoded, err := json.Marshal(ch)
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	want := `{"type":"qq","enabled":false,"app_id":"102000001","app_secret":"sec-1"}`
+	if string(encoded) != want {
+		t.Fatalf("MarshalJSON = %s, want %s", encoded, want)
+	}
+
+	// 2. UnmarshalJSON 同时兼容嵌套 options 与扁平键，且顶层扁平键优先。
+	var mixed IMChannelConfig
+	mixedRaw := `{
+		"type": "telegram",
+		"enabled": true,
+		"bot_token": "123456:top",
+		"options": {
+			"bot_token": "123456:nested",
+			"proxy": "http://127.0.0.1:7890",
+			"empty": ""
+		},
+		"allow_users": ["42"]
+	}`
+	if err := json.Unmarshal([]byte(mixedRaw), &mixed); err != nil {
+		t.Fatalf("UnmarshalJSON(mixed): %v", err)
+	}
+	if mixed.Option(api.IMFieldBotToken) != "123456:top" || mixed.Option(api.IMFieldProxy) != "http://127.0.0.1:7890" {
+		t.Fatalf("unexpected mixed unmarshal options: %+v", mixed.Options)
+	}
+	if _, hasEmpty := mixed.Options["empty"]; hasEmpty {
+		t.Fatalf("empty option must be omitted: %+v", mixed.Options)
+	}
+
+	// 3. 非字符串扩展字段报错。
+	var bad IMChannelConfig
+	if err := json.Unmarshal([]byte(`{"type":"qq","enabled":true,"app_id":12345}`), &bad); err == nil {
+		t.Fatal("expected non-string extra field error")
+	}
+}
+
+func TestIMPlatformRegistryThirdPlatform(t *testing.T) {
+	reg := NewIMPlatformRegistry()
+	if err := reg.Register(IMPlatformDriver{}); err == nil {
+		t.Fatal("empty platform type must fail registration")
+	}
+	err := reg.Register(IMPlatformDriver{
+		Type:          "dingtalk",
+		DisplayName:   "DingTalk",
+		SenderIDLabel: "staff_id",
+		NamePrefix:    "dt",
+		PlatformFields: []api.IMFieldSpec{
+			{Key: "client_id", Label: "Client ID", Required: true},
+			{Key: "client_secret", Label: "Client Secret", Required: true, Secret: true},
+		},
+		ValidateOptions: func(opts map[string]string, enabled bool) error {
+			if enabled && strings.TrimSpace(opts["client_id"]) == "" {
+				return os.ErrInvalid
+			}
+			return nil
+		},
+		RuntimeAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["client_id"]) },
+		DisplayAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["client_id"]) },
+	})
+	if err != nil {
+		t.Fatalf("Register dingtalk: %v", err)
+	}
+	drv, ok := reg.Lookup(" DINGTALK ")
+	if !ok {
+		t.Fatal("expected case-insensitive lookup hit for dingtalk")
+	}
+	spec := drv.TypeSpec()
+	if spec.Type != "dingtalk" || spec.SenderIDLabel != "staff_id" || len(spec.Fields) != 4 {
+		t.Fatalf("unexpected dingtalk TypeSpec: %+v", spec)
+	}
+	if err := drv.ValidateOptions(map[string]string{}, true); err == nil {
+		t.Fatal("expected dingtalk validation failure when client_id missing")
+	}
+	if drv.RuntimeAccount(map[string]string{"client_id": "ding-1"}) != "ding-1" {
+		t.Fatal("unexpected dingtalk RuntimeAccount")
+	}
+	if _, exists := LookupIMPlatform("dingtalk"); exists {
+		t.Fatal("isolated registry must not pollute global default registry")
+	}
+}
+
+func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	raw := `{
+  "http": {"addr": "127.0.0.1:18789", "token": "tok-1"},
+  "im": {
+    "channels": {
+      "qq-shared": {"type": "qq", "enabled": true, "app_id": "102000001", "app_secret": "sec-1"}
+    },
+    "routes": [
+      {"channel": " qq-shared ", "chat_type": " GROUP ", "peer_id": " grp-1 ", "agent_id": " ops "}
+    ]
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigRaw(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfigRaw: %v", err)
+	}
+	if len(cfg.IM.Routes) != 1 || cfg.IM.Routes[0] != (IMRouteConfig{Channel: "qq-shared", ChatType: "group", PeerID: "grp-1", AgentID: "ops"}) {
+		t.Fatalf("unexpected normalized route: %+v", cfg.IM.Routes)
+	}
+	cloned := cfg.Clone()
+	cloned.IM.Routes[0].AgentID = "mutated"
+	if cfg.IM.Routes[0].AgentID != "ops" {
+		t.Fatal("Clone must deep-copy IMConfig.Routes")
+	}
+
+	for _, badRoute := range []IMRouteConfig{
+		{Channel: "missing", AgentID: "ops"},
+		{Channel: "qq-shared", AgentID: "../bad"},
+		{Channel: "qq-shared", ChatType: "channel", AgentID: "ops"},
+		{Channel: "qq-shared", PeerID: "grp-1", AgentID: "ops"},
+	} {
+		bad := cfg.Clone()
+		bad.IM.Routes = []IMRouteConfig{badRoute}
+		if err := bad.Validate(); err == nil {
+			t.Fatalf("expected route validation error for %+v", badRoute)
+		}
+	}
+	conflict := cfg.Clone()
+	conflict.IM.Routes = append(conflict.IM.Routes, IMRouteConfig{Channel: "qq-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
+	if err := conflict.Validate(); err == nil {
+		t.Fatal("expected conflicting route selector validation error")
+	}
+	bindingConflict := cfg.Clone()
+	bindingConflict.IM.Bindings = map[string]string{"main": "qq-shared"}
+	bindingConflict.IM.Routes = []IMRouteConfig{{Channel: "qq-shared", AgentID: "ops"}}
+	if err := bindingConflict.Validate(); err == nil || !strings.Contains(err.Error(), "conflicts with im.bindings") {
+		t.Fatalf("expected default route vs bindings conflict error, got %v", err)
+	}
+	groupOverride := cfg.Clone()
+	groupOverride.IM.Bindings = map[string]string{"main": "qq-shared"}
+	groupOverride.IM.Routes = []IMRouteConfig{{Channel: "qq-shared", ChatType: "group", AgentID: "ops"}}
+	if err := groupOverride.Validate(); err != nil {
+		t.Fatalf("group override on bound channel must be allowed, got %v", err)
+	}
+
+	// ConfigStore.DeleteIMChannel 拒绝删除被 im.routes 引用的渠道。
+	store := NewConfigStore(StoreOptions{
+		ConfigPath: cfgPath,
+		HasAgent:   func(id string) bool { return id == "main" || id == "ops" },
+	})
+	if err := store.DeleteIMChannel("qq-shared"); err == nil || !strings.Contains(err.Error(), "im.routes") {
+		t.Fatalf("expected delete guard for im.routes, got %v", err)
 	}
 }

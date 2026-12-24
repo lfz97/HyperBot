@@ -141,7 +141,7 @@ func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 		t.Fatalf("expected IM config in adapters.json, got nil")
 	}
 	ch, ok := adapterCfg.IM.Channels["my-qq"]
-	if !ok || ch.Type != api.IMPlatformQQ || ch.AppID != "1024001" || ch.AppSecret != "${QQBOT_APP_SECRET}" || !ch.Enabled {
+	if !ok || ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "1024001" || ch.Option(api.IMFieldAppSecret) != "${QQBOT_APP_SECRET}" || !ch.Enabled {
 		t.Fatalf("unexpected saved QQ channel: %+v", ch)
 	}
 	if adapterCfg.IM.Bindings[gateway.DefaultAgentID] != "my-qq" {

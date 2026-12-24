@@ -192,8 +192,8 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	tu.width, tu.height = 100, 32
 
 	types := []api.IMTypeSpec{
-		{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
-		{Type: api.IMPlatformTelegram, DisplayName: "Telegram"},
+		defaultTestQQIMTypeSpec(),
+		defaultTestTelegramIMTypeSpec(),
 	}
 	tu.imPage.openAdd("main", types, false)
 
@@ -233,6 +233,75 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	}
 }
 
+func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
+	fv := &fakeView{}
+	tu := NewTui(fv, WithUserID("uid-test"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	dingTalkSpec := api.IMTypeSpec{
+		Type:          "dingtalk",
+		DisplayName:   "DingTalk",
+		SenderIDLabel: "staff_id",
+		Fields: []api.IMFieldSpec{
+			{Key: "client_id", Label: "Client ID", Placeholder: "dingxxxx", Required: true},
+			{Key: "client_secret", Label: "Client Secret", Placeholder: "${DINGTALK_SECRET}", Required: true, Secret: true},
+			{Key: "corp_tags", Label: "Corp Tags", Placeholder: "tag1, tag2", AppendPaste: true},
+			{Key: api.IMFieldAllowUsers, Label: "Allow Users", Placeholder: "staff1, staff2", Default: "*", AppendPaste: true},
+			{Key: api.IMFieldEnabled, Label: "Enabled", Choices: []string{"true", "false"}, Default: "true"},
+		},
+	}
+	types := []api.IMTypeSpec{defaultTestQQIMTypeSpec(), dingTalkSpec}
+	tu.imPage.openAdd("main", types, false)
+
+	typeStr := func(s string) {
+		for _, r := range s {
+			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	typeStr("dt-main")
+	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // -> dingtalk
+	if tu.imPage.currentType != "dingtalk" || len(tu.imPage.fields) != 7 {
+		t.Fatalf("dingtalk type=%q fields=%d, want dingtalk/7", tu.imPage.currentType, len(tu.imPage.fields))
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> client_id
+	typeStr("ding-app-1")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> client_secret
+	typeStr("${DINGTALK_SECRET}")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> corp_tags (appendPaste)
+	typeStr("ops, ")
+	tu.Update(tea.PasteMsg{Content: "eng"})
+	if got := tu.imPage.values()["corp_tags"]; got != "ops, eng" {
+		t.Fatalf("corp_tags append paste = %q, want %q", got, "ops, eng")
+	}
+
+	// 切回 qq 再切回 dingtalk，草稿必须完整保留
+	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
+	if vals := tu.imPage.values(); vals["client_id"] != "ding-app-1" || vals["corp_tags"] != "ops, eng" {
+		t.Fatalf("dingtalk draft lost after round-trip switch: %+v", vals)
+	}
+
+	// 提交新增
+	_, submitCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if submitCmd == nil {
+		t.Fatal("expected submit command for dingtalk")
+	}
+	m, _ := tu.Update(submitCmd())
+	tu = m.(*TUI)
+	if len(fv.saveIMCalls) != 1 {
+		t.Fatalf("saveIMCalls len = %d, want 1", len(fv.saveIMCalls))
+	}
+	saved := fv.saveIMCalls[0]
+	if !saved.isNew || saved.name != "dt-main" || saved.vals[api.IMFieldType] != "dingtalk" ||
+		saved.vals["client_id"] != "ding-app-1" || saved.vals["client_secret"] != "${DINGTALK_SECRET}" ||
+		saved.vals["corp_tags"] != "ops, eng" || saved.vals[api.IMFieldEnabled] != "true" {
+		t.Fatalf("unexpected dingtalk save call: %+v", saved)
+	}
+}
+
 func TestIMModalPasteAndNotices(t *testing.T) {
 	fv := &fakeView{}
 	tu := NewTui(fv, WithUserID("uid-test"))
@@ -249,7 +318,7 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 	tu.imList.visible = false
 
 	// imPage: AppID 粘贴覆盖；AllowUsers 粘贴追加；busy 忽略粘贴。
-	tu.imPage.openEdit("main", "qq-main", nil, map[string]string{
+	tu.imPage.openEdit("main", "qq-main", []api.IMTypeSpec{defaultTestQQIMTypeSpec()}, map[string]string{
 		api.IMFieldType:       "qq",
 		api.IMFieldAppID:      "old-id",
 		api.IMFieldAppSecret:  "old-sec",

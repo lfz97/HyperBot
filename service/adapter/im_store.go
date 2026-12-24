@@ -14,14 +14,14 @@ import (
 
 var errIMChannelNotFound = errors.New("im channel not found")
 
-var supportedIMTypes = []api.IMTypeSpec{
-	{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"},
-	{Type: api.IMPlatformTelegram, DisplayName: "Telegram"},
-}
-
-// IMTypes 返回当前支持的 IM 渠道类型元数据列表。
+// IMTypes 返回当前已注册的 IM 渠道类型及声明式表单元数据列表。
 func (s *ConfigStore) IMTypes() []api.IMTypeSpec {
-	return slices.Clone(supportedIMTypes)
+	drivers := RegisteredIMPlatforms()
+	out := make([]api.IMTypeSpec, 0, len(drivers))
+	for _, d := range drivers {
+		out = append(out, d.TypeSpec())
+	}
+	return out
 }
 
 // IMChannels 返回 adapters.json 中全部命名 IM 渠道的脱敏摘要，并标注占用方及是否绑定到指定 Agent。
@@ -149,8 +149,8 @@ func (s *ConfigStore) SaveIMChannelDetail(agentID, name string, vals map[string]
 				continue
 			}
 			if other.RuntimeID() == rid {
-				if next.Type == api.IMPlatformQQ {
-					return nil, "", "", fmt.Errorf("app_id %q is already used by channel %q", next.AppID, otherName)
+				if driver, ok := LookupIMPlatform(next.Type); ok && driver.DuplicateError != nil {
+					return nil, "", "", errors.New(driver.DuplicateError(next.Options, otherName))
 				}
 				return nil, "", "", fmt.Errorf("channel identity %q is already used by channel %q", rid, otherName)
 			}
@@ -282,7 +282,7 @@ func (s *ConfigStore) UnbindIMChannel(agentID string) error {
 	return nil
 }
 
-// DeleteIMChannel 从 adapters.json 渠道池中删除未被任何 Agent 绑定的 IM 渠道。
+// DeleteIMChannel 从 adapters.json 渠道池中删除未被任何 Agent 绑定且未被 im.routes 引用的 IM 渠道。
 func (s *ConfigStore) DeleteIMChannel(name string) error {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return fmt.Errorf("adapter config path is not configured")
@@ -310,6 +310,11 @@ func (s *ConfigStore) DeleteIMChannel(name string) error {
 		for _, agentID := range slices.Sorted(maps.Keys(cfg.IM.Bindings)) {
 			if cfg.IM.Bindings[agentID] == name {
 				return fmt.Errorf("channel %q is bound to agent %q; unbind it first", name, agentID)
+			}
+		}
+		for _, route := range cfg.IM.Routes {
+			if strings.TrimSpace(route.Channel) == name {
+				return fmt.Errorf("channel %q is referenced by im.routes; remove the route first", name)
 			}
 		}
 
@@ -361,13 +366,15 @@ func formatIMChannelFields(ch IMChannelConfig) map[string]string {
 		api.IMFieldEnabled:    strconv.FormatBool(ch.Enabled),
 		api.IMFieldAllowUsers: strings.Join(ch.AllowUsers, ", "),
 	}
-	switch ch.Type {
-	case api.IMPlatformQQ:
-		fields[api.IMFieldAppID] = ch.AppID
-		fields[api.IMFieldAppSecret] = ch.AppSecret
-	case api.IMPlatformTelegram:
-		fields[api.IMFieldBotToken] = ch.BotToken
-		fields[api.IMFieldProxy] = ch.Proxy
+	if driver, ok := LookupIMPlatform(ch.Type); ok {
+		for _, f := range driver.PlatformFields {
+			fields[f.Key] = ch.Option(f.Key)
+		}
+	}
+	for k, v := range ch.Options {
+		if _, exists := fields[k]; !exists && !isReservedIMChannelKey(k) {
+			fields[k] = v
+		}
 	}
 	return fields
 }
@@ -393,51 +400,37 @@ func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
 	if err != nil {
 		return IMChannelConfig{}, err
 	}
-	switch imType {
-	case api.IMPlatformQQ:
-		appID := strings.TrimSpace(vals[api.IMFieldAppID])
-		if appID == "" {
-			return IMChannelConfig{}, fmt.Errorf("im app_id is required")
-		}
-		if strings.ContainsAny(appID, " \t\r\n") {
-			return IMChannelConfig{}, fmt.Errorf("im app_id must not contain whitespace")
-		}
-		appSecret := strings.TrimSpace(vals[api.IMFieldAppSecret])
-		if appSecret == "" {
-			return IMChannelConfig{}, fmt.Errorf("im app_secret is required")
-		}
-		return IMChannelConfig{
-			Type:       imType,
-			Enabled:    enabled,
-			AppID:      appID,
-			AppSecret:  appSecret,
-			AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
-		}, nil
-	case api.IMPlatformTelegram:
-		botToken := strings.TrimSpace(vals[api.IMFieldBotToken])
-		if botToken == "" {
-			return IMChannelConfig{}, fmt.Errorf("im bot_token is required")
-		}
-		if strings.ContainsAny(botToken, " \t\r\n") {
-			return IMChannelConfig{}, fmt.Errorf("im bot_token must not contain whitespace")
-		}
-		if !isSecretEnvRef(botToken) && extractTelegramBotID(botToken) == "" {
-			return IMChannelConfig{}, fmt.Errorf("im bot_token must be <bot_id>:<secret> or ${ENV_VAR}")
-		}
-		proxy := strings.TrimSpace(vals[api.IMFieldProxy])
-		if err := validateIMProxyURL(proxy); err != nil {
-			return IMChannelConfig{}, err
-		}
-		return IMChannelConfig{
-			Type:       imType,
-			Enabled:    enabled,
-			BotToken:   botToken,
-			Proxy:      proxy,
-			AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
-		}, nil
-	default:
+	driver, ok := LookupIMPlatform(imType)
+	if !ok {
 		return IMChannelConfig{}, fmt.Errorf("unsupported IM type %q", imType)
 	}
+
+	var opts map[string]string
+	for _, f := range driver.PlatformFields {
+		v := strings.TrimSpace(vals[f.Key])
+		if v == "" {
+			continue
+		}
+		if opts == nil {
+			opts = make(map[string]string)
+		}
+		opts[f.Key] = v
+	}
+	if driver.NormalizeOptions != nil && opts != nil {
+		driver.NormalizeOptions(opts)
+	}
+	if driver.ValidateOptions != nil {
+		// 表单保存阶段始终按严格必填规则校验，即便用户将 enabled 设为 false。
+		if err := driver.ValidateOptions(opts, true); err != nil {
+			return IMChannelConfig{}, fmt.Errorf("im %w", err)
+		}
+	}
+	return IMChannelConfig{
+		Type:       driver.Type,
+		Enabled:    enabled,
+		AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
+		Options:    opts,
+	}, nil
 }
 
 func sanitizeChannelNameSegment(raw string) string {
@@ -455,20 +448,24 @@ func sanitizeChannelNameSegment(raw string) string {
 
 func deriveIMChannelName(ch IMChannelConfig, existing map[string]IMChannelConfig) string {
 	var base string
-	switch ch.Type {
-	case api.IMPlatformQQ:
-		if seg := sanitizeChannelNameSegment(ch.AppID); seg != "" {
-			base = "qq-" + seg
-		} else {
-			base = "qq-bot"
+	if driver, ok := LookupIMPlatform(ch.Type); ok {
+		prefix := sanitizeChannelNameSegment(driver.NamePrefix)
+		if prefix == "" {
+			prefix = sanitizeChannelNameSegment(driver.Type)
 		}
-	case api.IMPlatformTelegram:
-		if seg := sanitizeChannelNameSegment(extractTelegramBotID(ResolveSecret(ch.BotToken))); seg != "" {
-			base = "tg-" + seg
-		} else {
-			base = "tg-bot"
+		if prefix == "" {
+			prefix = "im"
 		}
-	default:
+		var acc string
+		if driver.RuntimeAccount != nil {
+			acc = sanitizeChannelNameSegment(driver.RuntimeAccount(ch.Options))
+		}
+		if acc != "" {
+			base = prefix + "-" + acc
+		} else {
+			base = prefix + "-bot"
+		}
+	} else {
 		if seg := sanitizeChannelNameSegment(ch.Type); seg != "" {
 			base = seg + "-bot"
 		} else {

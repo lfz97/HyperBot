@@ -79,6 +79,34 @@ func TestDTOJSONRoundTripAndKeys(t *testing.T) {
 		ActiveForm: "writing tests",
 		Status:     TodoInProgress,
 	}, "content", "activeForm", "status")
+	assertJSONKeysAndRoundTrip(t, IMTypeSpec{
+		Type:          IMPlatformQQ,
+		DisplayName:   "QQ Bot",
+		SenderIDLabel: "user_openid",
+		Fields: []IMFieldSpec{
+			{
+				Key:         IMFieldAppID,
+				Label:       "App ID",
+				Placeholder: "e.g. 102000001",
+				Prompt:      "QQ App ID",
+				Required:    true,
+			},
+			{
+				Key:         IMFieldAllowUsers,
+				Label:       "Allow Users",
+				Placeholder: "openid1, openid2",
+				Prompt:      "Allow users",
+				Default:     "*",
+				AppendPaste: true,
+			},
+			{
+				Key:     IMFieldEnabled,
+				Label:   "Enabled",
+				Choices: []string{"true", "false"},
+				Default: "true",
+			},
+		},
+	}, "type", "displayName", "senderIdLabel", "fields")
 
 	rec := Record{
 		Type: RecMessage,

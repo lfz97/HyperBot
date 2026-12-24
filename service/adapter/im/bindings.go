@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"HyperBot/service/api"
@@ -16,7 +17,7 @@ import (
 const (
 	// DefaultBindingsFile 是 IM 回复路由持久化文件名（位于 <HYPERBOT_HOME>/state/im-reply-bindings.json）。
 	DefaultBindingsFile  = "im-reply-bindings.json"
-	persistedBindingsVer = 1
+	persistedBindingsVer = 2
 )
 
 type persistedBinding struct {
@@ -34,97 +35,257 @@ type persistedBindingsFile struct {
 	Bindings []persistedBinding `json:"bindings"`
 }
 
-func (m *Manager) loadPersistedBindings() {
-	if strings.TrimSpace(m.bindingsPath) == "" {
+// routeStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
+// 并负责原子持久化到 state/im-reply-bindings.json（刻意不落盘 ReplyToMsgID）。
+// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行磁盘 I/O 或调用 onRotate。
+type routeStore struct {
+	persistPath string
+
+	persistMu sync.Mutex
+
+	mu             sync.Mutex
+	activeSessions map[ConversationKey]string
+	deliveryRoutes map[api.SessionKey]DeliveryRoute
+}
+
+func newRouteStore(persistPath string) *routeStore {
+	return &routeStore{
+		persistPath:    strings.TrimSpace(persistPath),
+		activeSessions: make(map[ConversationKey]string),
+		deliveryRoutes: make(map[api.SessionKey]DeliveryRoute),
+	}
+}
+
+func (s *routeStore) Load(canRoute func(agentID string, conv ConversationKey) bool) {
+	if s == nil || s.persistPath == "" {
 		return
 	}
-	data, err := os.ReadFile(m.bindingsPath)
+	data, err := os.ReadFile(s.persistPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			logx.Adapter().Warnf("im load persisted bindings failed (%s): %v", m.bindingsPath, err)
+			logx.Adapter().Warnf("im load persisted bindings failed (%s): %v", s.persistPath, err)
 		}
 		return
 	}
 	var doc persistedBindingsFile
 	if err := json.Unmarshal(data, &doc); err != nil {
-		logx.Adapter().Warnf("im parse persisted bindings failed (%s): %v", m.bindingsPath, err)
+		logx.Adapter().Warnf("im parse persisted bindings failed (%s): %v", s.persistPath, err)
 		return
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	bestKey := make(map[peerKey]api.SessionKey)
-	bestUpdated := make(map[peerKey]time.Time)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bestKey := make(map[ConversationKey]api.SessionKey)
+	bestUpdated := make(map[ConversationKey]time.Time)
 	for _, entry := range doc.Bindings {
+		if strings.TrimSpace(entry.ChannelID) == "" || strings.TrimSpace(entry.PeerID) == "" {
+			continue
+		}
+		conv := (ConversationKey{
+			ChannelID: entry.ChannelID,
+			ChatType:  entry.ChatType,
+			PeerID:    entry.PeerID,
+		}).Normalize()
 		key := (api.SessionKey{
 			AgentID:   entry.AgentID,
 			UserID:    entry.UserID,
 			SessionID: entry.SessionID,
 		}).Normalize()
-		if !key.Valid() || key.UserID == "" {
+		if !key.Valid() || !conv.Valid() {
 			continue
 		}
-		chID := strings.TrimSpace(entry.ChannelID)
-		bc := m.channels[chID]
-		if bc == nil || bc.agentID != key.AgentID {
+		// 方案 2 强不变量：仅恢复 UserID 与 <channelId>:<chatType>:<peerId> 一致的记录，旧版 v1 条目静默跳过。
+		if key.UserID != conv.UserID() {
 			continue
 		}
-		peerID := strings.TrimSpace(entry.PeerID)
-		if peerID == "" {
+		if canRoute != nil && !canRoute(key.AgentID, conv) {
 			continue
 		}
-		chatType := strings.TrimSpace(entry.ChatType)
-		if chatType == "" {
-			chatType = ChatTypeC2C
-		}
-		pk := peerKey{
-			ChannelID: bc.ch.ID(),
-			ChatType:  chatType,
-			PeerID:    peerID,
-		}
-		if prevKey, exists := bestKey[pk]; exists {
-			if entry.UpdatedAt.Before(bestUpdated[pk]) {
+		if prevKey, exists := bestKey[conv]; exists {
+			if entry.UpdatedAt.Before(bestUpdated[conv]) {
 				continue
 			}
-			delete(m.replyBindings, prevKey)
+			delete(s.deliveryRoutes, prevKey)
 		}
 		// 刻意不持久化 ReplyToMsgID：进程重启后触发的主动推送不附带过期的被动回复消息 ID。
-		m.replyBindings[key] = replyBinding{
-			ChannelID:    bc.ch.ID(),
-			ChatType:     chatType,
-			PeerID:       peerID,
+		s.deliveryRoutes[key] = DeliveryRoute{
+			Conversation: conv,
 			ReplyToMsgID: "",
 			UpdatedAt:    entry.UpdatedAt,
 		}
-		m.activeSessions[pk] = key.SessionID
-		bestKey[pk] = key
-		bestUpdated[pk] = entry.UpdatedAt
+		s.activeSessions[conv] = key.SessionID
+		bestKey[conv] = key
+		bestUpdated[conv] = entry.UpdatedAt
 	}
 }
 
-func (m *Manager) persistBindings() error {
-	path := strings.TrimSpace(m.bindingsPath)
-	if path == "" {
+func (s *routeStore) ResolveOrCreate(agentID string, conv ConversationKey, replyToMsgID string, now time.Time) (api.SessionKey, DeliveryRoute, bool) {
+	conv = conv.Normalize()
+	route := DeliveryRoute{
+		Conversation: conv,
+		ReplyToMsgID: strings.TrimSpace(replyToMsgID),
+		UpdatedAt:    now,
+	}
+
+	s.mu.Lock()
+	sessionID := s.activeSessions[conv]
+	sessionCreated := false
+	if sessionID == "" {
+		sessionID = conv.NewSessionID()
+		s.activeSessions[conv] = sessionID
+		sessionCreated = true
+	}
+	key := (api.SessionKey{
+		AgentID:   agentID,
+		UserID:    conv.UserID(),
+		SessionID: sessionID,
+	}).Normalize()
+	prev, existed := s.deliveryRoutes[key]
+	staleRemoved := false
+	for k, existing := range s.deliveryRoutes {
+		if k != key && existing.Conversation == conv {
+			delete(s.deliveryRoutes, k)
+			staleRemoved = true
+		}
+	}
+	s.deliveryRoutes[key] = route
+	routeChanged := sessionCreated || !existed || staleRemoved || prev.Conversation != conv
+	s.mu.Unlock()
+
+	return key, route, routeChanged
+}
+
+func (s *routeStore) LookupDelivery(key api.SessionKey) (DeliveryRoute, bool) {
+	if s == nil {
+		return DeliveryRoute{}, false
+	}
+	key = key.Normalize()
+	s.mu.Lock()
+	route, ok := s.deliveryRoutes[key]
+	s.mu.Unlock()
+	return route, ok
+}
+
+func (s *routeStore) HasDelivery(key api.SessionKey, hasChannel func(string) bool) bool {
+	if s == nil {
+		return false
+	}
+	key = key.Normalize()
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
+		return false
+	}
+	s.mu.Lock()
+	route, ok := s.deliveryRoutes[key]
+	s.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if hasChannel != nil && !hasChannel(route.Conversation.ChannelID) {
+		return false
+	}
+	return true
+}
+
+func (s *routeStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate func(oldKey, newKey api.SessionKey) (int, error)) (api.SessionKey, int, error) {
+	conv := route.Conversation.Normalize()
+	route.Conversation = conv
+
+	s.mu.Lock()
+	var newSessionID string
+	for {
+		candidate := conv.NewSessionID()
+		if candidate != oldKey.SessionID {
+			newSessionID = candidate
+			break
+		}
+	}
+	newKey := (api.SessionKey{
+		AgentID:   oldKey.AgentID,
+		UserID:    conv.UserID(),
+		SessionID: newSessionID,
+	}).Normalize()
+	prevSessionID := s.activeSessions[conv]
+	s.activeSessions[conv] = newKey.SessionID
+	// 暂留 oldKey 直至 onRotate 成功，确保过渡期 newKey 已可投递且失败可回滚。
+	s.deliveryRoutes[newKey] = route
+	s.mu.Unlock()
+
+	var migrated int
+	if onRotate != nil {
+		var err error
+		migrated, err = onRotate(oldKey, newKey)
+		if err != nil {
+			s.mu.Lock()
+			delete(s.deliveryRoutes, newKey)
+			if prevSessionID == "" {
+				delete(s.activeSessions, conv)
+			} else {
+				s.activeSessions[conv] = prevSessionID
+			}
+			s.mu.Unlock()
+			return api.SessionKey{}, 0, err
+		}
+	}
+
+	removed := make(map[api.SessionKey]DeliveryRoute)
+	s.mu.Lock()
+	for k, r := range s.deliveryRoutes {
+		if k == newKey {
+			continue
+		}
+		if k == oldKey || r.Conversation == conv {
+			removed[k] = r
+			delete(s.deliveryRoutes, k)
+		}
+	}
+	s.mu.Unlock()
+
+	if err := s.Persist(); err != nil {
+		s.mu.Lock()
+		delete(s.deliveryRoutes, newKey)
+		for k, r := range removed {
+			s.deliveryRoutes[k] = r
+		}
+		if prevSessionID == "" {
+			delete(s.activeSessions, conv)
+		} else {
+			s.activeSessions[conv] = prevSessionID
+		}
+		s.mu.Unlock()
+		if migrated > 0 && onRotate != nil {
+			if _, revErr := onRotate(newKey, oldKey); revErr != nil {
+				logx.Adapter().Warnf("im session rotate rollback schedules failed: channel=%s peer=%s err=%v",
+					conv.ChannelID, conv.PeerID, revErr)
+			}
+		}
+		return api.SessionKey{}, 0, err
+	}
+
+	return newKey, migrated, nil
+}
+
+func (s *routeStore) Persist() error {
+	if s == nil || s.persistPath == "" {
 		return nil
 	}
 
-	m.bindingsMu.Lock()
-	defer m.bindingsMu.Unlock()
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 
-	m.mu.Lock()
-	items := make([]persistedBinding, 0, len(m.replyBindings))
-	for key, b := range m.replyBindings {
+	s.mu.Lock()
+	items := make([]persistedBinding, 0, len(s.deliveryRoutes))
+	for key, r := range s.deliveryRoutes {
 		items = append(items, persistedBinding{
 			AgentID:   key.AgentID,
 			UserID:    key.UserID,
 			SessionID: key.SessionID,
-			ChannelID: b.ChannelID,
-			ChatType:  b.ChatType,
-			PeerID:    b.PeerID,
-			UpdatedAt: b.UpdatedAt,
+			ChannelID: r.Conversation.ChannelID,
+			ChatType:  r.Conversation.ChatType,
+			PeerID:    r.Conversation.PeerID,
+			UpdatedAt: r.UpdatedAt,
 		})
 	}
-	m.mu.Unlock()
+	s.mu.Unlock()
 
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].AgentID != items[j].AgentID {
@@ -144,5 +305,5 @@ func (m *Manager) persistBindings() error {
 		return fmt.Errorf("marshal persisted bindings: %w", err)
 	}
 	payload = append(payload, '\n')
-	return fsutil.WriteFileAtomic(path, payload, 0o600)
+	return fsutil.WriteFileAtomic(s.persistPath, payload, 0o600)
 }

@@ -14,30 +14,25 @@ func (m *Manager) CanDeliver(key api.SessionKey) bool {
 	if m == nil {
 		return false
 	}
-	key = key.Normalize()
-	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" {
-		return false
-	}
-	m.mu.Lock()
-	binding, ok := m.replyBindings[key]
-	hasChan := ok && m.channels[binding.ChannelID] != nil
-	m.mu.Unlock()
-	return hasChan
+	return m.routes.HasDelivery(key, func(chID string) bool {
+		return m.channels[chID] != nil
+	})
 }
 
-func (m *Manager) sendText(ctx context.Context, ch Channel, binding replyBinding, text string) {
+func (m *Manager) sendText(ctx context.Context, ch Channel, route DeliveryRoute, text string) {
 	if ch == nil || strings.TrimSpace(text) == "" {
 		return
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 	if _, err := ch.Send(sendCtx, OutboundMessage{
-		ChatType:     binding.ChatType,
-		PeerID:       binding.PeerID,
-		ReplyToMsgID: binding.ReplyToMsgID,
+		ChatType:     route.Conversation.ChatType,
+		PeerID:       route.Conversation.PeerID,
+		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         text,
 	}); err != nil {
-		logx.Adapter().Warnf("im send failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
+		logx.Adapter().Warnf("im send failed: channel=%s peer=%s err=%v",
+			route.Conversation.ChannelID, route.Conversation.PeerID, err)
 	}
 }
 
@@ -63,13 +58,11 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 	key := ev.SessionKey.Normalize()
 	reqID := strings.TrimSpace(ev.RequestID)
 
-	m.mu.Lock()
-	binding, ok := m.replyBindings[key]
+	route, ok := m.routes.LookupDelivery(key)
 	var bc *boundChannel
 	if ok {
-		bc = m.channels[binding.ChannelID]
+		bc = m.channels[route.Conversation.ChannelID]
 	}
-	m.mu.Unlock()
 	if !ok || bc == nil {
 		return api.OutboundResult{Handled: false}, nil
 	}
@@ -85,15 +78,15 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	res, err := bc.ch.Send(sendCtx, OutboundMessage{
-		ChatType:     binding.ChatType,
-		PeerID:       binding.PeerID,
-		ReplyToMsgID: binding.ReplyToMsgID,
+		ChatType:     route.Conversation.ChatType,
+		PeerID:       route.Conversation.PeerID,
+		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         text,
 		FilePath:     filePath,
 		MediaType:    mediaType,
 	})
 	if err != nil {
-		return api.OutboundResult{}, fmt.Errorf("send to IM channel %q: %w", binding.ChannelID, err)
+		return api.OutboundResult{}, fmt.Errorf("send to IM channel %q: %w", route.Conversation.ChannelID, err)
 	}
 
 	if reqID != "" {
@@ -113,15 +106,16 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 			mediaRef = strings.TrimSpace(res.RefID)
 		}
 		if mediaRef != "" {
-			if err := recordOutboundFileRef(m.inboxDir, binding.ChannelID, mediaRef, filePath); err != nil {
-				logx.Adapter().Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v", binding.ChannelID, mediaRef, err)
+			if err := recordOutboundFileRef(m.inboxDir, route.Conversation.ChannelID, mediaRef, filePath); err != nil {
+				logx.Adapter().Warnf("im outbound file ref record failed: channel=%s ref=%s err=%v",
+					route.Conversation.ChannelID, mediaRef, err)
 			}
 		}
 	}
 
 	return api.OutboundResult{
 		Handled:   true,
-		Channel:   binding.ChannelID,
+		Channel:   route.Conversation.ChannelID,
 		MessageID: res.MessageID,
 	}, nil
 }
@@ -132,11 +126,11 @@ func (m *Manager) onRecord(key api.SessionKey, reqID string, rec api.Record) {
 		return
 	}
 	key = key.Normalize()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, bound := m.replyBindings[key]; !bound {
+	if _, bound := m.routes.LookupDelivery(key); !bound {
 		return
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	tracker := m.turns[reqID]
 	if tracker == nil {
 		tracker = &turnTracker{Key: key}
@@ -175,14 +169,15 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 	m.mu.Lock()
 	tracker := m.turns[reqID]
 	delete(m.turns, reqID)
-	binding, hasBinding := m.replyBindings[key]
-	var bc *boundChannel
-	if hasBinding {
-		bc = m.channels[binding.ChannelID]
-	}
 	m.mu.Unlock()
 
-	if !hasBinding || bc == nil || cancelled {
+	route, hasRoute := m.routes.LookupDelivery(key)
+	var bc *boundChannel
+	if hasRoute {
+		bc = m.channels[route.Conversation.ChannelID]
+	}
+
+	if !hasRoute || bc == nil || cancelled {
 		return
 	}
 
@@ -202,12 +197,12 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 	sendCtx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
 	if _, err := bc.ch.Send(sendCtx, OutboundMessage{
-		ChatType:     binding.ChatType,
-		PeerID:       binding.PeerID,
-		ReplyToMsgID: binding.ReplyToMsgID,
+		ChatType:     route.Conversation.ChatType,
+		PeerID:       route.Conversation.PeerID,
+		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         fallback,
 	}); err != nil {
 		logx.Adapter().Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",
-			binding.ChannelID, binding.PeerID, reqID, err)
+			route.Conversation.ChannelID, route.Conversation.PeerID, reqID, err)
 	}
 }

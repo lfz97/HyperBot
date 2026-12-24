@@ -33,17 +33,27 @@
     },
     "bindings": {
       "main": "qq-main"
-    }
+    },
+    "routes": [
+      {
+        "channel": "tg-main",
+        "chat_type": "group",
+        "peer_id": "-1001234567890",
+        "agent_id": "ops"
+      }
+    ]
   }
 }
 ```
+
+> `im.routes` 为可选细粒度入站路由规则，按 `精确 peer > chat_type > channel 默认（bindings）` 匹配，支持单个 Agent 绑定多渠道，以及单个渠道按单聊/群聊或特定群/用户分流至不同 Agent。渠道专属字段在内存中使用 `Options` map 保存，落盘 JSON 保持扁平键展开并同时兼容读取嵌套 `"options"` 对象。
 
 ### 在 TUI 中可视化配置 `/im`
 
 无需手写 JSON：在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可打开渠道管理浮层：
 - `Enter`：为当前 Agent 绑定 / 切换 IM 渠道
-- `e`：编辑选中渠道（支持切换 `qq` / `telegram` 专属字段）
-- `d`：删除未绑定渠道
+- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持切换 `qq` / `telegram` 等已注册平台）
+- `d`：删除未被 `bindings` / `routes` 引用的渠道
 - `+ Add channel`：新增命名渠道
 - `× Unbind IM channel`：解绑当前 Agent（不删渠道配置）
 
@@ -61,10 +71,10 @@
 | **连接方式** | 官方 Bot WebSocket（`GoQQBot`） | 零三方依赖 HTTP 长轮询（`getUpdates`），支持 `http`/`https`/`socks5` 代理 |
 | **主动发消息 / 附件** | 动态暴露 `send_message` 工具，支持文本、图片与分片上传文件 | 动态暴露 `send_message` 工具，自动 Markdown → HTML 分片与流式附件上传 |
 | **入站媒体与引用** | 支持图片/附件流式下载及引用消息上下文还原 | 支持 `getFile` 附件下载（自动脱敏 `bot_token`）及引用消息上下文还原 |
-| **会话隔离** | 按 `qq:<app_id>:<user_openid>` 独立用户记忆与会话（`/new` 生成 `<channelId>:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务） | 按 `telegram:<bot_id>:<user_id>` 独立用户记忆与会话（`/new` 规则同左） |
+| **会话隔离** | 单聊/群聊统一使用 `<channelId>:<chatType>:<peerId>` 作为 `UserID`（如 `qq:<app_id>:c2c:<peer>`、`qq:<app_id>:group:<group_id>`），`/new` 生成 `<channelId>:<chatType>:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务；群内消息自动附带 `from: <sender>` 发送者标识 | 规则同左（如 `telegram:<bot_id>:c2c:<chat_id>`、`telegram:<bot_id>:group:<chat_id>`） |
 | **内置私聊指令** | `/new`（空闲时开启新会话，保留长期记忆并迁移计划任务）、`/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） |
 
-> 仅绑定了已启用 IM 渠道的会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
+> 仅绑定或命中路由的已启用 IM 渠道会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
 
 ---
 

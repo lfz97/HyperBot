@@ -222,10 +222,25 @@ type ModelPreset struct {
 	Current       bool   `json:"current,omitempty"`
 }
 
+// IMFieldSpec 描述单个 IM 渠道配置表单字段的声明式元数据，供 TUI / CLI 向导按平台动态渲染。
+type IMFieldSpec struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	Prompt      string   `json:"prompt,omitempty"`
+	Choices     []string `json:"choices,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Secret      bool     `json:"secret,omitempty"`
+	AppendPaste bool     `json:"appendPaste,omitempty"`
+}
+
 // IMTypeSpec 描述网关支持的单个 IM 渠道类型元数据。
 type IMTypeSpec struct {
-	Type        string `json:"type"`
-	DisplayName string `json:"displayName"`
+	Type          string        `json:"type"`
+	DisplayName   string        `json:"displayName"`
+	SenderIDLabel string        `json:"senderIdLabel,omitempty"`
+	Fields        []IMFieldSpec `json:"fields,omitempty"`
 }
 
 // IMChannelSummary 描述 /im 选择浮层中的单个脱敏命名 IM 渠道摘要（不含密钥）。

@@ -10,6 +10,8 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+
+	"github.com/google/uuid"
 )
 
 // ErrPermanentDownload 标识不可重试的入站附件下载错误（例如 4xx 或 Telegram 20 MB 官方下载上限）。
@@ -23,6 +25,56 @@ const (
 	// QueuedNoticeText 是运行中收到追加/插队消息时的即时回执文案。
 	QueuedNoticeText = "消息已入队，请稍等。"
 )
+
+// ConversationKey 唯一标识一个 IM 会话窗口（单聊或群聊），统一用于会话键派生、活跃会话映射与回邮去重。
+type ConversationKey struct {
+	ChannelID string
+	ChatType  string
+	PeerID    string
+}
+
+// Normalize 规范化会话窗口主键：去除首尾空白、ChatType 小写化且空值回落 ChatTypeC2C。
+func (k ConversationKey) Normalize() ConversationKey {
+	k.ChannelID = strings.TrimSpace(k.ChannelID)
+	k.ChatType = strings.ToLower(strings.TrimSpace(k.ChatType))
+	if k.ChatType == "" {
+		k.ChatType = ChatTypeC2C
+	}
+	k.PeerID = strings.TrimSpace(k.PeerID)
+	return k
+}
+
+// Valid 判断会话窗口三要素是否齐全。
+func (k ConversationKey) Valid() bool {
+	return k.ChannelID != "" && k.ChatType != "" && k.PeerID != ""
+}
+
+// UserID 返回单/群聊统一的会话归属 UserID（<channelId>:<chatType>:<peerId>）。
+func (k ConversationKey) UserID() string {
+	k = k.Normalize()
+	return k.ChannelID + ":" + k.ChatType + ":" + k.PeerID
+}
+
+// NewSessionID 生成该会话窗口的新会话 ID（<channelId>:<chatType>:<peerId>:<short-uuid>）。
+func (k ConversationKey) NewSessionID() string {
+	k = k.Normalize()
+	return k.UserID() + ":" + shortID(uuid.NewString())
+}
+
+// DeliveryRoute 描述某 SessionKey 对应的出站回邮窗口与可选被动回复消息 ID。
+type DeliveryRoute struct {
+	Conversation ConversationKey
+	ReplyToMsgID string
+	UpdatedAt    time.Time
+}
+
+// RouteRule 描述一条静态入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
+type RouteRule struct {
+	ChannelID string
+	ChatType  string
+	PeerID    string
+	AgentID   string
+}
 
 // InboundAttachment 描述入站 IM 消息携带的单个附件元数据。
 type InboundAttachment struct {
@@ -48,6 +100,7 @@ type InboundMessage struct {
 	ChatType    string
 	PeerID      string
 	SenderID    string
+	SenderName  string
 	MessageID   string
 	RefID       string
 	Text        string
@@ -81,6 +134,11 @@ type Channel interface {
 	Send(ctx context.Context, msg OutboundMessage) (SendResult, error)
 }
 
+// SenderIDLabeler 是 Channel 的可选扩展接口，用于声明未授权回执中向用户展示的 ID 标签名。
+type SenderIDLabeler interface {
+	SenderIDLabel() string
+}
+
 // TypingChannel 是 Channel 的可选扩展接口，用于在处理耗时轮次时发送“正在输入”通知。
 type TypingChannel interface {
 	NotifyTyping(ctx context.Context, peerID, replyToMsgID string, seconds int) error
@@ -102,17 +160,19 @@ type AttachmentFetcher interface {
 	FetchAttachment(ctx context.Context, att InboundAttachment) (body io.ReadCloser, contentLength int64, err error)
 }
 
-// Binding 描述单个 IM 渠道实例到目标 Agent 与白名单用户的绑定关系。
+// Binding 描述单个 IM 渠道实例的默认归属 Agent（可选，亦可仅由 ManagerOptions.Routes 路由）、白名单与身份标签。
 type Binding struct {
-	Channel    Channel
-	AgentID    string
-	AllowUsers []string
+	Channel       Channel
+	AgentID       string
+	AllowUsers    []string
+	SenderIDLabel string
 }
 
 // ManagerOptions 描述构造 IM 运行时适配器 Manager 所需的依赖与配置。
 type ManagerOptions struct {
 	Port            adapter.Port
 	Bindings        []Binding
+	Routes          []RouteRule
 	ConfigPath      string
 	InboxDir        string
 	BindingsPath    string

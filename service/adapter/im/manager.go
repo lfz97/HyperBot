@@ -34,25 +34,11 @@ var builtinCommands = []Command{
 	{Command: "/help", Description: "查看可用指令"},
 }
 
-type peerKey struct {
-	ChannelID string
-	ChatType  string
-	PeerID    string
-}
-
 type boundChannel struct {
-	ch         Channel
-	agentID    string
-	allowUsers map[string]struct{}
-	allowAll   bool
-}
-
-type replyBinding struct {
-	ChannelID    string
-	ChatType     string
-	PeerID       string
-	ReplyToMsgID string
-	UpdatedAt    time.Time
+	ch            Channel
+	senderIDLabel string
+	allowUsers    map[string]struct{}
+	allowAll      bool
 }
 
 type turnTracker struct {
@@ -62,32 +48,29 @@ type turnTracker struct {
 	SentByTool    bool
 }
 
-// Manager 管理监听模式下挂载的 IM 渠道、会话路由、入站去重、持久化回邮表与兜底回复状态。
-// 锁序约束：allowRefreshMu / bindingsMu -> mu；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、渠道网络发送、HTTP 下载或触盘 I/O。
+// Manager 管理监听模式下挂载的 IM 渠道、静态入站路由、动态会话回邮表、入站去重与兜底回复状态。
+// 锁序约束：allowRefreshMu -> mu；routes 自有独立锁序（persistMu -> routes.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、routes、网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
 	port            adapter.Port
 	channels        map[string]*boundChannel
-	boundAgents     map[string][]string
+	router          *routeResolver
+	routes          *routeStore
 	configPath      string
 	inboxDir        string
-	bindingsPath    string
 	httpClient      *http.Client
 	retryBase       time.Duration
 	onSessionRotate func(oldKey, newKey api.SessionKey) (int, error)
 
 	allowRefreshMu sync.Mutex
-	bindingsMu     sync.Mutex
 	hasConfigStat  bool
 	lastConfigMod  time.Time
 	lastConfigSize int64
 
-	mu             sync.Mutex
-	now            func() time.Time
-	activeSessions map[peerKey]string
-	replyBindings  map[api.SessionKey]replyBinding
-	turns          map[string]*turnTracker
-	dedupeOrder    []string
-	dedupeSet      map[string]struct{}
+	mu          sync.Mutex
+	now         func() time.Time
+	turns       map[string]*turnTracker
+	dedupeOrder []string
+	dedupeSet   map[string]struct{}
 }
 
 // NewManager 构造并校验一个跨平台 IM 适配器实例。
@@ -100,7 +83,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	channels := make(map[string]*boundChannel, len(opts.Bindings))
-	agentSet := make(map[string]map[string]struct{})
 	for _, b := range opts.Bindings {
 		if b.Channel == nil {
 			return nil, fmt.Errorf("IM channel binding has nil channel")
@@ -112,29 +94,27 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if _, dup := channels[chID]; dup {
 			return nil, fmt.Errorf("duplicate IM channel ID %q", chID)
 		}
-		agentID := strings.TrimSpace(b.AgentID)
-		if agentID == "" {
-			return nil, fmt.Errorf("IM channel %q: agent id is required", chID)
+		label := strings.TrimSpace(b.SenderIDLabel)
+		if label == "" {
+			if lbl, ok := b.Channel.(SenderIDLabeler); ok {
+				label = strings.TrimSpace(lbl.SenderIDLabel())
+			}
 		}
-		if !opts.Port.HasAgent(agentID) {
-			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
+		if label == "" {
+			label = adapter.IMSenderIDLabel(b.Channel.Platform())
 		}
 		allow, allowAll := ParseAllowUsers(b.AllowUsers)
 		channels[chID] = &boundChannel{
-			ch:         b.Channel,
-			agentID:    agentID,
-			allowUsers: allow,
-			allowAll:   allowAll,
+			ch:            b.Channel,
+			senderIDLabel: label,
+			allowUsers:    allow,
+			allowAll:      allowAll,
 		}
-		if _, dup := agentSet[agentID]; dup {
-			return nil, fmt.Errorf("IM channel %q: agent %q is already bound to another IM channel", chID, agentID)
-		}
-		agentSet[agentID] = map[string]struct{}{chID: {}}
 	}
 
-	boundAgents := make(map[string][]string, len(agentSet))
-	for agentID, set := range agentSet {
-		boundAgents[agentID] = slices.Sorted(maps.Keys(set))
+	router, err := newRouteResolver(channels, opts.Bindings, opts.Routes, opts.Port.HasAgent)
+	if err != nil {
+		return nil, err
 	}
 
 	configPath := strings.TrimSpace(opts.ConfigPath)
@@ -171,13 +151,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		nowFn = time.Now
 	}
 
-	m := &Manager{
+	routes := newRouteStore(bindingsPath)
+	routes.Load(router.Allows)
+
+	return &Manager{
 		port:            opts.Port,
 		channels:        channels,
-		boundAgents:     boundAgents,
+		router:          router,
+		routes:          routes,
 		configPath:      configPath,
 		inboxDir:        inboxDir,
-		bindingsPath:    bindingsPath,
 		httpClient:      httpClient,
 		retryBase:       retryBase,
 		onSessionRotate: opts.OnSessionRotate,
@@ -185,13 +168,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		hasConfigStat:   hasConfigStat,
 		lastConfigMod:   lastConfigMod,
 		lastConfigSize:  lastConfigSize,
-		activeSessions:  make(map[peerKey]string),
-		replyBindings:   make(map[api.SessionKey]replyBinding),
 		turns:           make(map[string]*turnTracker),
 		dedupeSet:       make(map[string]struct{}),
-	}
-	m.loadPersistedBindings()
-	return m, nil
+	}, nil
 }
 
 var (
@@ -220,7 +199,7 @@ func (m *Manager) ChannelsForAgent(agentID string) []string {
 	if m == nil {
 		return nil
 	}
-	return slices.Clone(m.boundAgents[strings.TrimSpace(agentID)])
+	return m.router.channelsForAgent(agentID)
 }
 
 // InboxDir 返回入站附件与磁盘引用索引目录路径。

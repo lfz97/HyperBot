@@ -21,30 +21,38 @@ func TestBuildChannelBindings(t *testing.T) {
 	cfg := &adapter.IMConfig{
 		Channels: map[string]adapter.IMChannelConfig{
 			"qq-main": {
-				Type:       api.IMPlatformQQ,
-				Enabled:    true,
-				AppID:      "102000001",
-				AppSecret:  "${TEST_BOOT_QQ_SECRET}",
+				Type:    api.IMPlatformQQ,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldAppID:     "102000001",
+					api.IMFieldAppSecret: "${TEST_BOOT_QQ_SECRET}",
+				},
 				AllowUsers: []string{"u1"},
 			},
 			"tg-main": {
-				Type:       api.IMPlatformTelegram,
-				Enabled:    true,
-				BotToken:   "${TEST_BOOT_TG_TOKEN}",
-				Proxy:      "http://127.0.0.1:8080",
+				Type:    api.IMPlatformTelegram,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldBotToken: "${TEST_BOOT_TG_TOKEN}",
+					api.IMFieldProxy:    "http://127.0.0.1:8080",
+				},
 				AllowUsers: []string{"42"},
 			},
 			"qq-disabled": {
-				Type:      api.IMPlatformQQ,
-				Enabled:   false,
-				AppID:     "102000002",
-				AppSecret: "ignored",
+				Type:    api.IMPlatformQQ,
+				Enabled: false,
+				Options: map[string]string{
+					api.IMFieldAppID:     "102000002",
+					api.IMFieldAppSecret: "ignored",
+				},
 			},
 			"qq-unbound": {
-				Type:      api.IMPlatformQQ,
-				Enabled:   true,
-				AppID:     "102000003",
-				AppSecret: "unused",
+				Type:    api.IMPlatformQQ,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldAppID:     "102000003",
+					api.IMFieldAppSecret: "unused",
+				},
 			},
 		},
 		Bindings: map[string]string{
@@ -61,20 +69,20 @@ func TestBuildChannelBindings(t *testing.T) {
 	if len(bindings) != 2 {
 		t.Fatalf("bindings len = %d, want 2 (enabled and bound only): %+v", len(bindings), bindings)
 	}
-	// Bindings keys sorted: "main", "tg"
+	// Referenced enabled channels sorted: "qq-main", "tg-main"
 	b := bindings[0]
-	if b.AgentID != "main" || b.Channel.ID() != "qq:102000001" || b.Channel.Platform() != api.IMPlatformQQ {
-		t.Fatalf("unexpected qq binding: agent=%q id=%q platform=%q", b.AgentID, b.Channel.ID(), b.Channel.Platform())
+	if b.AgentID != "main" || b.Channel.ID() != "qq:102000001" || b.Channel.Platform() != api.IMPlatformQQ || b.SenderIDLabel != "user_openid" {
+		t.Fatalf("unexpected qq binding: agent=%q id=%q platform=%q label=%q", b.AgentID, b.Channel.ID(), b.Channel.Platform(), b.SenderIDLabel)
 	}
 	tb := bindings[1]
-	if tb.AgentID != "tg" || tb.Channel.ID() != "telegram:123456789" || tb.Channel.Platform() != api.IMPlatformTelegram {
-		t.Fatalf("unexpected telegram binding: agent=%q id=%q platform=%q", tb.AgentID, tb.Channel.ID(), tb.Channel.Platform())
+	if tb.AgentID != "tg" || tb.Channel.ID() != "telegram:123456789" || tb.Channel.Platform() != api.IMPlatformTelegram || tb.SenderIDLabel != "user_id" {
+		t.Fatalf("unexpected telegram binding: agent=%q id=%q platform=%q label=%q", tb.AgentID, tb.Channel.ID(), tb.Channel.Platform(), tb.SenderIDLabel)
 	}
 
 	// 环境变量未设置导致 QQ 密钥解析为空时报错
 	badSecret := cfg.Clone()
 	ch := badSecret.Channels["qq-main"]
-	ch.AppSecret = "${MISSING_BOOT_QQ_SECRET}"
+	ch.SetOption(api.IMFieldAppSecret, "${MISSING_BOOT_QQ_SECRET}")
 	badSecret.Channels["qq-main"] = ch
 	if _, err := buildChannelBindings(badSecret, nil); err == nil || !strings.Contains(err.Error(), "app_secret") {
 		t.Fatalf("expected empty app_secret error, got %v", err)
@@ -83,7 +91,7 @@ func TestBuildChannelBindings(t *testing.T) {
 	// 环境变量未设置导致 Telegram bot_token 解析为空时报错
 	badTGSecret := cfg.Clone()
 	tgCh := badTGSecret.Channels["tg-main"]
-	tgCh.BotToken = "${MISSING_BOOT_TG_TOKEN}"
+	tgCh.SetOption(api.IMFieldBotToken, "${MISSING_BOOT_TG_TOKEN}")
 	badTGSecret.Channels["tg-main"] = tgCh
 	if _, err := buildChannelBindings(badTGSecret, nil); err == nil || !strings.Contains(err.Error(), "bot_token") {
 		t.Fatalf("expected empty bot_token error, got %v", err)
@@ -94,6 +102,80 @@ func TestBuildChannelBindings(t *testing.T) {
 	badRef.Bindings["main"] = "missing"
 	if _, err := buildChannelBindings(badRef, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
 		t.Fatalf("expected unknown channel error, got %v", err)
+	}
+}
+
+func TestBuildIMRuntimeBindingsAndRoutes(t *testing.T) {
+	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
+	t.Setenv("TEST_BOOT_TG_TOKEN", "123456789:env-tg-secret")
+
+	cfg := &adapter.IMConfig{
+		Channels: map[string]adapter.IMChannelConfig{
+			"qq-shared": {
+				Type:    api.IMPlatformQQ,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldAppID:     "102000010",
+					api.IMFieldAppSecret: "${TEST_BOOT_QQ_SECRET}",
+				},
+			},
+			"tg-extra": {
+				Type:    api.IMPlatformTelegram,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldBotToken: "${TEST_BOOT_TG_TOKEN}",
+				},
+			},
+			"qq-off": {
+				Type:    api.IMPlatformQQ,
+				Enabled: false,
+				Options: map[string]string{
+					api.IMFieldAppID:     "102000011",
+					api.IMFieldAppSecret: "ignored",
+				},
+			},
+		},
+		Bindings: map[string]string{
+			"main": "tg-extra",
+		},
+		Routes: []adapter.IMRouteConfig{
+			{Channel: "qq-shared", ChatType: "c2c", AgentID: "main"},
+			{Channel: "qq-shared", ChatType: "group", AgentID: "ops"},
+			{Channel: "qq-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
+			{Channel: "qq-off", ChatType: "c2c", AgentID: "ops"},
+		},
+	}
+
+	bindings, routes, err := buildIMRuntime(cfg, nil)
+	if err != nil {
+		t.Fatalf("buildIMRuntime: %v", err)
+	}
+	if len(bindings) != 2 {
+		t.Fatalf("bindings len = %d, want 2 (qq-shared instantiated once + tg-extra)", len(bindings))
+	}
+	if bindings[0].Channel.ID() != "qq:102000010" || bindings[0].AgentID != "" {
+		t.Fatalf("bindings[0] = (id=%q, agent=%q), want qq:102000010 with empty default agent", bindings[0].Channel.ID(), bindings[0].AgentID)
+	}
+	if bindings[1].Channel.ID() != "telegram:123456789" || bindings[1].AgentID != "main" {
+		t.Fatalf("bindings[1] = (id=%q, agent=%q), want telegram:123456789 -> main", bindings[1].Channel.ID(), bindings[1].AgentID)
+	}
+	if len(routes) != 3 {
+		t.Fatalf("routes len = %d, want 3 (disabled qq-off skipped): %+v", len(routes), routes)
+	}
+	if routes[0].ChannelID != "qq:102000010" || routes[0].ChatType != "c2c" || routes[0].AgentID != "main" {
+		t.Fatalf("routes[0] = %+v", routes[0])
+	}
+	if routes[1].ChatType != "group" || routes[1].AgentID != "ops" {
+		t.Fatalf("routes[1] = %+v", routes[1])
+	}
+	if routes[2].PeerID != "vip-g1" || routes[2].AgentID != "main" {
+		t.Fatalf("routes[2] = %+v", routes[2])
+	}
+
+	badRoute := cfg.Clone()
+	badRoute.Routes = append(badRoute.Routes, adapter.IMRouteConfig{Channel: "ghost", AgentID: "main"})
+	if _, _, err := buildIMRuntime(badRoute, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
+		t.Fatalf("expected unknown route channel error, got %v", err)
 	}
 }
 

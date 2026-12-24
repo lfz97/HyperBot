@@ -3,18 +3,14 @@ package boot
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
-	"HyperBot/service/adapter/im/qqbot"
-	"HyperBot/service/adapter/im/telegram"
 	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
@@ -162,8 +158,9 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	adapters := []adapter.Adapter{srv, schedMgr}
 
 	var bindings []im.Binding
-	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && len(adapterCfg.IM.Bindings) > 0 {
-		bindings, err = buildChannelBindings(adapterCfg.IM, func(format string, args ...any) {
+	var routes []im.RouteRule
+	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && (len(adapterCfg.IM.Bindings) > 0 || len(adapterCfg.IM.Routes) > 0) {
+		bindings, routes, err = buildIMRuntime(adapterCfg.IM, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
 		})
 		if err != nil {
@@ -173,6 +170,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 			mgr, err := im.NewManager(im.ManagerOptions{
 				Port:            gw,
 				Bindings:        bindings,
+				Routes:          routes,
 				ConfigPath:      env.AdaptersCfgPath,
 				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
 				BindingsPath:    env.IMBindingsPath,
@@ -206,8 +204,8 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		_ = httpapi.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d",
-		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings))
+	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d im_routes=%d",
+		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings), len(routes))
 
 	if localAddr != boundAddr {
 		fmt.Fprintf(os.Stderr, "HyperBot daemon started (listen=%s, local=%s, agents=%d)\n", boundAddr, localAddr, len(bs.Agents))
@@ -223,7 +221,21 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))
 		for _, b := range bindings {
-			fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
+			if b.AgentID != "" {
+				fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
+			} else {
+				fmt.Fprintf(os.Stderr, "  - %s (%s) -> routed\n", b.Channel.ID(), b.Channel.Platform())
+			}
+		}
+		for _, r := range routes {
+			scope := r.ChatType
+			if scope == "" {
+				scope = "*"
+			}
+			if r.PeerID != "" {
+				scope += ":" + r.PeerID
+			}
+			fmt.Fprintf(os.Stderr, "    route %s [%s] -> agent %q\n", r.ChannelID, scope, r.AgentID)
 		}
 	} else {
 		fmt.Fprintln(os.Stderr, "IM adapters: none (headless daemon ready for TUI clients)")
@@ -234,72 +246,4 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		onReady()
 	}
 	return adapter.RunAll(ctx, adapters...)
-}
-
-func buildChannelBindings(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, error) {
-	if cfg == nil {
-		return nil, nil
-	}
-	var bindings []im.Binding
-	for _, agentID := range slices.Sorted(maps.Keys(cfg.Bindings)) {
-		chName := strings.TrimSpace(cfg.Bindings[agentID])
-		chCfg, ok := cfg.Channels[chName]
-		if !ok {
-			return nil, fmt.Errorf("im.bindings[%q]: unknown channel %q", agentID, chName)
-		}
-		if !chCfg.Enabled {
-			continue
-		}
-		switch chCfg.Type {
-		case api.IMPlatformQQ:
-			secret := adapter.ResolveSecret(chCfg.AppSecret)
-			if secret == "" {
-				return nil, fmt.Errorf("im.channels[%q]: app_secret resolved to empty value", chName)
-			}
-			runtimeID := chCfg.RuntimeID()
-			if runtimeID == "" {
-				return nil, fmt.Errorf("im.channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
-			}
-			ch, err := qqbot.New(qqbot.Config{
-				ID:        runtimeID,
-				AppID:     chCfg.AppID,
-				AppSecret: secret,
-				Logger:    logf,
-			})
-			if err != nil {
-				return nil, err
-			}
-			bindings = append(bindings, im.Binding{
-				Channel:    ch,
-				AgentID:    agentID,
-				AllowUsers: chCfg.AllowUsers,
-			})
-		case api.IMPlatformTelegram:
-			token := adapter.ResolveSecret(chCfg.BotToken)
-			if token == "" {
-				return nil, fmt.Errorf("im.channels[%q]: bot_token resolved to empty value", chName)
-			}
-			runtimeID := chCfg.RuntimeID()
-			if runtimeID == "" {
-				return nil, fmt.Errorf("im.channels[%q]: cannot derive runtime id for type %q", chName, chCfg.Type)
-			}
-			ch, err := telegram.New(telegram.Config{
-				ID:       runtimeID,
-				BotToken: token,
-				Proxy:    chCfg.Proxy,
-				Logger:   logf,
-			})
-			if err != nil {
-				return nil, err
-			}
-			bindings = append(bindings, im.Binding{
-				Channel:    ch,
-				AgentID:    agentID,
-				AllowUsers: chCfg.AllowUsers,
-			})
-		default:
-			return nil, fmt.Errorf("im.channels[%q]: unsupported type %q", chName, chCfg.Type)
-		}
-	}
-	return bindings, nil
 }

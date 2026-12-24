@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"HyperBot/service/api"
@@ -22,36 +23,25 @@ const (
 )
 
 var (
-	imNameFieldSpec = configFieldSpec{api.IMFieldName, "Name", "e.g. qq-main (empty: auto)", nil}
+	imNameFieldSpec = configFieldSpec{key: api.IMFieldName, label: "Name", placeholder: "e.g. im-main (empty: auto)"}
 
-	// imQQFieldSpecs 定义 QQ 官方 Bot 配置表单字段顺序（文本输入在前，布尔开关放最后）。
-	imQQFieldSpecs = []configFieldSpec{
-		{api.IMFieldAppID, "App ID", "e.g. 102000001", nil},
-		{api.IMFieldAppSecret, "App Secret", "secret or ${QQBOT_APP_SECRET}", nil},
-		{api.IMFieldAllowUsers, "Allow Users", "openid1, openid2 (empty=reply openid, *=all)", nil},
-		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
-	}
-
-	// imTelegramFieldSpecs 定义 Telegram Bot 配置表单字段顺序。
-	imTelegramFieldSpecs = []configFieldSpec{
-		{api.IMFieldBotToken, "Bot Token", "123456:ABC... or ${TELEGRAM_BOT_TOKEN}", nil},
-		{api.IMFieldProxy, "Proxy", "optional: http:// or socks5:// (empty=env)", nil},
-		{api.IMFieldAllowUsers, "Allow Users", "user_id1, user_id2 (empty=reply id, *=all)", nil},
-		{api.IMFieldEnabled, "Enabled", "", []string{"true", "false"}},
-	}
-
-	// imFieldSpecsByType 按 IM 类型映射专属表单字段，方便后续接入更多渠道时即插即用。
-	imFieldSpecsByType = map[string][]configFieldSpec{
-		api.IMPlatformQQ:       imQQFieldSpecs,
-		api.IMPlatformTelegram: imTelegramFieldSpecs,
+	// fallbackIMFieldSpecs 仅在后端未下发 Fields 元数据时兜底通用字段。
+	fallbackIMFieldSpecs = []configFieldSpec{
+		{key: api.IMFieldAllowUsers, label: "Allow Users", placeholder: "user_id1, user_id2 (empty=reply id, *=all)", appendPaste: true},
+		{key: api.IMFieldEnabled, label: "Enabled", choices: []string{"true", "false"}},
 	}
 )
 
-func imTypeFieldSpecs(imType string) []configFieldSpec {
-	if specs, ok := imFieldSpecsByType[strings.ToLower(strings.TrimSpace(imType))]; ok {
-		return specs
+func cloneIMFieldSpecs(fields []api.IMFieldSpec) []api.IMFieldSpec {
+	if len(fields) == 0 {
+		return nil
 	}
-	return imQQFieldSpecs
+	out := make([]api.IMFieldSpec, len(fields))
+	for i, f := range fields {
+		out[i] = f
+		out[i].Choices = slices.Clone(f.Choices)
+	}
+	return out
 }
 
 func normalizeIMTypes(types []api.IMTypeSpec, ensureType string) []api.IMTypeSpec {
@@ -67,7 +57,12 @@ func normalizeIMTypes(types []api.IMTypeSpec, ensureType string) []api.IMTypeSpe
 		if label == "" {
 			label = t
 		}
-		out = append(out, api.IMTypeSpec{Type: t, DisplayName: label})
+		out = append(out, api.IMTypeSpec{
+			Type:          t,
+			DisplayName:   label,
+			SenderIDLabel: strings.TrimSpace(ts.SenderIDLabel),
+			Fields:        cloneIMFieldSpecs(ts.Fields),
+		})
 	}
 	if len(out) == 0 {
 		out = append(out, api.IMTypeSpec{Type: api.IMPlatformQQ, DisplayName: "QQ Bot"})
@@ -87,7 +82,7 @@ func imTypeChoices(types []api.IMTypeSpec) []string {
 	return choices
 }
 
-// imPage 维护 IM 渠道新增与编辑表单（支持按 IM Type 动态切换专属字段并保留已填草稿）。
+// imPage 维护 IM 渠道新增与编辑表单（完全按后端下发的 IMTypeSpec.Fields 动态渲染并保留草稿）。
 type imPage struct {
 	agentID      string
 	channelName  string
@@ -113,6 +108,31 @@ func newIMPage() *imPage {
 	return p
 }
 
+func (p *imPage) fieldsForType(imType string) ([]configFieldSpec, map[string]string) {
+	target := strings.ToLower(strings.TrimSpace(imType))
+	for _, ts := range p.types {
+		if ts.Type != target || len(ts.Fields) == 0 {
+			continue
+		}
+		specs := make([]configFieldSpec, 0, len(ts.Fields))
+		choiceDefaults := make(map[string]string)
+		for _, f := range ts.Fields {
+			specs = append(specs, configFieldSpec{
+				key:         f.Key,
+				label:       f.Label,
+				placeholder: f.Placeholder,
+				choices:     slices.Clone(f.Choices),
+				appendPaste: f.AppendPaste,
+			})
+			if len(f.Choices) > 0 && strings.TrimSpace(f.Default) != "" {
+				choiceDefaults[f.Key] = strings.TrimSpace(f.Default)
+			}
+		}
+		return specs, choiceDefaults
+	}
+	return fallbackIMFieldSpecs, map[string]string{api.IMFieldEnabled: "true"}
+}
+
 func (p *imPage) typeFieldIndex() int {
 	if p.isNew {
 		return 1
@@ -131,7 +151,8 @@ func (p *imPage) rebuildFields() {
 		choices: imTypeChoices(p.types),
 	}
 	fields = append(fields, newConfigField(typeSpec))
-	for _, spec := range imTypeFieldSpecs(p.currentType) {
+	specs, choiceDefaults := p.fieldsForType(p.currentType)
+	for _, spec := range specs {
 		fields = append(fields, newConfigField(spec))
 	}
 
@@ -140,6 +161,8 @@ func (p *imPage) rebuildFields() {
 			target := p.draft[f.key]
 			if f.key == api.IMFieldType {
 				target = p.currentType
+			} else if target == "" {
+				target = choiceDefaults[f.key]
 			}
 			f.choiceIdx = 0
 			for i, c := range f.choices {
@@ -189,6 +212,13 @@ func (p *imPage) openAdd(agentID string, types []api.IMTypeSpec, returnToList bo
 		api.IMFieldType:    p.currentType,
 		api.IMFieldEnabled: "true",
 	}
+	// 仅对选择框应用默认值；文本输入（如 allow_users）保持为空以展示 placeholder 提示。
+	_, choiceDefaults := p.fieldsForType(p.currentType)
+	for k, v := range choiceDefaults {
+		if p.draft[k] == "" {
+			p.draft[k] = v
+		}
+	}
 	p.errText = ""
 	p.busy = false
 	p.rebuildFields()
@@ -203,6 +233,9 @@ func (p *imPage) openEdit(agentID, name string, types []api.IMTypeSpec, prefill 
 	p.agentID = strings.TrimSpace(agentID)
 	p.channelName = strings.TrimSpace(name)
 	initialType := strings.ToLower(strings.TrimSpace(prefill[api.IMFieldType]))
+	if initialType == "" && len(types) > 0 {
+		initialType = strings.ToLower(strings.TrimSpace(types[0].Type))
+	}
 	if initialType == "" {
 		initialType = api.IMPlatformQQ
 	}
@@ -362,7 +395,7 @@ func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-// handlePaste 在 Allow Users 字段保留现有内容并按光标插入，其余文本字段覆盖粘贴。
+// handlePaste 对声明 appendPaste 的字段（如 Allow Users）保留现有内容并按光标插入，其余文本字段覆盖粘贴。
 func (p *imPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
 	if p.busy || len(p.fields) == 0 {
 		return t, nil
@@ -371,7 +404,7 @@ func (p *imPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
 	if f.isChoice() {
 		return t, nil
 	}
-	if f.key == api.IMFieldAllowUsers {
+	if f.appendPaste || f.key == api.IMFieldAllowUsers {
 		var cmd tea.Cmd
 		f.input, cmd = f.input.Update(m)
 		return t, cmd

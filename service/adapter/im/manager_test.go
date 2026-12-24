@@ -183,3 +183,142 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		t.Fatalf("Manager.Run exit error: %v", err)
 	}
 }
+
+type labeledFakeChannel struct {
+	*fakeChannel
+	label string
+}
+
+func (l *labeledFakeChannel) SenderIDLabel() string { return l.label }
+
+func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
+	inboxDir := t.TempDir()
+	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
+	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	port := &fakePort{submitted: make(chan string, 8)}
+	qqDefault := newFakeChannel("qq:102000001", api.IMPlatformQQ)
+	tgExtra := newFakeChannel("telegram:999001", api.IMPlatformTelegram)
+	dtRouted := &labeledFakeChannel{
+		fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"),
+		label:       "open_id",
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		Port: port,
+		Bindings: []Binding{
+			// 1 Agent ("main") 同时绑定 QQ 和 Telegram 两个渠道。
+			{Channel: qqDefault, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: tgExtra, AgentID: "main", AllowUsers: []string{"*"}, SenderIDLabel: "custom_tg_id"},
+			// 仅靠 Routes 分流的渠道，默认无绑定 AgentID。
+			{Channel: dtRouted, AllowUsers: []string{"allowed-u"}},
+		},
+		Routes: []RouteRule{
+			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
+			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
+			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
+		},
+		ConfigPath:   cfgPath,
+		InboxDir:     inboxDir,
+		BindingsPath: bindingsPath,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Run(ctx) }()
+
+	// 1. SenderIDLabeler 接口生效（未传 Binding.SenderIDLabel 时回退到接口返回值）。
+	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", PeerID: "u-bad", SenderID: "u-bad", MessageID: "dt-0", Text: "hi"})
+	reject := waitMsg(t, dtRouted.fakeChannel)
+	if !strings.Contains(reject.Text, "open_id") || !strings.Contains(reject.Text, "u-bad") {
+		t.Fatalf("SenderIDLabeler reject text = %q, want open_id and u-bad", reject.Text)
+	}
+
+	// 2. 同一 Agent ("main") 收下 QQ 与 Telegram 两个渠道的消息。
+	qqDefault.push(InboundMessage{ChannelID: "qq:102000001", PeerID: "q1", SenderID: "q1", MessageID: "q-m1", Text: "from qq"})
+	<-port.submitted
+	qqKey := port.lastKey()
+	tgExtra.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "t1", SenderID: "t1", MessageID: "t-m1", Text: "from tg"})
+	<-port.submitted
+	tgKey := port.lastKey()
+	if qqKey.AgentID != "main" || tgKey.AgentID != "main" || qqKey.UserID == tgKey.UserID {
+		t.Fatalf("multi-channel per agent keys = qq:%+v tg:%+v", qqKey, tgKey)
+	}
+
+	// 3. 路由优先级：精确 peer > chat_type > channel 默认。
+	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeC2C, PeerID: "p-c2c", SenderID: "allowed-u", MessageID: "dt-1", Text: "c2c default"})
+	<-port.submitted
+	c2cKey := port.lastKey()
+	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "g-normal", SenderID: "allowed-u", MessageID: "dt-2", Text: "group ops"})
+	<-port.submitted
+	groupOpsKey := port.lastKey()
+	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", SenderID: "allowed-u", MessageID: "dt-3", Text: "vip group main"})
+	<-port.submitted
+	vipKey := port.lastKey()
+
+	if c2cKey.AgentID != "main" || groupOpsKey.AgentID != "ops" || vipKey.AgentID != "main" {
+		t.Fatalf("route precedence mismatch: c2c=%q group=%q vip=%q, want main/ops/main",
+			c2cKey.AgentID, groupOpsKey.AgentID, vipKey.AgentID)
+	}
+
+	// 4. Binding.SenderIDLabel 优先级高于平台默认。
+	if got := mgr.channels["telegram:999001"].senderIDLabel; got != "custom_tg_id" {
+		t.Fatalf("Binding.SenderIDLabel = %q, want custom_tg_id", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Manager.Run exit error: %v", err)
+	}
+
+	// 5. 重启恢复时 router.Allows 校验保留合法的多 Agent 分流绑定，拒绝篡改后的路由。
+	mgr2, err := NewManager(ManagerOptions{
+		Port: &fakePort{submitted: make(chan string, 2)},
+		Bindings: []Binding{
+			{Channel: newFakeChannel("qq:102000001", api.IMPlatformQQ), AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: newFakeChannel("telegram:999001", api.IMPlatformTelegram), AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: &labeledFakeChannel{fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
+		},
+		Routes: []RouteRule{
+			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
+			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
+			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
+		},
+		ConfigPath:   cfgPath,
+		InboxDir:     inboxDir,
+		BindingsPath: bindingsPath,
+	})
+	if err != nil {
+		t.Fatalf("NewManager restart: %v", err)
+	}
+	if !mgr2.CanDeliver(c2cKey) || !mgr2.CanDeliver(groupOpsKey) || !mgr2.CanDeliver(vipKey) {
+		t.Fatalf("restart delivery check failed: c2c=%v ops=%v vip=%v",
+			mgr2.CanDeliver(c2cKey), mgr2.CanDeliver(groupOpsKey), mgr2.CanDeliver(vipKey))
+	}
+
+	// 若路由表变更（g-normal 改为 main），旧 ops 绑定重启后不得恢复。
+	mgr3, err := NewManager(ManagerOptions{
+		Port: &fakePort{submitted: make(chan string, 2)},
+		Bindings: []Binding{
+			{Channel: &labeledFakeChannel{fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
+		},
+		Routes: []RouteRule{
+			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
+		},
+		ConfigPath:   cfgPath,
+		InboxDir:     inboxDir,
+		BindingsPath: bindingsPath,
+	})
+	if err != nil {
+		t.Fatalf("NewManager rerouted: %v", err)
+	}
+	if mgr3.CanDeliver(groupOpsKey) {
+		t.Fatal("stale groupOpsKey must not be restored after route rule changed from ops to main")
+	}
+}

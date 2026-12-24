@@ -10,10 +10,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
-
-	"github.com/google/uuid"
 )
 
 func formatHelpText() string {
@@ -25,21 +24,17 @@ func formatHelpText() string {
 	return strings.Join(lines, "\n")
 }
 
-func senderIDLabel(platform string) string {
-	if strings.EqualFold(strings.TrimSpace(platform), api.IMPlatformQQ) {
-		return "user_openid"
-	}
-	return "user_id"
-}
-
 func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
-	msg.ChannelID = strings.TrimSpace(msg.ChannelID)
-	msg.ChatType = strings.TrimSpace(msg.ChatType)
-	if msg.ChatType == "" {
-		msg.ChatType = ChatTypeC2C
-	}
-	msg.PeerID = strings.TrimSpace(msg.PeerID)
+	conv := (ConversationKey{
+		ChannelID: msg.ChannelID,
+		ChatType:  msg.ChatType,
+		PeerID:    msg.PeerID,
+	}).Normalize()
+	msg.ChannelID = conv.ChannelID
+	msg.ChatType = conv.ChatType
+	msg.PeerID = conv.PeerID
 	msg.SenderID = strings.TrimSpace(msg.SenderID)
+	msg.SenderName = strings.TrimSpace(msg.SenderName)
 	if msg.SenderID == "" {
 		msg.SenderID = msg.PeerID
 	}
@@ -50,17 +45,17 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		q.RefID = strings.TrimSpace(q.RefID)
 		msg.Quote = &q
 	}
-	if msg.PeerID == "" {
+	if !conv.Valid() {
 		return
 	}
 
-	bc := m.channels[msg.ChannelID]
+	bc := m.channels[conv.ChannelID]
 	if bc == nil {
 		return
 	}
 
 	if msg.MessageID != "" {
-		dedupeKey := msg.ChannelID + ":" + msg.MessageID
+		dedupeKey := conv.ChannelID + ":" + msg.MessageID
 		m.mu.Lock()
 		fresh := m.markSeenLocked(dedupeKey)
 		m.mu.Unlock()
@@ -69,67 +64,46 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		}
 	}
 
-	binding := replyBinding{
-		ChannelID:    msg.ChannelID,
-		ChatType:     msg.ChatType,
-		PeerID:       msg.PeerID,
+	rejectRoute := DeliveryRoute{
+		Conversation: conv,
 		ReplyToMsgID: msg.MessageID,
 		UpdatedAt:    time.Now(),
 	}
 
 	m.refreshAllowUsersIfChanged()
 	if !m.isSenderAllowed(bc, msg.SenderID) {
-		platform := strings.TrimSpace(bc.ch.Platform())
-		if platform == "" {
-			platform = strings.TrimSpace(msg.Platform)
+		label := bc.senderIDLabel
+		if label == "" {
+			label = adapter.IMSenderIDLabel(msg.Platform)
 		}
-		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", msg.ChannelID, msg.SenderID)
-		m.sendText(ctx, bc.ch, binding, fmt.Sprintf(
+		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", conv.ChannelID, msg.SenderID)
+		m.sendText(ctx, bc.ch, rejectRoute, fmt.Sprintf(
 			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 adapters.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
-			senderIDLabel(platform),
+			label,
 			msg.SenderID,
 		))
 		return
 	}
 
-	logx.Adapter().Infof("im inbound: channel=%s peer=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
-		msg.ChannelID, msg.PeerID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
-
-	pk := peerKey{
-		ChannelID: msg.ChannelID,
-		ChatType:  msg.ChatType,
-		PeerID:    msg.PeerID,
+	agentID, ok := m.router.Resolve(conv)
+	if !ok {
+		logx.Adapter().Warnf("im inbound dropped: no route matched channel=%s chat_type=%s peer=%s", conv.ChannelID, conv.ChatType, conv.PeerID)
+		return
 	}
 
-	m.mu.Lock()
-	sessionID := m.activeSessions[pk]
-	sessionCreated := false
-	if sessionID == "" {
-		sessionID = newIMSessionID(msg.ChannelID, msg.PeerID)
-		m.activeSessions[pk] = sessionID
-		sessionCreated = true
-	}
-	key := (api.SessionKey{
-		AgentID:   bc.agentID,
-		UserID:    msg.ChannelID + ":" + msg.SenderID,
-		SessionID: sessionID,
-	}).Normalize()
-	prev, existed := m.replyBindings[key]
-	routeChanged := sessionCreated || !existed ||
-		prev.ChannelID != binding.ChannelID ||
-		prev.ChatType != binding.ChatType ||
-		prev.PeerID != binding.PeerID
-	m.replyBindings[key] = binding
-	m.mu.Unlock()
+	logx.Adapter().Infof("im inbound: channel=%s chat_type=%s peer=%s agent=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
+		conv.ChannelID, conv.ChatType, conv.PeerID, agentID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
+
+	key, route, routeChanged := m.routes.ResolveOrCreate(agentID, conv, msg.MessageID, time.Now())
 	if routeChanged {
-		if err := m.persistBindings(); err != nil {
+		if err := m.routes.Persist(); err != nil {
 			logx.Adapter().Warnf("im persist reply bindings failed: %v", err)
 		}
 	}
 
 	trimmedText := strings.TrimSpace(msg.Text)
 	if strings.HasPrefix(trimmedText, "/") {
-		handled, rewritten := m.handleSlashCommand(ctx, bc, key, binding, trimmedText, len(msg.Attachments) > 0)
+		handled, rewritten := m.handleSlashCommand(ctx, bc, key, route, trimmedText, len(msg.Attachments) > 0)
 		if handled {
 			return
 		}
@@ -145,11 +119,11 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 
 	_, queued, ok := m.port.Submit(key, prompt)
 	if !ok {
-		m.sendText(ctx, bc.ch, binding, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
+		m.sendText(ctx, bc.ch, route, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
 	}
 	if queued {
-		m.sendText(ctx, bc.ch, binding, QueuedNoticeText)
+		m.sendText(ctx, bc.ch, route, QueuedNoticeText)
 		return
 	}
 
@@ -185,20 +159,20 @@ func (m *Manager) handleSlashCommand(
 	ctx context.Context,
 	bc *boundChannel,
 	key api.SessionKey,
-	binding replyBinding,
+	route DeliveryRoute,
 	trimmed string,
 	hasAttachments bool,
 ) (handled bool, rewrittenText string) {
 	if isGoal, objective := parseGoalCommand(trimmed); isGoal {
 		if objective == "" {
-			m.sendText(ctx, bc.ch, binding, "用法: /goal <目标>")
+			m.sendText(ctx, bc.ch, route, "用法: /goal <目标>")
 			return true, ""
 		}
 		if err := m.port.StartGoal(key, objective); err != nil {
 			if err.Error() == "agent is running" {
-				m.sendText(ctx, bc.ch, binding, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
+				m.sendText(ctx, bc.ch, route, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
 			} else {
-				m.sendText(ctx, bc.ch, binding, "启动目标失败: "+err.Error())
+				m.sendText(ctx, bc.ch, route, "启动目标失败: "+err.Error())
 			}
 			return true, ""
 		}
@@ -214,25 +188,26 @@ func (m *Manager) handleSlashCommand(
 	switch strings.ToLower(fields[0]) {
 	case "/new":
 		if len(fields) != 1 {
-			m.sendText(ctx, bc.ch, binding, "用法: /new（开启新会话，保留长期记忆）")
+			m.sendText(ctx, bc.ch, route, "用法: /new（开启新会话，保留长期记忆）")
 			return true, ""
 		}
 		if m.port.RunState(key).Running {
-			m.sendText(ctx, bc.ch, binding, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
+			m.sendText(ctx, bc.ch, route, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
 			return true, ""
 		}
-		newKey, migrated, err := m.rotateSession(key, binding)
+		newKey, migrated, err := m.routes.Rotate(key, route, m.onSessionRotate)
 		if err != nil {
-			logx.Adapter().Warnf("im session rotate failed: channel=%s peer=%s err=%v", binding.ChannelID, binding.PeerID, err)
-			m.sendText(ctx, bc.ch, binding, "开启新会话失败: "+err.Error())
+			logx.Adapter().Warnf("im session rotate failed: channel=%s peer=%s err=%v",
+				route.Conversation.ChannelID, route.Conversation.PeerID, err)
+			m.sendText(ctx, bc.ch, route, "开启新会话失败: "+err.Error())
 			return true, ""
 		}
-		logx.Adapter().Infof("im session rotated: channel=%s peer=%s old=%s new=%s migrated_schedules=%d",
-			binding.ChannelID, binding.PeerID, key.SessionID, newKey.SessionID, migrated)
+		logx.Adapter().Infof("im session rotated: channel=%s chat_type=%s peer=%s old=%s new=%s migrated_schedules=%d",
+			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, key.SessionID, newKey.SessionID, migrated)
 		if migrated > 0 {
-			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已开启新会话（已同步迁移 %d 个计划任务）。", migrated))
+			m.sendText(ctx, bc.ch, route, fmt.Sprintf("已开启新会话（已同步迁移 %d 个计划任务）。", migrated))
 		} else {
-			m.sendText(ctx, bc.ch, binding, "已开启新会话。")
+			m.sendText(ctx, bc.ch, route, "已开启新会话。")
 		}
 		return true, ""
 
@@ -240,7 +215,7 @@ func (m *Manager) handleSlashCommand(
 		if len(fields) != 1 {
 			return false, ""
 		}
-		m.sendText(ctx, bc.ch, binding, formatHelpText())
+		m.sendText(ctx, bc.ch, route, formatHelpText())
 		return true, ""
 
 	case "/stop":
@@ -250,114 +225,29 @@ func (m *Manager) handleSlashCommand(
 		recalled, interrupted := m.port.InterruptAndDrainQueued(key)
 		switch {
 		case interrupted && len(recalled) > 0:
-			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
+			m.sendText(ctx, bc.ch, route, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
 		case interrupted:
-			m.sendText(ctx, bc.ch, binding, "已发送中断信号。")
+			m.sendText(ctx, bc.ch, route, "已发送中断信号。")
 		case len(recalled) > 0:
-			m.sendText(ctx, bc.ch, binding, fmt.Sprintf("当前无在途运行，已清空 %d 条排队消息。", len(recalled)))
+			m.sendText(ctx, bc.ch, route, fmt.Sprintf("当前无在途运行，已清空 %d 条排队消息。", len(recalled)))
 		default:
-			m.sendText(ctx, bc.ch, binding, "当前没有正在运行的任务。")
+			m.sendText(ctx, bc.ch, route, "当前没有正在运行的任务。")
 		}
 		return true, ""
 
 	case "/reload":
 		if len(fields) != 1 {
-			m.sendText(ctx, bc.ch, binding, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
+			m.sendText(ctx, bc.ch, route, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
 			return true, ""
 		}
 		if err := m.port.Reload(key.AgentID); err != nil {
-			m.sendText(ctx, bc.ch, binding, "重载失败: "+err.Error())
+			m.sendText(ctx, bc.ch, route, "重载失败: "+err.Error())
 			return true, ""
 		}
-		m.sendText(ctx, bc.ch, binding, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
+		m.sendText(ctx, bc.ch, route, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
 		return true, ""
 	}
 	return false, ""
-}
-
-func newIMSessionID(channelID, peerID string) string {
-	return channelID + ":" + peerID + ":" + shortID(uuid.NewString())
-}
-
-func (m *Manager) rotateSession(oldKey api.SessionKey, binding replyBinding) (api.SessionKey, int, error) {
-	pk := peerKey{
-		ChannelID: binding.ChannelID,
-		ChatType:  binding.ChatType,
-		PeerID:    binding.PeerID,
-	}
-
-	m.mu.Lock()
-	var newSessionID string
-	for {
-		candidate := newIMSessionID(binding.ChannelID, binding.PeerID)
-		if candidate != oldKey.SessionID {
-			newSessionID = candidate
-			break
-		}
-	}
-	newKey := (api.SessionKey{
-		AgentID:   oldKey.AgentID,
-		UserID:    oldKey.UserID,
-		SessionID: newSessionID,
-	}).Normalize()
-	prevSessionID := m.activeSessions[pk]
-	m.activeSessions[pk] = newKey.SessionID
-	// 暂留 oldKey 直至 onSessionRotate 成功，确保过渡期 newKey 已可投递且失败可回滚。
-	m.replyBindings[newKey] = binding
-	m.mu.Unlock()
-
-	var migrated int
-	if m.onSessionRotate != nil {
-		var err error
-		migrated, err = m.onSessionRotate(oldKey, newKey)
-		if err != nil {
-			m.mu.Lock()
-			delete(m.replyBindings, newKey)
-			if prevSessionID == "" {
-				delete(m.activeSessions, pk)
-			} else {
-				m.activeSessions[pk] = prevSessionID
-			}
-			m.mu.Unlock()
-			return api.SessionKey{}, 0, err
-		}
-	}
-
-	removed := make(map[api.SessionKey]replyBinding)
-	m.mu.Lock()
-	for k, b := range m.replyBindings {
-		if k == newKey {
-			continue
-		}
-		if k == oldKey || (b.ChannelID == pk.ChannelID && b.ChatType == pk.ChatType && b.PeerID == pk.PeerID) {
-			removed[k] = b
-			delete(m.replyBindings, k)
-		}
-	}
-	m.mu.Unlock()
-
-	if err := m.persistBindings(); err != nil {
-		m.mu.Lock()
-		delete(m.replyBindings, newKey)
-		for k, b := range removed {
-			m.replyBindings[k] = b
-		}
-		if prevSessionID == "" {
-			delete(m.activeSessions, pk)
-		} else {
-			m.activeSessions[pk] = prevSessionID
-		}
-		m.mu.Unlock()
-		if migrated > 0 && m.onSessionRotate != nil {
-			if _, revErr := m.onSessionRotate(newKey, oldKey); revErr != nil {
-				logx.Adapter().Warnf("im session rotate rollback schedules failed: channel=%s peer=%s err=%v",
-					binding.ChannelID, binding.PeerID, revErr)
-			}
-		}
-		return api.SessionKey{}, 0, err
-	}
-
-	return newKey, migrated, nil
 }
 
 func (m *Manager) channelFetcher(channelID string) AttachmentFetcher {
@@ -367,6 +257,19 @@ func (m *Manager) channelFetcher(channelID string) AttachmentFetcher {
 	}
 	fetcher, _ := bc.ch.(AttachmentFetcher)
 	return fetcher
+}
+
+func formatGroupSender(senderName, senderID string) string {
+	senderName = strings.TrimSpace(senderName)
+	senderID = strings.TrimSpace(senderID)
+	switch {
+	case senderName != "" && senderID != "" && senderName != senderID:
+		return senderName + "(" + senderID + ")"
+	case senderName != "":
+		return senderName
+	default:
+		return senderID
+	}
 }
 
 func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
@@ -464,5 +367,11 @@ func (m *Manager) buildPrompt(ctx context.Context, msg InboundMessage) string {
 	if body == "" {
 		return ""
 	}
-	return fmt.Sprintf("[IM %s] %s", m.nowTime().Format(promptTimeLayout), body)
+	ts := m.nowTime().Format(promptTimeLayout)
+	if msg.ChatType == ChatTypeGroup {
+		if sender := formatGroupSender(msg.SenderName, msg.SenderID); sender != "" {
+			return fmt.Sprintf("[IM %s | from: %s] %s", ts, sender, body)
+		}
+	}
+	return fmt.Sprintf("[IM %s] %s", ts, body)
 }

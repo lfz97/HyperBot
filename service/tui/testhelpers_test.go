@@ -284,6 +284,52 @@ func defaultTestTelegramIMTypeSpec() api.IMTypeSpec {
 	}
 }
 
+func defaultTestDingTalkIMTypeSpec() api.IMTypeSpec {
+	return api.IMTypeSpec{
+		Type:          api.IMPlatformDingTalk,
+		DisplayName:   "DingTalk",
+		SenderIDLabel: "staff_id",
+		Fields: []api.IMFieldSpec{
+			{
+				Key:         api.IMFieldClientID,
+				Label:       "Client ID",
+				Placeholder: "dingxxxx (AppKey)",
+				Prompt:      "DingTalk Client ID (AppKey)",
+				Required:    true,
+			},
+			{
+				Key:         api.IMFieldClientSecret,
+				Label:       "Client Secret",
+				Placeholder: "secret or ${DINGTALK_CLIENT_SECRET}",
+				Prompt:      "DingTalk Client Secret (literal or ${ENV_VAR})",
+				Required:    true,
+				Secret:      true,
+			},
+			{
+				Key:         api.IMFieldRobotCode,
+				Label:       "Robot Code",
+				Placeholder: "optional (default: Client ID)",
+				Prompt:      "Robot Code (optional, default: Client ID)",
+				Required:    false,
+			},
+			{
+				Key:         api.IMFieldAllowUsers,
+				Label:       "Allow Users",
+				Placeholder: "staff_id1, staff_id2 (empty=reply staff_id, *=all)",
+				Prompt:      "Allow users (comma-separated IDs, or * for all)",
+				Default:     "*",
+				AppendPaste: true,
+			},
+			{
+				Key:     api.IMFieldEnabled,
+				Label:   "Enabled",
+				Choices: []string{"true", "false"},
+				Default: "true",
+			},
+		},
+	}
+}
+
 func (f *fakeView) IMTypes() []api.IMTypeSpec {
 	if f.imTypes != nil {
 		return append([]api.IMTypeSpec(nil), f.imTypes...)

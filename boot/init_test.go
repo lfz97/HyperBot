@@ -246,3 +246,49 @@ func TestRunInitAbortsCleanlyOnUnexpectedEOF(t *testing.T) {
 		t.Fatalf("expected unexpected EOF error, got %v", err)
 	}
 }
+
+func TestRunInitWithDingTalkChannelWritesAdaptersJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "hb-dingtalk")
+	t.Setenv(EnvHomeDir, home)
+
+	input := strings.Join([]string{
+		"",                          // preset default
+		"",                          // apitype openai
+		"",                          // model default
+		"",                          // baseurl default
+		"sk-dt-test",                // apikey
+		"",                          // context window default
+		"",                          // reasoning default
+		"n",                         // vision
+		"y",                         // configure IM
+		"dingtalk",                  // platform
+		"my-dt",                     // channel name
+		"ding-app-99",               // client_id
+		"${DINGTALK_CLIENT_SECRET}", // client_secret
+		"robot-99",                  // robot_code
+		"staff-1,staff-2",           // allow_users
+	}, "\n") + "\n"
+	var out bytes.Buffer
+	if err := RunInit(strings.NewReader(input), &out); err != nil {
+		t.Fatalf("RunInit with DingTalk failed: %v\noutput:\n%s", err, out.String())
+	}
+
+	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
+	if err != nil {
+		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)
+	}
+	if adapterCfg.IM == nil {
+		t.Fatalf("expected IM config in adapters.json, got nil")
+	}
+	ch, ok := adapterCfg.IM.Channels["my-dt"]
+	if !ok || ch.Type != api.IMPlatformDingTalk || !ch.Enabled ||
+		ch.Option(api.IMFieldClientID) != "ding-app-99" ||
+		ch.Option(api.IMFieldClientSecret) != "${DINGTALK_CLIENT_SECRET}" ||
+		ch.Option(api.IMFieldRobotCode) != "robot-99" {
+		t.Fatalf("unexpected saved DingTalk channel: %+v", ch)
+	}
+	if adapterCfg.IM.Bindings[gateway.DefaultAgentID] != "my-dt" {
+		t.Fatalf("expected IM binding main -> my-dt, got %+v", adapterCfg.IM.Bindings)
+	}
+}

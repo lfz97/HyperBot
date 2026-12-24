@@ -128,17 +128,21 @@ const (
 const (
 	IMPlatformQQ       = "qq"
 	IMPlatformTelegram = "telegram"
+	IMPlatformDingTalk = "dingtalk"
 )
 
 const (
-	IMFieldName       = "name"
-	IMFieldType       = "type"
-	IMFieldEnabled    = "enabled"
-	IMFieldAppID      = "app_id"
-	IMFieldAppSecret  = "app_secret"
-	IMFieldBotToken   = "bot_token"
-	IMFieldProxy      = "proxy"
-	IMFieldAllowUsers = "allow_users"
+	IMFieldName         = "name"
+	IMFieldType         = "type"
+	IMFieldEnabled      = "enabled"
+	IMFieldAppID        = "app_id"
+	IMFieldAppSecret    = "app_secret"
+	IMFieldBotToken     = "bot_token"
+	IMFieldProxy        = "proxy"
+	IMFieldClientID     = "client_id"
+	IMFieldClientSecret = "client_secret"
+	IMFieldRobotCode    = "robot_code"
+	IMFieldAllowUsers   = "allow_users"
 )
 
 // SessionKey 唯一标识客户端与网关之间共享的会话寻址三元组。

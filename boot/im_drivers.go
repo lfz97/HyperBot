@@ -8,6 +8,7 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/im"
+	"HyperBot/service/adapter/im/dingtalk"
 	"HyperBot/service/adapter/im/qqbot"
 	"HyperBot/service/adapter/im/telegram"
 	"HyperBot/service/api"
@@ -46,6 +47,23 @@ var imChannelFactories = map[string]imChannelFactory{
 			BotToken: token,
 			Proxy:    chCfg.Option(api.IMFieldProxy),
 			Logger:   logf,
+		})
+	},
+	api.IMPlatformDingTalk: func(chCfg adapter.IMChannelConfig, logf func(string, ...any)) (im.Channel, error) {
+		secret := adapter.ResolveSecret(chCfg.Option(api.IMFieldClientSecret))
+		if secret == "" {
+			return nil, fmt.Errorf("client_secret resolved to empty value")
+		}
+		runtimeID := chCfg.RuntimeID()
+		if runtimeID == "" {
+			return nil, fmt.Errorf("cannot derive runtime id for type %q", chCfg.Type)
+		}
+		return dingtalk.New(dingtalk.Config{
+			ID:           runtimeID,
+			ClientID:     chCfg.Option(api.IMFieldClientID),
+			ClientSecret: secret,
+			RobotCode:    chCfg.Option(api.IMFieldRobotCode),
+			Logger:       logf,
 		})
 	},
 }

@@ -326,4 +326,67 @@ func init() {
 	}); err != nil {
 		panic(err)
 	}
+
+	if err := RegisterIMPlatform(IMPlatformDriver{
+		Type:          api.IMPlatformDingTalk,
+		DisplayName:   "DingTalk",
+		SenderIDLabel: "staff_id",
+		NamePrefix:    "dt",
+		PlatformFields: []api.IMFieldSpec{
+			{
+				Key:         api.IMFieldClientID,
+				Label:       "Client ID",
+				Placeholder: "dingxxxx (AppKey)",
+				Prompt:      "DingTalk Client ID (AppKey)",
+				Required:    true,
+			},
+			{
+				Key:         api.IMFieldClientSecret,
+				Label:       "Client Secret",
+				Placeholder: "secret or ${DINGTALK_CLIENT_SECRET}",
+				Prompt:      "DingTalk Client Secret (literal or ${ENV_VAR})",
+				Required:    true,
+				Secret:      true,
+			},
+			{
+				Key:         api.IMFieldRobotCode,
+				Label:       "Robot Code",
+				Placeholder: "optional (default: Client ID)",
+				Prompt:      "Robot Code (optional, default: Client ID)",
+				Required:    false,
+			},
+		},
+		AllowUsersPlaceholder: "staff_id1, staff_id2 (empty=reply staff_id, *=all)",
+		ValidateOptions: func(opts map[string]string, enabled bool) error {
+			clientID := strings.TrimSpace(opts[api.IMFieldClientID])
+			clientSecret := strings.TrimSpace(opts[api.IMFieldClientSecret])
+			robotCode := strings.TrimSpace(opts[api.IMFieldRobotCode])
+			if clientID != "" && strings.ContainsAny(clientID, " \t\r\n") {
+				return fmt.Errorf("client_id must not contain whitespace")
+			}
+			if robotCode != "" && strings.ContainsAny(robotCode, " \t\r\n") {
+				return fmt.Errorf("robot_code must not contain whitespace")
+			}
+			if enabled {
+				if clientID == "" {
+					return fmt.Errorf("client_id is required")
+				}
+				if clientSecret == "" {
+					return fmt.Errorf("client_secret is required")
+				}
+			}
+			return nil
+		},
+		RuntimeAccount: func(opts map[string]string) string {
+			return strings.TrimSpace(opts[api.IMFieldClientID])
+		},
+		DisplayAccount: func(opts map[string]string) string {
+			return strings.TrimSpace(opts[api.IMFieldClientID])
+		},
+		DuplicateError: func(opts map[string]string, prevChannel string) string {
+			return fmt.Sprintf("duplicate client_id %q (already used by %q)", strings.TrimSpace(opts[api.IMFieldClientID]), prevChannel)
+		},
+	}); err != nil {
+		panic(err)
+	}
 }

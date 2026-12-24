@@ -1,6 +1,6 @@
 # IM 渠道接入与计划任务
 
-本文档介绍如何在 HyperBot 常驻 Daemon 中接入 **QQ 官方机器人 / Telegram Bot**，以及如何使用 **计划任务（Scheduled Tasks）** 让 Agent 按时间或条件自主执行工作。
+本文档介绍如何在 HyperBot 常驻 Daemon 中接入 **QQ 官方机器人 / Telegram Bot / 钉钉企业内部机器人（Stream 模式）**，以及如何使用 **计划任务（Scheduled Tasks）** 让 Agent 按时间或条件自主执行工作。
 
 ---
 
@@ -29,6 +29,13 @@
         "bot_token": "${TELEGRAM_BOT_TOKEN}",
         "proxy": "",
         "allow_users": ["YOUR_TELEGRAM_USER_ID"]
+      },
+      "dt-main": {
+        "type": "dingtalk",
+        "enabled": true,
+        "client_id": "dingxxxx",
+        "client_secret": "${DINGTALK_CLIENT_SECRET}",
+        "allow_users": ["YOUR_STAFF_ID"]
       }
     },
     "bindings": {
@@ -52,7 +59,7 @@
 
 无需手写 JSON：在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可打开渠道管理浮层：
 - `Enter`：为当前 Agent 绑定 / 切换 IM 渠道
-- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持切换 `qq` / `telegram` 等已注册平台）
+- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持切换 `qq` / `telegram` / `dingtalk` 等已注册平台）
 - `d`：删除未被 `bindings` / `routes` 引用的渠道
 - `+ Add channel`：新增命名渠道
 - `× Unbind IM channel`：解绑当前 Agent（不删渠道配置）
@@ -60,21 +67,28 @@
 ### 鉴权白名单与热重载
 
 - `allow_users` 默认 **fail-closed（拒绝所有未知用户）**；
-- 留空时给机器人发任意消息，机器人会直接回复你的用户 ID（QQ 为 `user_openid`，Telegram 为 `user_id`）；
+- 留空时给机器人发任意消息，机器人会直接回复你的用户 ID（QQ 为 `user_openid`，Telegram 为 `user_id`，钉钉为 `staff_id`）；
 - 将 ID 填入 `allow_users` 保存后，**下一条消息自动热生效**，无需重启 `HyperBot serve`；
 - 如需放行所有人，可显式配置 `["*"]`。
 
 ### 渠道能力与内置指令
 
-| 特性 | QQ 官方机器人 | Telegram Bot |
-|------|---------------|--------------|
-| **连接方式** | 官方 Bot WebSocket（`GoQQBot`） | 零三方依赖 HTTP 长轮询（`getUpdates`），支持 `http`/`https`/`socks5` 代理 |
-| **主动发消息 / 附件** | 动态暴露 `send_message` 工具，支持文本、图片与分片上传文件 | 动态暴露 `send_message` 工具，自动 Markdown → HTML 分片与流式附件上传 |
-| **入站媒体与引用** | 支持图片/附件流式下载及引用消息上下文还原 | 支持 `getFile` 附件下载（自动脱敏 `bot_token`）及引用消息上下文还原 |
-| **会话隔离** | 单聊/群聊统一使用 `<channelId>:<chatType>:<peerId>` 作为 `UserID`（如 `qq:<app_id>:c2c:<peer>`、`qq:<app_id>:group:<group_id>`），`/new` 生成 `<channelId>:<chatType>:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务；群内消息自动附带 `from: <sender>` 发送者标识 | 规则同左（如 `telegram:<bot_id>:c2c:<chat_id>`、`telegram:<bot_id>:group:<chat_id>`） |
-| **内置私聊指令** | `/new`（空闲时开启新会话，保留长期记忆并迁移计划任务）、`/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） |
+| 特性 | QQ 官方机器人 | Telegram Bot | 钉钉企业内部机器人 |
+|------|---------------|--------------|--------------------|
+| **连接方式** | 官方 Bot WebSocket（`GoQQBot`） | 零三方依赖 HTTP 长轮询（`getUpdates`），支持 `http`/`https`/`socks5` 代理 | Stream WebSocket 长连接（复用 `gorilla/websocket`，无需公网 IP） |
+| **主动发消息 / 附件** | 动态暴露 `send_message` 工具，支持文本、图片与分片上传文件 | 动态暴露 `send_message` 工具，自动 Markdown → HTML 分片与流式附件上传 | 未过期纯文本优先 `sessionWebhook`；过期/定时任务/附件走 OpenAPI（`oToMessages/batchSend`、`groupMessages/send`、`media/upload`） |
+| **入站媒体与引用** | 支持图片/附件流式下载及引用消息上下文还原 | 支持 `getFile` 附件下载（自动脱敏 `bot_token`）及引用消息上下文还原 | 支持 `picture`/`file`/`audio`/`video`/`richText`（经 `messageFiles/download` 两阶段下载）及引用消息还原 |
+| **会话隔离** | 单聊/群聊统一使用 `<channelId>:<chatType>:<peerId>` 作为 `UserID`（如 `qq:<app_id>:c2c:<peer>`、`qq:<app_id>:group:<group_id>`），`/new` 生成 `<channelId>:<chatType>:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务；群内消息自动附带 `from: <sender>` 发送者标识 | 规则同左（如 `telegram:<bot_id>:c2c:<chat_id>`、`telegram:<bot_id>:group:<chat_id>`） | 规则同左（如 `dingtalk:<client_id>:c2c:<staff_id>`、`dingtalk:<client_id>:group:<conversation_id>`） |
+| **内置私聊指令** | `/new`（空闲时开启新会话，保留长期记忆并迁移计划任务）、`/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） | 同左（群聊需 `@机器人` 触发） |
 
 > 仅绑定或命中路由的已启用 IM 渠道会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
+
+### 钉钉开发者后台准备
+
+1. 创建**企业内部应用**，在「凭证与基本信息」获取 `Client ID`（AppKey）与 `Client Secret`（AppSecret）；
+2. 添加**机器人**能力，消息接收模式选择 **Stream 模式**；
+3. 开通机器人发消息权限（`qyapi_robot_sendmsg`，用于主动推送、定时任务和附件发送）；
+4. **发布应用版本**后，在 `HyperBot init` 或 TUI `/im` 中填写 `client_id` / `client_secret`（`robot_code` 可留空，默认复用 `client_id`）。
 
 ---
 

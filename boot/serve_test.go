@@ -179,6 +179,47 @@ func TestBuildIMRuntimeBindingsAndRoutes(t *testing.T) {
 	}
 }
 
+func TestBuildChannelBindingsDingTalk(t *testing.T) {
+	t.Setenv("TEST_BOOT_DT_SECRET", "dt-env-secret-ok")
+	cfg := &adapter.IMConfig{
+		Channels: map[string]adapter.IMChannelConfig{
+			"dt-main": {
+				Type:    api.IMPlatformDingTalk,
+				Enabled: true,
+				Options: map[string]string{
+					api.IMFieldClientID:     "ding-app-1",
+					api.IMFieldClientSecret: "${TEST_BOOT_DT_SECRET}",
+					api.IMFieldRobotCode:    "robot-1",
+				},
+				AllowUsers: []string{"staff-1"},
+			},
+		},
+		Bindings: map[string]string{
+			"main": "dt-main",
+		},
+	}
+
+	bindings, err := buildChannelBindings(cfg, nil)
+	if err != nil {
+		t.Fatalf("buildChannelBindings(dingtalk): %v", err)
+	}
+	if len(bindings) != 1 {
+		t.Fatalf("bindings len = %d, want 1", len(bindings))
+	}
+	b := bindings[0]
+	if b.AgentID != "main" || b.Channel.ID() != "dingtalk:ding-app-1" || b.Channel.Platform() != api.IMPlatformDingTalk || b.SenderIDLabel != "staff_id" {
+		t.Fatalf("unexpected dingtalk binding: agent=%q id=%q platform=%q label=%q", b.AgentID, b.Channel.ID(), b.Channel.Platform(), b.SenderIDLabel)
+	}
+
+	bad := cfg.Clone()
+	ch := bad.Channels["dt-main"]
+	ch.SetOption(api.IMFieldClientSecret, "${MISSING_BOOT_DT_SECRET}")
+	bad.Channels["dt-main"] = ch
+	if _, err := buildChannelBindings(bad, nil); err == nil || !strings.Contains(err.Error(), "client_secret") {
+		t.Fatalf("expected empty client_secret error, got %v", err)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {

@@ -254,8 +254,8 @@ func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
 		t.Fatalf("EnsureHTTPConfig: %v", err)
 	}
 
-	// 1. IMTypes 含 qq 与 telegram；初始渠道池为空。
-	if types := store.IMTypes(); len(types) != 2 || types[0].Type != api.IMPlatformQQ || types[1].Type != api.IMPlatformTelegram {
+	// 1. IMTypes 含 qq、telegram 与 dingtalk；初始渠道池为空。
+	if types := store.IMTypes(); len(types) != 3 || types[0].Type != api.IMPlatformQQ || types[1].Type != api.IMPlatformTelegram || types[2].Type != api.IMPlatformDingTalk {
 		t.Fatalf("IMTypes() = %+v", types)
 	}
 	if list := store.IMChannels("main"); len(list) != 0 {
@@ -579,42 +579,106 @@ func TestIMPlatformRegistryThirdPlatform(t *testing.T) {
 		t.Fatal("empty platform type must fail registration")
 	}
 	err := reg.Register(IMPlatformDriver{
-		Type:          "dingtalk",
-		DisplayName:   "DingTalk",
-		SenderIDLabel: "staff_id",
-		NamePrefix:    "dt",
+		Type:          "feishu",
+		DisplayName:   "Feishu",
+		SenderIDLabel: "open_id",
+		NamePrefix:    "fs",
 		PlatformFields: []api.IMFieldSpec{
-			{Key: "client_id", Label: "Client ID", Required: true},
-			{Key: "client_secret", Label: "Client Secret", Required: true, Secret: true},
+			{Key: "app_id", Label: "App ID", Required: true},
+			{Key: "app_secret", Label: "App Secret", Required: true, Secret: true},
 		},
 		ValidateOptions: func(opts map[string]string, enabled bool) error {
-			if enabled && strings.TrimSpace(opts["client_id"]) == "" {
+			if enabled && strings.TrimSpace(opts["app_id"]) == "" {
 				return os.ErrInvalid
 			}
 			return nil
 		},
-		RuntimeAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["client_id"]) },
-		DisplayAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["client_id"]) },
+		RuntimeAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["app_id"]) },
+		DisplayAccount: func(opts map[string]string) string { return strings.TrimSpace(opts["app_id"]) },
 	})
 	if err != nil {
-		t.Fatalf("Register dingtalk: %v", err)
+		t.Fatalf("Register feishu: %v", err)
 	}
-	drv, ok := reg.Lookup(" DINGTALK ")
+	drv, ok := reg.Lookup(" FEISHU ")
 	if !ok {
-		t.Fatal("expected case-insensitive lookup hit for dingtalk")
+		t.Fatal("expected case-insensitive lookup hit for feishu")
 	}
 	spec := drv.TypeSpec()
-	if spec.Type != "dingtalk" || spec.SenderIDLabel != "staff_id" || len(spec.Fields) != 4 {
-		t.Fatalf("unexpected dingtalk TypeSpec: %+v", spec)
+	if spec.Type != "feishu" || spec.SenderIDLabel != "open_id" || len(spec.Fields) != 4 {
+		t.Fatalf("unexpected feishu TypeSpec: %+v", spec)
 	}
 	if err := drv.ValidateOptions(map[string]string{}, true); err == nil {
-		t.Fatal("expected dingtalk validation failure when client_id missing")
+		t.Fatal("expected feishu validation failure when app_id missing")
 	}
-	if drv.RuntimeAccount(map[string]string{"client_id": "ding-1"}) != "ding-1" {
-		t.Fatal("unexpected dingtalk RuntimeAccount")
+	if drv.RuntimeAccount(map[string]string{"app_id": "cli-1"}) != "cli-1" {
+		t.Fatal("unexpected feishu RuntimeAccount")
 	}
-	if _, exists := LookupIMPlatform("dingtalk"); exists {
+	if _, exists := LookupIMPlatform("feishu"); exists {
 		t.Fatal("isolated registry must not pollute global default registry")
+	}
+}
+
+func TestDingTalkIMChannelConfigAndCRUD(t *testing.T) {
+	ch := IMChannelConfig{
+		Type: api.IMPlatformDingTalk,
+		Options: map[string]string{
+			api.IMFieldClientID:     " ding-100 ",
+			api.IMFieldClientSecret: "${DINGTALK_CLIENT_SECRET}",
+		},
+	}
+	if ch.RuntimeID() != "dingtalk:ding-100" || ch.DisplayAccount() != "ding-100" {
+		t.Fatalf("DingTalk identity = (%q, %q)", ch.RuntimeID(), ch.DisplayAccount())
+	}
+	if got := IMSenderIDLabel(api.IMPlatformDingTalk); got != "staff_id" {
+		t.Fatalf("IMSenderIDLabel(dingtalk) = %q, want staff_id", got)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	store := NewConfigStore(StoreOptions{
+		ConfigPath: cfgPath,
+		HasAgent:   func(id string) bool { return id == "main" || id == "ops" },
+	})
+
+	// 非法字段拒绝
+	for _, bad := range []map[string]string{
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "", api.IMFieldClientSecret: "sec"},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "bad id", api.IMFieldClientSecret: "sec"},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "ding-1", api.IMFieldClientSecret: ""},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "ding-1", api.IMFieldClientSecret: "sec", api.IMFieldRobotCode: "bad code"},
+	} {
+		if err := store.SaveIMChannel("main", "", bad, true); err == nil {
+			t.Fatalf("expected error for invalid DingTalk fields %+v", bad)
+		}
+	}
+
+	// 自动命名 dt-<client_id> 并保留可选 robot_code
+	if err := store.SaveIMChannel("main", "", map[string]string{
+		api.IMFieldType:         api.IMPlatformDingTalk,
+		api.IMFieldEnabled:      "true",
+		api.IMFieldClientID:     "ding-100",
+		api.IMFieldClientSecret: "${DINGTALK_CLIENT_SECRET}",
+		api.IMFieldRobotCode:    "robot-100",
+		api.IMFieldAllowUsers:   "staff-1, staff-2",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel(dingtalk auto): %v", err)
+	}
+	list := store.IMChannels("main")
+	if len(list) != 1 || list[0].Name != "dt-ding-100" || list[0].Type != api.IMPlatformDingTalk || list[0].Account != "ding-100" || !list[0].Current {
+		t.Fatalf("unexpected IMChannels after DingTalk add: %+v", list)
+	}
+	fields, ok := store.IMChannelFields("dt-ding-100")
+	if !ok || fields[api.IMFieldClientID] != "ding-100" || fields[api.IMFieldClientSecret] != "${DINGTALK_CLIENT_SECRET}" || fields[api.IMFieldRobotCode] != "robot-100" {
+		t.Fatalf("unexpected DingTalk IMChannelFields: (%+v, %v)", fields, ok)
+	}
+
+	// 重复 client_id 拒绝并携带已有渠道名
+	if err := store.SaveIMChannel("ops", "dt-dup", map[string]string{
+		api.IMFieldType:         api.IMPlatformDingTalk,
+		api.IMFieldEnabled:      "true",
+		api.IMFieldClientID:     "ding-100",
+		api.IMFieldClientSecret: "other-sec",
+	}, true); err == nil || !strings.Contains(err.Error(), "dt-ding-100") {
+		t.Fatalf("duplicate dingtalk client_id err = %v", err)
 	}
 }
 

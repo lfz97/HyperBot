@@ -233,27 +233,21 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	}
 }
 
-func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
-	fv := &fakeView{}
+func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
+	fv := &fakeView{
+		imTypes: []api.IMTypeSpec{
+			defaultTestQQIMTypeSpec(),
+			defaultTestTelegramIMTypeSpec(),
+			defaultTestDingTalkIMTypeSpec(),
+		},
+	}
 	tu := NewTui(fv, WithUserID("uid-test"))
 	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
-	dingTalkSpec := api.IMTypeSpec{
-		Type:          "dingtalk",
-		DisplayName:   "DingTalk",
-		SenderIDLabel: "staff_id",
-		Fields: []api.IMFieldSpec{
-			{Key: "client_id", Label: "Client ID", Placeholder: "dingxxxx", Required: true},
-			{Key: "client_secret", Label: "Client Secret", Placeholder: "${DINGTALK_SECRET}", Required: true, Secret: true},
-			{Key: "corp_tags", Label: "Corp Tags", Placeholder: "tag1, tag2", AppendPaste: true},
-			{Key: api.IMFieldAllowUsers, Label: "Allow Users", Placeholder: "staff1, staff2", Default: "*", AppendPaste: true},
-			{Key: api.IMFieldEnabled, Label: "Enabled", Choices: []string{"true", "false"}, Default: "true"},
-		},
-	}
-	types := []api.IMTypeSpec{defaultTestQQIMTypeSpec(), dingTalkSpec}
-	tu.imPage.openAdd("main", types, false)
-
+	// 1. 新增表单：qq -> telegram -> dingtalk，验证字段标签、草稿保留与保存。
+	tu.imPage.openAdd("main", fv.IMTypes(), true)
 	typeStr := func(s string) {
 		for _, r := range s {
 			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -261,30 +255,34 @@ func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
 	}
 	typeStr("dt-main")
 	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // -> telegram
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // -> dingtalk
-	if tu.imPage.currentType != "dingtalk" || len(tu.imPage.fields) != 7 {
+	if tu.imPage.currentType != api.IMPlatformDingTalk || len(tu.imPage.fields) != 7 {
 		t.Fatalf("dingtalk type=%q fields=%d, want dingtalk/7", tu.imPage.currentType, len(tu.imPage.fields))
+	}
+	rendered := ansi.Strip(tu.imPage.View(tu.width, tu.height))
+	for _, want := range []string{"Client ID", "Client Secret", "Robot Code", "Allow Users", "Enabled"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("dingtalk imPage View missing %q:\n%s", want, rendered)
+		}
 	}
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> client_id
 	typeStr("ding-app-1")
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> client_secret
-	typeStr("${DINGTALK_SECRET}")
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> corp_tags (appendPaste)
-	typeStr("ops, ")
-	tu.Update(tea.PasteMsg{Content: "eng"})
-	if got := tu.imPage.values()["corp_tags"]; got != "ops, eng" {
-		t.Fatalf("corp_tags append paste = %q, want %q", got, "ops, eng")
-	}
+	typeStr("${DINGTALK_CLIENT_SECRET}")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> robot_code
+	typeStr("robot-custom")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> allow_users
+	typeStr("staff1, staff2")
 
-	// 切回 qq 再切回 dingtalk，草稿必须完整保留
+	// 来回切换类型后草稿仍在。
 	tu.imPage.focus = tu.imPage.typeFieldIndex()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	if vals := tu.imPage.values(); vals["client_id"] != "ding-app-1" || vals["corp_tags"] != "ops, eng" {
-		t.Fatalf("dingtalk draft lost after round-trip switch: %+v", vals)
+	if vals := tu.imPage.values(); vals[api.IMFieldClientID] != "ding-app-1" || vals[api.IMFieldRobotCode] != "robot-custom" {
+		t.Fatalf("dingtalk draft lost after switch: %+v", vals)
 	}
 
-	// 提交新增
 	_, submitCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if submitCmd == nil {
 		t.Fatal("expected submit command for dingtalk")
@@ -295,10 +293,113 @@ func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
 		t.Fatalf("saveIMCalls len = %d, want 1", len(fv.saveIMCalls))
 	}
 	saved := fv.saveIMCalls[0]
-	if !saved.isNew || saved.name != "dt-main" || saved.vals[api.IMFieldType] != "dingtalk" ||
-		saved.vals["client_id"] != "ding-app-1" || saved.vals["client_secret"] != "${DINGTALK_SECRET}" ||
-		saved.vals["corp_tags"] != "ops, eng" || saved.vals[api.IMFieldEnabled] != "true" {
+	if !saved.isNew || saved.name != "dt-main" || saved.vals[api.IMFieldType] != api.IMPlatformDingTalk ||
+		saved.vals[api.IMFieldClientID] != "ding-app-1" || saved.vals[api.IMFieldClientSecret] != "${DINGTALK_CLIENT_SECRET}" ||
+		saved.vals[api.IMFieldRobotCode] != "robot-custom" || saved.vals[api.IMFieldAllowUsers] != "staff1, staff2" {
 		t.Fatalf("unexpected dingtalk save call: %+v", saved)
+	}
+
+	// 2. /im 列表编辑已有钉钉渠道 & 窄终端渲染（34 列）。
+	fv.imChannels = []api.IMChannelSummary{
+		{Name: "dt-main", Type: api.IMPlatformDingTalk, Enabled: true, Account: "ding-app-1", AllowUsersCount: 2, BoundAgent: "main", Current: true},
+	}
+	fv.imFields = map[string]map[string]string{
+		"dt-main": {
+			api.IMFieldType:         api.IMPlatformDingTalk,
+			api.IMFieldEnabled:      "true",
+			api.IMFieldClientID:     "ding-app-1",
+			api.IMFieldClientSecret: "${DINGTALK_CLIENT_SECRET}",
+			api.IMFieldRobotCode:    "robot-custom",
+			api.IMFieldAllowUsers:   "staff1, staff2",
+		},
+	}
+	tu.openIMPicker()
+	normal := ansi.Strip(tu.imList.View(tu.width, tu.height))
+	for _, want := range []string{"dt-main", "dingtalk", "ding-app-1", "allow: 2", "-> main"} {
+		if !strings.Contains(normal, want) {
+			t.Fatalf("normal imList View missing %q:\n%s", want, normal)
+		}
+	}
+	narrow := ansi.Strip(tu.imList.View(34, 16))
+	for _, want := range []string{"dt-main", "dingt…"} {
+		if !strings.Contains(narrow, want) {
+			t.Fatalf("narrow imList View missing %q:\n%s", want, narrow)
+		}
+	}
+	assertNoWideLine(t, narrow, 34)
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	if !tu.imPage.isVisible() || tu.imPage.isNew || tu.imPage.currentType != api.IMPlatformDingTalk || len(tu.imPage.fields) != 6 {
+		t.Fatalf("edit dingtalk imPage unexpected state: visible=%v isNew=%v type=%q fields=%d",
+			tu.imPage.isVisible(), tu.imPage.isNew, tu.imPage.currentType, len(tu.imPage.fields))
+	}
+}
+
+func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
+	fv := &fakeView{}
+	tu := NewTui(fv, WithUserID("uid-test"))
+	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+
+	feishuSpec := api.IMTypeSpec{
+		Type:          "feishu",
+		DisplayName:   "Feishu",
+		SenderIDLabel: "open_id",
+		Fields: []api.IMFieldSpec{
+			{Key: "app_id", Label: "App ID", Placeholder: "cli_xxxx", Required: true},
+			{Key: "app_secret", Label: "App Secret", Placeholder: "${FEISHU_SECRET}", Required: true, Secret: true},
+			{Key: "corp_tags", Label: "Corp Tags", Placeholder: "tag1, tag2", AppendPaste: true},
+			{Key: api.IMFieldAllowUsers, Label: "Allow Users", Placeholder: "ou_1, ou_2", Default: "*", AppendPaste: true},
+			{Key: api.IMFieldEnabled, Label: "Enabled", Choices: []string{"true", "false"}, Default: "true"},
+		},
+	}
+	types := []api.IMTypeSpec{defaultTestQQIMTypeSpec(), feishuSpec}
+	tu.imPage.openAdd("main", types, false)
+
+	typeStr := func(s string) {
+		for _, r := range s {
+			tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	typeStr("fs-main")
+	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // -> feishu
+	if tu.imPage.currentType != "feishu" || len(tu.imPage.fields) != 7 {
+		t.Fatalf("feishu type=%q fields=%d, want feishu/7", tu.imPage.currentType, len(tu.imPage.fields))
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> app_id
+	typeStr("cli-app-1")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> app_secret
+	typeStr("${FEISHU_SECRET}")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab}) // -> corp_tags (appendPaste)
+	typeStr("ops, ")
+	tu.Update(tea.PasteMsg{Content: "eng"})
+	if got := tu.imPage.values()["corp_tags"]; got != "ops, eng" {
+		t.Fatalf("corp_tags append paste = %q, want %q", got, "ops, eng")
+	}
+
+	// 切回 qq 再切回 feishu，草稿必须完整保留
+	tu.imPage.focus = tu.imPage.typeFieldIndex()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
+	if vals := tu.imPage.values(); vals["app_id"] != "cli-app-1" || vals["corp_tags"] != "ops, eng" {
+		t.Fatalf("feishu draft lost after round-trip switch: %+v", vals)
+	}
+
+	// 提交新增
+	_, submitCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if submitCmd == nil {
+		t.Fatal("expected submit command for feishu")
+	}
+	m, _ := tu.Update(submitCmd())
+	tu = m.(*TUI)
+	if len(fv.saveIMCalls) != 1 {
+		t.Fatalf("saveIMCalls len = %d, want 1", len(fv.saveIMCalls))
+	}
+	saved := fv.saveIMCalls[0]
+	if !saved.isNew || saved.name != "fs-main" || saved.vals[api.IMFieldType] != "feishu" ||
+		saved.vals["app_id"] != "cli-app-1" || saved.vals["app_secret"] != "${FEISHU_SECRET}" ||
+		saved.vals["corp_tags"] != "ops, eng" || saved.vals[api.IMFieldEnabled] != "true" {
+		t.Fatalf("unexpected feishu save call: %+v", saved)
 	}
 }
 

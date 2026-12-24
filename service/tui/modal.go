@@ -9,10 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-const (
-	modalRowPrefixW     = 2   // "▶ " / "  " 列宽
-	modalInputInternalW = 512 // 远大于展示宽度，禁用 textinput 横滚并由渲染层截断
-)
+const modalRowPrefixW = 2 // "▶ " / "  " 列宽
 
 // modalOverlay 统一描述居中模态浮层的可见性、尺寸、渲染与按键/粘贴路由。
 type modalOverlay interface {
@@ -92,30 +89,36 @@ func busyModalKey(t *TUI, input string) (tea.Model, tea.Cmd) {
 
 func newModalTextInput(charLimit int) textinput.Model {
 	input := textinput.New()
-	input.SetVirtualCursor(false) // 隐藏自带光标，焦点由 ▶ 与配色指示
+	input.SetVirtualCursor(true)
 	input.Prompt = ""
-	input.Placeholder = "" // 占位符由渲染层统一截断上色
 	input.CharLimit = charLimit
-	input.SetStyles(textinput.Styles{}) // 清除内置样式，由渲染层统一上色
+	styles := textinput.DefaultDarkStyles()
+	styles.Focused.Text = lipgloss.NewStyle().Foreground(cFgBase)
+	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(cFgMostSubtle)
+	styles.Blurred.Text = lipgloss.NewStyle().Foreground(cFgSubtle)
+	styles.Blurred.Placeholder = lipgloss.NewStyle().Foreground(cFgMostSubtle)
+	styles.Cursor.Color = cPrimary
+	styles.Cursor.Blink = false
+	input.SetStyles(styles)
+	input.SetWidth(40)
 	return input
 }
 
-// renderModalTextValue 截断并着色渲染表单输入框值（先截断再上色以免切开 ANSI 序列）。
-func renderModalTextValue(input textinput.Model, placeholder string, focused bool, valueW int) string {
-	if strings.TrimSpace(input.Value()) == "" {
-		if placeholder == "" {
+// renderModalTextValue 以真实展示宽度渲染表单输入框（保留 1 列给行尾虚拟光标，支持长文本横滚与光标定位）。
+func renderModalTextValue(input *textinput.Model, placeholder string, focused bool, valueW int) string {
+	ph := ""
+	if placeholder != "" {
+		ph, _ = truncateW(placeholder, valueW)
+	}
+	input.Placeholder = ph
+	input.SetWidth(max(valueW-1, 1))
+	if !focused && strings.TrimSpace(input.Value()) == "" {
+		if ph == "" {
 			return ""
 		}
-		ph, _ := truncateW(placeholder, valueW)
 		return lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(ph)
 	}
-	raw := strings.TrimRight(input.View(), " ")
-	text, _ := truncateW(raw, valueW)
-	color := cFgSubtle
-	if focused {
-		color = cFgBase
-	}
-	return lipgloss.NewStyle().Foreground(color).Render(text)
+	return strings.TrimRight(input.View(), " ")
 }
 
 func centerModalLines(lines []string, textW int) string {

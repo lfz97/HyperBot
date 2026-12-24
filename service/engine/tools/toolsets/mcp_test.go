@@ -2,6 +2,7 @@ package toolsets
 
 import (
 	"HyperBot/service/engine/config"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,5 +82,21 @@ func TestMCPToolsetNameTypeAndTimeoutDefaults(t *testing.T) {
 	argsStdin.Args = []string{"mcp-server-fetch", "--debug"}
 	if mcpFingerprint("fetch", baseStdin) == mcpFingerprint("fetch", argsStdin) {
 		t.Fatal("stdin args change must change fingerprint")
+	}
+
+	h1 := baseHTTP
+	h1.Headers = map[string]string{"Authorization": "Bearer super-secret-token", "X-Env": "prod"}
+	h2 := baseHTTP
+	h2.Headers = map[string]string{"authorization": "Bearer super-secret-token", "x-env": "prod"}
+	fp1 := mcpFingerprint("docs", h1)
+	fp2 := mcpFingerprint("docs", h2)
+	if fp1 != fp2 {
+		t.Fatalf("header key casing must not change fingerprint: %q vs %q", fp1, fp2)
+	}
+	if len(fp1) != 64 {
+		t.Fatalf("fingerprint should be SHA-256 hex (64 chars), got len=%d (%q)", len(fp1), fp1)
+	}
+	if strings.Contains(fp1, "super-secret-token") {
+		t.Fatalf("fingerprint leaked raw secret header value: %q", fp1)
 	}
 }

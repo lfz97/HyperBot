@@ -1,12 +1,12 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"HyperBot/service/api"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -96,6 +96,7 @@ type imPage struct {
 	errText      string
 	visible      bool
 	busy         bool
+	vp           viewport.Model
 }
 
 func newIMPage() *imPage {
@@ -103,6 +104,7 @@ func newIMPage() *imPage {
 		types:       normalizeIMTypes(nil, ""),
 		currentType: api.IMPlatformQQ,
 		draft:       make(map[string]string),
+		vp:          NewPrettyViewport(0, 1),
 	}
 	p.rebuildFields()
 	return p
@@ -300,23 +302,35 @@ func (p *imPage) titleAndHint() (string, string) {
 	return title, imFormEditHint
 }
 
-// View 渲染水平居中的 IM 渠道配置表单内容。
-func (p *imPage) View(termWidth, termHeight int) string {
+func (p *imPage) valueWidth(termWidth, termHeight int) int {
+	if termWidth <= 0 {
+		termWidth = imFormBoxWidth
+	}
+	if termHeight <= 0 {
+		termHeight = imFormBoxHeight
+	}
 	textW, _ := modalTextBounds(imFormBoxWidth, imFormBoxHeight, imFormMinTextW, termWidth, termHeight)
-	valueW := max(min(imFormValueW, textW-configFieldW-imFormLabelW-1), 10)
+	return max(min(imFormValueW, textW-configFieldW-imFormLabelW-1), 10)
+}
+
+// View 渲染水平居中的 IM 渠道配置表单内容；终端过矮时经 viewport 垂直滚动以保证焦点字段可见。
+func (p *imPage) View(termWidth, termHeight int) string {
+	textW, textH := modalTextBounds(imFormBoxWidth, imFormBoxHeight, imFormMinTextW, termWidth, termHeight)
+	valueW := p.valueWidth(termWidth, termHeight)
 
 	title, hint := p.titleAndHint()
 	styledTitle := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render(title)
 	lines := []string{styledTitle, ""}
 	sepIdx := p.typeFieldIndex() + 1
+	focusLine := 0
 	for i, f := range p.fields {
 		if i == sepIdx {
 			lines = append(lines, "")
 		}
-		if !f.isChoice() {
-			f.input.SetWidth(modalInputInternalW)
+		if i == p.focus {
+			focusLine = len(lines)
 		}
-		label := fmt.Sprintf("%-*s", imFormLabelW, f.label)
+		label := padRightW(f.label, imFormLabelW)
 		if i == p.focus {
 			label = lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ " + label)
 		} else {
@@ -332,6 +346,13 @@ func (p *imPage) View(termWidth, termHeight int) string {
 		lipgloss.NewStyle().Foreground(cFgMuted).Render(hint),
 		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(imFormRestartHint),
 	)
+	if len(lines) > textH {
+		p.vp.SetWidth(textW)
+		p.vp.SetHeight(textH)
+		p.vp.SetContent(strings.Join(lines, "\n"))
+		p.vp.EnsureVisible(focusLine, 0, 0)
+		return p.vp.View()
+	}
 	return centerModalLines(lines, textW)
 }
 
@@ -389,6 +410,7 @@ func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return t, nil
 		}
+		f.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 		var cmd tea.Cmd
 		f.input, cmd = f.input.Update(m)
 		return t, cmd
@@ -404,6 +426,7 @@ func (p *imPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
 	if f.isChoice() {
 		return t, nil
 	}
+	f.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 	if f.appendPaste || f.key == api.IMFieldAllowUsers {
 		var cmd tea.Cmd
 		f.input, cmd = f.input.Update(m)

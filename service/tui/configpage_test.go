@@ -371,3 +371,40 @@ func TestFirstRunPartialPresetOpensEditOverlay(t *testing.T) {
 		t.Fatalf("partial edit prefill = %+v", got)
 	}
 }
+
+func TestConfigPageLongInputScrollAndShortTerminalViewport(t *testing.T) {
+	tu := NewTui(&fakeView{})
+	tu.width, tu.height = 70, 30
+	tu.cfgPage.openAddWithPreset("default", false)
+	// Focus Base URL (index 2) and enter a value much longer than valueW.
+	tu.cfgPage.moveFocus(1)
+	tu.cfgPage.moveFocus(1)
+	longTail := "TAIL_VISIBLE_END"
+	longURL := "https://very-long-proxy-endpoint.example.com/v1/projects/alpha/beta/" + longTail
+	for _, r := range longURL {
+		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	view := tu.cfgPage.View(tu.width, tu.height)
+	plain := ansi.Strip(view)
+	if !strings.Contains(plain, longTail) {
+		t.Fatalf("focused long textinput must scroll to reveal tail %q:\n%s", longTail, plain)
+	}
+	for i, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, configAdvancedHint) {
+			continue
+		}
+		if w := ansi.StringWidth(ln); w > tu.width {
+			t.Fatalf("configPage line %d overflows width %d (%d): %q", i, tu.width, w, ln)
+		}
+	}
+
+	// Short terminal: moving focus to the last field ("Vision") must scroll it into view.
+	tu.width, tu.height = 70, 10
+	for tu.cfgPage.focus < len(tu.cfgPage.fields)-1 {
+		tu.cfgPage.moveFocus(1)
+	}
+	shortPlain := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
+	if !strings.Contains(shortPlain, "Vision") {
+		t.Fatalf("short terminal viewport must keep focused Vision field visible:\n%s", shortPlain)
+	}
+}

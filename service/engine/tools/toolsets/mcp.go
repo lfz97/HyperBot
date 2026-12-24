@@ -3,9 +3,12 @@ package toolsets
 import (
 	"HyperBot/service/engine/config"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -89,16 +92,20 @@ func effectiveMCPTimeoutSeconds(seconds int) int {
 }
 
 func mcpFingerprint(id string, cfg config.MCPServer) string {
+	type headerKV struct {
+		Key   string `json:"k"`
+		Value string `json:"v"`
+	}
 	t := normalizedMCPType(cfg)
 	payload := struct {
-		ID          string            `json:"id"`
-		Type        config.MCPType    `json:"type"`
-		Endpoint    string            `json:"endpoint,omitempty"`
-		Headers     map[string]string `json:"headers,omitempty"`
-		Command     string            `json:"command,omitempty"`
-		Args        []string          `json:"args,omitempty"`
-		Description string            `json:"description,omitempty"`
-		Timeout     int               `json:"timeout"`
+		ID          string         `json:"id"`
+		Type        config.MCPType `json:"type"`
+		Endpoint    string         `json:"endpoint,omitempty"`
+		Headers     []headerKV     `json:"headers,omitempty"`
+		Command     string         `json:"command,omitempty"`
+		Args        []string       `json:"args,omitempty"`
+		Description string         `json:"description,omitempty"`
+		Timeout     int            `json:"timeout"`
 	}{
 		ID:          id,
 		Type:        t,
@@ -113,11 +120,25 @@ func mcpFingerprint(id string, cfg config.MCPServer) string {
 	} else {
 		payload.Endpoint = cfg.Endpoint
 		if len(cfg.Headers) > 0 {
-			payload.Headers = cfg.Headers
+			hs := make([]headerKV, 0, len(cfg.Headers))
+			for k, v := range cfg.Headers {
+				hs = append(hs, headerKV{
+					Key:   strings.ToLower(strings.TrimSpace(k)),
+					Value: v,
+				})
+			}
+			sort.Slice(hs, func(i, j int) bool {
+				if hs[i].Key != hs[j].Key {
+					return hs[i].Key < hs[j].Key
+				}
+				return hs[i].Value < hs[j].Value
+			})
+			payload.Headers = hs
 		}
 	}
 	b, _ := json.Marshal(payload)
-	return string(b)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // resolveEnabledMCPs 过滤启用项、去重并计算规范化配置指纹。

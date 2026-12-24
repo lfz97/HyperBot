@@ -249,6 +249,16 @@ Host core settings are generated to `gateway.json` via `HyperBot init` or TUI `/
 - **go-telegram/bot** v1.32.0 (`github.com/go-telegram/bot`): 零外部依赖 Telegram Bot API SDK（仅限 `service/adapter/im/telegram`），托管 `getUpdates` 长轮询、单条解码隔离、429 `RetryAfter` 与 API/媒体调用
 - **dingtalk-stream-sdk-go** v0.9.2-beta.1 (`github.com/open-dingtalk/dingtalk-stream-sdk-go`): 钉钉官方 Stream WebSocket 长连接 SDK（仅限 `service/adapter/im/dingtalk`），托管主动 Ping/Pong 保活、断线退避重连与连接所有权隔离（出站 OpenAPI 保留轻量直连）
 - **GoQQBot** v0.4.0 (`github.com/ProgramCX/GoQQBot`): QQ 官方机器人 WebSocket 长连接与 OpenAPI v2 SDK（仅限 `service/adapter/im/qqbot`）
+- **lumberjack.v2** v2.2.1 (`gopkg.in/natefinch/lumberjack.v2`): 按大小滚动日志与备份清理（`service/logx/rotate.go`）
+- **go-sse** v0.12.0 (`github.com/tmaxmax/go-sse`): 标准 SSE 事件流解析（`service/adapter/httpapi/client_sse.go`，外层包 `activityReader` 维护 45s 活性看门狗）
+- **golang-lru/v2** v2.0.7 (`github.com/hashicorp/golang-lru/v2`): 有界 LRU 与带 TTL 的 `expirable.LRU`（IM 入站去重、QQ 被动回复限流、钉钉 `sessionWebhook` 缓存、TUI `glamourRenderers` 缓存）
+- **go-diff** v0.14.1 (`github.com/sourcegraph/go-diff`): unified diff 多文件与 hunk 解析（`service/tui/toolview_diff.go`）
+- **adrg/frontmatter** v0.2.0 (`github.com/adrg/frontmatter`) + **yaml/v3** v3.0.5 (`go.yaml.in/yaml/v3`): `SKILL.md` YAML frontmatter 解析（`service/engine/skills.go`）
+- **goldmark** v1.8.5 (`github.com/yuin/goldmark`): CommonMark + 删除线 AST 解析，安全渲染 Telegram HTML（`service/adapter/im/telegram/format.go`）
+- **backoff/v5** v5.0.3 (`github.com/cenkalti/backoff/v5`): 指数退避与抖动重试（`httpapi` SSE 重连、`im/refs.go` 附件下载、`engineRun.go` 轮次失败重试）
+- **x/term** v0.49.0 (`golang.org/x/term`): `init` 向导 TTY 密钥隐藏输入（`boot/init.go`）
+- **x/sync** v0.25.0 (`golang.org/x/sync`): `errgroup` 生命周期并发编排（`adapter.RunAll`、`im.Manager.Run`）与 `singleflight` 并发去重（`im/refs.go` 附件下载、钉钉 Token 刷新）
+- **x/sys** v0.51.0 (`golang.org/x/sys`): Windows Job Object 进程树回收（`service/engine/tools/toolsets/localexec/kill_windows.go`）
 
 ## Notes
 

@@ -1,39 +1,100 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"image/color"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/sourcegraph/go-diff/diff"
 )
 
 var diffHunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
-// renderDiffBlock 渲染带单列行号、语法高亮与条纹底色的 unified diff 块。
-func renderDiffBlock(b textBlock, path string, avail int) []string {
-	all := strings.Split(cleanBlock(b.text), "\n")
+type diffEntry struct {
+	num     int // ctx/add 取新文件行号，del 取旧文件行号
+	kind    string
+	content string
+}
 
-	type diffEntry struct {
-		num     int // ctx/add 取新文件行号，del 取旧文件行号
-		kind    string
-		content string
+func appendHunkBodyEntries(entries []diffEntry, body []byte, oldLine, newLine int) []diffEntry {
+	trimmed := bytes.TrimSuffix(body, []byte("\n"))
+	if len(trimmed) == 0 {
+		return entries
 	}
+	for _, rawLine := range bytes.Split(trimmed, []byte("\n")) {
+		l := string(rawLine)
+		switch {
+		case strings.HasPrefix(l, "-"):
+			entries = append(entries, diffEntry{num: oldLine, kind: "del", content: l[1:]})
+			oldLine++
+		case strings.HasPrefix(l, "+"):
+			entries = append(entries, diffEntry{num: newLine, kind: "add", content: l[1:]})
+			newLine++
+		case strings.HasPrefix(l, " "):
+			entries = append(entries, diffEntry{num: newLine, kind: "ctx", content: l[1:]})
+			oldLine++
+			newLine++
+		case strings.HasPrefix(l, `\`):
+			// "\ No newline at end of file" 不占源文件行号，直接跳过。
+		}
+	}
+	return entries
+}
+
+func parseDiffEntries(raw string) []diffEntry {
+	data := []byte(raw + "\n")
+
+	// 1. 优先用 go-diff 解析完整的 multi-file unified diff。
+	if fds, err := diff.ParseMultiFileDiff(data); err == nil {
+		var entries []diffEntry
+		for _, fd := range fds {
+			for _, h := range fd.Hunks {
+				if len(entries) > 0 {
+					entries = append(entries, diffEntry{kind: "gap"})
+				}
+				entries = appendHunkBodyEntries(entries, h.Body, int(h.OrigStartLine), int(h.NewStartLine))
+			}
+		}
+		if len(entries) > 0 {
+			return entries
+		}
+	}
+
+	// 2. 尝试解析无文件头的纯 hunk 片段。
+	if hunks, err := diff.ParseHunks(data); err == nil && len(hunks) > 0 {
+		var entries []diffEntry
+		for _, h := range hunks {
+			if len(entries) > 0 {
+				entries = append(entries, diffEntry{kind: "gap"})
+			}
+			entries = appendHunkBodyEntries(entries, h.Body, int(h.OrigStartLine), int(h.NewStartLine))
+		}
+		if len(entries) > 0 {
+			return entries
+		}
+	}
+
+	// 3. 兜底扫描（兼容计数不完整的合成 hunk 或无 @@ 头的裸 +/- 片段）：
+	// 仅在首个 @@ 之前跳过文件头；进入 hunk 正文后绝不丢弃 ---/+++ 行，也不因 \ 标记递增行号。
 	var entries []diffEntry
 	oldLine, newLine := 0, 0
-	for _, l := range all {
+	inHunk := false
+	for _, l := range strings.Split(raw, "\n") {
 		if m := diffHunkHeader.FindStringSubmatch(l); m != nil {
 			oldLine, _ = strconv.Atoi(m[1])
 			newLine, _ = strconv.Atoi(m[2])
+			inHunk = true
 			if len(entries) > 0 {
 				entries = append(entries, diffEntry{kind: "gap"})
 			}
 			continue
 		}
-		if strings.HasPrefix(l, "---") || strings.HasPrefix(l, "+++") ||
-			strings.HasPrefix(l, "diff --git") {
+		if !inHunk && (strings.HasPrefix(l, "---") || strings.HasPrefix(l, "+++") || strings.HasPrefix(l, "diff --git")) {
 			continue
 		}
 		switch {
@@ -43,12 +104,35 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 		case strings.HasPrefix(l, "+"):
 			entries = append(entries, diffEntry{num: newLine, kind: "add", content: l[1:]})
 			newLine++
-		case strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\\"):
-			entries = append(entries, diffEntry{num: newLine, kind: "ctx", content: strings.TrimPrefix(l, " ")})
+		case strings.HasPrefix(l, " "):
+			entries = append(entries, diffEntry{num: newLine, kind: "ctx", content: l[1:]})
 			oldLine++
 			newLine++
+		case strings.HasPrefix(l, `\`):
+			// "\ No newline at end of file" 不递增行号。
 		}
 	}
+	return entries
+}
+
+// wrapStyledLine 使用 ansi.Hardwrap 折行，再经 lipgloss.NewWrapWriter 自动跨行续接前景色与底色 SGR。
+func wrapStyledLine(s string, limit int) []string {
+	if limit < 1 {
+		limit = 1
+	}
+	wrapped := ansi.Hardwrap(s, limit, true)
+	var wb bytes.Buffer
+	ww := lipgloss.NewWrapWriter(&wb)
+	_, _ = ww.Write([]byte(wrapped))
+	_ = ww.Close()
+	return strings.Split(wb.String(), "\n")
+}
+
+// renderDiffBlock 渲染带单列行号、语法高亮与条纹底色的 unified diff 块。
+func renderDiffBlock(b textBlock, path string, avail int) []string {
+	// 仅剥离首尾换行，保留首个上下文行的前导空格。
+	normalized := strings.Trim(normalizePlainText(b.text), "\n")
+	entries := parseDiffEntries(normalized)
 
 	// 截断只计内容行，保留随附 hunk 间隔行。
 	contentTotal := 0
@@ -111,16 +195,12 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 		}
 		gutBg, conBg := diffKindBg(e.kind)
 		kindColor := diffKindColor(e.kind)
-		bgSeq := ""
-		if conBg != nil {
-			bgSeq = bgSGRSeq(conBg)
-		}
 
 		var chunks []string
 		if path == "" {
 			chunks = hardWrapIf(e.content, limit)
 		} else {
-			chunks = hardWrapIf(highlightCode(e.content, path, conBg), limit)
+			chunks = wrapStyledLine(highlightCode(e.content, path, conBg), limit)
 		}
 		for i, chunk := range chunks {
 			var line string
@@ -135,13 +215,9 @@ func renderDiffBlock(b textBlock, path string, avail int) []string {
 			default:
 				line = blankCol
 			}
-			switch {
-			case path == "":
+			if path == "" {
 				line += diffCell(kindColor, conBg, chunk)
-			case i > 0:
-				// ansi.Hardwrap 不跨行重发活跃 SGR，续行须手动前置底色序列。
-				line += bgSeq + chunk
-			default:
+			} else {
 				line += chunk
 			}
 			if conBg != nil {

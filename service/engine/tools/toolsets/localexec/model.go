@@ -1,7 +1,6 @@
 package localexec
 
 import (
-	"bytes"
 	"io"
 	"os"
 	"os/exec"
@@ -15,7 +14,59 @@ const (
 	StatusDone    = "done"
 	StatusFailed  = "failed"
 	StatusKilled  = "killed"
+
+	maxJobBufferBytes = 16 << 20
+	truncatedBanner   = "...[earlier output truncated]\n"
 )
+
+type cappedBuffer struct {
+	data      []byte
+	limit     int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	limit := b.limit
+	if limit <= 0 {
+		limit = maxJobBufferBytes
+	}
+	if n >= limit {
+		if len(b.data) > 0 || n > limit {
+			b.truncated = true
+		}
+		b.data = append(b.data[:0], p[n-limit:]...)
+		return n, nil
+	}
+	overflow := len(b.data) + n - limit
+	if overflow > 0 {
+		b.truncated = true
+		remaining := len(b.data) - overflow
+		copy(b.data, b.data[overflow:])
+		b.data = b.data[:remaining]
+	}
+	b.data = append(b.data, p...)
+	return n, nil
+}
+
+func (b *cappedBuffer) Len() int {
+	return len(b.data)
+}
+
+func (b *cappedBuffer) Bytes() []byte {
+	if !b.truncated {
+		out := make([]byte, len(b.data))
+		copy(out, b.data)
+		return out
+	}
+	out := make([]byte, len(truncatedBanner)+len(b.data))
+	copy(out, truncatedBanner)
+	copy(out[len(truncatedBanner):], b.data)
+	return out
+}
 
 type SubmitOptions struct {
 	Command string
@@ -44,10 +95,11 @@ type Job struct {
 	ID string
 
 	cmd       *exec.Cmd
+	platform  procPlatformState
 	pid       int
 	stdin     io.WriteCloser
-	stdoutBuf bytes.Buffer
-	stderrBuf bytes.Buffer
+	stdoutBuf cappedBuffer
+	stderrBuf cappedBuffer
 	ptmx      *os.File // PTY master fd，nil 表示普通 pipe 模式
 
 	status   string

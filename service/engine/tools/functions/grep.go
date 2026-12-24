@@ -43,14 +43,11 @@ type grepWindow struct {
 }
 
 // expandMatchWindow 将匹配区间向前后扩展至完整行边界，超限则在 UTF-8 边界截断。
-func expandMatchWindow(content []byte, startOff, endOff int) grepWindow {
+func expandMatchWindow(content []byte, startOff, endOff, startLine, endLine int) grepWindow {
 	endAnchor := endOff
 	if endOff > startOff && content[endOff-1] == '\n' {
 		endAnchor = endOff - 1
 	}
-
-	startLine := bytes.Count(content[:startOff], []byte{'\n'}) + 1
-	endLine := bytes.Count(content[:endAnchor], []byte{'\n'}) + 1
 
 	winStart := startOff
 	truncLeft := false
@@ -124,8 +121,18 @@ func grepInDir(_ context.Context, workDir string, req grepRequest) (map[string]s
 
 	matches := re_p.FindAllIndex(contentBytes, -1)
 	windows := make([]grepWindow, 0, len(matches))
+	lastOff := 0
+	lastLine := 1
 	for _, match := range matches {
-		w := expandMatchWindow(contentBytes, match[0], match[1])
+		lastLine += bytes.Count(contentBytes[lastOff:match[0]], []byte{'\n'})
+		lastOff = match[0]
+		startLine := lastLine
+		endAnchor := match[1]
+		if match[1] > match[0] && contentBytes[match[1]-1] == '\n' {
+			endAnchor = match[1] - 1
+		}
+		endLine := startLine + bytes.Count(contentBytes[match[0]:endAnchor], []byte{'\n'})
+		w := expandMatchWindow(contentBytes, match[0], match[1], startLine, endLine)
 		if len(windows) > 0 {
 			last := &windows[len(windows)-1]
 			if w.winStart <= last.winEnd && w.winEnd-last.winStart <= maxGrepWindowBytes {

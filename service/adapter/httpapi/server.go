@@ -270,6 +270,14 @@ func (s *Server) handleEvents(c *gin.Context) {
 	c.Status(http.StatusOK)
 	c.Writer.WriteHeaderNow()
 
+	rc := http.NewResponseController(c.Writer)
+	setWriteDeadline := func() {
+		if err := rc.SetWriteDeadline(time.Now().Add(sseKeepaliveInterval)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			logx.Daemon().Warnf("sse set write deadline failed: user=%q remote=%s err=%v", userID, remote, err)
+		}
+	}
+
+	setWriteDeadline()
 	_, _ = io.WriteString(c.Writer, ": connected\n\n")
 	c.Writer.Flush()
 
@@ -290,12 +298,14 @@ func (s *Server) handleEvents(c *gin.Context) {
 			if err != nil {
 				continue
 			}
+			setWriteDeadline()
 			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
 				reason = fmt.Sprintf("write_err:%v", err)
 				return
 			}
 			c.Writer.Flush()
 		case <-ticker.C:
+			setWriteDeadline()
 			if _, err := io.WriteString(c.Writer, ": ping\n\n"); err != nil {
 				reason = fmt.Sprintf("ping_err:%v", err)
 				return

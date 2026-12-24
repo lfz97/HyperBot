@@ -2,9 +2,10 @@ package adapter
 
 import (
 	"context"
-	"sync"
 
 	"HyperBot/service/api"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // EventHandler 消费来自 Gateway 的统一异步事件（Record、TurnFinish、Notice 等）。
@@ -49,26 +50,14 @@ func RunAll(ctx context.Context, adapters ...Adapter) error {
 		return nil
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	var (
-		wg       sync.WaitGroup
-		errOnce  sync.Once
-		firstErr error
-	)
+	g, runCtx := errgroup.WithContext(ctx)
 	for _, a := range active {
-		wg.Add(1)
-		go func(ad Adapter) {
-			defer wg.Done()
-			if err := ad.Run(runCtx); err != nil && runCtx.Err() == nil {
-				errOnce.Do(func() {
-					firstErr = err
-				})
-				cancel()
+		g.Go(func() error {
+			if err := a.Run(runCtx); err != nil && runCtx.Err() == nil {
+				return err
 			}
-		}(a)
+			return nil
+		})
 	}
-	wg.Wait()
-	return firstErr
+	return g.Wait()
 }

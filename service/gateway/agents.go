@@ -117,7 +117,7 @@ func writePersonaSeed(dataDir, soul, rules, worker string) error {
 		if strings.TrimSpace(body) == "" {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(dataDir, name), []byte(strings.TrimSpace(body)+"\n"), 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(dataDir, name), []byte(strings.TrimSpace(body)+"\n"), 0o600); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
 	}

@@ -349,3 +349,81 @@ func TestRegisteredFunctionToolNamesSnakeCase(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobDepthPreservesSiblings(t *testing.T) {
+	dir := t.TempDir()
+	deep := filepath.Join(dir, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"00.txt", "a/01.txt", "a/b/02.txt", "zz.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 0})
+	if err != nil {
+		t.Fatalf("globInDir: %v", err)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(res["Matches"]), &got); err != nil {
+		t.Fatalf("unmarshal Matches: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Depth=0 matches = %v, want [00.txt zz.txt]", got)
+	}
+
+	res1, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 1})
+	if err != nil {
+		t.Fatalf("globInDir Depth=1: %v", err)
+	}
+	var got1 []string
+	if err := json.Unmarshal([]byte(res1["Matches"]), &got1); err != nil {
+		t.Fatalf("unmarshal Matches Depth=1: %v", err)
+	}
+	if len(got1) != 3 {
+		t.Fatalf("Depth=1 matches = %v, want 3 entries", got1)
+	}
+}
+
+func TestMoveCrossDeviceNonDestructiveOnMissingSource(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "existing.txt")
+	if err := os.WriteFile(dst, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := moveCrossDevice(filepath.Join(dir, "missing.txt"), dst)
+	if err == nil {
+		t.Fatal("expected error for missing source")
+	}
+	raw, readErr := os.ReadFile(dst)
+	if readErr != nil || string(raw) != "keep-me" {
+		t.Fatalf("destination was destroyed on failed moveCrossDevice: %q err=%v", string(raw), readErr)
+	}
+}
+
+func TestWriteAndEditFileAtomicPreservePerm(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(path, []byte("hello world"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeFileInDir(context.Background(), dir, writeFileRequest{Path: "secret.txt", Content: "alpha beta"}); err != nil {
+		t.Fatalf("writeFileInDir: %v", err)
+	}
+	if _, err := editFileInDir(context.Background(), dir, editFileRequest{Path: "secret.txt", Old: "alpha", New: "gamma"}); err != nil {
+		t.Fatalf("editFileInDir: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("perm = %o, want 0600", info.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(path)
+	if string(raw) != "gamma beta" {
+		t.Fatalf("content = %q, want %q", string(raw), "gamma beta")
+	}
+}
+

@@ -5,13 +5,15 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-const maxCommandOutputBytes = 16 * 1024
+const (
+	maxCommandOutputBytes = 16 * 1024
+	commandWaitDelay      = 2 * time.Second
+)
 
 type limitedBuffer struct {
 	buf       bytes.Buffer
@@ -70,12 +72,8 @@ func runShellCommand(ctx context.Context, workDir, cmdStr string, timeout time.D
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(cmdCtx, "cmd", "/C", cmdStr)
-	} else {
-		cmd = exec.CommandContext(cmdCtx, "sh", "-c", cmdStr)
-	}
+	cmd := newShellCommand(cmdCtx, cmdStr)
+	cmd.WaitDelay = commandWaitDelay
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
 	}

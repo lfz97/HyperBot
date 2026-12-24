@@ -352,7 +352,7 @@ func (r *toolRenderer) toolView(name string, args []byte, result string, w int) 
 
 	kw := 0
 	for _, r := range all {
-		if n := len([]rune(r.key)); n > kw {
+		if n := ansi.StringWidth(r.key); n > kw {
 			kw = n
 		}
 	}
@@ -441,10 +441,11 @@ func stripLineNumberPrefix(content string, startLine int) string {
 	return strings.Join(stripped, "\n")
 }
 
-// kvRowLines 按可用宽度折行并着色对齐单条键值对。
+// kvRowLines 按可用显示宽度折行并着色对齐单条键值对。
 func kvRowLines(r kvRow, kw, avail int, c color.Color) []string {
 	prefix := "  " + padRightW(r.key, kw) + "  "
-	limit := avail - len(prefix)
+	prefixW := ansi.StringWidth(prefix)
+	limit := avail - prefixW
 	if limit < 4 {
 		limit = 4
 	}
@@ -453,7 +454,7 @@ func kvRowLines(r kvRow, kw, avail int, c color.Color) []string {
 	for i, chunk := range chunks {
 		p := prefix
 		if i > 0 {
-			p = strings.Repeat(" ", len(prefix))
+			p = strings.Repeat(" ", prefixW)
 		}
 		lines[i] = colorText(c, p+chunk)
 	}

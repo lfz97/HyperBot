@@ -52,6 +52,18 @@ func TestMarkdownToTelegramHTML(t *testing.T) {
 	if !strings.Contains(unclosed, `<pre><code class="language-py">x = 1 &lt; 2`) {
 		t.Fatalf("unclosed fence not safely closed: %q", unclosed)
 	}
+
+	edge := markdownToTelegramHTML("slot \x00TGSLOT0\x00 ***both*** ``a `b` c`` [wiki](https://en.wikipedia.org/wiki/Foo_(bar))")
+	for _, want := range []string{
+		"\x00TGSLOT0\x00",
+		"<i><b>both</b></i>",
+		"<code>a `b` c</code>",
+		`<a href="https://en.wikipedia.org/wiki/Foo_(bar)">wiki</a>`,
+	} {
+		if !strings.Contains(edge, want) {
+			t.Fatalf("markdownToTelegramHTML edge missing %q\ngot:\n%s", want, edge)
+		}
+	}
 }
 
 func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {

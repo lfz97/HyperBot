@@ -125,7 +125,7 @@ func codeBlockLines(path, content string, startLine, avail int) []string {
 	if total > blockMaxLines {
 		note := truncationNote(total)
 		out = append(out, colorText(cFgMostSubtle,
-			fmt.Sprintf("%*s  %s", numW, "", truncateRunes(note, bodyW))))
+			fmt.Sprintf("%*s  %s", numW, "", ansi.Truncate(note, bodyW, "…"))))
 	}
 	return out
 }

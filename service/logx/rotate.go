@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 const (
 	// DefaultMaxBytes 是单个日志文件的默认轮转上限（10 MiB）。
 	DefaultMaxBytes int64 = 10 << 20
-	// DefaultMaxBackups 是默认保留的历史归档份数（.1 ~ .5）。
+	// DefaultMaxBackups 是默认保留的历史归档份数。
 	DefaultMaxBackups = 5
 	defaultFileMode   = 0o644
 )
@@ -38,22 +40,19 @@ func (c RotateConfig) normalized() RotateConfig {
 	return c
 }
 
-// RotatingWriter 是并发安全的按大小轮转文件写入器，同时实现 io.WriteCloser 与 zapcore.WriteSyncer。
-// 轮转时先删除目标旧归档再重命名，以兼容 Windows 平台 os.Rename 不覆盖已存在目标的限制。
+// RotatingWriter 基于 gopkg.in/natefinch/lumberjack.v2 实现并发安全的按大小轮转写入器，
+// 同时实现 io.WriteCloser 与 zapcore.WriteSyncer。
 type RotatingWriter struct {
-	mu         sync.Mutex
-	path       string
-	maxBytes   int64
-	maxBackups int
-	fileMode   os.FileMode
-
-	file    *os.File
-	curSize int64
-	closed  bool
+	mu     sync.Mutex
+	path   string
+	logger *lumberjack.Logger
+	closed bool
 }
 
-// NewRotatingWriter 创建父目录并以追加模式打开指定日志文件。
-// 若 MaxBackups 为 0，默认保留 DefaultMaxBackups 份；若显式不需要保留旧归档请设置 RotateConfig{MaxBackups: -1}。
+// NewRotatingWriter 创建父目录、预先触达日志文件（确保启动即存在且不可写目录立即报错），
+// 并交由 lumberjack 托管按大小轮转与归档清理。
+// 若 MaxBackups 为 0，默认保留 DefaultMaxBackups 份；若传入负值，lumberjack 将 0 视为“全部保留”，
+// 故最小保留 1 份历史归档。
 func NewRotatingWriter(path string, cfg RotateConfig) (*RotatingWriter, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -61,8 +60,9 @@ func NewRotatingWriter(path string, cfg RotateConfig) (*RotatingWriter, error) {
 	}
 	noBackups := cfg.MaxBackups < 0
 	norm := cfg.normalized()
+	maxBackups := norm.MaxBackups
 	if noBackups {
-		norm.MaxBackups = 0
+		maxBackups = 1
 	}
 
 	dir := filepath.Dir(path)
@@ -73,51 +73,41 @@ func NewRotatingWriter(path string, cfg RotateConfig) (*RotatingWriter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open log file %s: %w", path, err)
 	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat log file %s: %w", path, err)
+	_ = f.Close()
+
+	maxMB := int((norm.MaxBytes + (1 << 20) - 1) / (1 << 20))
+	if maxMB < 1 {
+		maxMB = 1
+	}
+	lj := &lumberjack.Logger{
+		Filename:   path,
+		MaxSize:    maxMB,
+		MaxBackups: maxBackups,
+		LocalTime:  true,
 	}
 	return &RotatingWriter{
-		path:       path,
-		maxBytes:   norm.MaxBytes,
-		maxBackups: norm.MaxBackups,
-		fileMode:   norm.FileMode,
-		file:       f,
-		curSize:    info.Size(),
+		path:   path,
+		logger: lj,
 	}, nil
 }
 
-// Write 写入日志字节并在超出阈值前触发轮转。
+// Write 写入日志字节，超限时由 lumberjack 自动轮转。
 func (w *RotatingWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.closed || w.file == nil {
+	if w.closed || w.logger == nil {
 		return 0, os.ErrClosed
 	}
-	if w.curSize > 0 && w.curSize+int64(len(p)) > w.maxBytes {
-		if err := w.rotateLocked(); err != nil {
-			return 0, err
-		}
-	}
-	n, err := w.file.Write(p)
-	w.curSize += int64(n)
-	return n, err
+	return w.logger.Write(p)
 }
 
-// Sync 将当前打开的文件缓冲区刷盘。
+// Sync 满足 zapcore.WriteSyncer；lumberjack 每次写入直达 os.File，无需额外缓冲刷盘。
 func (w *RotatingWriter) Sync() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.closed || w.file == nil {
-		return nil
-	}
-	return w.file.Sync()
+	return nil
 }
 
-// Close 幂等关闭底层文件句柄。
+// Close 幂等关闭底层 lumberjack 写入器。
 func (w *RotatingWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -126,56 +116,15 @@ func (w *RotatingWriter) Close() error {
 		return nil
 	}
 	w.closed = true
-	if w.file == nil {
+	if w.logger == nil {
 		return nil
 	}
-	syncErr := w.file.Sync()
-	closeErr := w.file.Close()
-	w.file = nil
-	if closeErr != nil {
-		return closeErr
-	}
-	return syncErr
+	err := w.logger.Close()
+	w.logger = nil
+	return err
 }
 
 // Path 返回当前主日志文件路径。
 func (w *RotatingWriter) Path() string {
 	return w.path
-}
-
-func (w *RotatingWriter) rotateLocked() error {
-	if w.file != nil {
-		_ = w.file.Sync()
-		_ = w.file.Close()
-		w.file = nil
-	}
-
-	if w.maxBackups > 0 {
-		oldest := fmt.Sprintf("%s.%d", w.path, w.maxBackups)
-		_ = os.Remove(oldest)
-		for i := w.maxBackups - 1; i >= 1; i-- {
-			src := fmt.Sprintf("%s.%d", w.path, i)
-			dst := fmt.Sprintf("%s.%d", w.path, i+1)
-			if _, err := os.Stat(src); err == nil {
-				_ = os.Remove(dst)
-				_ = os.Rename(src, dst)
-			}
-		}
-		dst1 := w.path + ".1"
-		_ = os.Remove(dst1)
-		if err := os.Rename(w.path, dst1); err != nil && !os.IsNotExist(err) {
-			// 重命名失败时退化为截断重开，避免后续日志写入彻底瘫痪。
-			_ = os.Remove(w.path)
-		}
-	} else {
-		_ = os.Remove(w.path)
-	}
-
-	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, w.fileMode)
-	if err != nil {
-		return fmt.Errorf("reopen rotated log file %s: %w", w.path, err)
-	}
-	w.file = f
-	w.curSize = 0
-	return nil
 }

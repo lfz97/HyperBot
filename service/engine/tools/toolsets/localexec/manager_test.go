@@ -131,3 +131,69 @@ func TestLocalExecCloseKillsRunningJobs(t *testing.T) {
 		t.Fatal("Start after Close must fail")
 	}
 }
+
+func TestKillAfterExitReturnsNotRunning(t *testing.T) {
+	m := &Manager{jobs: map[string]*Job{}}
+	id := m.Submit(SubmitOptions{
+		Command: os.Args[0],
+		Args:    []string{"-test.run=^TestLocalexecNoopHelper$"},
+	})
+	if err := m.startCmdWithPipe(id); err != nil {
+		t.Fatalf("start noop: %v", err)
+	}
+	select {
+	case <-m.WaitChan(id):
+	case <-time.After(3 * time.Second):
+		t.Fatal("noop helper did not exit in time")
+	}
+	if err := m.Kill(id); err == nil {
+		t.Fatal("Kill on exited job must return error")
+	}
+}
+
+func TestLocalexecNoopHelper(t *testing.T) {}
+
+func TestSubmitPrunesOldestTerminalJobs(t *testing.T) {
+	m := &Manager{jobs: map[string]*Job{}}
+	base := time.Now().Add(-time.Hour)
+	for i := range maxRetainedJobs {
+		id := "done-" + strconv.Itoa(i)
+		m.jobs[id] = &Job{
+			ID:        id,
+			status:    StatusDone,
+			createdAt: base.Add(time.Duration(i) * time.Second),
+			endedAt:   base.Add(time.Duration(i) * time.Second),
+		}
+	}
+	// 新增一个任务应淘汰最旧终态 done-0
+	newID := m.Submit(SubmitOptions{Command: "echo"})
+	if got := len(m.jobs); got != maxRetainedJobs {
+		t.Fatalf("len(m.jobs) = %d, want %d", got, maxRetainedJobs)
+	}
+	if m.get("done-0") != nil {
+		t.Fatal("oldest terminal job done-0 should have been pruned")
+	}
+	if m.get(newID) == nil {
+		t.Fatal("newly submitted job missing")
+	}
+}
+
+func TestCappedBufferKeepsTail(t *testing.T) {
+	b := cappedBuffer{limit: 10}
+	_, _ = b.Write([]byte("012345"))
+	_, _ = b.Write([]byte("6789abcd"))
+	got := string(b.Bytes())
+	want := truncatedBanner + "456789abcd"
+	if got != want {
+		t.Fatalf("cappedBuffer = %q, want %q", got, want)
+	}
+	if b.Len() != 10 {
+		t.Fatalf("Len() = %d, want 10", b.Len())
+	}
+	_, _ = b.Write([]byte("ABCDEFGHIJKLMNO"))
+	got2 := string(b.Bytes())
+	want2 := truncatedBanner + "FGHIJKLMNO"
+	if got2 != want2 {
+		t.Fatalf("cappedBuffer large write = %q, want %q", got2, want2)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
 	qqrobot "github.com/ProgramCX/GoQQBot/pkg/api/robot"
 	qqmsg "github.com/ProgramCX/GoQQBot/pkg/message"
+	"github.com/rivo/uniseg"
 )
 
 var (
@@ -170,6 +171,10 @@ func (c *Channel) uploadC2CMedia(ctx context.Context, peerID, filePath, mediaTyp
 	var uploadErr error
 	retryErr := c.withAuthRetry(ctx, func() error {
 		uploaded = nil
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+			uploadErr = fmt.Errorf("seek media file: %w", seekErr)
+			return uploadErr
+		}
 		var callErr error
 		uploaded, callErr = c.apiClient.UploadFile(ctx, target, qqapi.FileUpload{
 			Reader: f,
@@ -279,7 +284,7 @@ func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendR
 		}
 	}
 
-	for _, chunk := range splitTextChunks(text, MaxTextRunes) {
+	for _, chunk := range im.SplitTextChunks(text, MaxTextRunes) {
 		res, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, chunk)
 		if res != nil {
 			result.MessageID = res.ID
@@ -325,16 +330,14 @@ func truncateQQWidth(s string, maxWidth int) string {
 	}
 	var b strings.Builder
 	width := 0
-	for _, r := range s {
-		rw := 1
-		if r > 0x7f {
-			rw = 2
-		}
-		if width+rw > maxWidth {
+	gr := uniseg.NewGraphemes(s)
+	for gr.Next() {
+		gw := gr.Width()
+		if width+gw > maxWidth {
 			break
 		}
-		b.WriteRune(r)
-		width += rw
+		b.WriteString(gr.Str())
+		width += gw
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -492,37 +495,4 @@ func (c *Channel) SyncCommands(ctx context.Context, commands []im.Command) error
 	}
 	c.logf("qqbot[%s]: updated c2c command panel (id=%s, version=%d, commands=%d)", c.id, existing.ID, nextVersion, len(items))
 	return nil
-}
-
-func splitTextChunks(text string, maxRunes int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	if maxRunes <= 0 || len([]rune(text)) <= maxRunes {
-		return []string{text}
-	}
-
-	var chunks []string
-	remaining := []rune(text)
-	for len(remaining) > 0 {
-		if len(remaining) <= maxRunes {
-			if part := strings.TrimSpace(string(remaining)); part != "" {
-				chunks = append(chunks, part)
-			}
-			break
-		}
-		cut := maxRunes
-		for i := maxRunes - 1; i >= maxRunes/2; i-- {
-			if remaining[i] == '\n' {
-				cut = i + 1
-				break
-			}
-		}
-		if part := strings.TrimSpace(string(remaining[:cut])); part != "" {
-			chunks = append(chunks, part)
-		}
-		remaining = remaining[cut:]
-	}
-	return chunks
 }

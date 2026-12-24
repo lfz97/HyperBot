@@ -16,14 +16,28 @@ import (
 
 	"HyperBot/service/fsutil"
 
+	"github.com/cenkalti/backoff/v5"
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
-	refsSubdir            = "refs"
-	originPointerFile     = "origin.txt"
-	attachmentMaxAttempts = 3
-	attachmentRetryBase   = 500 * time.Millisecond
+	refsSubdir                 = "refs"
+	originPointerFile          = "origin.txt"
+	attachmentMaxAttempts      = 3
+	attachmentRetryBase        = 500 * time.Millisecond
+	maxAttachmentDownloadBytes = 256 << 20 // 256 MiB 安全上限，避免恶意或异常流打满磁盘
+	maxAttachmentNameBytes     = 100
+)
+
+var (
+	attachmentFlight singleflight.Group
+
+	windowsReservedNames = map[string]struct{}{
+		"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+		"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
+	}
 )
 
 type localRefFile struct {
@@ -130,6 +144,11 @@ func recordOutboundFileRef(inboxDir, channelID, refID, filePath string) error {
 	return fsutil.WriteFileAtomic(filepath.Join(dir, originPointerFile), []byte(absPath+"\n"), 0o600)
 }
 
+type downloadResult struct {
+	absPath string
+	written int64
+}
+
 func downloadAttachmentStreaming(
 	ctx context.Context,
 	client *http.Client,
@@ -163,53 +182,68 @@ func downloadAttachmentStreaming(
 		}
 	}
 
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+	run := func() (downloadResult, error) {
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return downloadResult{}, err
+		}
+		c := client
+		if !useFetcher && c == nil {
+			c = newDownloadHTTPClient()
+		}
+		base := retryBase
+		if base <= 0 {
+			base = attachmentRetryBase
+		}
+
+		fileName := fixedName
+		if fileName == "" {
+			fileName = fmt.Sprintf("%s-%s-%s",
+				time.Now().Format("20060102-150405"),
+				shortID(uuid.NewString()),
+				sanitizeAttachmentName(att.Filename, idx),
+			)
+		}
+		finalPath := filepath.Join(targetDir, fileName)
+
+		bo := backoff.NewExponentialBackOff()
+		bo.InitialInterval = base
+		bo.MaxInterval = base * 8
+		bo.Multiplier = 2
+		bo.RandomizationFactor = 0.2
+		bo.Reset()
+
+		var f AttachmentFetcher
+		if useFetcher {
+			f = fetcher
+		}
+		return backoff.Retry(ctx, func() (downloadResult, error) {
+			absPath, written, retriable, err := downloadAttachmentOnce(ctx, c, f, att, rawURL, targetDir, finalPath, fixedName)
+			if err != nil {
+				if !retriable {
+					return downloadResult{}, backoff.Permanent(err)
+				}
+				return downloadResult{}, err
+			}
+			return downloadResult{absPath: absPath, written: written}, nil
+		}, backoff.WithBackOff(bo), backoff.WithMaxTries(attachmentMaxAttempts))
+	}
+
+	if fixedName != "" {
+		key := filepath.Join(targetDir, fixedName)
+		v, err, _ := attachmentFlight.Do(key, func() (any, error) {
+			return run()
+		})
+		if err != nil {
+			return "", 0, err
+		}
+		res := v.(downloadResult)
+		return res.absPath, res.written, nil
+	}
+	res, err := run()
+	if err != nil {
 		return "", 0, err
 	}
-	if !useFetcher && client == nil {
-		client = newDownloadHTTPClient()
-	}
-	if retryBase <= 0 {
-		retryBase = attachmentRetryBase
-	}
-
-	fileName := fixedName
-	if fileName == "" {
-		fileName = fmt.Sprintf("%s-%s-%s",
-			time.Now().Format("20060102-150405"),
-			shortID(uuid.NewString()),
-			sanitizeAttachmentName(att.Filename, idx),
-		)
-	}
-	finalPath := filepath.Join(targetDir, fileName)
-
-	var lastErr error
-	for attempt := 0; attempt < attachmentMaxAttempts; attempt++ {
-		var absPath string
-		var written int64
-		var retriable bool
-		var err error
-		if useFetcher {
-			absPath, written, retriable, err = downloadAttachmentOnce(ctx, client, fetcher, att, rawURL, targetDir, finalPath, fixedName)
-		} else {
-			absPath, written, retriable, err = downloadAttachmentOnce(ctx, client, nil, att, rawURL, targetDir, finalPath, fixedName)
-		}
-		if err == nil {
-			return absPath, written, nil
-		}
-		lastErr = err
-		if !retriable || attempt+1 >= attachmentMaxAttempts || ctx.Err() != nil {
-			break
-		}
-		timer := time.NewTimer(retryBase << attempt)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return "", 0, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return "", 0, lastErr
+	return res.absPath, res.written, nil
 }
 
 func downloadAttachmentOnce(
@@ -252,6 +286,9 @@ func downloadAttachmentOnce(
 		body = resp.Body
 		contentLength = resp.ContentLength
 	}
+	if contentLength > maxAttachmentDownloadBytes {
+		return "", 0, false, fmt.Errorf("attachment exceeds max size (%d > %d bytes): %w", contentLength, maxAttachmentDownloadBytes, ErrPermanentDownload)
+	}
 
 	tmp, err := os.CreateTemp(targetDir, ".tmp-*")
 	if err != nil {
@@ -265,13 +302,16 @@ func downloadAttachmentOnce(
 		}
 	}()
 
-	written, copyErr := io.Copy(tmp, body)
+	written, copyErr := io.Copy(tmp, io.LimitReader(body, maxAttachmentDownloadBytes+1))
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		return "", 0, ctx.Err() == nil, copyErr
 	}
 	if closeErr != nil {
 		return "", 0, false, closeErr
+	}
+	if written > maxAttachmentDownloadBytes {
+		return "", 0, false, fmt.Errorf("attachment exceeds max size (%d bytes): %w", maxAttachmentDownloadBytes, ErrPermanentDownload)
 	}
 	if contentLength >= 0 && written != contentLength {
 		return "", 0, ctx.Err() == nil, fmt.Errorf("incomplete download: got %d bytes, want %d", written, contentLength)
@@ -297,23 +337,61 @@ func downloadAttachmentOnce(
 	return abs, written, false, nil
 }
 
-func sanitizeAttachmentName(raw string, idx int) string {
-	name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
-	if name == "" || name == "." || name == "/" || name == ".." {
-		return fmt.Sprintf("attachment_%d", idx+1)
-	}
+func sanitizeASCIIComponent(s string) string {
 	var b strings.Builder
-	for _, r := range name {
+	for _, r := range s {
 		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-':
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
 			b.WriteRune(r)
 		default:
 			b.WriteByte('_')
 		}
 	}
-	cleaned := strings.Trim(b.String(), "._")
-	if cleaned == "" {
+	return strings.Trim(b.String(), "_-")
+}
+
+func sanitizeAttachmentName(raw string, idx int) string {
+	name := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
+	if name == "" || name == "." || name == "/" || name == ".." {
 		return fmt.Sprintf("attachment_%d", idx+1)
 	}
-	return cleaned
+
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	if ext == name {
+		// Dotfile such as ".gitignore"
+		ext = ""
+		stem = name
+	}
+
+	cleanExt := ""
+	if ext != "" {
+		rawExt := sanitizeASCIIComponent(strings.TrimPrefix(ext, "."))
+		if rawExt != "" {
+			if len(rawExt) > 16 {
+				rawExt = rawExt[:16]
+			}
+			cleanExt = "." + strings.ToLower(rawExt)
+		}
+	}
+
+	cleanStem := sanitizeASCIIComponent(stem)
+	if cleanStem == "" {
+		cleanStem = fmt.Sprintf("attachment_%d", idx+1)
+	}
+	if _, reserved := windowsReservedNames[strings.ToUpper(cleanStem)]; reserved {
+		cleanStem = "file_" + cleanStem
+	}
+
+	maxStem := maxAttachmentNameBytes - len(cleanExt)
+	if maxStem < 1 {
+		maxStem = 1
+	}
+	if len(cleanStem) > maxStem {
+		cleanStem = strings.TrimRight(cleanStem[:maxStem], "_-")
+		if cleanStem == "" {
+			cleanStem = fmt.Sprintf("attachment_%d", idx+1)
+		}
+	}
+	return cleanStem + cleanExt
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"HyperBot/service/engine/tools/modeltext"
+	"HyperBot/service/fsutil"
 )
 
 const (
@@ -18,6 +19,7 @@ const (
 	previewBytes   = 2 << 10 // 2 KB
 	spillDirName   = "tool-outputs"
 	spillMaxAge    = 24 * time.Hour
+	spillGCInterval = time.Hour
 	// 与 boot 的 cacheDir 保持一致
 	defaultHomeFolderName  = ".hyperbot"
 	defaultCacheFolderName = "cache"
@@ -26,8 +28,11 @@ const (
 	spillTimeLayout        = "20060102-150405"
 )
 
-// gcDirs 记录已完成旧落盘清理的目录，避免重复扫描。
-var gcDirs sync.Map
+// gcLastRun 记录各落盘目录最近一次执行旧文件清理的时间，避免每次写入都扫盘。
+var (
+	gcMu      sync.Mutex
+	gcLastRun = map[string]time.Time{}
+)
 
 var spillSeq atomic.Uint64
 
@@ -90,25 +95,28 @@ func spillDirIn(outputDir string) (string, error) {
 	return dir, nil
 }
 
-// spillInDir 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），首次写入该目录时触发 GC。
+// spillInDir 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），并按小时节流触发旧文件清理。
 func spillInDir(outputDir, id string, data []byte) (string, error) {
 	dir, err := spillDirIn(outputDir)
 	if err != nil {
 		return "", err
 	}
-	if _, loaded := gcDirs.LoadOrStore(dir, struct{}{}); !loaded {
+	shouldGC := false
+	now := time.Now()
+	gcMu.Lock()
+	if last, ok := gcLastRun[dir]; !ok || now.Sub(last) >= spillGCInterval {
+		gcLastRun[dir] = now
+		shouldGC = true
+	}
+	gcMu.Unlock()
+	if shouldGC {
 		_, _ = gcSpillDir(dir, spillMaxAge)
 	}
 
-	name := fmt.Sprintf("%s.%s.%d%s", id, time.Now().Format(spillTimeLayout), spillSeq.Add(1), spillExt)
+	name := fmt.Sprintf("%s.%s.%d%s", id, now.Format(spillTimeLayout), spillSeq.Add(1), spillExt)
 	path := filepath.Join(dir, name)
-	// 先写临时文件再 Rename 保证原子性，残留 .tmp 由 GC 回收
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return "", fmt.Errorf("failed to write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return "", fmt.Errorf("failed to replace %s: %w", path, err)
+	if err := fsutil.WriteFileAtomic(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("failed to write %s: %w", path, err)
 	}
 	return path, nil
 }

@@ -68,6 +68,24 @@ func ResolveHomeDir() (string, error) {
 	return ResolveHomeDirWith("")
 }
 
+func expandHomeDir(raw string) (string, error) {
+	if raw == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(home), nil
+	}
+	if strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(filepath.Join(home, raw[2:])), nil
+	}
+	return filepath.Clean(raw), nil
+}
+
 // ResolveHomeDirWith 解析 HyperBot 单一根目录：优先级为显式 override > HYPERBOT_HOME 环境变量 > ~/.hyperbot。
 func ResolveHomeDirWith(override string) (string, error) {
 	raw := strings.TrimSpace(override)
@@ -75,21 +93,11 @@ func ResolveHomeDirWith(override string) (string, error) {
 		raw = strings.TrimSpace(os.Getenv(EnvHomeDir))
 	}
 	if raw != "" {
-		if raw == "~" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", fmt.Errorf("failed to resolve home directory for %s: %w", EnvHomeDir, err)
-			}
-			return filepath.Clean(home), nil
+		resolved, err := expandHomeDir(raw)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve home directory for %s: %w", EnvHomeDir, err)
 		}
-		if strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", fmt.Errorf("failed to resolve home directory for %s: %w", EnvHomeDir, err)
-			}
-			return filepath.Clean(filepath.Join(home, raw[2:])), nil
-		}
-		return filepath.Clean(raw), nil
+		return resolved, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

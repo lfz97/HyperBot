@@ -270,3 +270,57 @@ func TestToolViewReadFileLineModeStartLine(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDiffBlockKeepsTripleDashAndNoNewlineMarker(t *testing.T) {
+	diff := "--- a/query.sql\n+++ b/query.sql\n@@ -5,3 +5,3 @@\n SELECT 1;\n---- old comment\n\\ No newline at end of file\n+++ new marker\n SELECT 2;\n"
+	lines := renderDiffBlock(textBlock{text: diff, isDiff: true}, "query.sql", 80)
+	flat := ansi.Strip(strings.Join(lines, "\n"))
+	if !strings.Contains(flat, "6 - --- old comment") {
+		t.Errorf("deleted triple-dash line inside hunk was dropped:\n%s", flat)
+	}
+	if !strings.Contains(flat, "6 + ++ new marker") {
+		t.Errorf("added triple-plus line inside hunk was dropped:\n%s", flat)
+	}
+	if !strings.Contains(flat, "7   SELECT 2;") {
+		t.Errorf("no-newline marker must not increment line numbers:\n%s", flat)
+	}
+}
+
+func TestRenderDiffBlockWrapWriterKeepsFgAndBg(t *testing.T) {
+	// Long Go string literal so foreground syntax color spans across the hard wrap boundary.
+	l := `+"` + strings.Repeat("a", 55) + `"`
+	lines := renderDiffBlock(textBlock{text: l, isDiff: true}, "x.go", 36)
+	if len(lines) < 2 {
+		t.Fatalf("want wrapped lines, got %d", len(lines))
+	}
+	for i, ln := range lines {
+		if !strings.Contains(ln, "48;2;48;58;48") {
+			t.Errorf("line %d lost add bg: %q", i, ln)
+		}
+		if !strings.Contains(ln, "38;2;") {
+			t.Errorf("line %d lost foreground syntax color: %q", i, ln)
+		}
+		if w := ansi.StringWidth(ln); w != 36 {
+			t.Errorf("line %d stripe width = %d, want 36", i, w)
+		}
+	}
+}
+
+func TestKVRowLinesCJKAlignmentAndCompactLine(t *testing.T) {
+	// CJK key "参数" has rune len 2 but display width 4.
+	lines := kvRowLines(kvRow{key: "参数", val: "abcdefghijklmnopqrstuvwxyz"}, 6, 20, cFgMuted)
+	if len(lines) < 2 {
+		t.Fatalf("expected wrapped kvRowLines, got %d: %v", len(lines), lines)
+	}
+	firstPlain := ansi.Strip(lines[0])
+	secondPlain := ansi.Strip(lines[1])
+	firstValCol := ansi.StringWidth(firstPlain[:strings.Index(firstPlain, "a")])
+	secondValCol := ansi.StringWidth(secondPlain[:len(secondPlain)-len(strings.TrimLeft(secondPlain, " "))])
+	if firstValCol != secondValCol {
+		t.Fatalf("CJK continuation indent mismatch: first=%d second=%d (%q / %q)", firstValCol, secondValCol, firstPlain, secondPlain)
+	}
+
+	if got := compactLine("  a\t\t  b\r\n   c   \n d  "); got != "a b c d" {
+		t.Fatalf("compactLine = %q, want %q", got, "a b c d")
+	}
+}

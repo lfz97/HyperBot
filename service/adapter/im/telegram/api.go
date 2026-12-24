@@ -219,7 +219,7 @@ func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendR
 		result.RefID = sentID
 	}
 
-	for _, chunk := range splitTextChunks(text, DefaultChunkRunes) {
+	for _, chunk := range im.SplitTextChunks(text, DefaultChunkRunes) {
 		sent, err := c.sendTextChunk(ctx, peerID, chunk)
 		if sent != nil {
 			sentID := strconv.Itoa(sent.ID)

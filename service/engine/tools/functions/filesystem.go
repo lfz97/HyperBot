@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 
+	"HyperBot/service/engine/tools/modeltext"
+
 	"github.com/otiai10/copy"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
@@ -140,6 +142,36 @@ type movePathRequest struct {
 	NewPath string `json:"NewPath" jsonschema:"description=New path of the file or directory."`
 }
 
+func moveCrossDevice(oldPath, newPath string) error {
+	if _, err := os.Stat(oldPath); err != nil {
+		return err
+	}
+	destDir := filepath.Dir(newPath)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return fmt.Errorf("failed to create destination directory: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(destDir, ".hyperbot-move-*")
+	if err != nil {
+		return fmt.Errorf("failed to create staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	staged := filepath.Join(stageDir, filepath.Base(newPath))
+	if err := copy.Copy(oldPath, staged); err != nil {
+		return fmt.Errorf("failed to copy across devices: %w", err)
+	}
+	if err := os.RemoveAll(newPath); err != nil {
+		return fmt.Errorf("failed to remove existing destination: %w", err)
+	}
+	if err := os.Rename(staged, newPath); err != nil {
+		return fmt.Errorf("failed to finalize cross-device move: %w", err)
+	}
+	if err := os.RemoveAll(oldPath); err != nil {
+		return fmt.Errorf("source was moved but could not be removed: %w", err)
+	}
+	return nil
+}
+
 func movePathInDir(_ context.Context, workDir string, req movePathRequest) (map[string]string, error) {
 	if req.OldPath == "" || req.NewPath == "" {
 		return nil, errors.New("`OldPath` and `NewPath` can't be empty!")
@@ -157,15 +189,8 @@ func movePathInDir(_ context.Context, workDir string, req movePathRequest) (map[
 	} else if !errors.Is(err, syscall.EXDEV) {
 		return nil, err
 	}
-	// 跨设备回退：先删目标避免目录合并，复制后再删源
-	if err := os.RemoveAll(newPath); err != nil {
-		return nil, fmt.Errorf("failed to remove existing destination: %w", err)
-	}
-	if err := copy.Copy(oldPath, newPath); err != nil {
-		return nil, fmt.Errorf("failed to copy across devices: %w", err)
-	}
-	if err := os.RemoveAll(oldPath); err != nil {
-		return nil, fmt.Errorf("source was moved but could not be removed: %w", err)
+	if err := moveCrossDevice(oldPath, newPath); err != nil {
+		return nil, err
 	}
 	return map[string]string{
 		"OldPath": req.OldPath,
@@ -199,9 +224,19 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 		return nil, fmt.Errorf("invalid regex pattern: %w", err)
 	}
 	matchedFiles := []string{}
+	budget := modeltext.MaxInlineBytes - modeltext.OverheadReserve
+	usedBytes := 2 // "[]"
+	totalMatches := 0
+	truncated := false
 	err = filepath.WalkDir(resolvedRoot, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			if path == resolvedRoot {
+				return walkErr
+			}
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		rel, err := filepath.Rel(resolvedRoot, path)
 		if err != nil {
@@ -209,13 +244,26 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 		}
 		if rel != "." {
 			depth := len(strings.Split(rel, string(os.PathSeparator))) - 1
-			if depth > req.Depth && req.Depth >= 0 {
-				return filepath.SkipDir
+			if req.Depth >= 0 && depth > req.Depth {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 		}
-		if !d.IsDir() {
-			if regex_p.MatchString(d.Name()) {
-				matchedFiles = append(matchedFiles, path)
+		if !d.IsDir() && regex_p.MatchString(d.Name()) {
+			totalMatches++
+			if !truncated {
+				entryJSON, mErr := json.Marshal(path)
+				if mErr == nil {
+					extra := len(entryJSON) + 1
+					if usedBytes+extra > budget {
+						truncated = true
+					} else {
+						matchedFiles = append(matchedFiles, path)
+						usedBytes += extra
+					}
+				}
 			}
 		}
 		return nil
@@ -227,9 +275,15 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal results: %w", err)
 	}
-	return map[string]string{
+	res := map[string]string{
 		"Matches": string(jsonBytes),
-	}, nil
+	}
+	if truncated {
+		res["Truncated"] = "true"
+		res["TotalMatches"] = strconv.Itoa(totalMatches)
+		res["Note"] = fmt.Sprintf("Result truncated at the %d-byte inline budget (%d of %d matches shown). Narrow the regex or search a subdirectory.", modeltext.MaxInlineBytes, len(matchedFiles), totalMatches)
+	}
+	return res, nil
 }
 
 // GetFileSystemTools 返回默认工作目录下的目录与路径操作工具列表。

@@ -5,22 +5,28 @@ import (
 
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
+	lru "github.com/hashicorp/golang-lru/v2"
 )
+
+const maxGlamourRenderers = 8
 
 var (
 	glamourMu        sync.Mutex
-	glamourRenderers = map[int]*glamour.TermRenderer{}
+	glamourRenderers = func() *lru.Cache[int, *glamour.TermRenderer] {
+		c, _ := lru.New[int, *glamour.TermRenderer](maxGlamourRenderers)
+		return c
+	}()
 )
 
-// renderMarkdownMain 渲染助手 markdown 正文，按归一化宽度复用 glamour 渲染器。
+// renderMarkdownMain 渲染助手 markdown 正文，按归一化宽度在有界 LRU 缓存中复用 glamour 渲染器。
 func renderMarkdownMain(content string, w int) (string, error) {
 	if w < 40 {
 		w = 80
 	}
 	glamourMu.Lock()
 	defer glamourMu.Unlock()
-	r := glamourRenderers[w]
-	if r == nil {
+	r, ok := glamourRenderers.Get(w)
+	if !ok || r == nil {
 		var err error
 		r, err = glamour.NewTermRenderer(
 			glamour.WithStyles(markdownStyle()),
@@ -29,7 +35,7 @@ func renderMarkdownMain(content string, w int) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		glamourRenderers[w] = r
+		glamourRenderers.Add(w, r)
 	}
 	return r.Render(content)
 }

@@ -7,7 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v2"
+	"github.com/adrg/frontmatter"
+	"go.yaml.in/yaml/v3"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 )
 
@@ -71,16 +72,17 @@ func NewEmbedSkillRepo(fsys iofs.FS, root string) (skill.Repository, error) {
 	return &embedSkillRepo{skills: skillsMap}, nil
 }
 
+var skillYAMLFormat = frontmatter.NewFormat("---", "---", yaml.Unmarshal)
+
 func parseEmbeddedSkill(skillDir, text string) (skill.Summary, string, error) {
-	fm, body, hasFM := splitSkillFrontMatter(text)
+	cleaned := strings.ReplaceAll(strings.TrimPrefix(text, "\uFEFF"), "\r\n", "\n")
 	var meta struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 	}
-	if hasFM {
-		if err := yaml.Unmarshal([]byte(fm), &meta); err != nil {
-			return skill.Summary{}, "", fmt.Errorf("invalid yaml front matter: %w", err)
-		}
+	rest, err := frontmatter.Parse(strings.NewReader(cleaned), &meta, skillYAMLFormat)
+	if err != nil {
+		return skill.Summary{}, "", fmt.Errorf("invalid yaml front matter: %w", err)
 	}
 	name := strings.TrimSpace(meta.Name)
 	if name == "" {
@@ -92,28 +94,7 @@ func parseEmbeddedSkill(skillDir, text string) (skill.Summary, string, error) {
 	return skill.Summary{
 		Name:        name,
 		Description: strings.TrimSpace(meta.Description),
-	}, body, nil
-}
-
-func splitSkillFrontMatter(text string) (frontMatter, body string, hasFM bool) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	if !strings.HasPrefix(text, "---\n") {
-		return "", text, false
-	}
-	rest := text[4:]
-	if strings.HasPrefix(rest, "---\n") {
-		return "", rest[4:], true
-	}
-	if rest == "---" {
-		return "", "", true
-	}
-	if idx := strings.Index(rest, "\n---\n"); idx >= 0 {
-		return rest[:idx], rest[idx+5:], true
-	}
-	if strings.HasSuffix(rest, "\n---") {
-		return rest[:len(rest)-4], "", true
-	}
-	return "", text, false
+	}, string(rest), nil
 }
 
 func readEmbedSkillDocs(fsys iofs.FS, dir string) ([]skill.Doc, error) {

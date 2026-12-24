@@ -212,15 +212,9 @@ func toolHeader(name string, expanded bool, limit int) string {
 	return prefix + colorText(cInfo, ansi.Truncate(name, maxName, "…"))
 }
 
-// compactLine 剥除 ANSI、折叠换行为空格并展开 tab，输出单行纯文本。
+// compactLine 剥除 ANSI 并折叠任意连续空白（换行、制表符、多空格）为单空格，输出单行纯文本。
 func compactLine(s string) string {
-	s = ansi.Strip(s)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\t", tabSpaces)
-	s = strings.ReplaceAll(s, "  ", " ")
-	return strings.TrimSpace(s)
+	return strings.Join(strings.Fields(ansi.Strip(s)), " ")
 }
 
 func noticeWarning(text string) string {
@@ -295,10 +289,4 @@ func diffCell(fg, bg color.Color, text string) string {
 // bgCell 渲染纯底色填充格以维持整行 diff 条纹连续。
 func bgCell(bg color.Color, text string) string {
 	return lipgloss.NewStyle().Background(bg).Render(text)
-}
-
-// bgSGRSeq 提取底色起始 SGR 序列，供 diff 折行续行手动续接底色。
-func bgSGRSeq(c color.Color) string {
-	pre, _, _ := strings.Cut(lipgloss.NewStyle().Background(c).Render("X"), "X")
-	return pre
 }

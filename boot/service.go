@@ -154,16 +154,12 @@ func buildServiceConfig(scope sysservice.Scope, opts ServeOptions) (sysservice.C
 
 func resolveExistingDir(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "~" || strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
-		home, err := os.UserHomeDir()
+	if raw != "" {
+		expanded, err := expandHomeDir(raw)
 		if err != nil {
 			return "", err
 		}
-		if raw == "~" {
-			raw = home
-		} else {
-			raw = filepath.Join(home, raw[2:])
-		}
+		raw = expanded
 	}
 	abs, err := filepath.Abs(raw)
 	if err != nil {

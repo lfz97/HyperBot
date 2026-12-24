@@ -1,9 +1,10 @@
 package qqbot
 
 import (
-	"container/list"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/golang-lru/v2/expirable"
 )
 
 const (
@@ -22,23 +23,19 @@ type trackedMsg struct {
 // passiveLimiter 管理 QQ 单聊被动回复的 60 分钟时间窗、4 次限额与 msg_seq 递增。
 type passiveLimiter struct {
 	mu         sync.Mutex
-	maxTracked int
 	window     time.Duration
 	maxReplies int
 	now        func() time.Time
 
-	items map[string]*list.Element
-	order *list.List
+	cache *expirable.LRU[string, *trackedMsg]
 }
 
 func newPassiveLimiter() *passiveLimiter {
 	return &passiveLimiter{
-		maxTracked: maxTrackedMessages,
 		window:     passiveReplyWindow,
 		maxReplies: passiveReplyLimit,
 		now:        time.Now,
-		items:      make(map[string]*list.Element),
-		order:      list.New(),
+		cache:      expirable.NewLRU[string, *trackedMsg](maxTrackedMessages, nil, passiveReplyWindow),
 	}
 }
 
@@ -51,13 +48,13 @@ func (l *passiveLimiter) observeInbound(msgID string, at time.Time) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if el, ok := l.items[msgID]; ok {
-		l.order.MoveToBack(el)
+	if tm, ok := l.cache.Peek(msgID); ok {
+		if !tm.invalid && tm.count < l.maxReplies {
+			l.cache.Get(msgID)
+		}
 		return
 	}
-	l.evictIfNeededLocked()
-	el := l.order.PushBack(&trackedMsg{id: msgID, firstSeenAt: at})
-	l.items[msgID] = el
+	l.cache.Add(msgID, &trackedMsg{id: msgID, firstSeenAt: at})
 }
 
 // allocate 返回本次应携带的 (msgID, msgSeq)；超窗、超次数或已失效时返回 ("", 0) 走主动消息。
@@ -69,18 +66,16 @@ func (l *passiveLimiter) allocate(msgID string) (string, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	el, ok := l.items[msgID]
+	tm, ok := l.cache.Peek(msgID)
 	if !ok {
-		l.evictIfNeededLocked()
-		el = l.order.PushBack(&trackedMsg{id: msgID, firstSeenAt: now})
-		l.items[msgID] = el
+		tm = &trackedMsg{id: msgID, firstSeenAt: now}
+		l.cache.Add(msgID, tm)
 	}
-	tm := el.Value.(*trackedMsg)
 	if tm.invalid || now.Sub(tm.firstSeenAt) > l.window || tm.count >= l.maxReplies {
 		return "", 0
 	}
 	tm.count++
-	l.order.MoveToBack(el)
+	l.cache.Get(msgID)
 	return msgID, tm.count
 }
 
@@ -90,23 +85,9 @@ func (l *passiveLimiter) markInvalid(msgID string) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if el, ok := l.items[msgID]; ok {
-		el.Value.(*trackedMsg).invalid = true
-		l.order.MoveToBack(el)
+	if tm, ok := l.cache.Peek(msgID); ok {
+		tm.invalid = true
 		return
 	}
-	l.evictIfNeededLocked()
-	el := l.order.PushBack(&trackedMsg{id: msgID, firstSeenAt: l.now(), invalid: true})
-	l.items[msgID] = el
-}
-
-func (l *passiveLimiter) evictIfNeededLocked() {
-	for l.order.Len() >= l.maxTracked {
-		front := l.order.Front()
-		if front == nil {
-			return
-		}
-		l.order.Remove(front)
-		delete(l.items, front.Value.(*trackedMsg).id)
-	}
+	l.cache.Add(msgID, &trackedMsg{id: msgID, firstSeenAt: l.now(), invalid: true})
 }

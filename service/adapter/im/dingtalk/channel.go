@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"HyperBot/service/adapter/im"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	dtclient "github.com/open-dingtalk/dingtalk-stream-sdk-go/client"
 	dtlogger "github.com/open-dingtalk/dingtalk-stream-sdk-go/logger"
 	dtpayload "github.com/open-dingtalk/dingtalk-stream-sdk-go/payload"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -143,11 +145,11 @@ type Channel struct {
 	maxReconnectDelay     time.Duration
 
 	tokenMu        sync.Mutex
+	tokenFlight    singleflight.Group
 	accessToken    string
 	tokenExpiresAt time.Time
 
-	webhookMu       sync.RWMutex
-	sessionWebhooks map[webhookKey]sessionWebhookEntry
+	sessionWebhooks *expirable.LRU[webhookKey, sessionWebhookEntry]
 }
 
 var (
@@ -253,7 +255,7 @@ func New(cfg Config) (*Channel, error) {
 		keepAliveIdle:         defaultKeepAliveIdle,
 		initialReconnectDelay: defaultInitReconnectDelay,
 		maxReconnectDelay:     defaultMaxReconnectDelay,
-		sessionWebhooks:       make(map[webhookKey]sessionWebhookEntry),
+		sessionWebhooks:       expirable.NewLRU[webhookKey, sessionWebhookEntry](DefaultMaxSessionWebhooks, nil, defaultWebhookTTL),
 	}, nil
 }
 

@@ -1,11 +1,11 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"HyperBot/service/api"
 	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -118,6 +118,7 @@ type configPage struct {
 	mode           configPageMode
 	preset         string // configModeEdit 正在编辑的预设名
 	returnToModels bool   // true=按 Esc 退回 /model 选择浮层
+	vp             viewport.Model
 }
 
 // newConfigPage 创建默认隐藏的常驻模型配置页。
@@ -125,6 +126,7 @@ func newConfigPage() *configPage {
 	return &configPage{
 		fields:  buildConfigFields(false),
 		visible: false,
+		vp:      NewPrettyViewport(0, 1),
 	}
 }
 
@@ -227,24 +229,35 @@ func (p *configPage) titleAndHint() (string, string) {
 	}
 }
 
-// View 渲染水平居中的配置表单内容。
-func (p *configPage) View(termWidth, termHeight int) string {
+func (p *configPage) valueWidth(termWidth, termHeight int) int {
+	if termWidth <= 0 {
+		termWidth = configBoxWidth
+	}
+	if termHeight <= 0 {
+		termHeight = configBoxHeight
+	}
 	textW, _ := modalTextBounds(configBoxWidth, configBoxHeight, configMinTextW, termWidth, termHeight)
-	valueW := max(min(configValueW, textW-configFieldW-configLabelW-1), 10)
+	return max(min(configValueW, textW-configFieldW-configLabelW-1), 10)
+}
+
+// View 渲染水平居中的配置表单内容；终端过矮时经 viewport 垂直滚动以保证焦点字段可见。
+func (p *configPage) View(termWidth, termHeight int) string {
+	textW, textH := modalTextBounds(configBoxWidth, configBoxHeight, configMinTextW, termWidth, termHeight)
+	valueW := p.valueWidth(termWidth, termHeight)
 
 	title, hint := p.titleAndHint()
 	styledTitle := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render(title)
 	lines := []string{styledTitle, ""}
+	focusLine := 0
 	for i, f := range p.fields {
 		// 核心连接项与能力参数项之间留 1 行空行，方便扫视。
 		if f.key == api.ModelFieldContextWindow {
 			lines = append(lines, "")
 		}
-		// 放大内部宽度避免触发横滚；二选一项无 input 不可调用。
-		if !f.isChoice() {
-			f.input.SetWidth(modalInputInternalW)
+		if i == p.focus {
+			focusLine = len(lines)
 		}
-		label := fmt.Sprintf("%-*s", configLabelW, f.label)
+		label := padRightW(f.label, configLabelW)
 		if i == p.focus {
 			label = lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ " + label)
 		} else {
@@ -263,10 +276,17 @@ func (p *configPage) View(termWidth, termHeight int) string {
 		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(configAdvancedHint),
 	)
 
+	if len(lines) > textH {
+		p.vp.SetWidth(textW)
+		p.vp.SetHeight(textH)
+		p.vp.SetContent(strings.Join(lines, "\n"))
+		p.vp.EnsureVisible(focusLine, 0, 0)
+		return p.vp.View()
+	}
 	return centerModalLines(lines, textW)
 }
 
-// viewValue 截断并着色渲染字段值（先截断再上色以免切开 ANSI 序列）。
+// viewValue 按真实宽度渲染字段值（文本输入框保留 1 列虚拟光标，支持长文本横滚）。
 func (f *configField) viewValue(focused bool, valueW int) string {
 	if f.isChoice() {
 		parts := make([]string, 0, len(f.choices))
@@ -284,7 +304,7 @@ func (f *configField) viewValue(focused bool, valueW int) string {
 		return strings.Join(parts, "   ")
 	}
 
-	return renderModalTextValue(f.input, f.placeholder, focused, valueW)
+	return renderModalTextValue(&f.input, f.placeholder, focused, valueW)
 }
 
 // handleKey 模态接管配置页的焦点切换、字段编辑与保存提交。
@@ -334,6 +354,7 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return t, nil
 		}
+		f.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 		var cmd tea.Cmd
 		f.input, cmd = f.input.Update(m)
 		return t, cmd
@@ -346,6 +367,7 @@ func (p *configPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
 		return t, nil
 	}
 	if f := p.fields[p.focus]; !f.isChoice() {
+		f.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 		return t, pasteIntoModalInput(&f.input, m)
 	}
 	return t, nil

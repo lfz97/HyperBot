@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"HyperBot/service/fsutil"
+
 	"github.com/pmezard/go-difflib/difflib"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
@@ -24,13 +26,23 @@ func writeFileInDir(_ context.Context, workDir string, req writeFileRequest) (ma
 		return nil, errors.New("`Path` cannot be empty")
 	}
 	target := resolvePath(workDir, req.Path)
-	var fd *os.File
-	var err error
-	if req.Append {
-		fd, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	} else {
-		fd, err = os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if !req.Append {
+		if _, err := os.Stat(filepath.Dir(target)); err != nil {
+			return nil, err
+		}
+		perm := os.FileMode(0644)
+		if info, statErr := os.Stat(target); statErr == nil {
+			perm = info.Mode().Perm()
+		}
+		if err := fsutil.WriteFileAtomic(target, []byte(req.Content), perm); err != nil {
+			return nil, err
+		}
+		return map[string]string{
+			"BytesWritten": strconv.Itoa(len(req.Content)),
+		}, nil
 	}
+
+	fd, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +92,7 @@ func editFileInDir(_ context.Context, workDir string, req editFileRequest) (map[
 	}
 
 	newContent := strings.ReplaceAll(oldContent, req.Old, req.New)
-	err = os.WriteFile(target, []byte(newContent), perm)
+	err = fsutil.WriteFileAtomic(target, []byte(newContent), perm)
 	if err != nil {
 		return nil, err
 	}

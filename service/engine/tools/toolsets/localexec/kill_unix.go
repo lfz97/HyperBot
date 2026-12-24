@@ -9,17 +9,33 @@ import (
 	"syscall"
 )
 
+type procPlatformState struct{}
+
 func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func killProcess(p *os.Process) error {
+func (procPlatformState) attach(*exec.Cmd) error { return nil }
+func (procPlatformState) close()                 {}
+
+func (procPlatformState) kill(p *os.Process) error {
+	return signalProcessGroup(p, syscall.SIGKILL)
+}
+
+func (procPlatformState) signal(p *os.Process, sig syscall.Signal) error {
+	return signalProcessGroup(p, sig)
+}
+
+func signalProcessGroup(p *os.Process, sig syscall.Signal) error {
 	if p == nil || p.Pid <= 0 {
 		return errors.New("process not available")
 	}
-	err := syscall.Kill(-p.Pid, syscall.SIGKILL)
+	err := syscall.Kill(-p.Pid, sig)
 	if errors.Is(err, syscall.ESRCH) {
-		return p.Kill()
+		if sig == syscall.SIGKILL {
+			return p.Kill()
+		}
+		return p.Signal(sig)
 	}
 	return err
 }

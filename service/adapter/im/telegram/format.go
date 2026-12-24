@@ -1,28 +1,32 @@
 package telegram
 
 import (
-	"fmt"
+	"bytes"
 	"html"
-	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	east "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
 )
 
-var (
-	tgLinkPattern   = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\s]+)\)`)
-	tgBoldPattern   = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
-	tgStrikePattern = regexp.MustCompile(`~~([^~\n]+)~~`)
-	tgItalicPattern = regexp.MustCompile(`\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*`)
+var telegramMarkdownParser = goldmark.New(
+	goldmark.WithExtensions(extension.Strikethrough),
 )
 
 // utf16Len 计算字符串按 UTF-16 代码单元计数的长度（BMP 字符计 1，emoji 等增补平面字符计 2）。
 func utf16Len(s string) int {
 	n := 0
 	for _, r := range s {
-		if r > 0xFFFF {
-			n += 2
-		} else {
-			n++
+		w := utf16.RuneLen(r)
+		if w < 0 {
+			w = 1
 		}
+		n += w
 	}
 	return n
 }
@@ -34,189 +38,226 @@ func isAllowedTelegramURL(raw string) bool {
 		strings.HasPrefix(lower, "tg://")
 }
 
-// markdownToTelegramHTML 将常见 Markdown 子集安全转换为 Telegram Bot API 支持的 HTML。
-// 代码块与行内代码优先隔离转义；其余文本全部 HTML 转义；保留 snake_case 中的下划线不作斜体解释。
+// markdownToTelegramHTML 将 CommonMark + 删除线通过 goldmark AST 安全转换为 Telegram Bot API 支持的 HTML。
+// 仅输出 Telegram 白名单标签（b, i, s, code, pre, blockquote, a），所有文本与属性均做 HTML 转义；
+// 非 http/https/tg 协议链接按原文转义输出；保留 snake_case 下划线不作斜体解释。
 func markdownToTelegramHTML(md string) string {
 	md = strings.ReplaceAll(md, "\r\n", "\n")
-	lines := strings.Split(md, "\n")
+	src := []byte(md)
+	doc := telegramMarkdownParser.Parser().Parse(text.NewReader(src))
+	r := &tgHTMLRenderer{src: src}
+	r.renderChildren(doc)
+	return strings.TrimRight(r.buf.String(), "\n")
+}
 
-	var out []string
-	var inFence bool
-	var fenceLang string
-	var fenceLines []string
-	var quoteLines []string
+type tgHTMLRenderer struct {
+	src       []byte
+	buf       bytes.Buffer
+	listDepth int
+}
 
-	flushQuote := func() {
-		if len(quoteLines) == 0 {
-			return
-		}
-		rendered := make([]string, len(quoteLines))
-		for i, ql := range quoteLines {
-			rendered[i] = renderInlineHTML(ql)
-		}
-		out = append(out, "<blockquote>"+strings.Join(rendered, "\n")+"</blockquote>")
-		quoteLines = nil
+func (r *tgHTMLRenderer) renderChildren(n ast.Node) {
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		r.renderNode(c)
 	}
+}
 
-	flushFence := func() {
-		escaped := html.EscapeString(strings.Join(fenceLines, "\n"))
-		if fenceLang != "" {
-			out = append(out, `<pre><code class="language-`+html.EscapeString(fenceLang)+`">`+escaped+`</code></pre>`)
+func (r *tgHTMLRenderer) writeBlockSep(n ast.Node) {
+	if n.NextSibling() != nil {
+		r.buf.WriteString("\n\n")
+	}
+}
+
+func (r *tgHTMLRenderer) renderNode(n ast.Node) {
+	switch node := n.(type) {
+	case *ast.Document:
+		r.renderChildren(node)
+
+	case *ast.Heading:
+		r.buf.WriteString("<b>")
+		r.renderChildren(node)
+		r.buf.WriteString("</b>")
+		r.writeBlockSep(node)
+
+	case *ast.Paragraph:
+		r.renderChildren(node)
+		if r.listDepth == 0 {
+			r.writeBlockSep(node)
+		}
+
+	case *ast.TextBlock:
+		r.renderChildren(node)
+
+	case *ast.Blockquote:
+		inner := &tgHTMLRenderer{src: r.src}
+		inner.renderChildren(node)
+		content := strings.TrimRight(inner.buf.String(), "\n")
+		r.buf.WriteString("<blockquote>")
+		r.buf.WriteString(content)
+		r.buf.WriteString("</blockquote>")
+		r.writeBlockSep(node)
+
+	case *ast.FencedCodeBlock:
+		lang := strings.TrimSpace(string(node.Language(r.src)))
+		if sp := strings.IndexAny(lang, " \t"); sp >= 0 {
+			lang = lang[:sp]
+		}
+		code := collectBlockLines(node, r.src)
+		code = strings.TrimSuffix(code, "\n")
+		escaped := html.EscapeString(code)
+		if lang != "" {
+			r.buf.WriteString(`<pre><code class="language-`)
+			r.buf.WriteString(html.EscapeString(lang))
+			r.buf.WriteString(`">`)
+			r.buf.WriteString(escaped)
+			r.buf.WriteString("</code></pre>")
 		} else {
-			out = append(out, "<pre>"+escaped+"</pre>")
+			r.buf.WriteString("<pre>")
+			r.buf.WriteString(escaped)
+			r.buf.WriteString("</pre>")
 		}
-		inFence = false
-		fenceLang = ""
-		fenceLines = nil
-	}
+		r.writeBlockSep(node)
 
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if inFence {
-			if strings.HasPrefix(trimmed, "```") && strings.TrimSpace(strings.TrimPrefix(trimmed, "```")) == "" {
-				flushFence()
-				continue
+	case *ast.CodeBlock:
+		code := strings.TrimSuffix(collectBlockLines(node, r.src), "\n")
+		r.buf.WriteString("<pre>")
+		r.buf.WriteString(html.EscapeString(code))
+		r.buf.WriteString("</pre>")
+		r.writeBlockSep(node)
+
+	case *ast.List:
+		r.listDepth++
+		idx := node.Start
+		if idx <= 0 {
+			idx = 1
+		}
+		for item := node.FirstChild(); item != nil; item = item.NextSibling() {
+			if node.IsOrdered() {
+				r.buf.WriteString(strconv.Itoa(idx))
+				r.buf.WriteString(". ")
+				idx++
+			} else {
+				r.buf.WriteString("• ")
 			}
-			fenceLines = append(fenceLines, line)
-			continue
-		}
-
-		if strings.HasPrefix(trimmed, "```") {
-			flushQuote()
-			inFence = true
-			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-			if sp := strings.IndexAny(lang, " \t"); sp >= 0 {
-				lang = lang[:sp]
+			r.renderChildren(item)
+			if item.NextSibling() != nil {
+				r.buf.WriteByte('\n')
 			}
-			fenceLang = lang
-			fenceLines = nil
-			continue
+		}
+		r.listDepth--
+		if r.listDepth == 0 {
+			r.writeBlockSep(node)
 		}
 
-		if strings.HasPrefix(trimmed, ">") {
-			q := strings.TrimPrefix(trimmed, ">")
-			q = strings.TrimPrefix(q, " ")
-			quoteLines = append(quoteLines, q)
-			continue
-		}
-		flushQuote()
+	case *ast.ListItem:
+		r.renderChildren(node)
 
-		if heading, ok := parseMarkdownHeading(trimmed); ok {
-			out = append(out, "<b>"+renderInlineHTML(heading)+"</b>")
-			continue
+	case *ast.ThematicBreak:
+		r.buf.WriteString("---")
+		r.writeBlockSep(node)
+
+	case *ast.HTMLBlock:
+		r.buf.WriteString(html.EscapeString(strings.TrimSuffix(collectBlockLines(node, r.src), "\n")))
+		r.writeBlockSep(node)
+
+	case *ast.RawHTML:
+		for i := 0; i < node.Segments.Len(); i++ {
+			seg := node.Segments.At(i)
+			r.buf.WriteString(html.EscapeString(string(seg.Value(r.src))))
 		}
 
-		out = append(out, renderInlineHTML(line))
+	case *ast.Text:
+		r.buf.WriteString(html.EscapeString(string(node.Segment.Value(r.src))))
+		if node.HardLineBreak() || node.SoftLineBreak() {
+			r.buf.WriteByte('\n')
+		}
+
+	case *ast.String:
+		r.buf.WriteString(html.EscapeString(string(node.Value)))
+
+	case *ast.CodeSpan:
+		r.buf.WriteString("<code>")
+		r.buf.WriteString(html.EscapeString(string(node.Text(r.src))))
+		r.buf.WriteString("</code>")
+
+	case *ast.Emphasis:
+		tag := "i"
+		if node.Level == 2 {
+			tag = "b"
+		}
+		r.buf.WriteByte('<')
+		r.buf.WriteString(tag)
+		r.buf.WriteByte('>')
+		r.renderChildren(node)
+		r.buf.WriteString("</")
+		r.buf.WriteString(tag)
+		r.buf.WriteByte('>')
+
+	case *east.Strikethrough:
+		r.buf.WriteString("<s>")
+		r.renderChildren(node)
+		r.buf.WriteString("</s>")
+
+	case *ast.Link:
+		rawURL := string(node.Destination)
+		if isAllowedTelegramURL(rawURL) {
+			r.buf.WriteString(`<a href="`)
+			r.buf.WriteString(html.EscapeString(rawURL))
+			r.buf.WriteString(`">`)
+			r.renderChildren(node)
+			r.buf.WriteString("</a>")
+		} else {
+			r.buf.WriteByte('[')
+			r.renderChildren(node)
+			r.buf.WriteString("](")
+			r.buf.WriteString(html.EscapeString(rawURL))
+			r.buf.WriteByte(')')
+		}
+
+	case *ast.Image:
+		alt := &tgHTMLRenderer{src: r.src}
+		alt.renderChildren(node)
+		rawURL := string(node.Destination)
+		if isAllowedTelegramURL(rawURL) {
+			r.buf.WriteString(`<a href="`)
+			r.buf.WriteString(html.EscapeString(rawURL))
+			r.buf.WriteString(`">`)
+			if alt.buf.Len() > 0 {
+				r.buf.Write(alt.buf.Bytes())
+			} else {
+				r.buf.WriteString(html.EscapeString(rawURL))
+			}
+			r.buf.WriteString("</a>")
+		} else {
+			r.buf.Write(alt.buf.Bytes())
+		}
+
+	case *ast.AutoLink:
+		rawURL := string(node.URL(r.src))
+		label := string(node.Label(r.src))
+		if isAllowedTelegramURL(rawURL) {
+			r.buf.WriteString(`<a href="`)
+			r.buf.WriteString(html.EscapeString(rawURL))
+			r.buf.WriteString(`">`)
+			r.buf.WriteString(html.EscapeString(label))
+			r.buf.WriteString("</a>")
+		} else {
+			r.buf.WriteString(html.EscapeString(label))
+		}
+
+	default:
+		r.renderChildren(node)
 	}
-
-	if inFence {
-		flushFence()
-	}
-	flushQuote()
-	return strings.Join(out, "\n")
 }
 
-func parseMarkdownHeading(trimmed string) (string, bool) {
-	level := 0
-	for level < len(trimmed) && level < 6 && trimmed[level] == '#' {
-		level++
-	}
-	if level == 0 || level >= len(trimmed) || trimmed[level] != ' ' {
-		return "", false
-	}
-	content := strings.TrimSpace(trimmed[level+1:])
-	if content == "" {
-		return "", false
-	}
-	return content, true
-}
-
-func renderInlineHTML(s string) string {
-	var slots []string
-	stash := func(fragment string) string {
-		idx := len(slots)
-		slots = append(slots, fragment)
-		return fmt.Sprintf("\x00TGSLOT%d\x00", idx)
-	}
-
-	// 1. 先提取行内代码 `...`，防止内部字符被其他规则二次解释。
+func collectBlockLines(n ast.Node, src []byte) string {
 	var b strings.Builder
-	for i := 0; i < len(s); {
-		if s[i] == '`' {
-			end := strings.IndexByte(s[i+1:], '`')
-			if end >= 0 {
-				code := s[i+1 : i+1+end]
-				b.WriteString(stash("<code>" + html.EscapeString(code) + "</code>"))
-				i += end + 2
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-		i++
+	lines := n.Lines()
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		b.Write(seg.Value(src))
 	}
-	cur := b.String()
-
-	// 2. HTML 转义所有非代码正文，之后仅写入白名单标签。
-	cur = html.EscapeString(cur)
-
-	// 3. 提取链接 [label](url)，仅放行 http/https/tg 协议。
-	cur = tgLinkPattern.ReplaceAllStringFunc(cur, func(match string) string {
-		sub := tgLinkPattern.FindStringSubmatch(match)
-		if len(sub) != 3 {
-			return match
-		}
-		label := sub[1]
-		rawURL := html.UnescapeString(sub[2])
-		if !isAllowedTelegramURL(rawURL) {
-			return match
-		}
-		return stash(`<a href="` + html.EscapeString(rawURL) + `">` + label + `</a>`)
-	})
-
-	// 4. 加粗、删除线、保守斜体（不碰 snake_case 下划线）。
-	cur = tgBoldPattern.ReplaceAllString(cur, "<b>$1</b>")
-	cur = tgStrikePattern.ReplaceAllString(cur, "<s>$1</s>")
-	cur = tgItalicPattern.ReplaceAllString(cur, "<i>$1</i>")
-
-	// 5. 还原占位符。
-	for i := len(slots) - 1; i >= 0; i-- {
-		token := fmt.Sprintf("\x00TGSLOT%d\x00", i)
-		cur = strings.ReplaceAll(cur, token, slots[i])
-	}
-	return cur
-}
-
-func splitTextChunks(text string, maxRunes int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	runes := []rune(text)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
-		return []string{text}
-	}
-	var chunks []string
-	remaining := runes
-	for len(remaining) > 0 {
-		if len(remaining) <= maxRunes {
-			if part := strings.TrimSpace(string(remaining)); part != "" {
-				chunks = append(chunks, part)
-			}
-			break
-		}
-		cut := maxRunes
-		for i := maxRunes - 1; i >= maxRunes/2; i-- {
-			if remaining[i] == '\n' {
-				cut = i + 1
-				break
-			}
-		}
-		if part := strings.TrimSpace(string(remaining[:cut])); part != "" {
-			chunks = append(chunks, part)
-		}
-		remaining = remaining[cut:]
-	}
-	return chunks
+	return b.String()
 }
 
 func splitUTF16Chunks(text string, maxUnits int) []string {
@@ -236,9 +277,9 @@ func splitUTF16Chunks(text string, maxUnits int) []string {
 		end := start
 		lastNL := -1
 		for end < len(runes) {
-			w := 1
-			if runes[end] > 0xFFFF {
-				w = 2
+			w := utf16.RuneLen(runes[end])
+			if w < 0 {
+				w = 1
 			}
 			if units+w > maxUnits {
 				break

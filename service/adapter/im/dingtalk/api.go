@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"HyperBot/service/adapter/im"
 )
@@ -74,9 +75,7 @@ func (c *Channel) decodeOpenAPIResponse(resp *http.Response, out any) error {
 		msg := c.redactSecret(strings.TrimSpace(errEnv.Message))
 		if msg == "" {
 			msg = c.redactSecret(strings.TrimSpace(string(raw)))
-			if len(msg) > 256 {
-				msg = msg[:256]
-			}
+			msg = truncateUTF8Bytes(msg, 256)
 		}
 		return &apiError{
 			HTTPStatus: resp.StatusCode,
@@ -92,6 +91,17 @@ func (c *Channel) decodeOpenAPIResponse(resp *http.Response, out any) error {
 	return nil
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func (c *Channel) getAccessToken(ctx context.Context) (string, error) {
 	now := c.now()
 	c.tokenMu.Lock()
@@ -102,45 +112,67 @@ func (c *Channel) getAccessToken(ctx context.Context) (string, error) {
 	}
 	c.tokenMu.Unlock()
 
-	payload, err := json.Marshal(map[string]string{
-		"appKey":    c.clientID,
-		"appSecret": c.clientSecret,
+	ch := c.tokenFlight.DoChan("token", func() (any, error) {
+		now := c.now()
+		c.tokenMu.Lock()
+		if c.accessToken != "" && now.Before(c.tokenExpiresAt) {
+			tok := c.accessToken
+			c.tokenMu.Unlock()
+			return tok, nil
+		}
+		c.tokenMu.Unlock()
+
+		payload, err := json.Marshal(map[string]string{
+			"appKey":    c.clientID,
+			"appSecret": c.clientSecret,
+		})
+		if err != nil {
+			return "", fmt.Errorf("marshal accessToken request: %w", err)
+		}
+		tokCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(tokCtx, http.MethodPost, c.apiBaseURL+"/v1.0/oauth2/accessToken", bytes.NewReader(payload))
+		if err != nil {
+			return "", c.redactErr(fmt.Errorf("build accessToken request: %w", err))
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return "", c.redactErr(fmt.Errorf("request accessToken: %w", err))
+		}
+		var res struct {
+			AccessToken string `json:"accessToken"`
+			ExpireIn    int64  `json:"expireIn"`
+		}
+		if err := c.decodeOpenAPIResponse(resp, &res); err != nil {
+			return "", err
+		}
+		tok := strings.TrimSpace(res.AccessToken)
+		if tok == "" {
+			return "", fmt.Errorf("dingtalk accessToken response returned empty token")
+		}
+		ttl := time.Duration(res.ExpireIn)*time.Second - tokenRefreshMargin
+		if ttl < 10*time.Second {
+			ttl = 10 * time.Second
+		}
+
+		c.tokenMu.Lock()
+		c.accessToken = tok
+		c.tokenExpiresAt = c.now().Add(ttl)
+		c.tokenMu.Unlock()
+		return tok, nil
 	})
-	if err != nil {
-		return "", fmt.Errorf("marshal accessToken request: %w", err)
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBaseURL+"/v1.0/oauth2/accessToken", bytes.NewReader(payload))
-	if err != nil {
-		return "", c.redactErr(fmt.Errorf("build accessToken request: %w", err))
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", c.redactErr(fmt.Errorf("request accessToken: %w", err))
-	}
-	var res struct {
-		AccessToken string `json:"accessToken"`
-		ExpireIn    int64  `json:"expireIn"`
-	}
-	if err := c.decodeOpenAPIResponse(resp, &res); err != nil {
-		return "", err
-	}
-	tok := strings.TrimSpace(res.AccessToken)
-	if tok == "" {
-		return "", fmt.Errorf("dingtalk accessToken response returned empty token")
-	}
-	ttl := time.Duration(res.ExpireIn)*time.Second - tokenRefreshMargin
-	if ttl < 10*time.Second {
-		ttl = 10 * time.Second
-	}
-
-	c.tokenMu.Lock()
-	c.accessToken = tok
-	c.tokenExpiresAt = c.now().Add(ttl)
-	c.tokenMu.Unlock()
-	return tok, nil
 }
 
 func (c *Channel) invalidateAccessToken(stale string) {
@@ -208,32 +240,12 @@ func (c *Channel) cacheSessionWebhook(key webhookKey, entry sessionWebhookEntry)
 	if !entry.ExpiresAt.IsZero() && !now.Before(entry.ExpiresAt) {
 		return
 	}
-
-	c.webhookMu.Lock()
-	defer c.webhookMu.Unlock()
-	if _, exists := c.sessionWebhooks[key]; !exists && len(c.sessionWebhooks) >= c.maxSessionWebhooks {
-		var oldestKey webhookKey
-		var oldestExp time.Time
-		first := true
-		for k, v := range c.sessionWebhooks {
-			if first || v.ExpiresAt.Before(oldestExp) {
-				oldestKey = k
-				oldestExp = v.ExpiresAt
-				first = false
-			}
-		}
-		if !first {
-			delete(c.sessionWebhooks, oldestKey)
-		}
-	}
-	c.sessionWebhooks[key] = entry
+	c.sessionWebhooks.Add(key, entry)
 }
 
 func (c *Channel) lookupSessionWebhook(key webhookKey) (string, bool) {
 	now := c.now()
-	c.webhookMu.RLock()
-	entry, ok := c.sessionWebhooks[key]
-	c.webhookMu.RUnlock()
+	entry, ok := c.sessionWebhooks.Get(key)
 	if !ok || entry.URL == "" {
 		return "", false
 	}
@@ -245,11 +257,9 @@ func (c *Channel) lookupSessionWebhook(key webhookKey) (string, bool) {
 }
 
 func (c *Channel) evictSessionWebhook(key webhookKey, urlMatch string) {
-	c.webhookMu.Lock()
-	if cur, ok := c.sessionWebhooks[key]; ok && cur.URL == urlMatch {
-		delete(c.sessionWebhooks, key)
+	if cur, ok := c.sessionWebhooks.Peek(key); ok && cur.URL == urlMatch {
+		c.sessionWebhooks.Remove(key)
 	}
-	c.webhookMu.Unlock()
 }
 
 func (c *Channel) sendViaSessionWebhook(ctx context.Context, webhookURL, title, markdown string) error {
@@ -348,7 +358,9 @@ func (c *Channel) uploadMedia(ctx context.Context, filePath, dtType string) (str
 
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
+		pipeDone := make(chan struct{})
 		go func() {
+			defer close(pipeDone)
 			defer f.Close()
 			if err := mw.WriteField("type", dtType); err != nil {
 				_ = pw.CloseWithError(err)
@@ -365,31 +377,52 @@ func (c *Channel) uploadMedia(ctx context.Context, filePath, dtType string) (str
 			}
 			_ = pw.CloseWithError(mw.Close())
 		}()
+		redactLocal := func(s string) string {
+			s = c.redactSecret(s)
+			if tok != "" {
+				s = strings.ReplaceAll(s, tok, "<redacted>")
+			}
+			return s
+		}
+		redactLocalErr := func(err error) error {
+			if err == nil {
+				return nil
+			}
+			redacted := redactLocal(err.Error())
+			if redacted == err.Error() {
+				return err
+			}
+			return errors.New(redacted)
+		}
 
 		uploadURL := fmt.Sprintf("%s/media/upload?access_token=%s&type=%s", c.oapiBaseURL, url.QueryEscape(tok), url.QueryEscape(dtType))
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
 		if err != nil {
 			_ = pr.Close()
-			return "", c.redactErr(fmt.Errorf("build media upload request: %w", err))
+			<-pipeDone
+			return "", redactLocalErr(fmt.Errorf("build media upload request: %w", err))
 		}
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			_ = pr.Close()
-			return "", c.redactErr(fmt.Errorf("upload media: %w", err))
+			<-pipeDone
+			return "", redactLocalErr(fmt.Errorf("upload media: %w", err))
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
+		_ = pr.Close()
+		<-pipeDone
 		if readErr != nil {
-			return "", c.redactErr(fmt.Errorf("read media upload response: %w", readErr))
+			return "", redactLocalErr(fmt.Errorf("read media upload response: %w", readErr))
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			c.invalidateAccessToken(tok)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", &apiError{HTTPStatus: resp.StatusCode, Message: c.redactSecret(strings.TrimSpace(string(raw)))}
+			return "", &apiError{HTTPStatus: resp.StatusCode, Message: redactLocal(strings.TrimSpace(string(raw)))}
 		}
 		var env struct {
 			ErrCode int    `json:"errcode"`
@@ -397,14 +430,14 @@ func (c *Channel) uploadMedia(ctx context.Context, filePath, dtType string) (str
 			MediaID string `json:"media_id"`
 		}
 		if err := json.Unmarshal(raw, &env); err != nil {
-			return "", c.redactErr(fmt.Errorf("decode media upload response: %w", err))
+			return "", redactLocalErr(fmt.Errorf("decode media upload response: %w", err))
 		}
 		if env.ErrCode != 0 {
 			if attempt == 0 && isTokenExpiredOAPICode(env.ErrCode) {
 				c.invalidateAccessToken(tok)
 				continue
 			}
-			return "", fmt.Errorf("dingtalk media upload error (errcode=%d): %s", env.ErrCode, c.redactSecret(env.ErrMsg))
+			return "", fmt.Errorf("dingtalk media upload error (errcode=%d): %s", env.ErrCode, redactLocal(env.ErrMsg))
 		}
 		mediaID := strings.TrimSpace(env.MediaID)
 		if mediaID == "" {
@@ -484,39 +517,6 @@ func markdownTitle(text string) string {
 	return "HyperBot"
 }
 
-func splitTextChunks(text string, maxRunes int) []string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	runes := []rune(text)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
-		return []string{text}
-	}
-	var chunks []string
-	remaining := runes
-	for len(remaining) > 0 {
-		if len(remaining) <= maxRunes {
-			if part := strings.TrimSpace(string(remaining)); part != "" {
-				chunks = append(chunks, part)
-			}
-			break
-		}
-		cut := maxRunes
-		for i := maxRunes - 1; i >= maxRunes/2; i-- {
-			if remaining[i] == '\n' {
-				cut = i + 1
-				break
-			}
-		}
-		if part := strings.TrimSpace(string(remaining[:cut])); part != "" {
-			chunks = append(chunks, part)
-		}
-		remaining = remaining[cut:]
-	}
-	return chunks
-}
-
 // SendC2C 向钉钉单聊发送附件（OpenAPI）和/或 Markdown 文本（优先未过期的 sessionWebhook，失败或缺失回退 OpenAPI）。
 func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
 	return c.send(ctx, im.ChatTypeC2C, msg)
@@ -550,7 +550,7 @@ func (c *Channel) send(ctx context.Context, chatType string, msg im.OutboundMess
 	}
 
 	key := webhookKey{chatType: chatType, peerID: peerID}
-	for _, chunk := range splitTextChunks(text, DefaultChunkRunes) {
+	for _, chunk := range im.SplitTextChunks(text, DefaultChunkRunes) {
 		title := markdownTitle(chunk)
 		sentViaWebhook := false
 		if whURL, ok := c.lookupSessionWebhook(key); ok {

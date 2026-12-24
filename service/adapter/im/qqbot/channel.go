@@ -364,78 +364,31 @@ func convertQQAttachment(a qqmsg.ReceivedAttachment) im.InboundAttachment {
 	}
 }
 
-type logfHandler struct {
+type logfWriter struct {
 	channelID string
 	logf      func(format string, args ...any)
-	attrs     []slog.Attr
-	groups    []string
+}
+
+func (w logfWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimRight(string(p), "\r\n")
+	if msg != "" {
+		w.logf("qqbot[%s]: %s", w.channelID, msg)
+	}
+	return len(p), nil
 }
 
 func newLogfLogger(channelID string, logf func(format string, args ...any)) *slog.Logger {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return slog.New(&logfHandler{
-		channelID: channelID,
-		logf:      logf,
+	handler := slog.NewTextHandler(logfWriter{channelID: channelID, logf: logf}, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
 	})
-}
-
-func (h *logfHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h *logfHandler) Handle(_ context.Context, r slog.Record) error {
-	var b strings.Builder
-	b.WriteString(r.Level.String())
-	b.WriteByte(' ')
-	b.WriteString(r.Message)
-	writeAttr := func(a slog.Attr) {
-		a.Value = a.Value.Resolve()
-		if a.Equal(slog.Attr{}) {
-			return
-		}
-		b.WriteByte(' ')
-		for _, g := range h.groups {
-			b.WriteString(g)
-			b.WriteByte('.')
-		}
-		b.WriteString(a.Key)
-		b.WriteByte('=')
-		b.WriteString(a.Value.String())
-	}
-	for _, a := range h.attrs {
-		writeAttr(a)
-	}
-	r.Attrs(func(a slog.Attr) bool {
-		writeAttr(a)
-		return true
-	})
-	h.logf("qqbot[%s]: %s", h.channelID, b.String())
-	return nil
-}
-
-func (h *logfHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	next := make([]slog.Attr, len(h.attrs)+len(attrs))
-	copy(next, h.attrs)
-	copy(next[len(h.attrs):], attrs)
-	return &logfHandler{
-		channelID: h.channelID,
-		logf:      h.logf,
-		attrs:     next,
-		groups:    h.groups,
-	}
-}
-
-func (h *logfHandler) WithGroup(name string) slog.Handler {
-	if name == "" {
-		return h
-	}
-	next := make([]string, len(h.groups)+1)
-	copy(next, h.groups)
-	next[len(h.groups)] = name
-	return &logfHandler{
-		channelID: h.channelID,
-		logf:      h.logf,
-		attrs:     h.attrs,
-		groups:    next,
-	}
+	return slog.New(handler)
 }

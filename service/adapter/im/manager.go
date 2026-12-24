@@ -15,6 +15,9 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
+
+	lru "github.com/hashicorp/golang-lru/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -102,11 +105,10 @@ type Manager struct {
 	lastConfigMod  time.Time
 	lastConfigSize int64
 
-	mu          sync.Mutex
-	now         func() time.Time
-	turns       map[string]*turnTracker
-	dedupeOrder []string
-	dedupeSet   map[string]struct{}
+	mu     sync.Mutex
+	now    func() time.Time
+	turns  map[string]*turnTracker
+	dedupe *lru.Cache[string, struct{}]
 }
 
 // NewManager 构造并校验一个跨平台 IM 适配器实例。
@@ -200,6 +202,11 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		return bc != nil && bc.supportsChatType(conv.ChatType) && router.Allows(agentID, conv)
 	})
 
+	dedupe, err := lru.New[string, struct{}](maxMessageDedupeEntries)
+	if err != nil {
+		return nil, fmt.Errorf("init IM dedupe cache: %w", err)
+	}
+
 	return &Manager{
 		port:            opts.Port,
 		channels:        channels,
@@ -215,7 +222,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		lastConfigMod:   lastConfigMod,
 		lastConfigSize:  lastConfigSize,
 		turns:           make(map[string]*turnTracker),
-		dedupeSet:       make(map[string]struct{}),
+		dedupe:          dedupe,
 	}, nil
 }
 
@@ -284,17 +291,13 @@ func (m *Manager) Run(ctx context.Context) error {
 	detach := m.Attach()
 	defer detach()
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+	g, runCtx := errgroup.WithContext(ctx)
 	ids := slices.Sorted(maps.Keys(m.channels))
-	errCh := make(chan error, len(ids))
-	var wg sync.WaitGroup
 	for _, id := range ids {
 		bc := m.channels[id]
-		wg.Add(1)
-		go func(channelID string, ch Channel) {
-			defer wg.Done()
+		channelID := id
+		ch := bc.ch
+		g.Go(func() error {
 			err := ch.Start(runCtx, func(msgCtx context.Context, msg InboundMessage) {
 				if strings.TrimSpace(msg.ChannelID) == "" {
 					msg.ChannelID = channelID
@@ -302,45 +305,29 @@ func (m *Manager) Run(ctx context.Context) error {
 				m.handleInbound(msgCtx, msg)
 			})
 			if err != nil && runCtx.Err() == nil {
-				errCh <- fmt.Errorf("channel %q: %w", channelID, err)
-				cancel()
+				return fmt.Errorf("channel %q: %w", channelID, err)
 			}
-		}(id, bc.ch)
+			return nil
+		})
 		if reg, ok := bc.ch.(CommandRegistrar); ok {
-			wg.Add(1)
-			go func(channelID string, r CommandRegistrar) {
-				defer wg.Done()
+			g.Go(func() error {
 				syncCtx, syncCancel := context.WithTimeout(runCtx, sendTimeout)
 				defer syncCancel()
-				if err := r.SyncCommands(syncCtx, slices.Clone(builtinCommands)); err != nil && runCtx.Err() == nil {
+				if err := reg.SyncCommands(syncCtx, slices.Clone(builtinCommands)); err != nil && runCtx.Err() == nil {
 					logx.Adapter().Warnf("im command sync failed: channel=%s err=%v", channelID, err)
 				}
-			}(id, reg)
+				return nil
+			})
 		}
 	}
-
-	var firstErr error
-	select {
-	case err := <-errCh:
-		firstErr = err
-	case <-ctx.Done():
-	}
-	cancel()
-	wg.Wait()
-	return firstErr
+	return g.Wait()
 }
 
 func (m *Manager) markSeenLocked(dedupeKey string) bool {
-	if _, exists := m.dedupeSet[dedupeKey]; exists {
+	if m.dedupe.Contains(dedupeKey) {
 		return false
 	}
-	if len(m.dedupeOrder) >= maxMessageDedupeEntries {
-		oldest := m.dedupeOrder[0]
-		m.dedupeOrder = m.dedupeOrder[1:]
-		delete(m.dedupeSet, oldest)
-	}
-	m.dedupeOrder = append(m.dedupeOrder, dedupeKey)
-	m.dedupeSet[dedupeKey] = struct{}{}
+	m.dedupe.Add(dedupeKey, struct{}{})
 	return true
 }
 

@@ -8,13 +8,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRotatingWriterRotatesAndCapsBackups(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "app.log")
 	w, err := NewRotatingWriter(path, RotateConfig{
-		MaxBytes:   40,
+		MaxBytes:   1 << 20,
 		MaxBackups: 2,
 	})
 	if err != nil {
@@ -22,9 +23,10 @@ func TestRotatingWriterRotatesAndCapsBackups(t *testing.T) {
 	}
 	defer w.Close()
 
-	// 写入 5 批，每批 25 字节 -> 每次跨越 40 字节上限触发轮转。
-	for i := 1; i <= 5; i++ {
-		line := fmt.Sprintf("batch-%02d-0123456789abcdef\n", i) // 26 bytes
+	// lumberjack 最小轮转单位为 1 MiB：写入 4 批各 ~600 KiB 触发 3 次轮转。
+	pad := strings.Repeat("x", 600*1024)
+	for i := 1; i <= 4; i++ {
+		line := fmt.Sprintf("batch-%02d-%s\n", i, pad)
 		if _, err := w.Write([]byte(line)); err != nil {
 			t.Fatalf("Write(%d): %v", i, err)
 		}
@@ -37,25 +39,33 @@ func TestRotatingWriterRotatesAndCapsBackups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read active log: %v", err)
 	}
-	if !strings.Contains(string(cur), "batch-05-") {
-		t.Fatalf("active log = %q, want batch-05", string(cur))
+	if !strings.Contains(string(cur), "batch-04-") {
+		t.Fatalf("active log missing batch-04 (len=%d)", len(cur))
 	}
-	b1, err := os.ReadFile(path + ".1")
-	if err != nil {
-		t.Fatalf("read .1 backup: %v", err)
+
+	// lumberjack 清理旧归档在后台 goroutine 中执行，轮询等待其收敛至 MaxBackups=2。
+	var backups []string
+	for range 50 {
+		backups = nil
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "app-") && strings.HasSuffix(e.Name(), ".log") {
+				backups = append(backups, e.Name())
+			}
+		}
+		if len(backups) > 0 && len(backups) <= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(string(b1), "batch-04-") {
-		t.Fatalf(".1 backup = %q, want batch-04", string(b1))
-	}
-	b2, err := os.ReadFile(path + ".2")
-	if err != nil {
-		t.Fatalf("read .2 backup: %v", err)
-	}
-	if !strings.Contains(string(b2), "batch-03-") {
-		t.Fatalf(".2 backup = %q, want batch-03", string(b2))
+	if len(backups) == 0 || len(backups) > 2 {
+		t.Fatalf("unexpected rotated backup count (%d): %v", len(backups), backups)
 	}
 	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
-		t.Fatalf(".3 backup must not exist when MaxBackups=2, stat err=%v", err)
+		t.Fatalf(".3 legacy backup must not exist, stat err=%v", err)
 	}
 }
 

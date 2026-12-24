@@ -383,7 +383,7 @@ func TestAgentRunOnceDoesNotRechargeRetryOnSteerConsumedEvent(t *testing.T) {
 		close(ch)
 	}()
 
-	status := e.agentRunOnce(ar, EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-retry"}, "hello", &streak)
+	status, _ := e.agentRunOnce(ar, EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-retry"}, "hello", &streak, nil)
 	if status != runOnceFailed {
 		t.Fatalf("status = %v, want runOnceFailed", status)
 	}

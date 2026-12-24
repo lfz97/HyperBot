@@ -8,6 +8,7 @@ import (
 
 	"HyperBot/service/logx"
 
+	"github.com/cenkalti/backoff/v5"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/log"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -70,6 +71,13 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	started := time.Now()
 	agentLog.Infof("turn started: req=%s user=%s session=%s", ar.reqID, userID, sessionID)
 
+	baseGap := e.errorSleepGap()
+	bo := backoff.NewExponentialBackOff()
+	bo.InitialInterval = baseGap
+	bo.MaxInterval = max(baseGap*8, 30*time.Second)
+	bo.RandomizationFactor = 0.25
+	bo.Reset()
+
 	prompt := req.Prompt
 	streak := 0
 	for {
@@ -78,7 +86,8 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			return TurnOutcomeCancelled
 		}
 		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销。
-		switch e.agentRunOnce(ar, scope, prompt, &streak) {
+		status, persisted := e.agentRunOnce(ar, scope, prompt, &streak, bo)
+		switch status {
 		case runOnceCancelled:
 			agentLog.Infof("turn cancelled: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
@@ -99,15 +108,21 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", streak))
 			return TurnOutcomeFailed
 		}
-		backoff := e.errorSleepGap()
-		agentLog.Warnf("turn retrying: req=%s attempt=%d/%d backoff=%s", ar.reqID, streak, defaultErrorMaxTimes, backoff)
-		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %ds (attempt %d/%d)...", backoff/time.Second, streak, defaultErrorMaxTimes))
-		if !e.retrySleep(ar, backoff) {
+		delay := bo.NextBackOff()
+		if delay == backoff.Stop {
+			delay = bo.MaxInterval
+		}
+		rounded := delay.Round(100 * time.Millisecond)
+		agentLog.Warnf("turn retrying: req=%s attempt=%d/%d backoff=%s", ar.reqID, streak, defaultErrorMaxTimes, rounded)
+		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %s (attempt %d/%d)...", rounded, streak, defaultErrorMaxTimes))
+		if !e.retrySleep(ar, delay) {
 			agentLog.Infof("turn cancelled during backoff: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
 		}
-		// 原 prompt 已在首次失败时入库，重试传空串以保持模型视图干净。
-		prompt = ""
+		// 仅当 Runner.Run 已成功启动（原 prompt 已入库）时重试才传空串以保持模型视图干净。
+		if persisted {
+			prompt = ""
+		}
 	}
 }
 
@@ -145,12 +160,13 @@ func (e *Engine) retrySleep(ar *activeRun, d time.Duration) bool {
 	}
 }
 
-// agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件。
-func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string, streak *int) runOnceStatus {
+// agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件；
+// 第二个返回值表示 Runner.Run 是否已成功启动（即 userPrompt 是否已入库）。
+func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string, streak *int, bo *backoff.ExponentialBackOff) (runOnceStatus, bool) {
 	r := e.runtime.agentRunner
 	if r == nil {
 		e.runtime.sink.emitTyped(scope, RecError, "AgentRunner.Run failed: runner is not ready")
-		return runOnceFailed
+		return runOnceFailed, false
 	}
 	eventChan, err := r.Run(
 		ar.ctx,
@@ -167,11 +183,11 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 	)
 	if err != nil {
 		if ar.ctx.Err() != nil {
-			return runOnceCancelled
+			return runOnceCancelled, false
 		}
 		log.WarnfContext(ar.ctx, "AgentRunner.Run failed (reqID=%s): %v", ar.reqID, err)
 		e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
-		return runOnceFailed
+		return runOnceFailed, false
 	}
 
 	outcomeCancelled := false
@@ -186,7 +202,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 			if event.IsTerminalError() {
 				log.WarnfContext(ar.ctx, "terminal event error (reqID=%s): %v", ar.reqID, event.Error)
 				e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
-				return runOnceFailed
+				return runOnceFailed, true
 			}
 			log.WarnfContext(ar.ctx, "non-terminal event error (reqID=%s): %v", ar.reqID, event.Error)
 			continue
@@ -194,7 +210,10 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		if event.Response != nil && len(event.Response.Choices) > 0 {
 			steerEvt := isSteerConsumedEvent(event)
 			if !steerEvt {
-				*streak = 0 // 收到流式响应即重置连续失败计数
+				*streak = 0 // 收到流式响应即重置连续失败计数与退避
+				if bo != nil {
+					bo.Reset()
+				}
 			}
 			for _, choice := range event.Response.Choices {
 				e.emitChoice(scope, choice, event.Response.IsPartial)
@@ -211,9 +230,9 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		}
 	}
 	if outcomeCancelled {
-		return runOnceCancelled
+		return runOnceCancelled, true
 	}
-	return runOnceCompleted
+	return runOnceCompleted, true
 }
 
 func (e *Engine) emitChoice(scope EventScope, choice model.Choice, isPartial bool) {

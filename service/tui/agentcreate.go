@@ -47,12 +47,21 @@ func (p *agentCreatePage) open(returnToAgents bool) {
 	p.input.Focus()
 }
 
+func (p *agentCreatePage) valueWidth(termWidth, termHeight int) int {
+	if termWidth <= 0 {
+		termWidth = agentCreateBoxWidth
+	}
+	if termHeight <= 0 {
+		termHeight = agentCreateBoxHeight
+	}
+	textW, _ := modalTextBounds(agentCreateBoxWidth, agentCreateBoxHeight, agentCreateMinTextW, termWidth, termHeight)
+	return max(min(agentCreateValueW, textW-8), 10)
+}
+
 // View 渲染水平居中的 Agent 创建表单内容。
 func (p *agentCreatePage) View(termWidth, termHeight int) string {
 	textW, _ := modalTextBounds(agentCreateBoxWidth, agentCreateBoxHeight, agentCreateMinTextW, termWidth, termHeight)
-	valueW := max(min(agentCreateValueW, textW-8), 10)
-
-	p.input.SetWidth(modalInputInternalW)
+	valueW := p.valueWidth(termWidth, termHeight)
 
 	hint := agentCreateHintRuntime
 	if p.returnToAgents {
@@ -66,7 +75,7 @@ func (p *agentCreatePage) View(termWidth, termHeight int) string {
 	lines = append(lines, "")
 
 	label := lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ Name ")
-	val := renderModalTextValue(p.input, "e.g. Research Bot", true, valueW)
+	val := renderModalTextValue(&p.input, "e.g. Research Bot", true, valueW)
 	lines = append(lines, label+val)
 
 	if p.busy {
@@ -112,6 +121,7 @@ func (p *agentCreatePage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.C
 		p.errText = ""
 		return t, t.createAgentCmd(name)
 	default:
+		p.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 		var cmd tea.Cmd
 		p.input, cmd = p.input.Update(m)
 		return t, cmd
@@ -122,5 +132,6 @@ func (p *agentCreatePage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cm
 	if p.busy {
 		return t, nil
 	}
+	p.input.SetWidth(max(p.valueWidth(t.width, t.height)-1, 1))
 	return t, pasteIntoModalInput(&p.input, m)
 }

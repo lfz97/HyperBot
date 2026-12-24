@@ -16,6 +16,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"golang.org/x/term"
 )
 
 const (
@@ -79,6 +80,7 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	}
 
 	p := &initPrompter{
+		in:  in,
 		r:   bufio.NewReader(in),
 		out: out,
 	}
@@ -110,7 +112,16 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 	if cfg != nil && len(cfg.Agents) > 0 {
 		fmt.Fprintln(out)
-		configureIM, err := p.promptYesNo("Configure an IM channel (qq / telegram) now?", false)
+		imTypes := adapterStore.IMTypes()
+		imNames := make([]string, len(imTypes))
+		for i, spec := range imTypes {
+			imNames[i] = spec.Type
+		}
+		imPrompt := "Configure an IM channel now?"
+		if len(imNames) > 0 {
+			imPrompt = fmt.Sprintf("Configure an IM channel (%s) now?", strings.Join(imNames, " / "))
+		}
+		configureIM, err := p.promptYesNo(imPrompt, false)
 		if err != nil {
 			return err
 		}
@@ -309,9 +320,9 @@ func promptInitAPIKey(p *initPrompter, existing string) (string, error) {
 		var line string
 		var err error
 		if existing != "" {
-			line, err = p.promptLine("API key (literal or ${ENV_VAR}) [keep existing]: ")
+			line, err = p.promptSecret("API key (literal or ${ENV_VAR}) [keep existing]: ")
 		} else {
-			line, err = p.promptLine("API key (literal or ${ENV_VAR}): ")
+			line, err = p.promptSecret("API key (literal or ${ENV_VAR}): ")
 		}
 		if err != nil {
 			return "", err
@@ -407,6 +418,19 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 					def = "*"
 				}
 				val, err = p.promptDefault(promptLabel, def)
+			case field.Secret:
+				for {
+					val, err = p.promptSecret(promptLabel + ": ")
+					if err != nil {
+						return err
+					}
+					val = strings.TrimSpace(val)
+					if field.Required && val == "" {
+						fmt.Fprintf(p.out, "  %s is required.\n", promptLabel)
+						continue
+					}
+					break
+				}
 			case field.Required:
 				val, err = p.promptRequired(promptLabel)
 			default:
@@ -436,8 +460,22 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 }
 
 type initPrompter struct {
+	in  io.Reader
 	r   *bufio.Reader
 	out io.Writer
+}
+
+func (p *initPrompter) promptSecret(label string) (string, error) {
+	if f, ok := p.in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		fmt.Fprint(p.out, label)
+		raw, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(p.out)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(raw), "\r\n"), nil
+	}
+	return p.promptLine(label)
 }
 
 func (p *initPrompter) promptLine(label string) (string, error) {

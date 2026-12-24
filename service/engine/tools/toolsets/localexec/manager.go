@@ -1,7 +1,6 @@
 package localexec
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -10,12 +9,18 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+)
+
+const (
+	maxRetainedJobs = 64
+	ptyDrainTimeout = time.Second
 )
 
 var closedDoneChan = func() chan struct{} {
@@ -30,14 +35,52 @@ func (m *Manager) Submit(opts SubmitOptions) string {
 	job := &Job{
 		SubmitOptions: opts,
 		ID:            id,
+		stdoutBuf:     cappedBuffer{limit: maxJobBufferBytes},
+		stderrBuf:     cappedBuffer{limit: maxJobBufferBytes},
 		status:        StatusPending,
 		createdAt:     time.Now(),
 		done:          make(chan struct{}),
 	}
 	m.mu.Lock()
 	m.jobs[id] = job
+	m.pruneTerminalJobsLocked()
 	m.mu.Unlock()
 	return id
+}
+
+func (m *Manager) pruneTerminalJobsLocked() {
+	if len(m.jobs) <= maxRetainedJobs {
+		return
+	}
+	type candidate struct {
+		id        string
+		endedAt   time.Time
+		createdAt time.Time
+	}
+	var done []candidate
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		st := j.status
+		ended := j.endedAt
+		created := j.createdAt
+		j.mu.Unlock()
+		if st == StatusDone || st == StatusFailed || st == StatusKilled {
+			done = append(done, candidate{id: id, endedAt: ended, createdAt: created})
+		}
+	}
+	if len(done) == 0 {
+		return
+	}
+	sort.Slice(done, func(i, j int) bool {
+		if !done[i].endedAt.Equal(done[j].endedAt) {
+			return done[i].endedAt.Before(done[j].endedAt)
+		}
+		return done[i].createdAt.Before(done[j].createdAt)
+	})
+	excess := len(m.jobs) - maxRetainedJobs
+	for i := 0; i < excess && i < len(done); i++ {
+		delete(m.jobs, done[i].id)
+	}
 }
 
 // Start 启动指定任务。
@@ -85,6 +128,8 @@ func (m *Manager) startJob(id string, launch func(job *Job, cmd *exec.Cmd) (func
 		job.closeDone()
 		return err
 	}
+	// Best-effort platform process-tree attachment (e.g., Windows Job Objects).
+	_ = job.platform.attach(cmd)
 	job.cmd = cmd
 	job.pid = cmd.Process.Pid
 	job.status = StatusRunning
@@ -100,6 +145,8 @@ func (m *Manager) startJob(id string, launch func(job *Job, cmd *exec.Cmd) (func
 		job.mu.Lock()
 		job.endedAt = time.Now()
 		job.pid = 0
+		job.cmd = nil
+		job.platform.close()
 		if err != nil {
 			if job.status != StatusKilled {
 				job.status = StatusFailed
@@ -161,13 +208,16 @@ func (m *Manager) startCmdWithPty(id string) error {
 			close(copyDone)
 		}()
 		return func(err error) error {
-			// 先等输出拷贝完成再置终态，超时则关闭 ptmx 防止后台残留进程卡住收尾
+			// 先等输出拷贝完成再置终态，超时则关闭 ptmx 并有界等待收尾
 			select {
 			case <-copyDone:
-				ptmx.Close()
-			case <-time.After(time.Second):
-				ptmx.Close()
-				<-copyDone
+				_ = ptmx.Close()
+			case <-time.After(ptyDrainTimeout):
+				_ = ptmx.Close()
+				select {
+				case <-copyDone:
+				case <-time.After(ptyDrainTimeout):
+				}
 			}
 			return err
 		}, nil
@@ -223,17 +273,10 @@ func (m *Manager) Output(id string, opts OutputOptions) ([]byte, error) {
 	}
 	job.mu.Lock()
 	defer job.mu.Unlock()
-	var buf *bytes.Buffer
 	if strings.ToLower(opts.Stream) == "stderr" {
-		buf = &job.stderrBuf
-	} else {
-		buf = &job.stdoutBuf
+		return job.stderrBuf.Bytes(), nil
 	}
-	data := buf.Bytes()
-	// 锁内拷贝数据返回，防止锁外访问 buffer 底层切片发生竞争
-	out := make([]byte, len(data))
-	copy(out, data)
-	return out, nil
+	return job.stdoutBuf.Bytes(), nil
 }
 
 // WriteStdin 向运行中任务的标准输入写入数据。
@@ -268,7 +311,7 @@ var signals = map[string]syscall.Signal{
 	"KILL": syscall.SIGKILL,
 }
 
-// Signal 向运行中任务发送指定信号（Windows 仅支持强制结束）。
+// Signal 向运行中任务及其进程组发送指定信号（Windows 仅支持强制结束）。
 func (m *Manager) Signal(id, signal string) error {
 	job := m.get(id)
 	if job == nil {
@@ -279,15 +322,15 @@ func (m *Manager) Signal(id, signal string) error {
 	if job.status != StatusRunning {
 		return errors.New("job not running")
 	}
-	if runtime.GOOS == "windows" {
-		return job.cmd.Process.Kill()
+	if job.cmd == nil || job.cmd.Process == nil {
+		return errors.New("process not available")
 	}
 	name := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(signal), "SIG"))
 	sig, ok := signals[name]
 	if !ok {
 		return fmt.Errorf("unsupported signal %q; want one of SIGHUP/SIGINT/SIGQUIT/SIGABRT/SIGTERM/SIGKILL", signal)
 	}
-	return job.cmd.Process.Signal(sig)
+	return job.platform.signal(job.cmd.Process, sig)
 }
 
 // Kill 强制终止指定任务及其进程组。
@@ -337,10 +380,13 @@ func (m *Manager) tryAddWorker() bool {
 }
 
 func killJobLocked(job *Job) error {
+	if job.status != StatusRunning {
+		return errors.New("job not running")
+	}
 	if job.cmd == nil || job.cmd.Process == nil {
 		return errors.New("process not available")
 	}
-	if err := killProcess(job.cmd.Process); err != nil {
+	if err := job.platform.kill(job.cmd.Process); err != nil {
 		return err
 	}
 	if job.ptmx != nil {
@@ -349,6 +395,7 @@ func killJobLocked(job *Job) error {
 	if job.stdin != nil {
 		_ = job.stdin.Close()
 	}
+	job.cmd = nil
 	job.status = StatusKilled
 	job.endedAt = time.Now()
 	job.pid = 0
@@ -362,13 +409,13 @@ func (m *Manager) get(id string) *Job {
 }
 
 // copyStream 分块读取 PTY 输出并按块加锁写入 buf，保证运行中可并发读取已输出内容。
-func copyStream(r io.Reader, buf *bytes.Buffer, mu *sync.Mutex) {
+func copyStream(r io.Reader, buf *cappedBuffer, mu *sync.Mutex) {
 	b := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(b)
 		if n > 0 {
 			mu.Lock()
-			buf.Write(b[:n])
+			_, _ = buf.Write(b[:n])
 			mu.Unlock()
 		}
 		if err != nil {
@@ -383,7 +430,7 @@ const pipeWaitDelay = 2 * time.Second
 // lockedWriter 复用 Job 的互斥锁与缓冲区接收 exec 拷贝协程的输出，确保与 Output() 并发安全。
 type lockedWriter struct {
 	mu  *sync.Mutex
-	buf *bytes.Buffer
+	buf *cappedBuffer
 }
 
 func (w lockedWriter) Write(p []byte) (int, error) {

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"HyperBot/service/api"
@@ -145,12 +144,16 @@ func (b *banner) headlines() []string {
 // coloredLogo 生成纵向渐变上色的字标行。
 func (b *banner) coloredLogo() []string {
 	out := make([]string, len(b.logo))
+	if len(b.logo) == 0 {
+		return out
+	}
+	if len(b.logo) == 1 {
+		out[0] = colorText(lipgloss.Color(bannerGradientFrom), b.logo[0])
+		return out
+	}
+	palette := lipgloss.Blend1D(len(b.logo), lipgloss.Color(bannerGradientFrom), lipgloss.Color(bannerGradientTo))
 	for i, row := range b.logo {
-		t := 0.0
-		if len(b.logo) > 1 {
-			t = float64(i) / float64(len(b.logo)-1)
-		}
-		out[i] = colorText(lipgloss.Color(hexLerp(bannerGradientFrom, bannerGradientTo, t)), row)
+		out[i] = colorText(palette[i], row)
 	}
 	return out
 }
@@ -171,26 +174,6 @@ func centerStyled(plain string, w int, styleFn func(string) string) string {
 	padL := (w - pw) / 2
 	padR := w - pw - padL
 	return strings.Repeat(" ", padL) + styleFn(plain) + strings.Repeat(" ", padR)
-}
-
-// hexLerp 对两个十六进制颜色执行线性插值。
-func hexLerp(from, to string, t float64) string {
-	parse := func(c string) (r, g, b float64) {
-		c = strings.TrimPrefix(c, "#")
-		if len(c) != 6 {
-			return 0, 0, 0
-		}
-		rr, _ := strconv.ParseUint(c[0:2], 16, 8)
-		gg, _ := strconv.ParseUint(c[2:4], 16, 8)
-		bb, _ := strconv.ParseUint(c[4:6], 16, 8)
-		return float64(rr), float64(gg), float64(bb)
-	}
-	r1, g1, b1 := parse(from)
-	r2, g2, b2 := parse(to)
-	r := uint8(r1 + (r2-r1)*t)
-	g := uint8(g1 + (g2-g1)*t)
-	b := uint8(b1 + (b2-b1)*t)
-	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
 }
 
 func subText(text string) string {

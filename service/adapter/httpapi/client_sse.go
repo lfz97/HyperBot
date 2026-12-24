@@ -1,27 +1,45 @@
 package httpapi
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
+
+	"github.com/cenkalti/backoff/v5"
+	"github.com/tmaxmax/go-sse"
 )
 
 const (
 	defaultSSELivenessTimeout = 3 * sseKeepaliveInterval // 45s：超过 3 个服务端心跳周期无任何数据即判定半开断链并重连
 	sseReconnectInitDelay     = 100 * time.Millisecond
 	sseReconnectMaxDelay      = 2 * time.Second
+	sseStableConnectedMin     = 2 * time.Second
+	sseMaxEventSize           = 8 << 20
 )
+
+// activityReader 包装响应体，在每次实际读到字节（含 : ping 注释心跳）时刷新最近活跃时间戳。
+type activityReader struct {
+	r            io.Reader
+	lastActivity *atomic.Int64
+}
+
+func (a *activityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.lastActivity.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
 
 // WaitStreamReady 等待后台 SSE 流首次连通（主要用于测试同步）。
 func (c *RemoteClient) WaitStreamReady(ctx context.Context) error {
@@ -48,27 +66,36 @@ func (c *RemoteClient) signalStreamReady() {
 
 func (c *RemoteClient) runEventLoop(ctx context.Context) {
 	defer c.wg.Done()
-	delay := sseReconnectInitDelay
-	firstAttempt := true
+	bo := backoff.NewExponentialBackOff()
+	bo.InitialInterval = sseReconnectInitDelay
+	bo.MaxInterval = sseReconnectMaxDelay
+	bo.RandomizationFactor = 0.3
+	bo.Reset()
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		started := time.Now()
 		connected, err := c.consumeSSE(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		if connected {
-			delay = sseReconnectInitDelay
+			if time.Since(started) >= sseStableConnectedMin {
+				bo.Reset()
+			}
 			// 断线重连后清空水合标记，保证后续读取重新拉取最新快照，不丢失断线期间的事件。
 			c.markAllUnhydrated()
-			logx.TUI().Warnf("sse disconnected (will reconnect in %s): addr=%s err=%v", delay, c.baseURL, err)
+		}
+		delay := bo.NextBackOff()
+		if delay == backoff.Stop {
+			delay = sseReconnectMaxDelay
+		}
+		if connected {
+			logx.TUI().Warnf("sse disconnected (will reconnect in %s): addr=%s err=%v", delay.Round(time.Millisecond), c.baseURL, err)
 		} else {
-			if firstAttempt {
-				firstAttempt = false
-			}
-			logx.TUI().Warnf("sse connect failed (retry in %s): addr=%s err=%v", delay, c.baseURL, err)
+			logx.TUI().Warnf("sse connect failed (retry in %s): addr=%s err=%v", delay.Round(time.Millisecond), c.baseURL, err)
 		}
 
 		timer := time.NewTimer(delay)
@@ -77,10 +104,6 @@ func (c *RemoteClient) runEventLoop(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-		}
-		delay *= 2
-		if delay > sseReconnectMaxDelay {
-			delay = sseReconnectMaxDelay
 		}
 	}
 }
@@ -159,38 +182,25 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 		<-watchExited
 	}()
 
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	var dataLines []string
-	flushEvent := func() {
-		if len(dataLines) == 0 {
-			return
+	actReader := &activityReader{r: resp.Body, lastActivity: &lastActivity}
+	var readErr error
+	for ev, err := range sse.Read(actReader, &sse.ReadConfig{MaxEventSize: sseMaxEventSize}) {
+		if err != nil {
+			readErr = err
+			break
 		}
-		payload := strings.Join(dataLines, "\n")
-		dataLines = dataLines[:0]
-		var ev api.GatewayEvent
-		if err := json.Unmarshal([]byte(payload), &ev); err == nil {
-			c.applyEvent(ev)
-		}
-	}
-
-	for scanner.Scan() {
-		lastActivity.Store(time.Now().UnixNano())
-		line := strings.TrimSuffix(scanner.Text(), "\r")
-		if line == "" {
-			flushEvent()
+		if ev.Data == "" {
 			continue
 		}
-		if strings.HasPrefix(line, ":") {
+		var gwEv api.GatewayEvent
+		if err := json.Unmarshal([]byte(ev.Data), &gwEv); err != nil {
+			logx.TUI().Warnf("sse dropped invalid event payload: addr=%s err=%v", c.baseURL, err)
 			continue
 		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
+		c.applyEvent(gwEv)
 	}
-	flushEvent()
 	if timedOut.Load() {
 		return true, errors.New("SSE heartbeat timeout")
 	}
-	return true, scanner.Err()
+	return true, readErr
 }

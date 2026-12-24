@@ -3,8 +3,6 @@ package dingtalk
 import (
 	"net/http"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 const (
@@ -25,21 +23,18 @@ const (
 
 	// MaxMediaBytes 是钉钉媒体上传单文件上限（20 MiB）。
 	MaxMediaBytes = 20 << 20
-
-	streamBotTopic = "/v1.0/im/bot/messages/get"
 )
 
 // Config 描述构造单个钉钉企业内部机器人（Stream 模式）渠道实例所需的参数。
 type Config struct {
-	ID          string
-	ClientID    string
+	ID           string
+	ClientID     string
 	ClientSecret string
-	RobotCode   string // 必填，钉钉机器人 RobotCode。
-	APIBaseURL  string
-	OAPIBaseURL string
-	HTTPClient  *http.Client
-	Dialer      *websocket.Dialer
-	Logger      func(format string, args ...any)
-	OnReady     func(clientID string)
-	Now         func() time.Time
+	RobotCode    string // 必填，钉钉机器人 RobotCode。
+	APIBaseURL   string
+	OAPIBaseURL  string
+	HTTPClient   *http.Client
+	Logger       func(format string, args ...any)
+	OnReady      func(clientID string)
+	Now          func() time.Time
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,14 +18,15 @@ import (
 
 	"HyperBot/service/adapter/im"
 	"github.com/gorilla/websocket"
+	dtpayload "github.com/open-dingtalk/dingtalk-stream-sdk-go/payload"
 )
 
 func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 	var (
 		openCount atomic.Int32
 		wsMu      sync.Mutex
-		acks      []streamResponse
-		ackCh     = make(chan streamResponse, 16)
+		acks      []dtpayload.DataFrameResponse
+		ackCh     = make(chan dtpayload.DataFrameResponse, 16)
 		upgrader  = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	)
 
@@ -52,7 +54,7 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 			go func() {
 				defer close(readDone)
 				for {
-					var resp streamResponse
+					var resp dtpayload.DataFrameResponse
 					if err := conn.ReadJSON(&resp); err != nil {
 						return
 					}
@@ -65,9 +67,9 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 
 			if ticket == "ticket-1" {
 				// 1. SYSTEM ping 必须原样回显 data。
-				_ = conn.WriteJSON(streamFrame{
+				_ = conn.WriteJSON(dtpayload.DataFrame{
 					Type:    "SYSTEM",
-					Headers: streamHeaders{MessageID: "ping-1", Topic: "ping"},
+					Headers: dtpayload.DataFrameHeader{dtpayload.DataFrameHeaderKMessageId: "ping-1", dtpayload.DataFrameHeaderKTopic: "ping"},
 					Data:    `{"opaque":"abc-123"}`,
 				})
 				// 2. CALLBACK C2C 消息立即 ACK 并分发。
@@ -83,16 +85,16 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 					"sessionWebhookExpiredTime": time.Now().Add(time.Hour).UnixMilli(),
 					"text":                      map[string]string{"content": "hello dm"},
 				})
-				_ = conn.WriteJSON(streamFrame{
+				_ = conn.WriteJSON(dtpayload.DataFrame{
 					Type:    "CALLBACK",
-					Headers: streamHeaders{MessageID: "cb-1", Topic: streamBotTopic},
+					Headers: dtpayload.DataFrameHeader{dtpayload.DataFrameHeaderKMessageId: "cb-1", dtpayload.DataFrameHeaderKTopic: dtpayload.BotMessageCallbackTopic},
 					Data:    string(cbData),
 				})
-				// 3. SYSTEM disconnect 触发无退避立刻重连并换新 ticket。
+				// 3. SYSTEM disconnect 触发官方 SDK 自动重连并换新 ticket（带 3s+jitter 退避）。
 				time.Sleep(30 * time.Millisecond)
-				_ = conn.WriteJSON(streamFrame{
+				_ = conn.WriteJSON(dtpayload.DataFrame{
 					Type:    "SYSTEM",
-					Headers: streamHeaders{MessageID: "disc-1", Topic: "disconnect"},
+					Headers: dtpayload.DataFrameHeader{dtpayload.DataFrameHeaderKMessageId: "disc-1", dtpayload.DataFrameHeaderKTopic: "disconnect"},
 					Data:    `{"reason":"expired"}`,
 				})
 				<-readDone
@@ -109,9 +111,9 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 				"senderNick":       "Bob",
 				"text":             map[string]string{"content": "hi group"},
 			})
-			_ = conn.WriteJSON(streamFrame{
+			_ = conn.WriteJSON(dtpayload.DataFrame{
 				Type:    "CALLBACK",
-				Headers: streamHeaders{MessageID: "cb-2", Topic: streamBotTopic},
+				Headers: dtpayload.DataFrameHeader{dtpayload.DataFrameHeaderKMessageId: "cb-2", dtpayload.DataFrameHeaderKTopic: dtpayload.BotMessageCallbackTopic},
 				Data:    string(cbGroup),
 			})
 			<-readDone
@@ -121,6 +123,8 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var logMu sync.Mutex
+	var logs []string
 	ch, err := New(Config{
 		ID:           "dingtalk:ding-test",
 		ClientID:     "ding-test",
@@ -128,6 +132,11 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 		RobotCode:    "robot-test",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
+		Logger: func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			logMu.Unlock()
+		},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -146,8 +155,17 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 		})
 	}()
 
-	got1 := <-inboundCh
-	got2 := <-inboundCh
+	waitInbound := func() im.InboundMessage {
+		select {
+		case msg := <-inboundCh:
+			return msg
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for inbound message")
+			return im.InboundMessage{}
+		}
+	}
+	got1 := waitInbound()
+	got2 := waitInbound()
 	if got1.ChatType != im.ChatTypeC2C || got1.PeerID != "staff-1" || got1.SenderID != "staff-1" || got1.SenderName != "Alice" || got1.Text != "hello dm" {
 		t.Fatalf("unexpected c2c inbound: %+v", got1)
 	}
@@ -155,16 +173,16 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 		t.Fatalf("unexpected group inbound: %+v", got2)
 	}
 	if openCount.Load() < 2 {
-		t.Fatalf("expected immediate reconnect on disconnect, openCount=%d", openCount.Load())
+		t.Fatalf("expected reconnect on disconnect, openCount=%d", openCount.Load())
 	}
 
 	// 显式等待服务端收到 ping 回显与两条 callback ACK，避免收到 inbound 后立即 cancel 产生竞态。
 	var sawPing, sawCB1, sawCB2 bool
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for !(sawPing && sawCB1 && sawCB2) {
 		select {
 		case a := <-ackCh:
-			switch a.Headers["messageId"] {
+			switch a.Headers[dtpayload.DataFrameHeaderKMessageId] {
 			case "ping-1":
 				sawPing = a.Code == 200 && a.Data == `{"opaque":"abc-123"}`
 			case "cb-1":
@@ -182,6 +200,13 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Start exit err: %v", err)
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	for _, entry := range logs {
+		if strings.Contains(entry, "super-secret-xyz") {
+			t.Fatalf("client_secret leaked in log format: %q", entry)
+		}
 	}
 }
 
@@ -435,6 +460,8 @@ func TestStartFatalAuthAndRedaction(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var logMu sync.Mutex
+	var logs []string
 	ch, err := New(Config{
 		ID:           "dingtalk:d1",
 		ClientID:     "d1",
@@ -442,6 +469,11 @@ func TestStartFatalAuthAndRedaction(t *testing.T) {
 		RobotCode:    "robot-1",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
+		Logger: func(format string, args ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			logMu.Unlock()
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -452,6 +484,13 @@ func TestStartFatalAuthAndRedaction(t *testing.T) {
 	}
 	if strings.Contains(startErr.Error(), "very-secret-token") {
 		t.Fatalf("client_secret leaked in error: %v", startErr)
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	for _, entry := range logs {
+		if strings.Contains(entry, "very-secret-token") {
+			t.Fatalf("client_secret leaked in log: %q", entry)
+		}
 	}
 }
 

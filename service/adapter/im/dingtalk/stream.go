@@ -2,88 +2,14 @@ package dingtalk
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"mime"
-	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"HyperBot/service/adapter/im"
 )
-
-type streamHeaders struct {
-	MessageID   string `json:"messageId"`
-	Topic       string `json:"topic"`
-	ContentType string `json:"contentType"`
-	Time        string `json:"time"`
-}
-
-type streamFrame struct {
-	SpecVersion string        `json:"specVersion"`
-	Type        string        `json:"type"`
-	Headers     streamHeaders `json:"headers"`
-	Data        string        `json:"data"`
-}
-
-type streamResponse struct {
-	Code    int               `json:"code"`
-	Headers map[string]string `json:"headers"`
-	Message string            `json:"message"`
-	Data    string            `json:"data"`
-}
-
-type openStreamResp struct {
-	Endpoint string `json:"endpoint"`
-	Ticket   string `json:"ticket"`
-}
-
-func (c *Channel) openStreamConnection(ctx context.Context) (string, string, error) {
-	reqBody := map[string]any{
-		"clientId":     c.clientID,
-		"clientSecret": c.clientSecret,
-		"subscriptions": []map[string]string{
-			{"type": "CALLBACK", "topic": streamBotTopic},
-		},
-	}
-	payload, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", "", fmt.Errorf("marshal stream open request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBaseURL+"/v1.0/gateway/connections/open", bytes.NewReader(payload))
-	if err != nil {
-		return "", "", c.redactErr(fmt.Errorf("build stream open request: %w", err))
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", "", c.redactErr(fmt.Errorf("request stream open: %w", err))
-	}
-	var out openStreamResp
-	if err := c.decodeOpenAPIResponse(resp, &out); err != nil {
-		return "", "", err
-	}
-	if strings.TrimSpace(out.Endpoint) == "" || strings.TrimSpace(out.Ticket) == "" {
-		return "", "", fmt.Errorf("stream open returned empty endpoint or ticket")
-	}
-	return strings.TrimSpace(out.Endpoint), strings.TrimSpace(out.Ticket), nil
-}
-
-func buildStreamWSURL(endpoint, ticket string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") {
-		return "", fmt.Errorf("unexpected stream endpoint %q", endpoint)
-	}
-	q := u.Query()
-	q.Set("ticket", ticket)
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
 
 type botCallbackPayload struct {
 	ConversationType          string          `json:"conversationType"`

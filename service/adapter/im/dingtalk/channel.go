@@ -13,21 +13,105 @@ import (
 	"time"
 
 	"HyperBot/service/adapter/im"
-	"github.com/gorilla/websocket"
+	dtclient "github.com/open-dingtalk/dingtalk-stream-sdk-go/client"
+	dtlogger "github.com/open-dingtalk/dingtalk-stream-sdk-go/logger"
+	dtpayload "github.com/open-dingtalk/dingtalk-stream-sdk-go/payload"
 )
 
 const (
 	defaultInitReconnectDelay = time.Second
 	defaultMaxReconnectDelay  = 30 * time.Second
 	defaultStreamOpenTimeout  = 15 * time.Second
-	defaultWriteTimeout       = 10 * time.Second
+	defaultKeepAliveIdle      = 120 * time.Second
 	streamWorkerLimit         = 8
 	webhookExpiryMargin       = 10 * time.Second
 	defaultWebhookTTL         = 10 * time.Minute
 	tokenRefreshMargin        = 60 * time.Second
 )
 
-var errStreamReconnect = errors.New("dingtalk stream reconnect requested")
+type sdkLogTarget struct {
+	id     uint64
+	logf   func(format string, args ...any)
+	secret string
+}
+
+type sdkLoggerBridge struct {
+	mu      sync.RWMutex
+	nextID  uint64
+	targets []sdkLogTarget
+}
+
+var globalSDKLogger = &sdkLoggerBridge{}
+
+func init() {
+	dtlogger.SetLogger(globalSDKLogger)
+}
+
+func (l *sdkLoggerBridge) register(logf func(format string, args ...any), secret string) func() {
+	l.mu.Lock()
+	l.nextID++
+	id := l.nextID
+	l.targets = append(l.targets, sdkLogTarget{id: id, logf: logf, secret: secret})
+	l.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			for i, t := range l.targets {
+				if t.id == id {
+					l.targets = append(l.targets[:i], l.targets[i+1:]...)
+					break
+				}
+			}
+			l.mu.Unlock()
+		})
+	}
+}
+
+func (l *sdkLoggerBridge) emit(level, format string, args ...any) {
+	l.mu.RLock()
+	var sink func(string, ...any)
+	var secrets []string
+	for _, t := range l.targets {
+		if sink == nil && t.logf != nil {
+			sink = t.logf
+		}
+		if t.secret != "" {
+			secrets = append(secrets, t.secret)
+		}
+	}
+	l.mu.RUnlock()
+
+	if sink == nil {
+		return
+	}
+	msg := fmt.Sprintf(format, args...)
+	for _, s := range secrets {
+		msg = strings.ReplaceAll(msg, s, "<redacted>")
+	}
+	sink("dingtalk[sdk]: %s: %s", level, msg)
+}
+
+// Debugf 刻意置空：上游 SDK 在 Debugf 中会打印包含 clientSecret 的原始 HTTP 请求体。
+func (l *sdkLoggerBridge) Debugf(string, ...interface{}) {}
+
+func (l *sdkLoggerBridge) Infof(format string, args ...interface{}) {
+	l.emit("info", format, args...)
+}
+
+func (l *sdkLoggerBridge) Warningf(format string, args ...interface{}) {
+	l.emit("warn", format, args...)
+}
+
+func (l *sdkLoggerBridge) Errorf(format string, args ...interface{}) {
+	l.emit("error", format, args...)
+}
+
+// Fatalf 仅记录日志并脱敏，绝不调用 os.Exit 终止整个守护进程。
+func (l *sdkLoggerBridge) Fatalf(format string, args ...interface{}) {
+	l.emit("fatal", format, args...)
+}
 
 type webhookKey struct {
 	chatType string
@@ -39,7 +123,7 @@ type sessionWebhookEntry struct {
 	ExpiresAt time.Time
 }
 
-// Channel 基于钉钉 Stream WebSocket 协议与 OpenAPI 实现企业内部机器人单/群聊消息与富媒体收发。
+// Channel 基于官方 dingtalk-stream-sdk-go 长连接与轻量 OpenAPI 实现企业内部机器人单/群聊消息与富媒体收发。
 type Channel struct {
 	id                 string
 	clientID           string
@@ -49,12 +133,12 @@ type Channel struct {
 	oapiBaseURL        string
 	customBaseURL      bool
 	httpClient         *http.Client
-	dialer             *websocket.Dialer
 	logf               func(format string, args ...any)
 	onReady            func(clientID string)
 	now                func() time.Time
 	maxSessionWebhooks int
 
+	keepAliveIdle         time.Duration
 	initialReconnectDelay time.Duration
 	maxReconnectDelay     time.Duration
 
@@ -144,13 +228,6 @@ func New(cfg Config) (*Channel, error) {
 		}
 	}
 
-	dialer := cfg.Dialer
-	if dialer == nil {
-		dialer = &websocket.Dialer{
-			Proxy:            http.ProxyFromEnvironment,
-			HandshakeTimeout: 15 * time.Second,
-		}
-	}
 	logf := cfg.Logger
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -169,11 +246,11 @@ func New(cfg Config) (*Channel, error) {
 		oapiBaseURL:           oapiBaseURL,
 		customBaseURL:         customBaseURL,
 		httpClient:            httpClient,
-		dialer:                dialer,
 		logf:                  logf,
 		onReady:               cfg.OnReady,
 		now:                   nowFn,
 		maxSessionWebhooks:    DefaultMaxSessionWebhooks,
+		keepAliveIdle:         defaultKeepAliveIdle,
 		initialReconnectDelay: defaultInitReconnectDelay,
 		maxReconnectDelay:     defaultMaxReconnectDelay,
 		sessionWebhooks:       make(map[webhookKey]sessionWebhookEntry),
@@ -211,6 +288,37 @@ func (c *Channel) redactErr(err error) error {
 	return errors.New(redacted)
 }
 
+func isFatalStreamAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isFatalAuthError(err) {
+		return true
+	}
+	raw := strings.TrimSpace(err.Error())
+	var env struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal([]byte(raw), &env) == nil && env.Code != "" {
+		code := strings.ToLower(strings.TrimSpace(env.Code))
+		if strings.Contains(code, "invalidclient") ||
+			strings.Contains(code, "invalidauthentication") ||
+			strings.Contains(code, "authenticationfailed") ||
+			strings.Contains(code, "unauthorized") ||
+			strings.Contains(code, "invalidappkey") ||
+			strings.Contains(code, "forbidden") {
+			return true
+		}
+	}
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "invalidclient") ||
+		strings.Contains(lower, "invalidauthentication") ||
+		strings.Contains(lower, "authenticationfailed") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "invalidappkey") ||
+		strings.Contains(lower, "forbidden")
+}
+
 func (c *Channel) sleepBackoff(ctx context.Context, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -222,7 +330,7 @@ func (c *Channel) sleepBackoff(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// Start 持续维护钉钉 Stream WebSocket 长连接、响应心跳与 ACK 并分发入站消息，直至 ctx 取消或首连鉴权失败。
+// Start 通过官方 dingtalk-stream-sdk-go 持续维护钉钉 Stream WebSocket 长连接、主动心跳保活、自动重连并分发入站消息。
 func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.InboundMessage)) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -231,182 +339,104 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 		onMessage = func(context.Context, im.InboundMessage) {}
 	}
 
+	unregister := globalSDKLogger.register(c.logf, c.clientSecret)
+	defer unregister()
+
+	var (
+		dispatchMu sync.Mutex
+		stopping   bool
+		wg         sync.WaitGroup
+		sem        = make(chan struct{}, streamWorkerLimit)
+	)
+
+	cli := dtclient.NewStreamClient(
+		dtclient.WithAppCredential(dtclient.NewAppCredentialConfig(c.clientID, c.clientSecret)),
+		dtclient.WithOpenApiHost(c.apiBaseURL),
+		dtclient.WithAutoReconnect(true),
+		dtclient.WithKeepAlive(c.keepAliveIdle),
+		dtclient.WithMaxPendingHandlers(streamWorkerLimit),
+	)
+	// 注册原始 CALLBACK 帧处理而非 RegisterChatBotCallbackRouter：
+	// 上游 chatbot.BotCallbackDataModel 缺少 isReplyMsg/repliedMsg 字段，且无法保留 content 原始 JSON。
+	cli.RegisterCallbackRouter(dtpayload.BotMessageCallbackTopic, func(_ context.Context, df *dtpayload.DataFrame) (*dtpayload.DataFrameResponse, error) {
+		ack := dtpayload.NewSuccessDataFrameResponse()
+		ack.SetData("{}")
+		if df == nil {
+			return ack, nil
+		}
+		msg, wh, ok := parseCallbackMessage(c.id, []byte(df.Data), c.now())
+		if !ok {
+			return ack, nil
+		}
+		if wh.URL != "" {
+			c.cacheSessionWebhook(webhookKey{chatType: msg.ChatType, peerID: msg.PeerID}, wh)
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return ack, nil
+		}
+		dispatchMu.Lock()
+		if stopping || ctx.Err() != nil {
+			dispatchMu.Unlock()
+			<-sem
+			return ack, nil
+		}
+		wg.Add(1)
+		dispatchMu.Unlock()
+
+		go func(in im.InboundMessage) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			onMessage(ctx, in)
+		}(msg)
+		return ack, nil
+	})
+
 	delay := c.initialReconnectDelay
-	connectedOnce := false
+	if delay <= 0 {
+		delay = defaultInitReconnectDelay
+	}
+	maxDelay := c.maxReconnectDelay
+	if maxDelay < delay {
+		maxDelay = defaultMaxReconnectDelay
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
 
-		openCtx, openCancel := context.WithTimeout(ctx, defaultStreamOpenTimeout)
-		endpoint, ticket, err := c.openStreamConnection(openCtx)
-		openCancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if !connectedOnce && isFatalAuthError(err) {
-				return fmt.Errorf("dingtalk[%s]: authentication failed (%w)", c.id, err)
-			}
-			c.logf("dingtalk[%s]: stream open failed (%v), retrying in %s", c.id, err, delay)
-			if !c.sleepBackoff(ctx, delay) {
-				return nil
-			}
-			delay = min(delay*2, c.maxReconnectDelay)
-			continue
+		startCtx, startCancel := context.WithTimeout(ctx, defaultStreamOpenTimeout)
+		err := cli.Start(startCtx)
+		startCancel()
+		if err == nil {
+			break
 		}
-
-		wsURL, err := buildStreamWSURL(endpoint, ticket)
-		if err != nil {
-			return fmt.Errorf("dingtalk[%s]: invalid stream endpoint: %w", c.id, err)
-		}
-
-		conn, _, err := c.dialer.DialContext(ctx, wsURL, nil)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			c.logf("dingtalk[%s]: stream dial failed (%v), retrying in %s", c.id, c.redactErr(err), delay)
-			if !c.sleepBackoff(ctx, delay) {
-				return nil
-			}
-			delay = min(delay*2, c.maxReconnectDelay)
-			continue
-		}
-
-		if !connectedOnce {
-			connectedOnce = true
-			c.logf("dingtalk[%s]: stream connected (client_id=%s)", c.id, c.clientID)
-			if c.onReady != nil {
-				c.onReady(c.clientID)
-			}
-		} else {
-			c.logf("dingtalk[%s]: stream reconnected", c.id)
-		}
-		delay = c.initialReconnectDelay
-
-		connErr := c.serveStreamConn(ctx, conn, onMessage)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(connErr, errStreamReconnect) {
-			c.logf("dingtalk[%s]: server requested disconnect, reconnecting immediately", c.id)
-			continue
+		redacted := c.redactErr(err)
+		if isFatalStreamAuthError(err) {
+			return fmt.Errorf("dingtalk[%s]: authentication failed (%w)", c.id, redacted)
 		}
-		if connErr != nil {
-			c.logf("dingtalk[%s]: stream disconnected (%v), retrying in %s", c.id, c.redactErr(connErr), delay)
-		}
+		c.logf("dingtalk[%s]: stream open failed (%v), retrying in %s", c.id, redacted, delay)
 		if !c.sleepBackoff(ctx, delay) {
 			return nil
 		}
-		delay = min(delay*2, c.maxReconnectDelay)
-	}
-}
-
-func (c *Channel) serveStreamConn(
-	ctx context.Context,
-	conn *websocket.Conn,
-	onMessage func(context.Context, im.InboundMessage),
-) error {
-	connCtx, cancelConn := context.WithCancel(ctx)
-	var writeMu sync.Mutex
-	var closeOnce sync.Once
-	closeConn := func() {
-		closeOnce.Do(func() {
-			_ = conn.Close()
-		})
-	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-connCtx.Done():
-			closeConn()
-		case <-done:
-		}
-	}()
-
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, streamWorkerLimit)
-	defer func() {
-		cancelConn()
-		close(done)
-		closeConn()
-		wg.Wait()
-	}()
-
-	writeResp := func(resp streamResponse) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_ = conn.SetWriteDeadline(time.Now().Add(defaultWriteTimeout))
-		return conn.WriteJSON(resp)
+		delay = min(delay*2, maxDelay)
 	}
 
-	ackFrame := func(msgID, data string) {
-		if data == "" {
-			data = "{}"
-		}
-		if err := writeResp(streamResponse{
-			Code: http.StatusOK,
-			Headers: map[string]string{
-				"contentType": "application/json",
-				"messageId":   msgID,
-			},
-			Message: "OK",
-			Data:    data,
-		}); err != nil {
-			c.logf("dingtalk[%s]: stream ack write failed (msg_id=%s): %v", c.id, msgID, c.redactErr(err))
-		}
+	c.logf("dingtalk[%s]: stream connected (client_id=%s)", c.id, c.clientID)
+	if c.onReady != nil {
+		c.onReady(c.clientID)
 	}
 
-	for {
-		_, payload, err := conn.ReadMessage()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-
-		var frame streamFrame
-		if err := json.Unmarshal(payload, &frame); err != nil {
-			c.logf("dingtalk[%s]: ignore malformed stream frame: %v", c.id, err)
-			continue
-		}
-
-		switch strings.ToUpper(strings.TrimSpace(frame.Type)) {
-		case "SYSTEM":
-			switch strings.ToLower(strings.TrimSpace(frame.Headers.Topic)) {
-			case "ping":
-				ackFrame(frame.Headers.MessageID, frame.Data)
-			case "disconnect":
-				return errStreamReconnect
-			}
-		case "CALLBACK":
-			// 立即回 200 ACK，防止耗时的媒体下载或模型推理触发钉钉重投。
-			ackFrame(frame.Headers.MessageID, "{}")
-			if strings.TrimSpace(frame.Headers.Topic) != streamBotTopic {
-				continue
-			}
-			msg, wh, ok := parseCallbackMessage(c.id, []byte(frame.Data), c.now())
-			if !ok {
-				continue
-			}
-			if wh.URL != "" {
-				c.cacheSessionWebhook(webhookKey{chatType: msg.ChatType, peerID: msg.PeerID}, wh)
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-connCtx.Done():
-				return nil
-			}
-			wg.Add(1)
-			go func(in im.InboundMessage) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				onMessage(ctx, in)
-			}(msg)
-		case "EVENT":
-			ackFrame(frame.Headers.MessageID, "{}")
-		}
-	}
+	<-ctx.Done()
+	cli.Close()
+	dispatchMu.Lock()
+	stopping = true
+	dispatchMu.Unlock()
+	wg.Wait()
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,28 +14,61 @@ import (
 	"time"
 
 	"HyperBot/service/adapter/im"
+	tgbot "github.com/go-telegram/bot"
+	tgmodels "github.com/go-telegram/bot/models"
 )
 
-const (
-	defaultInitReconnectDelay = time.Second
-	defaultMaxReconnectDelay  = 30 * time.Second
-	defaultSetupTimeout       = 15 * time.Second
-)
+const defaultSetupTimeout = 15 * time.Second
 
-// Channel 基于 Go 标准库实现 Telegram Bot API 长轮询接收与单聊消息/富媒体收发。
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelOnCloseReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.once.Do(c.cancel)
+	return err
+}
+
+// defaultDeadlineHTTPClient 为无显式 deadline 的请求（例如 go-telegram/bot 的 getUpdates 长轮询）补充兜底超时，
+// 同时保留媒体上传/下载等请求自带的更长 context deadline。
+type defaultDeadlineHTTPClient struct {
+	client         *http.Client
+	defaultTimeout time.Duration
+}
+
+func (d *defaultDeadlineHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	if _, hasDeadline := req.Context().Deadline(); hasDeadline || d.defaultTimeout <= 0 {
+		return d.client.Do(req)
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), d.defaultTimeout)
+	resp, err := d.client.Do(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelOnCloseReadCloser{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+// Channel 基于 github.com/go-telegram/bot 实现 Telegram Bot API 长轮询接收与单聊消息/富媒体收发。
 type Channel struct {
-	id                    string
-	botToken              string
-	baseURL               string
-	httpClient            *http.Client
-	pollTimeout           int
-	logf                  func(format string, args ...any)
-	onReady               func(botID, username string)
-	initialReconnectDelay time.Duration
-	maxReconnectDelay     time.Duration
+	id          string
+	botToken    string
+	baseURL     string
+	httpClient  *http.Client
+	bot         *tgbot.Bot
+	pollTimeout int
+	logf        func(format string, args ...any)
+	onReady     func(botID, username string)
 
 	mu          sync.RWMutex
 	botUsername string
+	onMessage   func(context.Context, im.InboundMessage)
+	pollCancel  context.CancelFunc
+	fatalErr    error
 }
 
 var (
@@ -62,7 +96,7 @@ func extractBotID(token string) string {
 	return id
 }
 
-// New 构造并校验一个 Telegram Bot 渠道实例。
+// New 构造并校验一个 Telegram Bot 渠道实例（离线构造，不发起网络请求）。
 func New(cfg Config) (*Channel, error) {
 	id := strings.TrimSpace(cfg.ID)
 	if id == "" {
@@ -121,17 +155,38 @@ func New(cfg Config) (*Channel, error) {
 		logf = func(string, ...any) {}
 	}
 
-	return &Channel{
-		id:                    id,
-		botToken:              token,
-		baseURL:               baseURL,
-		httpClient:            httpClient,
-		pollTimeout:           pollTimeout,
-		logf:                  logf,
-		onReady:               cfg.OnReady,
-		initialReconnectDelay: defaultInitReconnectDelay,
-		maxReconnectDelay:     defaultMaxReconnectDelay,
-	}, nil
+	ch := &Channel{
+		id:          id,
+		botToken:    token,
+		baseURL:     baseURL,
+		httpClient:  httpClient,
+		pollTimeout: pollTimeout,
+		logf:        logf,
+		onReady:     cfg.OnReady,
+	}
+
+	// go-telegram/bot 发送给 Telegram 的 timeout 为 int((pollTimeout - time.Second).Seconds())，故此处 +1s 保持精确语义。
+	b, err := tgbot.New(
+		token,
+		tgbot.WithSkipGetMe(),
+		tgbot.WithServerURL(baseURL),
+		tgbot.WithHTTPClient(
+			time.Duration(pollTimeout+1)*time.Second,
+			&defaultDeadlineHTTPClient{
+				client:         httpClient,
+				defaultTimeout: time.Duration(pollTimeout+15) * time.Second,
+			},
+		),
+		tgbot.WithAllowedUpdates(tgbot.AllowedUpdates{"message"}),
+		tgbot.WithInitialOffset(-1),
+		tgbot.WithDefaultHandler(ch.handleUpdate),
+		tgbot.WithErrorsHandler(ch.handleBotError),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("telegram[%s]: init bot client: %w", id, ch.redactErr(err))
+	}
+	ch.bot = b
+	return ch, nil
 }
 
 func (c *Channel) ID() string       { return c.id }
@@ -170,7 +225,48 @@ func (c *Channel) getBotUsername() string {
 	return name
 }
 
-// Start 执行 getMe、deleteWebhook 并进入 getUpdates 长轮询主循环，直至 ctx 取消或遇到致命认证错误。
+func (c *Channel) handleUpdate(ctx context.Context, _ *tgbot.Bot, update *tgmodels.Update) {
+	if update == nil || update.Message == nil {
+		return
+	}
+	msg, ok := c.convertPrivateMessage(update.Message)
+	if !ok {
+		return
+	}
+	c.mu.RLock()
+	handler := c.onMessage
+	c.mu.RUnlock()
+	if handler != nil {
+		handler(ctx, msg)
+	}
+}
+
+func (c *Channel) handleBotError(err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, tgbot.ErrorUnauthorized) {
+		var cancel context.CancelFunc
+		c.mu.Lock()
+		if c.fatalErr == nil {
+			c.fatalErr = err
+		}
+		cancel = c.pollCancel
+		c.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
+	redacted := c.redactErr(err)
+	if errors.Is(err, tgbot.ErrorConflict) {
+		c.logf("telegram[%s]: polling conflict (HTTP 409 — another poller or webhook active): %v", c.id, redacted)
+		return
+	}
+	c.logf("telegram[%s]: getUpdates error: %v", c.id, redacted)
+}
+
+// Start 执行 GetMe、DeleteWebhook 并委托 go-telegram/bot 进入长轮询主循环，直至 ctx 取消或遇到致命认证错误。
 func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.InboundMessage)) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -180,17 +276,20 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 	}
 
 	setupCtx, setupCancel := context.WithTimeout(ctx, defaultSetupTimeout)
-	me, err := c.getMe(setupCtx)
+	me, err := c.bot.GetMe(setupCtx)
 	setupCancel()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		var ae *apiError
-		if errors.As(err, &ae) && (ae.HTTPStatus == http.StatusUnauthorized || ae.HTTPStatus == http.StatusNotFound) {
-			return fmt.Errorf("telegram[%s]: authentication failed (%w)", c.id, err)
+		redacted := c.redactErr(err)
+		if errors.Is(err, tgbot.ErrorUnauthorized) {
+			return fmt.Errorf("telegram[%s]: authentication failed (HTTP 401): %w", c.id, redacted)
 		}
-		return fmt.Errorf("telegram[%s]: getMe failed: %w", c.id, err)
+		if errors.Is(err, tgbot.ErrorNotFound) {
+			return fmt.Errorf("telegram[%s]: authentication failed (HTTP 404): %w", c.id, redacted)
+		}
+		return fmt.Errorf("telegram[%s]: getMe failed: %w", c.id, redacted)
 	}
 	c.setBotUsername(me.Username)
 	c.logf("telegram[%s]: connected as @%s (id=%d)", c.id, me.Username, me.ID)
@@ -199,96 +298,38 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 	}
 
 	whCtx, whCancel := context.WithTimeout(ctx, defaultSetupTimeout)
-	if err := c.deleteWebhook(whCtx, false); err != nil && ctx.Err() == nil {
-		c.logf("telegram[%s]: deleteWebhook warning: %v", c.id, err)
+	if _, err := c.bot.DeleteWebhook(whCtx, &tgbot.DeleteWebhookParams{DropPendingUpdates: false}); err != nil && ctx.Err() == nil {
+		c.logf("telegram[%s]: deleteWebhook warning: %v", c.id, c.redactErr(err))
 	}
 	whCancel()
 
-	var offset int64
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
-	backoff := c.initialReconnectDelay
-	if backoff <= 0 {
-		backoff = defaultInitReconnectDelay
-	}
-	maxBackoff := c.maxReconnectDelay
-	if maxBackoff < backoff {
-		maxBackoff = defaultMaxReconnectDelay
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-
-		pollCtx, pollCancel := context.WithTimeout(ctx, time.Duration(c.pollTimeout+15)*time.Second)
-		updates, err := c.getUpdates(pollCtx, offset, c.pollTimeout)
+	pollCtx, pollCancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.onMessage = onMessage
+	c.pollCancel = pollCancel
+	c.fatalErr = nil
+	c.mu.Unlock()
+	defer func() {
 		pollCancel()
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
-			var ae *apiError
-			if errors.As(err, &ae) {
-				if ae.HTTPStatus == http.StatusUnauthorized {
-					return fmt.Errorf("telegram[%s]: unauthorized during polling (%w)", c.id, err)
-				}
-				if ae.HTTPStatus == http.StatusConflict {
-					c.logf("telegram[%s]: polling conflict (HTTP 409 — another poller or webhook active); retrying in %s", c.id, backoff)
-				} else {
-					c.logf("telegram[%s]: getUpdates error (%v); retrying in %s", c.id, err, backoff)
-				}
-			} else {
-				c.logf("telegram[%s]: getUpdates error (%v); retrying in %s", c.id, err, backoff)
-			}
+		c.mu.Lock()
+		c.onMessage = nil
+		c.pollCancel = nil
+		c.mu.Unlock()
+	}()
 
-			wait := backoff
-			if ae != nil && ae.RetryAfter > 0 {
-				wait = time.Duration(ae.RetryAfter) * time.Second
-			}
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
-			backoff *= 2
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
-			continue
-		}
+	c.bot.Start(pollCtx)
 
-		backoff = c.initialReconnectDelay
-		if backoff <= 0 {
-			backoff = defaultInitReconnectDelay
-		}
-
-		for i := range updates {
-			u := updates[i]
-			if u.UpdateID >= offset {
-				offset = u.UpdateID + 1
-			}
-			if u.Message == nil {
-				continue
-			}
-			msg, ok := c.convertPrivateMessage(u.Message)
-			if !ok {
-				continue
-			}
-			wg.Add(1)
-			go func(in im.InboundMessage) {
-				defer wg.Done()
-				onMessage(ctx, in)
-			}(msg)
-		}
+	c.mu.RLock()
+	fatalErr := c.fatalErr
+	c.mu.RUnlock()
+	if ctx.Err() == nil && fatalErr != nil {
+		return fmt.Errorf("telegram[%s]: unauthorized during polling (HTTP 401): %w", c.id, c.redactErr(fatalErr))
 	}
+	return nil
 }
 
-func (c *Channel) convertPrivateMessage(m *tgMessage) (im.InboundMessage, bool) {
-	if m == nil || m.Chat.Type != "private" {
+func (c *Channel) convertPrivateMessage(m *tgmodels.Message) (im.InboundMessage, bool) {
+	if m == nil || m.Chat.Type != tgmodels.ChatTypePrivate {
 		return im.InboundMessage{}, false
 	}
 	if m.From != nil && m.From.IsBot {
@@ -299,7 +340,7 @@ func (c *Channel) convertPrivateMessage(m *tgMessage) (im.InboundMessage, bool) 
 	if m.From != nil && m.From.ID != 0 {
 		senderID = strconv.FormatInt(m.From.ID, 10)
 	}
-	msgID := strconv.FormatInt(m.MessageID, 10)
+	msgID := strconv.Itoa(m.ID)
 
 	rawText := strings.TrimSpace(m.Text)
 	if rawText == "" {
@@ -314,7 +355,7 @@ func (c *Channel) convertPrivateMessage(m *tgMessage) (im.InboundMessage, bool) 
 	var qTexts []string
 	var qAtts []im.InboundAttachment
 	if m.ReplyToMessage != nil {
-		qRefID = strconv.FormatInt(m.ReplyToMessage.MessageID, 10)
+		qRefID = strconv.Itoa(m.ReplyToMessage.ID)
 		if m.Quote != nil && strings.TrimSpace(m.Quote.Text) != "" {
 			qTexts = append(qTexts, strings.TrimSpace(m.Quote.Text))
 		} else {
@@ -340,7 +381,7 @@ func (c *Channel) convertPrivateMessage(m *tgMessage) (im.InboundMessage, bool) 
 
 	ts := time.Now()
 	if m.Date > 0 {
-		ts = time.Unix(m.Date, 0)
+		ts = time.Unix(int64(m.Date), 0)
 	}
 
 	return im.InboundMessage{
@@ -377,7 +418,7 @@ func stripBotCommandMention(text, botUsername string) string {
 	return cmd + rest
 }
 
-func extractTelegramAttachments(m *tgMessage) []im.InboundAttachment {
+func extractTelegramAttachments(m *tgmodels.Message) []im.InboundAttachment {
 	if m == nil {
 		return nil
 	}
@@ -394,7 +435,7 @@ func extractTelegramAttachments(m *tgMessage) []im.InboundAttachment {
 				FileID:      best.FileID,
 				Filename:    "photo.jpg",
 				ContentType: "image/jpeg",
-				Size:        best.FileSize,
+				Size:        int64(best.FileSize),
 			})
 		}
 	}
@@ -447,7 +488,7 @@ func extractTelegramAttachments(m *tgMessage) []im.InboundAttachment {
 			FileID:      m.VideoNote.FileID,
 			Filename:    "video_note.mp4",
 			ContentType: "video/mp4",
-			Size:        m.VideoNote.FileSize,
+			Size:        int64(m.VideoNote.FileSize),
 		})
 	}
 	if m.Sticker != nil && m.Sticker.FileID != "" {
@@ -464,7 +505,7 @@ func extractTelegramAttachments(m *tgMessage) []im.InboundAttachment {
 			FileID:      m.Sticker.FileID,
 			Filename:    "sticker" + ext,
 			ContentType: ct,
-			Size:        m.Sticker.FileSize,
+			Size:        int64(m.Sticker.FileSize),
 		})
 	}
 	return out

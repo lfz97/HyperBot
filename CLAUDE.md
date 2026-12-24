@@ -100,7 +100,7 @@ cmd/main.go → boot.Init() / boot.Serve() / boot.ServeService() / boot.TUI() �
     │   ├── store.go         (ConfigStore 容器存储：0600 原子读写 adapters.json、Snapshot、EnsureHTTPConfig 与通知回调)
     │   ├── im_store.go      (ConfigStore 对 api.IMConfigClient 的实现：依据注册表驱动 IMTypes/IMChannels/IMChannelFields/Bind/Unbind/Save/Delete（拦截删除被 bindings/routes 引用的渠道）与表单编解码)
     │   ├── httpapi/         (HTTP/SSE 控制面适配器: server.go 基于 Gin 的 Bearer 鉴权 REST + `/v1/events?userId=` 4096 缓冲 SSE，实现 adapter.Adapter（Bind/Close/Name/Run）; client.go RemoteClient 构造/生命周期与全部 REST RPC; client_sse.go 后台 SSE 消费循环与 45s 活性看门狗; client_cache.go 本地房间镜像缓存与 Seq 快照水合自愈; state.go daemon.json 运行态读写与 PID+token 校验清理、LocalConnectAddr 与 ProbeHealth)
-    │   ├── im/              (IM Bridge 适配器（核心包零平台 SDK 依赖）: types.go 定义最小基接口 `Channel`、独立发送能力接口 `DirectChannel`(`SendC2C`)/`GroupChannel`(`SendGroup`)、统一 `ConversationKey`（`<channelId>:<chatType>:<peerId>`）、`DeliveryRoute`、`RouteRule` 与可选 `TypingChannel`/`SenderIDLabeler`; router.go `routeResolver` 确定性静态入站路由（`精确 peer > chat_type > channel 默认`）及启动期 chat_type 能力快速失败校验; manager.go 实现 adapter.Adapter 生命周期、在 `NewManager` 中一次性断言并缓存各渠道 `DirectChannel`/`GroupChannel` 能力（两者均未实现直接拒绝）与 allow_users 热重载; inbound.go 入站能力守卫/路由/斜杠命令与 prompt+附件拼装（群聊自动加 `from:` 发送者标签）; outbound.go 实现 api.OutboundHandler{CanDeliver, Deliver} 按能力分发与兜底回复追踪; bindings.go `routeStore` 持久化 im-reply-bindings.json v2（刻意不存 ReplyToMsgID，仅恢复与方案 2 UserID、静态路由及渠道能力一致的条目）; refs.go 附件流式下载与引用缓存; qqbot/、telegram/（实现 `DirectChannel`）与 dingtalk/（实现 `DirectChannel`+`GroupChannel`）具体平台驱动子包)
+    │   ├── im/              (IM Bridge 适配器（核心包零平台 SDK 依赖）: types.go 定义最小基接口 `Channel`、独立发送能力接口 `DirectChannel`(`SendC2C`)/`GroupChannel`(`SendGroup`)、统一 `ConversationKey`（`<channelId>:<chatType>:<peerId>`）、`DeliveryRoute`、`RouteRule` 与可选 `TypingChannel`/`SenderIDLabeler`; router.go `routeResolver` 确定性静态入站路由（`精确 peer > chat_type > channel 默认`）及启动期 chat_type 能力快速失败校验; manager.go 实现 adapter.Adapter 生命周期、在 `NewManager` 中一次性断言并缓存各渠道 `DirectChannel`/`GroupChannel` 能力（两者均未实现直接拒绝）与 allow_users 热重载; inbound.go 入站能力守卫/路由/斜杠命令与 prompt+附件拼装（群聊自动加 `from:` 发送者标签）; outbound.go 实现 api.OutboundHandler{CanDeliver, Deliver} 按能力分发与兜底回复追踪; bindings.go `routeStore` 持久化 im-reply-bindings.json v2（刻意不存 ReplyToMsgID，仅恢复与方案 2 UserID、静态路由及渠道能力一致的条目）; refs.go 附件流式下载与引用缓存; qqbot/（`GoQQBot`）、telegram/（`go-telegram/bot`，实现 `DirectChannel`）与 dingtalk/（官方 `dingtalk-stream-sdk-go` 长连接 + 轻量出站 OpenAPI，实现 `DirectChannel`+`GroupChannel`）具体平台驱动子包)
     │   └── scheduler/       (定时自主执行适配器: store.go 经 fsutil 0600 原子持久化 state/schedules.json、5 段 cron/run_at/run_after 解析与 1m 最小间隔校验; command.go 跨平台 Shell 命令执行与 16KB UTF-8 截断缓冲; manager.go 实现 adapter.Adapter 与 api.ScheduleService、启动补跑/跳窗、单漏斗 Claude Code Hook 式 0-Token 静默门控（exit 0 且空 stdout 跳过；有输出或非零退出经 port.SubmitDeferred(TargetKey, ...) 唤醒或轮间顺延执行）、cooldown 抑制与排队重试)
     │
     ├── service/tui/         (bubbletea v2 界面，零 trpc-agent-go 依赖，通过 service/api.Client 与 service/gateway 交互；自己持有 (agentID,userID,sessionID) 三元组)
@@ -228,6 +228,8 @@ Host core settings are generated to `gateway.json` via `HyperBot init` or TUI `/
 
 ## Dependencies
 
+> **选型原则**：在存在成熟、持续维护的官方或主流开源项目/SDK 时，优先直接复用成熟库，避免手写重复造轮子而把协议兼容与长期维护成本兜在项目内部；仅当官方/主流库缺失、停止维护或无法满足核心协议约束时再自行封装最小实现。
+
 - **bubbletea/v2** v2.0.10 (`charm.land/bubbletea/v2`): TUI framework（Elm 架构：Model/Update/View，`tea.View` 携带 AltScreen/MouseMode）
 - **uniseg** v0.4.7 (`github.com/rivo/uniseg`): UAX #29 文本断句——`tailSentences` 为 reasoning 查询取尾部完整句，小数/版本号的点不误判为句末
 - **bubbles/v2** v2.2.1 (`charm.land/bubbles/v2`): textarea/viewport/spinner/cursor 组件
@@ -244,6 +246,9 @@ Host core settings are generated to `gateway.json` via `HyperBot init` or TUI `/
 - **kardianos/service** v1.3.0 (`github.com/kardianos/service`): 跨平台系统服务注册与生命周期托管（Linux systemd/OpenRC/SysV、macOS launchd、Windows SCM，仅限 `service/sysservice`）
 - **zap** v1.28.0: Logging
 - **otiai10/copy** v1.14.1: Cross-device file/directory copy for copy_path and move_path tools
+- **go-telegram/bot** v1.32.0 (`github.com/go-telegram/bot`): 零外部依赖 Telegram Bot API SDK（仅限 `service/adapter/im/telegram`），托管 `getUpdates` 长轮询、单条解码隔离、429 `RetryAfter` 与 API/媒体调用
+- **dingtalk-stream-sdk-go** v0.9.2-beta.1 (`github.com/open-dingtalk/dingtalk-stream-sdk-go`): 钉钉官方 Stream WebSocket 长连接 SDK（仅限 `service/adapter/im/dingtalk`），托管主动 Ping/Pong 保活、断线退避重连与连接所有权隔离（出站 OpenAPI 保留轻量直连）
+- **GoQQBot** v0.4.0 (`github.com/ProgramCX/GoQQBot`): QQ 官方机器人 WebSocket 长连接与 OpenAPI v2 SDK（仅限 `service/adapter/im/qqbot`）
 
 ## Notes
 

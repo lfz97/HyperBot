@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"HyperBot/service/adapter/im"
+	tgmodels "github.com/go-telegram/bot/models"
 )
 
 func TestMarkdownToTelegramHTML(t *testing.T) {
@@ -57,7 +59,7 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 	var mu sync.Mutex
 	var msgBodies []map[string]any
 	var actions []map[string]any
-	var syncedCmds []tgBotCommand
+	var syncedCmds []tgmodels.BotCommand
 	var uploads []struct {
 		path      string
 		field     string
@@ -78,11 +80,19 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":false,"error_code":404,"description":"bad path"}`))
 			return
 		}
+		if err := r.ParseMultipartForm(8 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+			t.Errorf("ParseMultipartForm: %v", err)
+		}
 		method := strings.TrimPrefix(r.URL.Path, prefix)
 		switch method {
 		case "sendMessage":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			body := map[string]any{
+				"chat_id": r.FormValue("chat_id"),
+				"text":    r.FormValue("text"),
+			}
+			if pm := r.FormValue("parse_mode"); pm != "" {
+				body["parse_mode"] = pm
+			}
 			mu.Lock()
 			msgBodies = append(msgBodies, body)
 			shouldFailHTML := rejectHTMLOnce && body["parse_mode"] == "HTML"
@@ -100,9 +110,6 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": id}})
 
 		case "sendPhoto", "sendDocument", "sendVoice":
-			if err := r.ParseMultipartForm(8 << 20); err != nil {
-				t.Errorf("ParseMultipartForm: %v", err)
-			}
 			field := "document"
 			if method == "sendPhoto" {
 				field = "photo"
@@ -149,20 +156,22 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": id}})
 
 		case "sendChatAction":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			body := map[string]any{
+				"chat_id": r.FormValue("chat_id"),
+				"action":  r.FormValue("action"),
+			}
 			mu.Lock()
 			actions = append(actions, body)
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 
 		case "setMyCommands":
-			var body struct {
-				Commands []tgBotCommand `json:"commands"`
+			var cmds []tgmodels.BotCommand
+			if err := json.Unmarshal([]byte(r.FormValue("commands")), &cmds); err != nil {
+				t.Errorf("unmarshal commands form field: %v", err)
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			syncedCmds = body.Commands
+			syncedCmds = cmds
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 
@@ -275,16 +284,16 @@ func TestFetchAttachmentGetFileSuccessPermanentErrorAndTokenRedaction(t *testing
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bot" + testToken + "/getFile":
-			var body struct {
-				FileID string `json:"file_id"`
+			if err := r.ParseMultipartForm(8 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+				t.Errorf("ParseMultipartForm: %v", err)
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body.FileID == "too-big" {
+			fileID := r.FormValue("file_id")
+			if fileID == "too-big" {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: file is too big bot` + testToken + `"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"file_id": body.FileID, "file_path": "docs/log.txt"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"file_id": fileID, "file_path": "docs/log.txt"}})
 		case "/file/bot" + testToken + "/docs/log.txt":
 			_, _ = w.Write([]byte("telegram-log-payload"))
 		default:
@@ -326,6 +335,9 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if err := r.ParseMultipartForm(8 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+			t.Errorf("ParseMultipartForm: %v", err)
+		}
 		method := strings.TrimPrefix(r.URL.Path, "/bot"+testToken+"/")
 		switch method {
 		case "getMe":
@@ -333,12 +345,16 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 		case "deleteWebhook":
 			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
 		case "getUpdates":
-			var body struct {
-				Offset int64 `json:"offset"`
+			var offset int64
+			if raw := r.FormValue("offset"); raw != "" {
+				parsed, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil {
+					t.Errorf("parse offset %q: %v", raw, err)
+				}
+				offset = parsed
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
-			gotOffsets = append(gotOffsets, body.Offset)
+			gotOffsets = append(gotOffsets, offset)
 			mu.Unlock()
 			n := pollCount.Add(1)
 			if n == 1 {
@@ -446,7 +462,7 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 401 致命认证错误且脱敏 token
+	// getMe 阶段 401 致命认证错误且脱敏 token
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized ` + testToken + `"}`))
@@ -455,6 +471,29 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 	badCh, _ := New(Config{ID: "telegram:555666", BotToken: testToken, BaseURL: badSrv.URL, HTTPClient: badSrv.Client()})
 	err = badCh.Start(context.Background(), nil)
 	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), testToken) {
-		t.Fatalf("expected redacted fatal 401 error, got %v", err)
+		t.Fatalf("expected redacted fatal 401 error on getMe, got %v", err)
+	}
+
+	// 轮询阶段 401 同样应立即退出并返回脱敏后的 401 错误
+	poll401Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		method := strings.TrimPrefix(r.URL.Path, "/bot"+testToken+"/")
+		switch method {
+		case "getMe":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"id": 555666, "is_bot": true, "username": "HyperTestBot"}})
+		case "deleteWebhook":
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		case "getUpdates":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized ` + testToken + `"}`))
+		}
+	}))
+	defer poll401Srv.Close()
+	poll401Ch, _ := New(Config{ID: "telegram:555666", BotToken: testToken, BaseURL: poll401Srv.URL, HTTPClient: poll401Srv.Client(), PollTimeout: 5})
+	pollCtx, pollCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer pollCancel()
+	err = poll401Ch.Start(pollCtx, nil)
+	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), testToken) {
+		t.Fatalf("expected redacted fatal 401 error during polling, got %v", err)
 	}
 }

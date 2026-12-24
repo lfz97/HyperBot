@@ -427,12 +427,8 @@ func (c *Channel) sendTextChunk(ctx context.Context, peerID, chunk string) (*tgM
 	return last, nil
 }
 
-// Send 向 Telegram 单聊目标发送 Markdown（转 HTML，解析失败降级纯文本）和/或流式本地富媒体附件。
-func (c *Channel) Send(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
-	chatType := strings.TrimSpace(msg.ChatType)
-	if chatType != "" && chatType != im.ChatTypeC2C {
-		return im.SendResult{}, fmt.Errorf("telegram currently supports c2c only, got %q", chatType)
-	}
+// SendC2C 向 Telegram 单聊目标发送 Markdown（转 HTML，解析失败降级纯文本）和/或流式本地富媒体附件。
+func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
 	peerID := strings.TrimSpace(msg.PeerID)
 	if peerID == "" {
 		return im.SendResult{}, fmt.Errorf("peer_id is required")

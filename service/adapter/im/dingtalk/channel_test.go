@@ -340,24 +340,24 @@ func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 		URL:       srv.URL + "/webhook/ok",
 		ExpiresAt: now.Add(5 * time.Minute),
 	})
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "u1", Text: "# Title\nhello"}); err != nil {
-		t.Fatalf("Send via webhook: %v", err)
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "u1", Text: "# Title\nhello"}); err != nil {
+		t.Fatalf("SendC2C via webhook: %v", err)
 	}
 
 	// 2. sessionWebhook 失败 -> 驱逐并回退 OpenAPI oToMessages/batchSend。
 	mu.Lock()
 	webhookFail = true
 	mu.Unlock()
-	res, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "u1", Text: "fallback msg"})
+	res, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "u1", Text: "fallback msg"})
 	if err != nil || res.MessageID != "pqk-c2c" {
-		t.Fatalf("webhook fallback Send = (%+v, %v)", res, err)
+		t.Fatalf("webhook fallback SendC2C = (%+v, %v)", res, err)
 	}
 
 	// 3. 群聊主动发送（无缓存 webhook）且超长文本按 3800 rune 分片。
 	longText := strings.Repeat("a", 3000) + "\n" + strings.Repeat("b", 1200)
-	resGrp, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeGroup, PeerID: "conv-1", Text: longText})
+	resGrp, err := ch.SendGroup(context.Background(), im.OutboundMessage{PeerID: "conv-1", Text: longText})
 	if err != nil || resGrp.MessageID != "pqk-grp" {
-		t.Fatalf("group Send = (%+v, %v)", resGrp, err)
+		t.Fatalf("group SendGroup = (%+v, %v)", resGrp, err)
 	}
 
 	// 4. 图片上传（首次 400 回退 sampleFile）与普通文件上传。
@@ -369,17 +369,17 @@ func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 	mu.Lock()
 	failNextImage = true
 	mu.Unlock()
-	imgRes, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "u2", FilePath: imgPath})
+	imgRes, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "u2", FilePath: imgPath})
 	if err != nil || imgRes.MediaRefID != "pqk-c2c" {
-		t.Fatalf("image fallback Send = (%+v, %v)", imgRes, err)
+		t.Fatalf("image fallback SendC2C = (%+v, %v)", imgRes, err)
 	}
 
 	docPath := filepath.Join(tmpDir, "doc.pdf")
 	if err := os.WriteFile(docPath, []byte("pdf-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "u2", FilePath: docPath}); err != nil {
-		t.Fatalf("file Send: %v", err)
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "u2", FilePath: docPath}); err != nil {
+		t.Fatalf("file SendC2C: %v", err)
 	}
 
 	// 5. FetchAttachment：复用 token 缓存 + 404 标记 ErrPermanentDownload。

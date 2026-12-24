@@ -14,20 +14,22 @@ import (
 )
 
 type fakeChannel struct {
-	id       string
-	platform string
-	mu       sync.Mutex
-	emit     func(context.Context, InboundMessage)
-	ready    chan struct{}
-	sendCh   chan OutboundMessage
+	id          string
+	platform    string
+	mu          sync.Mutex
+	emit        func(context.Context, InboundMessage)
+	ready       chan struct{}
+	sendCh      chan OutboundMessage
+	groupSendCh chan OutboundMessage
 }
 
 func newFakeChannel(id, platform string) *fakeChannel {
 	return &fakeChannel{
-		id:       id,
-		platform: platform,
-		ready:    make(chan struct{}),
-		sendCh:   make(chan OutboundMessage, 8),
+		id:          id,
+		platform:    platform,
+		ready:       make(chan struct{}),
+		sendCh:      make(chan OutboundMessage, 8),
+		groupSendCh: make(chan OutboundMessage, 8),
 	}
 }
 
@@ -43,12 +45,77 @@ func (f *fakeChannel) Start(ctx context.Context, onMessage func(context.Context,
 	return nil
 }
 
-func (f *fakeChannel) Send(_ context.Context, msg OutboundMessage) (SendResult, error) {
+func (f *fakeChannel) SendC2C(_ context.Context, msg OutboundMessage) (SendResult, error) {
 	f.sendCh <- msg
-	return SendResult{MessageID: "out-1"}, nil
+	return SendResult{MessageID: "out-c2c-1"}, nil
 }
 
 func (f *fakeChannel) push(msg InboundMessage) {
+	<-f.ready
+	f.mu.Lock()
+	emit := f.emit
+	f.mu.Unlock()
+	emit(context.Background(), msg)
+}
+
+type fakeGroupChannel struct {
+	*fakeChannel
+}
+
+func newFakeGroupChannel(id, platform string) *fakeGroupChannel {
+	return &fakeGroupChannel{fakeChannel: newFakeChannel(id, platform)}
+}
+
+func (f *fakeGroupChannel) SendGroup(_ context.Context, msg OutboundMessage) (SendResult, error) {
+	f.groupSendCh <- msg
+	return SendResult{MessageID: "out-grp-1"}, nil
+}
+
+type fakeBareChannel struct {
+	id       string
+	platform string
+}
+
+func (f *fakeBareChannel) ID() string                                          { return f.id }
+func (f *fakeBareChannel) Platform() string                                    { return f.platform }
+func (f *fakeBareChannel) Start(ctx context.Context, _ func(context.Context, InboundMessage)) error {
+	<-ctx.Done()
+	return nil
+}
+
+type fakeGroupOnlyChannel struct {
+	id       string
+	platform string
+	mu       sync.Mutex
+	emit     func(context.Context, InboundMessage)
+	ready    chan struct{}
+	sendCh   chan OutboundMessage
+}
+
+func newFakeGroupOnlyChannel(id, platform string) *fakeGroupOnlyChannel {
+	return &fakeGroupOnlyChannel{
+		id:       id,
+		platform: platform,
+		ready:    make(chan struct{}),
+		sendCh:   make(chan OutboundMessage, 8),
+	}
+}
+
+func (f *fakeGroupOnlyChannel) ID() string       { return f.id }
+func (f *fakeGroupOnlyChannel) Platform() string { return f.platform }
+func (f *fakeGroupOnlyChannel) Start(ctx context.Context, onMessage func(context.Context, InboundMessage)) error {
+	f.mu.Lock()
+	f.emit = onMessage
+	f.mu.Unlock()
+	close(f.ready)
+	<-ctx.Done()
+	return nil
+}
+func (f *fakeGroupOnlyChannel) SendGroup(_ context.Context, msg OutboundMessage) (SendResult, error) {
+	f.sendCh <- msg
+	return SendResult{MessageID: "out-grponly-1"}, nil
+}
+func (f *fakeGroupOnlyChannel) push(msg InboundMessage) {
 	<-f.ready
 	f.mu.Lock()
 	emit := f.emit
@@ -63,6 +130,17 @@ func waitMsg(t *testing.T, ch *fakeChannel) OutboundMessage {
 		return msg
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for outbound message")
+		return OutboundMessage{}
+	}
+}
+
+func waitGroupMsg(t *testing.T, ch *fakeGroupChannel) OutboundMessage {
+	t.Helper()
+	select {
+	case msg := <-ch.groupSendCh:
+		return msg
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for outbound group message")
 		return OutboundMessage{}
 	}
 }
@@ -185,7 +263,7 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 }
 
 type labeledFakeChannel struct {
-	*fakeChannel
+	*fakeGroupChannel
 	label string
 }
 
@@ -203,8 +281,8 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	qqDefault := newFakeChannel("qq:102000001", api.IMPlatformQQ)
 	tgExtra := newFakeChannel("telegram:999001", api.IMPlatformTelegram)
 	dtRouted := &labeledFakeChannel{
-		fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"),
-		label:       "open_id",
+		fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"),
+		label:            "open_id",
 	}
 
 	mgr, err := NewManager(ManagerOptions{
@@ -283,7 +361,7 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		Bindings: []Binding{
 			{Channel: newFakeChannel("qq:102000001", api.IMPlatformQQ), AgentID: "main", AllowUsers: []string{"*"}},
 			{Channel: newFakeChannel("telegram:999001", api.IMPlatformTelegram), AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: &labeledFakeChannel{fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
+			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
 		},
 		Routes: []RouteRule{
 			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
@@ -306,7 +384,7 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	mgr3, err := NewManager(ManagerOptions{
 		Port: &fakePort{submitted: make(chan string, 2)},
 		Bindings: []Binding{
-			{Channel: &labeledFakeChannel{fakeChannel: newFakeChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
+			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
 		},
 		Routes: []RouteRule{
 			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
@@ -320,5 +398,130 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	}
 	if mgr3.CanDeliver(groupOpsKey) {
 		t.Fatal("stale groupOpsKey must not be restored after route rule changed from ops to main")
+	}
+
+	// 若渠道降级为仅支持单聊（未实现 GroupChannel），重启后历史群聊绑定不得恢复。
+	mgr4, err := NewManager(ManagerOptions{
+		Port: &fakePort{submitted: make(chan string, 2)},
+		Bindings: []Binding{
+			{Channel: newFakeChannel("dingtalk:ding-1", "dingtalk"), AgentID: "main", AllowUsers: []string{"allowed-u"}},
+		},
+		ConfigPath:   cfgPath,
+		InboxDir:     inboxDir,
+		BindingsPath: bindingsPath,
+	})
+	if err != nil {
+		t.Fatalf("NewManager c2c-only downgrade: %v", err)
+	}
+	if !mgr4.CanDeliver(c2cKey) || mgr4.CanDeliver(vipKey) {
+		t.Fatalf("downgraded c2c-only channel delivery = (c2c:%v group:%v), want (true, false)",
+			mgr4.CanDeliver(c2cKey), mgr4.CanDeliver(vipKey))
+	}
+}
+
+func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
+	port := &fakePort{submitted: make(chan string, 8)}
+
+	// 1. 既未实现 DirectChannel 也未实现 GroupChannel 的渠道启动即拒绝。
+	if _, err := NewManager(ManagerOptions{
+		Port:     port,
+		Bindings: []Binding{{Channel: &fakeBareChannel{id: "bare:1", platform: "bare"}, AgentID: "main"}},
+		InboxDir: t.TempDir(),
+	}); err == nil || !strings.Contains(err.Error(), "DirectChannel or GroupChannel") {
+		t.Fatalf("expected missing capability interface error, got %v", err)
+	}
+
+	// 2. 仅实现 DirectChannel 的渠道拒绝 group 路由规则。
+	if _, err := NewManager(ManagerOptions{
+		Port:     port,
+		Bindings: []Binding{{Channel: newFakeChannel("qq:1", api.IMPlatformQQ), AllowUsers: []string{"*"}}},
+		Routes:   []RouteRule{{ChannelID: "qq:1", ChatType: ChatTypeGroup, AgentID: "ops"}},
+		InboxDir: t.TempDir(),
+	}); err == nil || !strings.Contains(err.Error(), `does not support chat_type "group"`) {
+		t.Fatalf("expected unsupported group route error, got %v", err)
+	}
+
+	// 3. 仅实现 GroupChannel 的渠道拒绝 c2c 路由规则。
+	if _, err := NewManager(ManagerOptions{
+		Port:     port,
+		Bindings: []Binding{{Channel: newFakeGroupOnlyChannel("grp:1", "groupbot"), AllowUsers: []string{"*"}}},
+		Routes:   []RouteRule{{ChannelID: "grp:1", ChatType: ChatTypeC2C, AgentID: "main"}},
+		InboxDir: t.TempDir(),
+	}); err == nil || !strings.Contains(err.Error(), `does not support chat_type "c2c"`) {
+		t.Fatalf("expected unsupported c2c route error, got %v", err)
+	}
+
+	// 4. 验证双能力渠道按会话类型精准分发至 SendC2C / SendGroup，纯群渠道经 SendGroup 投递，单聊渠道静默丢弃意外入站的 group 消息。
+	c2cOnly := newFakeChannel("qq:c2c", api.IMPlatformQQ)
+	dual := newFakeGroupChannel("dingtalk:dual", api.IMPlatformDingTalk)
+	groupOnly := newFakeGroupOnlyChannel("grp:only", "groupbot")
+
+	mgr, err := NewManager(ManagerOptions{
+		Port: port,
+		Bindings: []Binding{
+			{Channel: c2cOnly, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: dual, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: groupOnly, AllowUsers: []string{"*"}},
+		},
+		Routes: []RouteRule{
+			{ChannelID: "grp:only", ChatType: ChatTypeGroup, AgentID: "ops"},
+		},
+		InboxDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Run(ctx) }()
+
+	// 单聊渠道收到异常 group 入站消息应被直接丢弃，不提交给 Port。
+	c2cOnly.push(InboundMessage{ChannelID: "qq:c2c", ChatType: ChatTypeGroup, PeerID: "bad-grp", SenderID: "u1", MessageID: "bad-1", Text: "drop me"})
+	c2cOnly.push(InboundMessage{ChannelID: "qq:c2c", ChatType: ChatTypeC2C, PeerID: "u1", SenderID: "u1", MessageID: "ok-1", Text: "keep me"})
+	if got := <-port.submitted; !strings.Contains(got, "keep me") {
+		t.Fatalf("expected group msg dropped and c2c msg delivered, got %q", got)
+	}
+
+	// 双能力渠道：单聊走 SendC2C，群聊走 SendGroup。
+	dual.push(InboundMessage{ChannelID: "dingtalk:dual", ChatType: ChatTypeC2C, PeerID: "u-dm", SenderID: "u-dm", MessageID: "dm-1", Text: "hi dm"})
+	<-port.submitted
+	dmKey := port.lastKey()
+	dual.push(InboundMessage{ChannelID: "dingtalk:dual", ChatType: ChatTypeGroup, PeerID: "g-team", SenderID: "u-dm", MessageID: "gp-1", Text: "hi team"})
+	<-port.submitted
+	grpKey := port.lastKey()
+
+	if res, err := mgr.Deliver(ctx, api.GatewayEvent{Type: api.EventOutbound, SessionKey: dmKey, Outbound: &api.OutboundMessage{Text: "reply-dm"}}); err != nil || !res.Handled || res.MessageID != "out-c2c-1" {
+		t.Fatalf("Deliver c2c = (%+v, %v)", res, err)
+	}
+	if dmOut := waitMsg(t, dual.fakeChannel); dmOut.PeerID != "u-dm" || dmOut.Text != "reply-dm" {
+		t.Fatalf("SendC2C got %+v", dmOut)
+	}
+	if res, err := mgr.Deliver(ctx, api.GatewayEvent{Type: api.EventOutbound, SessionKey: grpKey, Outbound: &api.OutboundMessage{Text: "reply-grp"}}); err != nil || !res.Handled || res.MessageID != "out-grp-1" {
+		t.Fatalf("Deliver group = (%+v, %v)", res, err)
+	}
+	if grpOut := waitGroupMsg(t, dual); grpOut.PeerID != "g-team" || grpOut.Text != "reply-grp" {
+		t.Fatalf("SendGroup got %+v", grpOut)
+	}
+
+	// 纯群聊渠道：收到群消息并通过 SendGroup 投递。
+	groupOnly.push(InboundMessage{ChannelID: "grp:only", ChatType: ChatTypeGroup, PeerID: "g-ops", SenderID: "u-ops", MessageID: "go-1", Text: "ops ping"})
+	<-port.submitted
+	opsKey := port.lastKey()
+	if res, err := mgr.Deliver(ctx, api.GatewayEvent{Type: api.EventOutbound, SessionKey: opsKey, Outbound: &api.OutboundMessage{Text: "ops pong"}}); err != nil || !res.Handled || res.MessageID != "out-grponly-1" {
+		t.Fatalf("Deliver group-only = (%+v, %v)", res, err)
+	}
+	select {
+	case out := <-groupOnly.sendCh:
+		if out.PeerID != "g-ops" || out.Text != "ops pong" {
+			t.Fatalf("groupOnly SendGroup got %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for group-only SendGroup")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Manager.Run exit error: %v", err)
 	}
 }

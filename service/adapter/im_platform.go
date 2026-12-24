@@ -22,6 +22,7 @@ type IMPlatformDriver struct {
 	DisplayName           string
 	SenderIDLabel         string
 	NamePrefix            string
+	SupportedChatTypes    []string
 	PlatformFields        []api.IMFieldSpec
 	AllowUsersPlaceholder string
 	NormalizeOptions      func(opts map[string]string)
@@ -29,6 +30,20 @@ type IMPlatformDriver struct {
 	RuntimeAccount        func(opts map[string]string) string
 	DisplayAccount        func(opts map[string]string) string
 	DuplicateError        func(opts map[string]string, prevChannel string) string
+}
+
+// SupportsChatType 判断该平台是否支持指定会话类型（"" 或未声明 SupportedChatTypes 时视为支持）。
+func (d IMPlatformDriver) SupportsChatType(chatType string) bool {
+	ct := strings.ToLower(strings.TrimSpace(chatType))
+	if ct == "" || len(d.SupportedChatTypes) == 0 {
+		return true
+	}
+	for _, supported := range d.SupportedChatTypes {
+		if strings.ToLower(strings.TrimSpace(supported)) == ct {
+			return true
+		}
+	}
+	return false
 }
 
 // TypeSpec 生成供 TUI / CLI 向导消费的完整声明式渠道元数据（含通用 allow_users 与 enabled 字段）。
@@ -84,6 +99,17 @@ func cloneIMPlatformDriver(d IMPlatformDriver) IMPlatformDriver {
 	d.SenderIDLabel = strings.TrimSpace(d.SenderIDLabel)
 	d.NamePrefix = strings.TrimSpace(d.NamePrefix)
 	d.AllowUsersPlaceholder = strings.TrimSpace(d.AllowUsersPlaceholder)
+	if len(d.SupportedChatTypes) > 0 {
+		cleaned := make([]string, 0, len(d.SupportedChatTypes))
+		for _, ct := range d.SupportedChatTypes {
+			if norm := strings.ToLower(strings.TrimSpace(ct)); norm != "" {
+				cleaned = append(cleaned, norm)
+			}
+		}
+		d.SupportedChatTypes = cleaned
+	} else {
+		d.SupportedChatTypes = nil
+	}
 	if len(d.PlatformFields) > 0 {
 		copied := make([]api.IMFieldSpec, len(d.PlatformFields))
 		for i, f := range d.PlatformFields {
@@ -225,10 +251,11 @@ func telegramDisplayAccount(opts map[string]string) string {
 
 func init() {
 	if err := RegisterIMPlatform(IMPlatformDriver{
-		Type:          api.IMPlatformQQ,
-		DisplayName:   "QQ Bot",
-		SenderIDLabel: "user_openid",
-		NamePrefix:    "qq",
+		Type:               api.IMPlatformQQ,
+		DisplayName:        "QQ Bot",
+		SenderIDLabel:      "user_openid",
+		NamePrefix:         "qq",
+		SupportedChatTypes: []string{"c2c"},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldAppID,
@@ -277,10 +304,11 @@ func init() {
 	}
 
 	if err := RegisterIMPlatform(IMPlatformDriver{
-		Type:          api.IMPlatformTelegram,
-		DisplayName:   "Telegram",
-		SenderIDLabel: "user_id",
-		NamePrefix:    "tg",
+		Type:               api.IMPlatformTelegram,
+		DisplayName:        "Telegram",
+		SenderIDLabel:      "user_id",
+		NamePrefix:         "tg",
+		SupportedChatTypes: []string{"c2c"},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldBotToken,
@@ -328,10 +356,11 @@ func init() {
 	}
 
 	if err := RegisterIMPlatform(IMPlatformDriver{
-		Type:          api.IMPlatformDingTalk,
-		DisplayName:   "DingTalk",
-		SenderIDLabel: "staff_id",
-		NamePrefix:    "dt",
+		Type:               api.IMPlatformDingTalk,
+		DisplayName:        "DingTalk",
+		SenderIDLabel:      "staff_id",
+		NamePrefix:         "dt",
+		SupportedChatTypes: []string{"c2c", "group"},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldClientID,

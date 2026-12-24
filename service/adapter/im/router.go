@@ -62,6 +62,9 @@ func newRouteResolver(
 		default:
 			return fmt.Errorf("%s: unsupported chat_type %q (want %s or %s)", src, rule.ChatType, ChatTypeC2C, ChatTypeGroup)
 		}
+		if rule.ChatType != "" && !channels[rule.ChannelID].supportsChatType(rule.ChatType) {
+			return fmt.Errorf("%s: channel %q (%s) does not support chat_type %q", src, rule.ChannelID, channels[rule.ChannelID].ch.Platform(), rule.ChatType)
+		}
 		if rule.PeerID != "" && rule.ChatType == "" {
 			return fmt.Errorf("%s: chat_type is required when peer_id is set", src)
 		}

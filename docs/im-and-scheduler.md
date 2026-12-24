@@ -44,9 +44,9 @@
     },
     "routes": [
       {
-        "channel": "tg-main",
+        "channel": "dt-main",
         "chat_type": "group",
-        "peer_id": "-1001234567890",
+        "peer_id": "cidxxxx",
         "agent_id": "ops"
       }
     ]
@@ -54,7 +54,7 @@
 }
 ```
 
-> `im.routes` 为可选细粒度入站路由规则，按 `精确 peer > chat_type > channel 默认（bindings）` 匹配，支持单个 Agent 绑定多渠道，以及单个渠道按单聊/群聊或特定群/用户分流至不同 Agent。渠道专属字段在内存中使用 `Options` map 保存，落盘 JSON 保持扁平键展开并同时兼容读取嵌套 `"options"` 对象。
+> `im.routes` 为可选细粒度入站路由规则，按 `精确 peer > chat_type > channel 默认（bindings）` 匹配，支持单个 Agent 绑定多渠道，以及单个渠道按单聊/群聊或特定群/用户分流至不同 Agent（`chat_type: "group"` 仅允许配置在支持群聊的渠道上，如 `dingtalk`，不支持群聊的渠道会在校验与启动期直接拦截）。渠道专属字段在内存中使用 `Options` map 保存，落盘 JSON 保持扁平键展开并同时兼容读取嵌套 `"options"` 对象。
 
 ### 在 TUI 中可视化配置 `/im`
 

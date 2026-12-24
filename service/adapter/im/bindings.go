@@ -166,7 +166,7 @@ func (s *routeStore) LookupDelivery(key api.SessionKey) (DeliveryRoute, bool) {
 	return route, ok
 }
 
-func (s *routeStore) HasDelivery(key api.SessionKey, hasChannel func(string) bool) bool {
+func (s *routeStore) HasDelivery(key api.SessionKey, canDeliver func(ConversationKey) bool) bool {
 	if s == nil {
 		return false
 	}
@@ -180,7 +180,7 @@ func (s *routeStore) HasDelivery(key api.SessionKey, hasChannel func(string) boo
 	if !ok {
 		return false
 	}
-	if hasChannel != nil && !hasChannel(route.Conversation.ChannelID) {
+	if canDeliver != nil && !canDeliver(route.Conversation) {
 		return false
 	}
 	return true

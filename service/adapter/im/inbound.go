@@ -53,6 +53,11 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	if bc == nil {
 		return
 	}
+	if !bc.supportsChatType(conv.ChatType) {
+		logx.Adapter().Warnf("im inbound dropped: channel=%s platform=%s does not support chat_type=%s",
+			conv.ChannelID, bc.ch.Platform(), conv.ChatType)
+		return
+	}
 
 	if msg.MessageID != "" {
 		dedupeKey := conv.ChannelID + ":" + msg.MessageID
@@ -77,7 +82,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 			label = adapter.IMSenderIDLabel(msg.Platform)
 		}
 		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", conv.ChannelID, msg.SenderID)
-		m.sendText(ctx, bc.ch, rejectRoute, fmt.Sprintf(
+		m.sendText(ctx, bc, rejectRoute, fmt.Sprintf(
 			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 adapters.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
 			label,
 			msg.SenderID,
@@ -119,25 +124,27 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 
 	_, queued, ok := m.port.Submit(key, prompt)
 	if !ok {
-		m.sendText(ctx, bc.ch, route, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
+		m.sendText(ctx, bc, route, "当前会话忙碌或排队已满，请稍后再试或发送 /stop 中断。")
 		return
 	}
 	if queued {
-		m.sendText(ctx, bc.ch, route, QueuedNoticeText)
+		m.sendText(ctx, bc, route, QueuedNoticeText)
 		return
 	}
 
-	if tc, ok := bc.ch.(TypingChannel); ok {
-		peerID := msg.PeerID
-		replyMsgID := msg.MessageID
-		typingSeconds := int(typingDuration / time.Second)
-		go func() {
-			typingCtx, cancel := context.WithTimeout(ctx, typingTimeout)
-			defer cancel()
-			if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, typingSeconds); err != nil {
-				logx.Adapter().Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
-			}
-		}()
+	if conv.ChatType == ChatTypeC2C {
+		if tc, ok := bc.ch.(TypingChannel); ok {
+			peerID := msg.PeerID
+			replyMsgID := msg.MessageID
+			typingSeconds := int(typingDuration / time.Second)
+			go func() {
+				typingCtx, cancel := context.WithTimeout(ctx, typingTimeout)
+				defer cancel()
+				if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, typingSeconds); err != nil {
+					logx.Adapter().Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
+				}
+			}()
+		}
 	}
 }
 
@@ -165,14 +172,14 @@ func (m *Manager) handleSlashCommand(
 ) (handled bool, rewrittenText string) {
 	if isGoal, objective := parseGoalCommand(trimmed); isGoal {
 		if objective == "" {
-			m.sendText(ctx, bc.ch, route, "用法: /goal <目标>")
+			m.sendText(ctx, bc, route, "用法: /goal <目标>")
 			return true, ""
 		}
 		if err := m.port.StartGoal(key, objective); err != nil {
 			if err.Error() == "agent is running" {
-				m.sendText(ctx, bc.ch, route, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
+				m.sendText(ctx, bc, route, "当前有任务正在运行，请等待完成或先发送 /stop 中断后再启动 /goal。")
 			} else {
-				m.sendText(ctx, bc.ch, route, "启动目标失败: "+err.Error())
+				m.sendText(ctx, bc, route, "启动目标失败: "+err.Error())
 			}
 			return true, ""
 		}
@@ -188,26 +195,26 @@ func (m *Manager) handleSlashCommand(
 	switch strings.ToLower(fields[0]) {
 	case "/new":
 		if len(fields) != 1 {
-			m.sendText(ctx, bc.ch, route, "用法: /new（开启新会话，保留长期记忆）")
+			m.sendText(ctx, bc, route, "用法: /new（开启新会话，保留长期记忆）")
 			return true, ""
 		}
 		if m.port.RunState(key).Running {
-			m.sendText(ctx, bc.ch, route, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
+			m.sendText(ctx, bc, route, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
 			return true, ""
 		}
 		newKey, migrated, err := m.routes.Rotate(key, route, m.onSessionRotate)
 		if err != nil {
 			logx.Adapter().Warnf("im session rotate failed: channel=%s peer=%s err=%v",
 				route.Conversation.ChannelID, route.Conversation.PeerID, err)
-			m.sendText(ctx, bc.ch, route, "开启新会话失败: "+err.Error())
+			m.sendText(ctx, bc, route, "开启新会话失败: "+err.Error())
 			return true, ""
 		}
 		logx.Adapter().Infof("im session rotated: channel=%s chat_type=%s peer=%s old=%s new=%s migrated_schedules=%d",
 			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, key.SessionID, newKey.SessionID, migrated)
 		if migrated > 0 {
-			m.sendText(ctx, bc.ch, route, fmt.Sprintf("已开启新会话（已同步迁移 %d 个计划任务）。", migrated))
+			m.sendText(ctx, bc, route, fmt.Sprintf("已开启新会话（已同步迁移 %d 个计划任务）。", migrated))
 		} else {
-			m.sendText(ctx, bc.ch, route, "已开启新会话。")
+			m.sendText(ctx, bc, route, "已开启新会话。")
 		}
 		return true, ""
 
@@ -215,7 +222,7 @@ func (m *Manager) handleSlashCommand(
 		if len(fields) != 1 {
 			return false, ""
 		}
-		m.sendText(ctx, bc.ch, route, formatHelpText())
+		m.sendText(ctx, bc, route, formatHelpText())
 		return true, ""
 
 	case "/stop":
@@ -225,26 +232,26 @@ func (m *Manager) handleSlashCommand(
 		recalled, interrupted := m.port.InterruptAndDrainQueued(key)
 		switch {
 		case interrupted && len(recalled) > 0:
-			m.sendText(ctx, bc.ch, route, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
+			m.sendText(ctx, bc, route, fmt.Sprintf("已中断当前运行，并清空 %d 条排队消息。", len(recalled)))
 		case interrupted:
-			m.sendText(ctx, bc.ch, route, "已发送中断信号。")
+			m.sendText(ctx, bc, route, "已发送中断信号。")
 		case len(recalled) > 0:
-			m.sendText(ctx, bc.ch, route, fmt.Sprintf("当前无在途运行，已清空 %d 条排队消息。", len(recalled)))
+			m.sendText(ctx, bc, route, fmt.Sprintf("当前无在途运行，已清空 %d 条排队消息。", len(recalled)))
 		default:
-			m.sendText(ctx, bc.ch, route, "当前没有正在运行的任务。")
+			m.sendText(ctx, bc, route, "当前没有正在运行的任务。")
 		}
 		return true, ""
 
 	case "/reload":
 		if len(fields) != 1 {
-			m.sendText(ctx, bc.ch, route, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
+			m.sendText(ctx, bc, route, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")
 			return true, ""
 		}
 		if err := m.port.Reload(key.AgentID); err != nil {
-			m.sendText(ctx, bc.ch, route, "重载失败: "+err.Error())
+			m.sendText(ctx, bc, route, "重载失败: "+err.Error())
 			return true, ""
 		}
-		m.sendText(ctx, bc.ch, route, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
+		m.sendText(ctx, bc, route, fmt.Sprintf("已重载 Agent %s 配置。", key.AgentID))
 		return true, ""
 	}
 	return false, ""

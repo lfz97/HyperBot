@@ -428,7 +428,7 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 	var rotCalls [][2]api.SessionKey
 	var rotMu sync.Mutex
 	port := &fakePort{submitted: make(chan string, 8)}
-	ch := newFakeChannel("qq:102000099", api.IMPlatformQQ)
+	ch := newFakeGroupChannel("qq:102000099", api.IMPlatformQQ)
 	mgr, err := NewManager(ManagerOptions{
 		Port:         port,
 		Bindings:     []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
@@ -493,7 +493,7 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 		t.Fatalf("group prompt missing bob label: %q", p2)
 	}
 
-	// 2. 群内 /new 旋转共享会话并触发一次 OnSessionRotate。
+	// 2. 群内 /new 旋转共享会话并触发一次 OnSessionRotate（回执经 SendGroup 发送）。
 	ch.push(InboundMessage{
 		ChannelID: "qq:102000099",
 		ChatType:  ChatTypeGroup,
@@ -502,7 +502,7 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 		MessageID: "g-new",
 		Text:      "/new",
 	})
-	if reply := waitMsg(t, ch); !strings.Contains(reply.Text, "已开启新会话") {
+	if reply := waitGroupMsg(t, ch); !strings.Contains(reply.Text, "已开启新会话") {
 		t.Fatalf("group /new reply = %q", reply.Text)
 	}
 	rotMu.Lock()
@@ -540,7 +540,7 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 
 	// 4. 重启后群聊仅恢复一条共享路由（对应 rotatedGroupKey）。
 	port2 := &fakePort{submitted: make(chan string, 4)}
-	ch2 := newFakeChannel("qq:102000099", api.IMPlatformQQ)
+	ch2 := newFakeGroupChannel("qq:102000099", api.IMPlatformQQ)
 	mgr2, err := NewManager(ManagerOptions{
 		Port:         port2,
 		Bindings:     []Binding{{Channel: ch2, AgentID: "main", AllowUsers: []string{"*"}}},

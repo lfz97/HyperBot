@@ -39,6 +39,7 @@ type Channel struct {
 
 var (
 	_ im.Channel           = (*Channel)(nil)
+	_ im.DirectChannel     = (*Channel)(nil)
 	_ im.TypingChannel     = (*Channel)(nil)
 	_ im.CommandRegistrar  = (*Channel)(nil)
 	_ im.AttachmentFetcher = (*Channel)(nil)

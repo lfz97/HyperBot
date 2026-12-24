@@ -698,10 +698,11 @@ func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
   "http": {"addr": "127.0.0.1:18789", "token": "tok-1"},
   "im": {
     "channels": {
-      "qq-shared": {"type": "qq", "enabled": true, "app_id": "102000001", "app_secret": "sec-1"}
+      "dt-shared": {"type": "dingtalk", "enabled": true, "client_id": "ding-1", "client_secret": "sec-1", "robot_code": "robot-1"},
+      "qq-c2c": {"type": "qq", "enabled": true, "app_id": "102000001", "app_secret": "sec-2"}
     },
     "routes": [
-      {"channel": " qq-shared ", "chat_type": " GROUP ", "peer_id": " grp-1 ", "agent_id": " ops "}
+      {"channel": " dt-shared ", "chat_type": " GROUP ", "peer_id": " grp-1 ", "agent_id": " ops "}
     ]
   }
 }`
@@ -712,7 +713,7 @@ func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigRaw: %v", err)
 	}
-	if len(cfg.IM.Routes) != 1 || cfg.IM.Routes[0] != (IMRouteConfig{Channel: "qq-shared", ChatType: "group", PeerID: "grp-1", AgentID: "ops"}) {
+	if len(cfg.IM.Routes) != 1 || cfg.IM.Routes[0] != (IMRouteConfig{Channel: "dt-shared", ChatType: "group", PeerID: "grp-1", AgentID: "ops"}) {
 		t.Fatalf("unexpected normalized route: %+v", cfg.IM.Routes)
 	}
 	cloned := cfg.Clone()
@@ -723,9 +724,10 @@ func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
 
 	for _, badRoute := range []IMRouteConfig{
 		{Channel: "missing", AgentID: "ops"},
-		{Channel: "qq-shared", AgentID: "../bad"},
-		{Channel: "qq-shared", ChatType: "channel", AgentID: "ops"},
-		{Channel: "qq-shared", PeerID: "grp-1", AgentID: "ops"},
+		{Channel: "dt-shared", AgentID: "../bad"},
+		{Channel: "dt-shared", ChatType: "channel", AgentID: "ops"},
+		{Channel: "dt-shared", PeerID: "grp-1", AgentID: "ops"},
+		{Channel: "qq-c2c", ChatType: "group", AgentID: "ops"},
 	} {
 		bad := cfg.Clone()
 		bad.IM.Routes = []IMRouteConfig{badRoute}
@@ -733,20 +735,25 @@ func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
 			t.Fatalf("expected route validation error for %+v", badRoute)
 		}
 	}
+	badGroup := cfg.Clone()
+	badGroup.IM.Routes = []IMRouteConfig{{Channel: "qq-c2c", ChatType: "group", AgentID: "ops"}}
+	if err := badGroup.Validate(); err == nil || !strings.Contains(err.Error(), "does not support chat_type") {
+		t.Fatalf("expected unsupported group chat_type error for qq, got %v", err)
+	}
 	conflict := cfg.Clone()
-	conflict.IM.Routes = append(conflict.IM.Routes, IMRouteConfig{Channel: "qq-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
+	conflict.IM.Routes = append(conflict.IM.Routes, IMRouteConfig{Channel: "dt-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
 	if err := conflict.Validate(); err == nil {
 		t.Fatal("expected conflicting route selector validation error")
 	}
 	bindingConflict := cfg.Clone()
-	bindingConflict.IM.Bindings = map[string]string{"main": "qq-shared"}
-	bindingConflict.IM.Routes = []IMRouteConfig{{Channel: "qq-shared", AgentID: "ops"}}
+	bindingConflict.IM.Bindings = map[string]string{"main": "dt-shared"}
+	bindingConflict.IM.Routes = []IMRouteConfig{{Channel: "dt-shared", AgentID: "ops"}}
 	if err := bindingConflict.Validate(); err == nil || !strings.Contains(err.Error(), "conflicts with im.bindings") {
 		t.Fatalf("expected default route vs bindings conflict error, got %v", err)
 	}
 	groupOverride := cfg.Clone()
-	groupOverride.IM.Bindings = map[string]string{"main": "qq-shared"}
-	groupOverride.IM.Routes = []IMRouteConfig{{Channel: "qq-shared", ChatType: "group", AgentID: "ops"}}
+	groupOverride.IM.Bindings = map[string]string{"main": "dt-shared"}
+	groupOverride.IM.Routes = []IMRouteConfig{{Channel: "dt-shared", ChatType: "group", AgentID: "ops"}}
 	if err := groupOverride.Validate(); err != nil {
 		t.Fatalf("group override on bound channel must be allowed, got %v", err)
 	}
@@ -756,7 +763,7 @@ func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
 		ConfigPath: cfgPath,
 		HasAgent:   func(id string) bool { return id == "main" || id == "ops" },
 	})
-	if err := store.DeleteIMChannel("qq-shared"); err == nil || !strings.Contains(err.Error(), "im.routes") {
+	if err := store.DeleteIMChannel("dt-shared"); err == nil || !strings.Contains(err.Error(), "im.routes") {
 		t.Fatalf("expected delete guard for im.routes, got %v", err)
 	}
 }

@@ -425,7 +425,8 @@ func (c *IMConfig) Validate() error {
 		if chName == "" {
 			return fmt.Errorf("im.routes[%d]: channel name is required", i)
 		}
-		if _, ok := c.Channels[chName]; !ok {
+		ch, ok := c.Channels[chName]
+		if !ok {
 			return fmt.Errorf("im.routes[%d]: unknown channel %q", i, chName)
 		}
 		if err := api.ValidateAgentID(agentID); err != nil {
@@ -435,6 +436,11 @@ func (c *IMConfig) Validate() error {
 		case "", "c2c", "group":
 		default:
 			return fmt.Errorf("im.routes[%d]: unsupported chat_type %q (want c2c or group)", i, chatType)
+		}
+		if chatType != "" {
+			if driver, ok := LookupIMPlatform(ch.Type); ok && !driver.SupportsChatType(chatType) {
+				return fmt.Errorf("im.routes[%d]: channel %q (type %q) does not support chat_type %q", i, chName, ch.Type, chatType)
+			}
 		}
 		if peerID != "" && chatType == "" {
 			return fmt.Errorf("im.routes[%d]: chat_type is required when peer_id is set", i)

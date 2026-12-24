@@ -517,15 +517,17 @@ func splitTextChunks(text string, maxRunes int) []string {
 	return chunks
 }
 
-// Send 向钉钉单聊或群聊发送附件（OpenAPI）和/或 Markdown 文本（优先未过期的 sessionWebhook，失败或缺失回退 OpenAPI）。
-func (c *Channel) Send(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
-	chatType := strings.ToLower(strings.TrimSpace(msg.ChatType))
-	if chatType == "" {
-		chatType = im.ChatTypeC2C
-	}
-	if chatType != im.ChatTypeC2C && chatType != im.ChatTypeGroup {
-		return im.SendResult{}, fmt.Errorf("dingtalk unsupported chat_type %q", chatType)
-	}
+// SendC2C 向钉钉单聊发送附件（OpenAPI）和/或 Markdown 文本（优先未过期的 sessionWebhook，失败或缺失回退 OpenAPI）。
+func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
+	return c.send(ctx, im.ChatTypeC2C, msg)
+}
+
+// SendGroup 向钉钉群聊发送附件（OpenAPI）和/或 Markdown 文本（优先未过期的 sessionWebhook，失败或缺失回退 OpenAPI）。
+func (c *Channel) SendGroup(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
+	return c.send(ctx, im.ChatTypeGroup, msg)
+}
+
+func (c *Channel) send(ctx context.Context, chatType string, msg im.OutboundMessage) (im.SendResult, error) {
 	peerID := strings.TrimSpace(msg.PeerID)
 	if peerID == "" {
 		return im.SendResult{}, fmt.Errorf("peer_id is required")

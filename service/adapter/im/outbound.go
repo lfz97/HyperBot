@@ -9,30 +9,30 @@ import (
 	"HyperBot/service/logx"
 )
 
-// CanDeliver 纯内存判定当前是否存在指向 key 且渠道仍存活的回邮绑定，供推理前动态过滤 send_message 工具。
+// CanDeliver 纯内存判定当前是否存在指向 key 且渠道仍存活并支持对应会话类型的回邮绑定，供推理前动态过滤 send_message 工具。
 func (m *Manager) CanDeliver(key api.SessionKey) bool {
 	if m == nil {
 		return false
 	}
-	return m.routes.HasDelivery(key, func(chID string) bool {
-		return m.channels[chID] != nil
+	return m.routes.HasDelivery(key, func(conv ConversationKey) bool {
+		bc := m.channels[conv.ChannelID]
+		return bc != nil && bc.supportsChatType(conv.ChatType)
 	})
 }
 
-func (m *Manager) sendText(ctx context.Context, ch Channel, route DeliveryRoute, text string) {
-	if ch == nil || strings.TrimSpace(text) == "" {
+func (m *Manager) sendText(ctx context.Context, bc *boundChannel, route DeliveryRoute, text string) {
+	if bc == nil || strings.TrimSpace(text) == "" {
 		return
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	if _, err := ch.Send(sendCtx, OutboundMessage{
-		ChatType:     route.Conversation.ChatType,
+	if _, err := bc.send(sendCtx, route.Conversation.ChatType, OutboundMessage{
 		PeerID:       route.Conversation.PeerID,
 		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         text,
 	}); err != nil {
-		logx.Adapter().Warnf("im send failed: channel=%s peer=%s err=%v",
-			route.Conversation.ChannelID, route.Conversation.PeerID, err)
+		logx.Adapter().Warnf("im send failed: channel=%s chat_type=%s peer=%s err=%v",
+			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, err)
 	}
 }
 
@@ -63,7 +63,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 	if ok {
 		bc = m.channels[route.Conversation.ChannelID]
 	}
-	if !ok || bc == nil {
+	if !ok || bc == nil || !bc.supportsChatType(route.Conversation.ChatType) {
 		return api.OutboundResult{Handled: false}, nil
 	}
 
@@ -77,8 +77,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res, err := bc.ch.Send(sendCtx, OutboundMessage{
-		ChatType:     route.Conversation.ChatType,
+	res, err := bc.send(sendCtx, route.Conversation.ChatType, OutboundMessage{
 		PeerID:       route.Conversation.PeerID,
 		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         text,
@@ -196,13 +195,12 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 
 	sendCtx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
-	if _, err := bc.ch.Send(sendCtx, OutboundMessage{
-		ChatType:     route.Conversation.ChatType,
+	if _, err := bc.send(sendCtx, route.Conversation.ChatType, OutboundMessage{
 		PeerID:       route.Conversation.PeerID,
 		ReplyToMsgID: route.ReplyToMsgID,
 		Text:         fallback,
 	}); err != nil {
-		logx.Adapter().Warnf("im fallback send failed: channel=%s peer=%s req=%s err=%v",
-			route.Conversation.ChannelID, route.Conversation.PeerID, reqID, err)
+		logx.Adapter().Warnf("im fallback send failed: channel=%s chat_type=%s peer=%s req=%s err=%v",
+			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, reqID, err)
 	}
 }

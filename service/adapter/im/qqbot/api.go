@@ -248,12 +248,8 @@ func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chun
 	return nil, err
 }
 
-// Send 向 QQ 单聊目标发送文本（默认 Markdown，被拒时降级纯文本）和/或本地富媒体文件（必要时自动按长度分片）。
-func (c *Channel) Send(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
-	chatType := strings.TrimSpace(msg.ChatType)
-	if chatType != "" && chatType != im.ChatTypeC2C {
-		return im.SendResult{}, fmt.Errorf("qqbot currently supports c2c only, got %q", chatType)
-	}
+// SendC2C 向 QQ 单聊目标发送文本（默认 Markdown，被拒时降级纯文本）和/或本地富媒体文件（必要时自动按长度分片）。
+func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendResult, error) {
 	peerID := strings.TrimSpace(msg.PeerID)
 	if peerID == "" {
 		return im.SendResult{}, fmt.Errorf("peer_id is required")

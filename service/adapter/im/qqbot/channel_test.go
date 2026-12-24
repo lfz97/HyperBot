@@ -177,16 +177,18 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	if _, ok := any(ch).(im.GroupChannel); ok {
+		t.Fatal("qqbot.Channel must not implement im.GroupChannel yet")
+	}
 
 	// 1. 首次 401 自动刷 token + msg_id 被 40034128 拒绝后降级主动重发一次
 	ch.limiter.observeInbound("in-1", time.Now())
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType:     im.ChatTypeC2C,
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
 		PeerID:       "u1",
 		ReplyToMsgID: "in-1",
 		Text:         "hello",
 	}); err != nil {
-		t.Fatalf("Send with fallback: %v", err)
+		t.Fatalf("SendC2C with fallback: %v", err)
 	}
 	if tokCalls.Load() != 2 {
 		t.Fatalf("expected token refresh after 401, got %d token calls", tokCalls.Load())
@@ -208,13 +210,12 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 
 	// 2. 长文本自动拆分：不携带 message_reference，且捕获 ext_info.ref_idx
 	longText := strings.Repeat("a", 1500) + "\n" + strings.Repeat("b", 1200)
-	res, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
-		PeerID:   "u1",
-		Text:     longText,
+	res, err := ch.SendC2C(context.Background(), im.OutboundMessage{
+		PeerID: "u1",
+		Text:   longText,
 	})
 	if err != nil {
-		t.Fatalf("Send long text: %v", err)
+		t.Fatalf("SendC2C long text: %v", err)
 	}
 	chunks := splitTextChunks(longText, MaxTextRunes)
 	if len(chunks) != 2 {
@@ -244,8 +245,7 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	}
 	wantMD5 := md5.Sum(bigData)
 	wantSHA1 := sha1.Sum(bigData)
-	mediaRes, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
+	mediaRes, err := ch.SendC2C(context.Background(), im.OutboundMessage{
 		PeerID:   "u1",
 		FilePath: bigPath,
 		Text:     "caption text",
@@ -307,12 +307,11 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err := os.WriteFile(imgPath, rawImg, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
 		PeerID:   "u1",
 		FilePath: imgPath,
 	}); err != nil {
-		t.Fatalf("Send small media fallback: %v", err)
+		t.Fatalf("SendC2C small media fallback: %v", err)
 	}
 	mu.Lock()
 	gotFileData, _ := legacyUploadBody["file_data"].(string)
@@ -328,8 +327,7 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
 		PeerID:   "u1",
 		FilePath: emptyPath,
 	}); err == nil {
@@ -396,12 +394,11 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	}
 
 	// 1. 正常发送走 msg_type=2 + markdown.content，且不包含顶层 content
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
-		PeerID:   "u-md",
-		Text:     "**bold** title",
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
+		PeerID: "u-md",
+		Text:   "**bold** title",
 	}); err != nil {
-		t.Fatalf("normal markdown Send: %v", err)
+		t.Fatalf("normal markdown SendC2C: %v", err)
 	}
 	mu.Lock()
 	if len(bodies) != 1 || bodies[0]["msg_type"] != float64(2) {
@@ -419,13 +416,12 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 
 	// 2. msg_type=2 被 50056 拒绝后自动降级为 msg_type=0 并递增 msg_seq (1 -> 2)，均不携带 message_reference
 	ch.limiter.observeInbound("in-md-1", time.Now())
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType:     im.ChatTypeC2C,
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
 		PeerID:       "u-md",
 		ReplyToMsgID: "in-md-1",
 		Text:         "# heading",
 	}); err != nil {
-		t.Fatalf("markdown fallback Send: %v", err)
+		t.Fatalf("markdown fallback SendC2C: %v", err)
 	}
 	mu.Lock()
 	if len(bodies) != 2 {
@@ -451,10 +447,9 @@ func TestSendMarkdownAndFallbackToPlainText(t *testing.T) {
 	mu.Unlock()
 
 	// 3. 非 markdown 错误（40034006 内容违规）不降级重试，直接返回错误
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{
-		ChatType: im.ChatTypeC2C,
-		PeerID:   "u-md",
-		Text:     "blocked text",
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{
+		PeerID: "u-md",
+		Text:   "blocked text",
 	}); err == nil {
 		t.Fatal("expected error for 40034006 moderation failure")
 	}

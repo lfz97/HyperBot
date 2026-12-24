@@ -177,11 +177,14 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	if _, ok := any(ch).(im.GroupChannel); ok {
+		t.Fatal("telegram.Channel must not implement im.GroupChannel yet")
+	}
 
 	// 1. HTML 被拒后降级纯文本
-	res, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "42", Text: "**hi**"})
+	res, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "42", Text: "**hi**"})
 	if err != nil {
-		t.Fatalf("Send HTML fallback: %v", err)
+		t.Fatalf("SendC2C HTML fallback: %v", err)
 	}
 	if res.MessageID != "102" || res.RefID != "102" {
 		t.Fatalf("unexpected fallback SendResult: %+v", res)
@@ -195,8 +198,8 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 
 	// 2. 长文本自动分片
 	longText := strings.Repeat("a", 3000) + "\n" + strings.Repeat("b", 2000)
-	if _, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "42", Text: longText}); err != nil {
-		t.Fatalf("Send long text: %v", err)
+	if _, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "42", Text: longText}); err != nil {
+		t.Fatalf("SendC2C long text: %v", err)
 	}
 	mu.Lock()
 	if len(msgBodies) != 2 {
@@ -211,9 +214,9 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 	if err := os.WriteFile(imgPath, []byte("png-data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	imgRes, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "42", FilePath: imgPath, Text: "**cap**"})
+	imgRes, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "42", FilePath: imgPath, Text: "**cap**"})
 	if err != nil {
-		t.Fatalf("Send photo with caption: %v", err)
+		t.Fatalf("SendC2C photo with caption: %v", err)
 	}
 	if imgRes.MediaRefID == "" || imgRes.RefID != imgRes.MediaRefID {
 		t.Fatalf("unexpected inline caption media result: %+v", imgRes)
@@ -230,7 +233,7 @@ func TestSendTextHTMLFallbackChunkingAndMediaUpload(t *testing.T) {
 	rejectPhotoOnce = true
 	mu.Unlock()
 	longCap := strings.Repeat("c", 1200)
-	splitRes, err := ch.Send(context.Background(), im.OutboundMessage{ChatType: im.ChatTypeC2C, PeerID: "42", FilePath: imgPath, Text: longCap})
+	splitRes, err := ch.SendC2C(context.Background(), im.OutboundMessage{PeerID: "42", FilePath: imgPath, Text: longCap})
 	if err != nil {
 		t.Fatalf("Send photo fallback+long text: %v", err)
 	}

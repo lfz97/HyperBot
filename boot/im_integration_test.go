@@ -240,7 +240,9 @@ func (f *fakeIMChannel) Start(ctx context.Context, onMessage func(context.Contex
 	return nil
 }
 
-func (f *fakeIMChannel) Send(_ context.Context, msg im.OutboundMessage) (im.SendResult, error) {
+var _ im.DirectChannel = (*fakeIMChannel)(nil)
+
+func (f *fakeIMChannel) SendC2C(_ context.Context, msg im.OutboundMessage) (im.SendResult, error) {
 	f.mu.Lock()
 	f.sent = append(f.sent, msg)
 	n := len(f.sent)

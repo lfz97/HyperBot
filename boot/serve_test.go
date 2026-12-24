@@ -11,6 +11,7 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/adapter/httpapi"
+	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
 )
@@ -111,12 +112,13 @@ func TestBuildIMRuntimeBindingsAndRoutes(t *testing.T) {
 
 	cfg := &adapter.IMConfig{
 		Channels: map[string]adapter.IMChannelConfig{
-			"qq-shared": {
-				Type:    api.IMPlatformQQ,
+			"dt-shared": {
+				Type:    api.IMPlatformDingTalk,
 				Enabled: true,
 				Options: map[string]string{
-					api.IMFieldAppID:     "102000010",
-					api.IMFieldAppSecret: "${TEST_BOOT_QQ_SECRET}",
+					api.IMFieldClientID:     "ding-app-10",
+					api.IMFieldClientSecret: "${TEST_BOOT_QQ_SECRET}",
+					api.IMFieldRobotCode:    "robot-10",
 				},
 			},
 			"tg-extra": {
@@ -139,9 +141,9 @@ func TestBuildIMRuntimeBindingsAndRoutes(t *testing.T) {
 			"main": "tg-extra",
 		},
 		Routes: []adapter.IMRouteConfig{
-			{Channel: "qq-shared", ChatType: "c2c", AgentID: "main"},
-			{Channel: "qq-shared", ChatType: "group", AgentID: "ops"},
-			{Channel: "qq-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
+			{Channel: "dt-shared", ChatType: "c2c", AgentID: "main"},
+			{Channel: "dt-shared", ChatType: "group", AgentID: "ops"},
+			{Channel: "dt-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
 			{Channel: "qq-off", ChatType: "c2c", AgentID: "ops"},
 		},
 	}
@@ -151,18 +153,30 @@ func TestBuildIMRuntimeBindingsAndRoutes(t *testing.T) {
 		t.Fatalf("buildIMRuntime: %v", err)
 	}
 	if len(bindings) != 2 {
-		t.Fatalf("bindings len = %d, want 2 (qq-shared instantiated once + tg-extra)", len(bindings))
+		t.Fatalf("bindings len = %d, want 2 (dt-shared instantiated once + tg-extra)", len(bindings))
 	}
-	if bindings[0].Channel.ID() != "qq:102000010" || bindings[0].AgentID != "" {
-		t.Fatalf("bindings[0] = (id=%q, agent=%q), want qq:102000010 with empty default agent", bindings[0].Channel.ID(), bindings[0].AgentID)
+	if bindings[0].Channel.ID() != "dingtalk:ding-app-10" || bindings[0].AgentID != "" {
+		t.Fatalf("bindings[0] = (id=%q, agent=%q), want dingtalk:ding-app-10 with empty default agent", bindings[0].Channel.ID(), bindings[0].AgentID)
+	}
+	if _, ok := bindings[0].Channel.(im.DirectChannel); !ok {
+		t.Fatal("dingtalk channel must implement im.DirectChannel")
+	}
+	if _, ok := bindings[0].Channel.(im.GroupChannel); !ok {
+		t.Fatal("dingtalk channel must implement im.GroupChannel")
 	}
 	if bindings[1].Channel.ID() != "telegram:123456789" || bindings[1].AgentID != "main" {
 		t.Fatalf("bindings[1] = (id=%q, agent=%q), want telegram:123456789 -> main", bindings[1].Channel.ID(), bindings[1].AgentID)
 	}
+	if _, ok := bindings[1].Channel.(im.DirectChannel); !ok {
+		t.Fatal("telegram channel must implement im.DirectChannel")
+	}
+	if _, ok := bindings[1].Channel.(im.GroupChannel); ok {
+		t.Fatal("telegram channel must not implement im.GroupChannel yet")
+	}
 	if len(routes) != 3 {
 		t.Fatalf("routes len = %d, want 3 (disabled qq-off skipped): %+v", len(routes), routes)
 	}
-	if routes[0].ChannelID != "qq:102000010" || routes[0].ChatType != "c2c" || routes[0].AgentID != "main" {
+	if routes[0].ChannelID != "dingtalk:ding-app-10" || routes[0].ChatType != "c2c" || routes[0].AgentID != "main" {
 		t.Fatalf("routes[0] = %+v", routes[0])
 	}
 	if routes[1].ChatType != "group" || routes[1].AgentID != "ops" {

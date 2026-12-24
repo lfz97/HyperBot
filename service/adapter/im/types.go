@@ -109,9 +109,8 @@ type InboundMessage struct {
 	Timestamp   time.Time
 }
 
-// OutboundMessage 描述向 IM 渠道发送的出站文本或本地媒体消息。
+// OutboundMessage 描述向 IM 渠道发送的出站文本或本地媒体消息（单聊/群聊语义由 DirectChannel / GroupChannel 接口区分）。
 type OutboundMessage struct {
-	ChatType     string
 	PeerID       string
 	ReplyToMsgID string
 	Text         string
@@ -126,12 +125,22 @@ type SendResult struct {
 	MediaRefID string
 }
 
-// Channel 定义网关消费单个 IM 渠道长连接与出站发送的统一契约。
+// Channel 定义网关消费单个 IM 渠道身份标识与长连接生命周期的最小基础契约。
+// 单聊与群聊出站发送能力分别由 DirectChannel 与 GroupChannel 独立声明，渠道至少须实现其一。
 type Channel interface {
 	ID() string
 	Platform() string
 	Start(ctx context.Context, onMessage func(context.Context, InboundMessage)) error
-	Send(ctx context.Context, msg OutboundMessage) (SendResult, error)
+}
+
+// DirectChannel 是支持单聊（c2c）出站发送的 IM 渠道能力接口。
+type DirectChannel interface {
+	SendC2C(ctx context.Context, msg OutboundMessage) (SendResult, error)
+}
+
+// GroupChannel 是支持群聊（group）出站发送的 IM 渠道能力接口。
+type GroupChannel interface {
+	SendGroup(ctx context.Context, msg OutboundMessage) (SendResult, error)
 }
 
 // SenderIDLabeler 是 Channel 的可选扩展接口，用于声明未授权回执中向用户展示的 ID 标签名。

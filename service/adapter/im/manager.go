@@ -36,9 +36,45 @@ var builtinCommands = []Command{
 
 type boundChannel struct {
 	ch            Channel
+	direct        DirectChannel
+	group         GroupChannel
 	senderIDLabel string
 	allowUsers    map[string]struct{}
 	allowAll      bool
+}
+
+func (bc *boundChannel) supportsChatType(chatType string) bool {
+	if bc == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "", ChatTypeC2C:
+		return bc.direct != nil
+	case ChatTypeGroup:
+		return bc.group != nil
+	default:
+		return false
+	}
+}
+
+func (bc *boundChannel) send(ctx context.Context, chatType string, msg OutboundMessage) (SendResult, error) {
+	if bc == nil || bc.ch == nil {
+		return SendResult{}, fmt.Errorf("IM channel is nil")
+	}
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "", ChatTypeC2C:
+		if bc.direct == nil {
+			return SendResult{}, fmt.Errorf("IM channel %q (%s) does not support c2c messaging", bc.ch.ID(), bc.ch.Platform())
+		}
+		return bc.direct.SendC2C(ctx, msg)
+	case ChatTypeGroup:
+		if bc.group == nil {
+			return SendResult{}, fmt.Errorf("IM channel %q (%s) does not support group messaging", bc.ch.ID(), bc.ch.Platform())
+		}
+		return bc.group.SendGroup(ctx, msg)
+	default:
+		return SendResult{}, fmt.Errorf("unsupported IM chat_type %q", chatType)
+	}
 }
 
 type turnTracker struct {
@@ -94,6 +130,11 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if _, dup := channels[chID]; dup {
 			return nil, fmt.Errorf("duplicate IM channel ID %q", chID)
 		}
+		direct, _ := b.Channel.(DirectChannel)
+		group, _ := b.Channel.(GroupChannel)
+		if direct == nil && group == nil {
+			return nil, fmt.Errorf("IM channel %q must implement DirectChannel or GroupChannel", chID)
+		}
 		label := strings.TrimSpace(b.SenderIDLabel)
 		if label == "" {
 			if lbl, ok := b.Channel.(SenderIDLabeler); ok {
@@ -106,6 +147,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		allow, allowAll := ParseAllowUsers(b.AllowUsers)
 		channels[chID] = &boundChannel{
 			ch:            b.Channel,
+			direct:        direct,
+			group:         group,
 			senderIDLabel: label,
 			allowUsers:    allow,
 			allowAll:      allowAll,
@@ -152,7 +195,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	routes := newRouteStore(bindingsPath)
-	routes.Load(router.Allows)
+	routes.Load(func(agentID string, conv ConversationKey) bool {
+		bc := channels[conv.ChannelID]
+		return bc != nil && bc.supportsChatType(conv.ChatType) && router.Allows(agentID, conv)
+	})
 
 	return &Manager{
 		port:            opts.Port,

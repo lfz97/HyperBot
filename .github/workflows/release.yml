@@ -33,7 +33,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools
-          CC=musl-gcc CGO_ENABLED=1 go build -ldflags '-extldflags -static -s -w' -o HyperBot ./cmd
+          VERSION="$(git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo dev)"
+          COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          CC=musl-gcc CGO_ENABLED=1 go build -ldflags "-extldflags -static -s -w -X HyperBot/service/api.Version=${VERSION} -X HyperBot/service/api.Commit=${COMMIT} -X HyperBot/service/api.BuildTime=${BUILD_TIME}" -o HyperBot ./cmd
 
       # 固定 latest 预发布：首次创建（tag 指向当时 HEAD），此后每次把 tag 强制挪到最新 main
       - name: Ensure latest release

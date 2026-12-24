@@ -235,7 +235,15 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 }
 
 func (s *Server) handleHealthz(c *gin.Context) {
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	bi := api.CurrentBuildInfo()
+	resp := gin.H{
+		"ok":      true,
+		"version": bi.Version,
+	}
+	if bi.Commit != "" {
+		resp["commit"] = bi.Commit
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func (s *Server) handleEvents(c *gin.Context) {

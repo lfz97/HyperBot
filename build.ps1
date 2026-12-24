@@ -2,9 +2,26 @@
 $ErrorActionPreference = "Stop"
 
 $OutputDir = "release"
-$LDFLAGS = "-s -w"
+$Version = if ($env:VERSION) { $env:VERSION } else { "dev" }
+$Commit = if ($env:COMMIT) { $env:COMMIT } else { "" }
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    if (-not $env:VERSION) {
+        try {
+            $gitVer = (git describe --tags --match "v*" --always --dirty 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $gitVer) { $Version = $gitVer }
+        } catch {}
+    }
+    if (-not $env:COMMIT) {
+        try {
+            $gitCommit = (git rev-parse --short HEAD 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $gitCommit) { $Commit = $gitCommit }
+        } catch {}
+    }
+}
+$BuildTime = if ($env:BUILD_TIME) { $env:BUILD_TIME } else { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") }
+$LDFLAGS = "-s -w -X HyperBot/service/api.Version=$Version -X HyperBot/service/api.Commit=$Commit -X HyperBot/service/api.BuildTime=$BuildTime"
 
-Write-Host "构建 windows-x64..." -ForegroundColor Yellow
+Write-Host "构建 windows-x64 ($Version)..." -ForegroundColor Yellow
 
 # 确保输出目录存在
 if (-not (Test-Path $OutputDir)) {

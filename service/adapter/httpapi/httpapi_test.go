@@ -536,6 +536,8 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 		PID:       4321,
 		Addr:      "127.0.0.1:18789",
 		Token:     token,
+		Version:   "v5.0.0",
+		Commit:    "abc1234",
 		StartedAt: time.Now().UTC().Truncate(time.Second),
 	}
 	if err := WriteDaemonInfo(path, want); err != nil {
@@ -553,7 +555,7 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDaemonInfo: %v", err)
 	}
-	if got.PID != want.PID || got.Addr != want.Addr || got.Token != want.Token {
+	if got.PID != want.PID || got.Addr != want.Addr || got.Token != want.Token || got.Version != want.Version || got.Commit != want.Commit {
 		t.Fatalf("ReadDaemonInfo = %+v, want %+v", got, want)
 	}
 
@@ -612,6 +614,21 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	}
 	if err := ProbeHealth(context.Background(), DaemonInfo{Addr: "127.0.0.1:9999", Token: token}, hc); err != nil {
 		t.Fatalf("valid ProbeHealth failed: %v", err)
+	}
+	reqHealth, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/v1/healthz", nil)
+	reqHealth.Header.Set("Authorization", "Bearer "+token)
+	respHealth, err := hc.Do(reqHealth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthBody struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	err = json.NewDecoder(respHealth.Body).Decode(&healthBody)
+	_ = respHealth.Body.Close()
+	if err != nil || !healthBody.OK || strings.TrimSpace(healthBody.Version) == "" {
+		t.Fatalf("healthz body = %+v, err=%v", healthBody, err)
 	}
 	reqNoAuth, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/v1/bootstrap", nil)
 	respNoAuth, err := hc.Do(reqNoAuth)

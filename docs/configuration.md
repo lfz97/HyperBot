@@ -12,7 +12,7 @@ HyperBot 采用单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--h
 ~/.hyperbot/                             # 可通过 --home / HYPERBOT_HOME 覆盖
 ├── gateway.json                         # 宿主核心配置：models 模型预设池 + observability
 ├── mcp.json                             # 宿主级 MCP 服务定义池（servers map，0600）
-├── adapters.json                        # 外部适配器配置：http 服务 + im 渠道/绑定（0600）
+├── adapters.json                        # 外部适配器配置：http 服务 + im 渠道/绑定/路由（0600）
 ├── tui.json                             # TUI 客户端标识与偏好（userid / last_agent，0600）
 ├── USER.md                              # 全局用户画像（Agent 无私有 USER.md 时回落读取）
 ├── skills/                              # 全局共享技能（SKILL.md）
@@ -25,7 +25,7 @@ HyperBot 采用单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--h
 │   └── im-inbox/                        # IM 入站附件下载与引用索引
 ├── logs/                                # 按进程/模块/Agent 隔离的轮转日志（10MB × 5 份）
 │   ├── daemon.log                       # Daemon HTTP/SSE、Gateway 调度、框架与全局 MCP 日志
-│   ├── adapter.log                      # IM（QQ / Telegram）与 Scheduler 适配器日志
+│   ├── adapter.log                      # IM（QQ / Telegram / 钉钉）与 Scheduler 适配器日志
 │   ├── tui.log                          # TUI 客户端独立日志
 │   └── agents/
 │       └── <agent-id>.log               # 对应 Agent 的轮次、记忆、上下文压缩与后台 Worker 日志
@@ -173,6 +173,7 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 | CLI Flag | 环境变量 | 适用命令 | 说明 |
 |----------|----------|----------|------|
+| `-v`, `--version` | — | 全局 | 打印版本与构建信息后退出 |
 | `--home` | `HYPERBOT_HOME` | 全局 | 数据根目录（默认 `~/.hyperbot`） |
 | `--log-level` | `HYPERBOT_LOG_LEVEL` | 全局 | 日志级别（`debug` / `info` / `warn` / `error`） |
 | `--addr` | `HYPERBOT_ADDR` | `serve` | 临时覆盖 HTTP/SSE 监听地址（默认 `127.0.0.1:18789`） |

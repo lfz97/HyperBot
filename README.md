@@ -4,7 +4,7 @@
 
 **自托管、常驻运行的跨平台多 Agent AI 守护进程**
 
-一个单二进制核心，同时接管 **可随时附着/断开的多终端 TUI**、**QQ / Telegram 机器人** 与 **自主计划任务**；<br/>
+一个单二进制核心，同时接管 **可随时附着/断开的多终端 TUI**、**QQ / Telegram / 钉钉机器人** 与 **自主计划任务**；<br/>
 每个 Agent 独立打包人设、记忆、技能与 MCP 工具，一条命令注册为系统后台服务。
 
 [中文](README.md) · [English](README_en.md) · [配置与部署手册](docs/configuration.md) · [IM 与计划任务指南](docs/im-and-scheduler.md)
@@ -24,7 +24,7 @@
 ## 为什么选择 HyperBot？
 
 - **常驻不掉线，多端随时附着** — 执行 `HyperBot serve install` 即可一键注册 Linux `systemd`、macOS `launchd` 或 Windows Service 原生后台服务。多个终端随时 `HyperBot` 附着查看实时流或断开离开，后台运行中的 Agent 与计划任务永不中断。
-- **终端 + IM 全渠道统一** — TUI、QQ 官方机器人与 Telegram 共享同一套 Agent、长期记忆与本地工作区；手机端随时发图、追问或下达 `/goal`，在 TUI 内用 `/im` 即可可视化配置与热生效白名单。
+- **终端 + IM 全渠道统一** — TUI、QQ 官方机器人、Telegram 与钉钉企业内部机器人共享同一套 Agent、长期记忆与本地工作区；手机端随时发图、追问或下达 `/goal`，在 TUI 内用 `/im` 即可可视化配置与热生效白名单。
 - **自主计划任务（Scheduled Tasks）** — 直接用自然语言即可创建周期 Cron、定点或相对延迟（如“30 分钟后”）计划任务，到点自动在原会话执行并支持经 IM 推送结果；高频条件触发场景还可选挂 Shell 预检脚本（无输出 `exit 0` 以 **0 Token 静默跳过**），后台触发走独立顺延队列，绝不打断正在进行的对话。
 - **目录即 Agent，天然隔离与便携** — 每个 Agent 独立封装在 `~/.hyperbot/agents/<id>/`（`SOUL.md` / `AGENTS.md` / 私有 `skills/` / MCP 清单 / SQLite 会话与长期记忆），支持 `/agent` 实时并发切换，跨机迁移只需拷贝 `~/.hyperbot/`。
 - **完整干活工具箱** — 统一模型预设池（OpenAI / DeepSeek / Anthropic Claude），内置本地命令执行、MCP（SSE / Streamable HTTP / stdio）、后台并行 Worker（TaskRun）、原生多模态读图（`view_image`），以及兼顾前缀 KV 缓存命中率的自动上下文压缩。
@@ -49,21 +49,21 @@
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/tui-im.png" alt="IM Channel Manager" />
-      <sub><b><code>/im</code> 可视化 IM 渠道管理</b> — 终端内直接绑定 QQ / Telegram 渠道</sub>
+      <sub><b><code>/im</code> 可视化 IM 渠道管理</b> — 终端内直接绑定 QQ / Telegram / 钉钉渠道</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## IM 渠道集成（QQ / Telegram）
+## IM 渠道集成（QQ / Telegram / 钉钉）
 
 HyperBot 内置原生 IM 桥接适配器，无需公网回调域名即可把本地 Agent 直接接到手机端：
 
 | 能力 | 说明 |
 |---|---|
-| **支持平台** | **QQ 官方机器人**（WebSocket）与 **Telegram Bot**（HTTP 长轮询，支持 HTTP / SOCKS5 代理） |
-| **独立绑定与共享记忆** | 按 `Agent ↔ 渠道` 一对一绑定，共用同一套人设、长期记忆、本地文件与 MCP 工具 |
+| **支持平台** | **QQ 官方机器人**（WebSocket）、**Telegram Bot**（HTTP 长轮询，支持 HTTP / SOCKS5 代理）与 **钉钉企业内部机器人**（Stream WebSocket，支持单/群聊） |
+| **灵活路由与共享记忆** | 支持 `im.bindings` 默认绑定与 `im.routes` 细粒度路由（单 Agent 多渠道、单渠道按单/群聊或特定会话分流多 Agent），共用人设、长期记忆、本地文件与 MCP 工具 |
 | **富媒体与主动推送** | 支持入站图片/附件与引用消息；绑定会话自动启用 `send_message` 主动发图发文件，配合计划任务实现结果直推手机 |
 | **安全白名单与快捷指令** | `allow_users` 默认拒绝（fail-closed）并支持**免重启热重载**；私聊支持 `/new`（保留记忆并自动迁移计划任务）、`/goal`、`/stop`、`/reload`、`/help` 且自动同步平台指令面板 |
 
@@ -122,7 +122,7 @@ cd HyperBot
 | `/` | 打开命令与技能补全浮层（`Enter` 补全，再按 `Enter` 执行） |
 | `/agent [id]` | 切换或新建 Agent（支持多 Agent 后台并发运行） |
 | `/model [preset]` | 切换、编辑或新增模型预设（原地热更新，不断开 MCP） |
-| `/im [channel]` | 可视化管理 QQ / Telegram 渠道与当前 Agent 绑定 |
+| `/im [channel]` | 可视化管理 QQ / Telegram / 钉钉渠道与当前 Agent 绑定 |
 | `/goal <objective>` | 为当前会话开启长期目标模式，达成前不提前收尾 |
 | `/resume [all]` | 恢复历史会话（默认按当前工作目录过滤，`Tab` 切换全工作区） |
 | `/reload [all]` | 显式重载磁盘配置、人设、技能与 MCP |
@@ -135,7 +135,7 @@ cd HyperBot
 想深入了解配置文件格式、IM 机器人接入或计划任务玩法？请查看专项文档：
 
 - **[配置与部署参考](docs/configuration.md)** — `~/.hyperbot/` 完整目录结构、`gateway.json` / `agent.json` / MCP 字段详解、CLI 与环境变量优先级、Linux/macOS/Windows 系统服务运维、Langfuse 可观测性与 v3 升级说明
-- **[IM 渠道与计划任务](docs/im-and-scheduler.md)** — QQ 官方机器人 & Telegram Bot 接入、`allow_users` 热重载、自然语言计划任务（Cron / 定点 / 延迟）与可选 0-Token 预检脚本示例
+- **[IM 渠道与计划任务](docs/im-and-scheduler.md)** — QQ 官方机器人、Telegram Bot & 钉钉机器人接入、`allow_users` 热重载、自然语言计划任务（Cron / 定点 / 延迟）与可选 0-Token 预检脚本示例
 
 ---
 

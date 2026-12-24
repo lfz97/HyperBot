@@ -4,7 +4,7 @@
 
 **A self-hosted, always-on, cross-platform multi-agent AI daemon**
 
-One single binary running quietly in the background — driving **multi-terminal attachable TUI clients**, **QQ & Telegram bots**, and **autonomous scheduled tasks**,<br/>
+One single binary running quietly in the background — driving **multi-terminal attachable TUI clients**, **QQ, Telegram & DingTalk bots**, and **autonomous scheduled tasks**,<br/>
 with each agent neatly isolated as a portable directory bundle.
 
 [English](README_en.md) · [中文](README.md) · [Configuration Guide (ZH)](docs/configuration.md) · [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md)
@@ -24,7 +24,7 @@ with each agent neatly isolated as a portable directory bundle.
 ## Why HyperBot?
 
 - **Always-on daemon, attach from anywhere** — Register a native OS service with one command (`HyperBot serve install`) on Linux `systemd`, macOS `launchd`, or Windows Service. Open or close as many terminal clients as you want without interrupting running agents or scheduled tasks.
-- **Unified across Terminal & IM** — Your TUI, QQ bot, and Telegram bot talk to the exact same agents, long-term memory, and local workspace. Send images, trigger `/goal`, or manage channel bindings directly inside the TUI via `/im`.
+- **Unified across Terminal & IM** — Your TUI, QQ bot, Telegram bot, and DingTalk bot talk to the exact same agents, long-term memory, and local workspace. Send images, trigger `/goal`, or manage channel bindings directly inside the TUI via `/im`.
 - **Autonomous scheduled tasks** — Ask your agent in plain language to schedule recurring Cron, fixed-time, or delayed tasks (e.g. "in 30 minutes"); tasks execute in the original conversation and can push results via IM. Optionally attach a shell pre-check script so silent `exit 0` ticks cost **0 tokens**, while background runs queue separately without interrupting active turns.
 - **Directory-as-an-Agent isolation** — Every agent lives in `~/.hyperbot/agents/<id>/` with its own personas (`SOUL.md` / `AGENTS.md`), private `skills/`, MCP servers, SQLite session history, and SQLite memory. Switch seamlessly with `/agent` or migrate across machines with a single `scp`.
 - **Batteries-included execution engine** — Shared model preset pool (OpenAI / DeepSeek / Anthropic Claude), local command execution, MCP (`sse` / `streamable_http` / `stdio`), parallel background Workers (`TaskRun`), native multimodal vision (`view_image`), and KV-cache-friendly context compaction.
@@ -49,21 +49,21 @@ with each agent neatly isolated as a portable directory bundle.
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/tui-im.png" alt="IM Channel Manager" />
-      <sub><b><code>/im</code> Visual IM Channel Manager</b> — bind &amp; manage QQ / Telegram channels right in the terminal</sub>
+      <sub><b><code>/im</code> Visual IM Channel Manager</b> — bind &amp; manage QQ / Telegram / DingTalk channels right in the terminal</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## IM Integration (QQ / Telegram)
+## IM Integration (QQ / Telegram / DingTalk)
 
 HyperBot ships with built-in IM adapters — no public webhook domain required to reach your local agents from mobile or desktop chat:
 
 | Capability | Details |
 |---|---|
-| **Supported Platforms** | **QQ Official Bot** (WebSocket) and **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy) |
-| **Per-Agent Binding** | Bind each agent to a dedicated IM channel sharing the exact same personas, memory, workspace, and MCP tools |
+| **Supported Platforms** | **QQ Official Bot** (WebSocket), **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy), and **DingTalk Enterprise Bot** (Stream WebSocket for DM &amp; group chats) |
+| **Flexible Routing** | Supports default `im.bindings` and fine-grained `im.routes` (multiple channels per agent, or routing a channel by chat type/peer to different agents), sharing personas, memory, workspace, and MCP tools |
 | **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
 | **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **hot-reloads without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
 
@@ -122,7 +122,7 @@ cd HyperBot
 | `/` | Command & skill palette (`Enter` completes, second `Enter` executes) |
 | `/agent [id]` | Switch or create agents (background turns keep running across switches) |
 | `/model [preset]` | Switch, edit, or add model presets (hot-swaps in-place without restarting MCP) |
-| `/im [channel]` | Manage QQ / Telegram channels and bind them to the current agent |
+| `/im [channel]` | Manage QQ / Telegram / DingTalk channels and bind them to the current agent |
 | `/goal <objective>` | Activate goal mode until the objective is explicitly satisfied |
 | `/resume [all]` | Resume past sessions (workspace-scoped by default; `Tab` toggles all workspaces) |
 | `/reload [all]` | Reload disk configs, personas, skills, and MCP servers |
@@ -135,7 +135,7 @@ cd HyperBot
 Detailed references live under `docs/` to keep this page scannable:
 
 - **[Configuration & Deployment Reference](docs/configuration.md)** — `~/.hyperbot/` layout, `gateway.json` / `agent.json` / MCP fields, CLI & `HYPERBOT_*` precedence, native OS service tips, Langfuse tracing, and v3 migration notes
-- **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ & Telegram setup, `allow_users` hot-reload, natural-language Cron / one-off tasks, and optional zero-token shell pre-check hooks
+- **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ, Telegram & DingTalk setup, `allow_users` hot-reload, natural-language Cron / one-off tasks, and optional zero-token shell pre-check hooks
 
 ---
 

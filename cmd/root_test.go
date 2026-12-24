@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"HyperBot/boot"
+	"HyperBot/service/api"
 	"HyperBot/service/sysservice"
 )
 
@@ -330,6 +331,49 @@ func TestCLIValidationHelpAndErrorPropagation(t *testing.T) {
 		cmd.SetArgs([]string{})
 		if err := cmd.Execute(); !errors.Is(err, wantErr) {
 			t.Fatalf("Execute() err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestCLIVersionFlag(t *testing.T) {
+	want := "HyperBot " + api.CurrentBuildInfo().String() + "\n"
+	for _, flag := range []string{"--version", "-v"} {
+		t.Run(flag, func(t *testing.T) {
+			var out bytes.Buffer
+			cmd := newRootCmd(cliRunners{
+				runTUI:     func(boot.EnvOptions) error { t.Fatal("unexpected tui"); return nil },
+				runInit:    func(boot.EnvOptions) error { t.Fatal("unexpected init"); return nil },
+				runServe:   func(boot.ServeOptions) error { t.Fatal("unexpected serve"); return nil },
+				runService: func(sysservice.Action, boot.ServiceOptions) error { t.Fatal("unexpected service"); return nil },
+			})
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{flag})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("%s Execute() error = %v", flag, err)
+			}
+			if out.String() != want {
+				t.Fatalf("%s output = %q, want %q", flag, out.String(), want)
+			}
+		})
+	}
+
+	t.Run("root help lists --version", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := newRootCmd(cliRunners{
+			runTUI:     func(boot.EnvOptions) error { t.Fatal("unexpected tui"); return nil },
+			runInit:    func(boot.EnvOptions) error { t.Fatal("unexpected init"); return nil },
+			runServe:   func(boot.ServeOptions) error { t.Fatal("unexpected serve"); return nil },
+			runService: func(sysservice.Action, boot.ServiceOptions) error { t.Fatal("unexpected service"); return nil },
+		})
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"--help"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("--help error = %v", err)
+		}
+		if !strings.Contains(out.String(), "--version") {
+			t.Fatalf("--help missing --version:\n%s", out.String())
 		}
 	})
 }

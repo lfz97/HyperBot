@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"HyperBot/boot"
+	"HyperBot/service/api"
 	"HyperBot/service/sysservice"
 
 	"github.com/spf13/cobra"
@@ -70,6 +71,8 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 			return runners.runTUI(resolveEnvOptions(v))
 		},
 	}
+	rootCmd.Version = api.CurrentBuildInfo().String()
+	rootCmd.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	rootCmd.CompletionOptions.HiddenDefaultCmd = true
 	rootCmd.PersistentFlags().String("home", "", "Override data/config root directory (env: HYPERBOT_HOME, default: ~/.hyperbot)")
 	rootCmd.PersistentFlags().String("log-level", "", "Override log level: debug, info, warn, error (env: HYPERBOT_LOG_LEVEL, default: debug)")

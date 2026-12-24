@@ -27,6 +27,10 @@ func discoverHealthyDaemon(stateDir string, hc *http.Client) (httpapi.DaemonInfo
 	return info, nil
 }
 
+func formatDaemonVersion(info httpapi.DaemonInfo) string {
+	return (api.BuildInfo{Version: info.Version, Commit: info.Commit}).String()
+}
+
 // TUI 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/state/daemon.json 附着到常驻 HyperBot serve 进程。
 func TUI(opts EnvOptions) error {
 	homeDir, err := ResolveHomeDirWith(opts.HomeDir)
@@ -49,7 +53,11 @@ func TUI(opts EnvOptions) error {
 		return err
 	}
 
-	logx.TUI().Infof("tui attaching: daemon=%s user=%s home=%s", info.Addr, tuiCfg.UserID, env.HomeDir)
+	bi := api.CurrentBuildInfo()
+	logx.TUI().Infof("tui attaching: daemon=%s client_version=%s daemon_version=%s user=%s home=%s", info.Addr, bi.Version, info.Version, tuiCfg.UserID, env.HomeDir)
+	if (info.Version != "" && info.Version != bi.Version) || (info.Commit != "" && bi.Commit != "" && info.Commit != bi.Commit) {
+		logx.TUI().Warnf("version mismatch: client=%s daemon=%s (consider restarting HyperBot serve)", bi.String(), formatDaemonVersion(info))
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

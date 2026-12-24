@@ -23,6 +23,8 @@ type DaemonInfo struct {
 	PID       int       `json:"pid"`
 	Addr      string    `json:"addr"`
 	Token     string    `json:"token"`
+	Version   string    `json:"version,omitempty"`
+	Commit    string    `json:"commit,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 }
 

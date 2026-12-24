@@ -190,11 +190,14 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	defer func() { _ = srv.Close() }()
 
 	pid := os.Getpid()
+	bi := api.CurrentBuildInfo()
 	localAddr := httpapi.LocalConnectAddr(boundAddr)
 	if err := httpapi.WriteDaemonInfo(daemonPath, httpapi.DaemonInfo{
 		PID:       pid,
 		Addr:      localAddr,
 		Token:     token,
+		Version:   bi.Version,
+		Commit:    bi.Commit,
 		StartedAt: time.Now().UTC(),
 	}); err != nil {
 		return err
@@ -204,13 +207,13 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		_ = httpapi.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d im_routes=%d",
-		pid, bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings), len(routes))
+	logx.Daemon().Infof("daemon started: pid=%d version=%s has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d im_routes=%d",
+		pid, bi.String(), bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings), len(routes))
 
 	if localAddr != boundAddr {
-		fmt.Fprintf(os.Stderr, "HyperBot daemon started (listen=%s, local=%s, agents=%d)\n", boundAddr, localAddr, len(bs.Agents))
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (version=%s, listen=%s, local=%s, agents=%d)\n", bi.Version, boundAddr, localAddr, len(bs.Agents))
 	} else {
-		fmt.Fprintf(os.Stderr, "HyperBot daemon started (addr=%s, agents=%d)\n", boundAddr, len(bs.Agents))
+		fmt.Fprintf(os.Stderr, "HyperBot daemon started (version=%s, addr=%s, agents=%d)\n", bi.Version, boundAddr, len(bs.Agents))
 	}
 	if !bs.HasModels {
 		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")

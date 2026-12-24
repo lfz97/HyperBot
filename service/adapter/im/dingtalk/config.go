@@ -34,7 +34,7 @@ type Config struct {
 	ID          string
 	ClientID    string
 	ClientSecret string
-	RobotCode   string // 可选，留空时默认复用 ClientID。
+	RobotCode   string // 必填，钉钉机器人 RobotCode。
 	APIBaseURL  string
 	OAPIBaseURL string
 	HTTPClient  *http.Client

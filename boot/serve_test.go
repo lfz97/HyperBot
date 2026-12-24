@@ -218,6 +218,14 @@ func TestBuildChannelBindingsDingTalk(t *testing.T) {
 	if _, err := buildChannelBindings(bad, nil); err == nil || !strings.Contains(err.Error(), "client_secret") {
 		t.Fatalf("expected empty client_secret error, got %v", err)
 	}
+
+	missingRobot := cfg.Clone()
+	ch = missingRobot.Channels["dt-main"]
+	ch.SetOption(api.IMFieldRobotCode, "")
+	missingRobot.Channels["dt-main"] = ch
+	if _, err := buildChannelBindings(missingRobot, nil); err == nil || !strings.Contains(err.Error(), "robot_code") {
+		t.Fatalf("expected empty robot_code error, got %v", err)
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -99,8 +99,9 @@ func New(cfg Config) (*Channel, error) {
 	}
 	robotCode := strings.TrimSpace(cfg.RobotCode)
 	if robotCode == "" {
-		robotCode = clientID
-	} else if strings.ContainsAny(robotCode, " \t\r\n") {
+		return nil, fmt.Errorf("dingtalk[%s]: robot_code is required", id)
+	}
+	if strings.ContainsAny(robotCode, " \t\r\n") {
 		return nil, fmt.Errorf("dingtalk[%s]: robot_code must not contain whitespace", id)
 	}
 

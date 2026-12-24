@@ -641,17 +641,26 @@ func TestDingTalkIMChannelConfigAndCRUD(t *testing.T) {
 
 	// 非法字段拒绝
 	for _, bad := range []map[string]string{
-		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "", api.IMFieldClientSecret: "sec"},
-		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "bad id", api.IMFieldClientSecret: "sec"},
-		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "ding-1", api.IMFieldClientSecret: ""},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "", api.IMFieldClientSecret: "sec", api.IMFieldRobotCode: "robot-1"},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "bad id", api.IMFieldClientSecret: "sec", api.IMFieldRobotCode: "robot-1"},
+		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "ding-1", api.IMFieldClientSecret: "", api.IMFieldRobotCode: "robot-1"},
 		{api.IMFieldType: api.IMPlatformDingTalk, api.IMFieldEnabled: "true", api.IMFieldClientID: "ding-1", api.IMFieldClientSecret: "sec", api.IMFieldRobotCode: "bad code"},
 	} {
 		if err := store.SaveIMChannel("main", "", bad, true); err == nil {
 			t.Fatalf("expected error for invalid DingTalk fields %+v", bad)
 		}
 	}
+	if err := store.SaveIMChannel("main", "", map[string]string{
+		api.IMFieldType:         api.IMPlatformDingTalk,
+		api.IMFieldEnabled:      "true",
+		api.IMFieldClientID:     "ding-1",
+		api.IMFieldClientSecret: "sec",
+		api.IMFieldRobotCode:    "",
+	}, true); err == nil || !strings.Contains(err.Error(), "robot_code") {
+		t.Fatalf("expected missing robot_code error, got %v", err)
+	}
 
-	// 自动命名 dt-<client_id> 并保留可选 robot_code
+	// 自动命名 dt-<client_id> 并保存 robot_code
 	if err := store.SaveIMChannel("main", "", map[string]string{
 		api.IMFieldType:         api.IMPlatformDingTalk,
 		api.IMFieldEnabled:      "true",
@@ -677,6 +686,7 @@ func TestDingTalkIMChannelConfigAndCRUD(t *testing.T) {
 		api.IMFieldEnabled:      "true",
 		api.IMFieldClientID:     "ding-100",
 		api.IMFieldClientSecret: "other-sec",
+		api.IMFieldRobotCode:    "robot-dup",
 	}, true); err == nil || !strings.Contains(err.Error(), "dt-ding-100") {
 		t.Fatalf("duplicate dingtalk client_id err = %v", err)
 	}

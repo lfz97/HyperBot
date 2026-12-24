@@ -35,6 +35,7 @@
         "enabled": true,
         "client_id": "dingxxxx",
         "client_secret": "${DINGTALK_CLIENT_SECRET}",
+        "robot_code": "dingxxxx",
         "allow_users": ["YOUR_STAFF_ID"]
       }
     },
@@ -88,7 +89,7 @@
 1. 创建**企业内部应用**，在「凭证与基本信息」获取 `Client ID`（AppKey）与 `Client Secret`（AppSecret）；
 2. 添加**机器人**能力，消息接收模式选择 **Stream 模式**；
 3. 开通机器人发消息权限（`qyapi_robot_sendmsg`，用于主动推送、定时任务和附件发送）；
-4. **发布应用版本**后，在 `HyperBot init` 或 TUI `/im` 中填写 `client_id` / `client_secret`（`robot_code` 可留空，默认复用 `client_id`）。
+4. **发布应用版本**后，在 `HyperBot init` 或 TUI `/im` 中填写必填项 `client_id` / `client_secret` / `robot_code`。
 
 ---
 

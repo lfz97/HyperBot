@@ -125,6 +125,7 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 		ID:           "dingtalk:ding-test",
 		ClientID:     "ding-test",
 		ClientSecret: "super-secret-xyz",
+		RobotCode:    "robot-test",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
 	})
@@ -303,6 +304,9 @@ func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 		case "/v1.0/robot/messageFiles/download":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["robotCode"] != "robot-1" {
+				t.Errorf("messageFiles/download robotCode = %q, want robot-1", body["robotCode"])
+			}
 			if body["downloadCode"] == "bad-404" {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(map[string]any{"code": "NotFound", "message": "expired"})
@@ -322,6 +326,7 @@ func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 		ID:           "dingtalk:ding-1",
 		ClientID:     "ding-1",
 		ClientSecret: "sec-12345",
+		RobotCode:    "robot-1",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
 		Now:          func() time.Time { return now },
@@ -408,6 +413,16 @@ func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 	if len(oToCalls) != 4 {
 		t.Fatalf("oToCalls = %d, want 4 (fallback text + rejected image + fallback file + pdf file)", len(oToCalls))
 	}
+	for i, call := range groupCalls {
+		if call["robotCode"] != "robot-1" {
+			t.Fatalf("groupCalls[%d].robotCode = %v, want robot-1", i, call["robotCode"])
+		}
+	}
+	for i, call := range oToCalls {
+		if call["robotCode"] != "robot-1" {
+			t.Fatalf("oToCalls[%d].robotCode = %v, want robot-1", i, call["robotCode"])
+		}
+	}
 }
 
 func TestStartFatalAuthAndRedaction(t *testing.T) {
@@ -424,6 +439,7 @@ func TestStartFatalAuthAndRedaction(t *testing.T) {
 		ID:           "dingtalk:d1",
 		ClientID:     "d1",
 		ClientSecret: "very-secret-token",
+		RobotCode:    "robot-1",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
 	})
@@ -436,5 +452,29 @@ func TestStartFatalAuthAndRedaction(t *testing.T) {
 	}
 	if strings.Contains(startErr.Error(), "very-secret-token") {
 		t.Fatalf("client_secret leaked in error: %v", startErr)
+	}
+}
+
+func TestNewValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		robotCode string
+		wantErr   string
+	}{
+		{name: "empty robot_code", robotCode: "", wantErr: "robot_code"},
+		{name: "blank robot_code", robotCode: "   ", wantErr: "robot_code"},
+		{name: "whitespace robot_code", robotCode: "bad code", wantErr: "robot_code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Config{
+				ID:           "dingtalk:d1",
+				ClientID:     "d1",
+				ClientSecret: "sec-1",
+				RobotCode:    tc.robotCode,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("New() err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }

@@ -308,9 +308,9 @@ func defaultTestDingTalkIMTypeSpec() api.IMTypeSpec {
 			{
 				Key:         api.IMFieldRobotCode,
 				Label:       "Robot Code",
-				Placeholder: "optional (default: Client ID)",
-				Prompt:      "Robot Code (optional, default: Client ID)",
-				Required:    false,
+				Placeholder: "dingxxxx (from Robot settings)",
+				Prompt:      "DingTalk Robot Code",
+				Required:    true,
 			},
 			{
 				Key:         api.IMFieldAllowUsers,

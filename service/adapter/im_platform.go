@@ -351,9 +351,9 @@ func init() {
 			{
 				Key:         api.IMFieldRobotCode,
 				Label:       "Robot Code",
-				Placeholder: "optional (default: Client ID)",
-				Prompt:      "Robot Code (optional, default: Client ID)",
-				Required:    false,
+				Placeholder: "dingxxxx (from Robot settings)",
+				Prompt:      "DingTalk Robot Code",
+				Required:    true,
 			},
 		},
 		AllowUsersPlaceholder: "staff_id1, staff_id2 (empty=reply staff_id, *=all)",
@@ -373,6 +373,9 @@ func init() {
 				}
 				if clientSecret == "" {
 					return fmt.Errorf("client_secret is required")
+				}
+				if robotCode == "" {
+					return fmt.Errorf("robot_code is required")
 				}
 			}
 			return nil

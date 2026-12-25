@@ -61,7 +61,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
     `grep "Pre-LLM context compaction result" <config_dir>/logs/agents/<agent-id>.log`
     (`success`, `no_update`, `summary_error`, `rebuild_unavailable`, `persistence_error`, `post_count_error`).
   - `<config_dir>/logs/daemon.log` — Daemon HTTP/SSE control plane, Gateway reload / `agent_ignored` warnings, Langfuse telemetry, and global MCP logs.
-  - `<config_dir>/logs/adapter.log` — IM adapter (QQ / Telegram) inbound/outbound, allowlist hot-reload, attachment downloads, and Scheduler execution/skip/error logs.
+  - `<config_dir>/logs/adapter.log` — IM adapter (QQ / Telegram / DingTalk) inbound/outbound, allowlist hot-reload, attachment downloads, and Scheduler execution/skip/error logs.
   - `<config_dir>/logs/tui.log` — TUI client attach/detach and SSE reconnect logs.
   - If an MCP call times out, narrow the query or raise its per-call `timeout` (seconds; `<= 0` defaults to `120`) via `mcp_upsert` and ask the user to run `/reload`.
 - **Cross-platform OS service CLI** (for answering deployment questions):
@@ -74,3 +74,4 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns, or choose `+ Add agent` in the picker to create and switch to a new agent.
   - `/resume` / `/resume all` — switch/restore sessions (`Tab` toggles current vs. all workspaces).
   - `/new` (new session; rejected while a turn is running), `/clear` (clear screen only), `/goal <objective>` (goal mode), `/exit` (quit).
+- **IM slash commands** (in QQ / Telegram / DingTalk chats): `/new` (rotate to a fresh session while keeping long-term memory and automatically migrating scheduled tasks bound to the current session), `/stop` (interrupt active turn and clear queued messages), `/goal <objective>`, `/reload`, `/help`.

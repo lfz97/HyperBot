@@ -82,6 +82,8 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"/agent",
 		"+ Add agent",
 		"/resume",
+		"DingTalk",
+		"/stop",
 	}
 	for _, token := range required {
 		if !strings.Contains(sk.Body, token) {

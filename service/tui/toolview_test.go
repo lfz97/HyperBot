@@ -405,3 +405,28 @@ func TestToolViewTruncationNotMidEscape(t *testing.T) {
 		t.Errorf("escape fragment in truncated display:\n%s", flat)
 	}
 }
+
+func TestResultPartsPermissionDeniedFallback(t *testing.T) {
+	r := testRenderer(
+		ToolMapper{Name: "write_file", In: []string{"Path"}, Out: []string{"BytesWritten"}},
+		ToolMapper{Name: "silent_tool", In: []string{}, Out: []string{}},
+	)
+
+	deniedJSON := `{"status":"denied","tool":"write_file","reason":"gateway.json is human-managed"}`
+	rows, blocks, _ := r.resultParts("write_file", deniedJSON)
+	if len(blocks) != 0 || len(rows) != 2 {
+		t.Fatalf("write_file denied rows=%#v blocks=%#v, want 2 rows (status, reason)", rows, blocks)
+	}
+	if rows[0].key != "status" || rows[0].val != "denied" {
+		t.Errorf("row0 = %#v, want status=denied", rows[0])
+	}
+	if rows[1].key != "reason" || rows[1].val != "gateway.json is human-managed" {
+		t.Errorf("row1 = %#v, want reason=gateway.json is human-managed", rows[1])
+	}
+
+	// Explicit empty Out slice keeps suppressing all fields.
+	silentRows, silentBlocks, _ := r.resultParts("silent_tool", deniedJSON)
+	if len(silentRows) != 0 || len(silentBlocks) != 0 {
+		t.Fatalf("silent_tool with Out:[]string{} must stay empty, got rows=%#v blocks=%#v", silentRows, silentBlocks)
+	}
+}

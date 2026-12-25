@@ -74,6 +74,7 @@ type runtimeState struct {
 	workerExtraPrompt string
 	hostTools         []tool.Tool
 	toolFilter        tool.FilterFunc
+	toolGuard         ToolGuard
 	borrowedTools     toolsets.AgentTools
 
 	skillRepo       skill.Repository
@@ -119,6 +120,13 @@ func WithHostTools(tools ...tool.Tool) Option {
 func WithToolFilter(filter tool.FilterFunc) Option {
 	return func(e *Engine) {
 		e.runtime.toolFilter = filter
+	}
+}
+
+// WithToolGuard 注入 BeforeTool 阶段的工具调用守卫，同时挂载到主 agent 与 Worker。
+func WithToolGuard(guard ToolGuard) Option {
+	return func(e *Engine) {
+		e.runtime.toolGuard = guard
 	}
 }
 

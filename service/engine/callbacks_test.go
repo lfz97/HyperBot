@@ -13,9 +13,13 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
 
+	"trpc.group/trpc-go/trpc-agent-go/agent"
+	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -205,5 +209,166 @@ func TestIsViewMarkerIgnoresOrdinaryUserText(t *testing.T) {
 	}
 	if !IsViewMarker("  " + ViewMarkerPrefix + "1 image") {
 		t.Fatal("marker with leading spaces must be recognized")
+	}
+}
+
+type stubToolGuard struct {
+	blockedPath string
+	reason      string
+}
+
+func (s stubToolGuard) CheckTool(_ string, args *tool.BeforeToolArgs) (string, bool) {
+	if args == nil || args.ToolName != functions.WriteFileToolName {
+		return "", false
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(args.Arguments, &payload); err != nil {
+		return "", false
+	}
+	if payload["Path"] == s.blockedPath {
+		return s.reason, true
+	}
+	return "", false
+}
+
+type toolGuardScriptedModel struct {
+	calls []model.ToolCall
+	step  int
+}
+
+func (m *toolGuardScriptedModel) Info() model.Info {
+	return model.Info{Name: "test-model", ContextWindow: 128000}
+}
+
+func (m *toolGuardScriptedModel) GenerateContent(_ context.Context, _ *model.Request) (<-chan *model.Response, error) {
+	ch := make(chan *model.Response, 1)
+	if m.step == 0 {
+		m.step++
+		ch <- &model.Response{
+			ID:   "resp-0",
+			Done: true,
+			Choices: []model.Choice{{
+				Index: 0,
+				Message: model.Message{
+					Role:      model.RoleAssistant,
+					ToolCalls: m.calls,
+				},
+			}},
+		}
+	} else {
+		m.step++
+		ch <- &model.Response{
+			ID:   "resp-1",
+			Done: true,
+			Choices: []model.Choice{{
+				Index:   0,
+				Message: model.Message{Role: model.RoleAssistant, Content: "done"},
+			}},
+		}
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestToolGuardBeforeToolUnit(t *testing.T) {
+	eng := New(WithToolGuard(stubToolGuard{blockedPath: "/cfg/gateway.json", reason: "use /model"}))
+	res, err := eng.runtime.toolGuardBeforeTool(context.Background(), &tool.BeforeToolArgs{
+		ToolName:  functions.WriteFileToolName,
+		Arguments: []byte(`{"Path":"/cfg/gateway.json","Content":"bad"}`),
+	})
+	if err != nil {
+		t.Fatalf("unexpected error (must not abort turn): %v", err)
+	}
+	if res == nil || !res.SkipStateDelta {
+		t.Fatalf("expected non-nil BeforeToolResult with SkipStateDelta=true, got %#v", res)
+	}
+	pr, ok := res.CustomResult.(tool.PermissionResult)
+	if !ok || pr.Status != tool.PermissionResultStatusDenied || pr.Tool != functions.WriteFileToolName || pr.Reason != "use /model" {
+		t.Fatalf("unexpected CustomResult: %#v", res.CustomResult)
+	}
+
+	allowed, err := eng.runtime.toolGuardBeforeTool(context.Background(), &tool.BeforeToolArgs{
+		ToolName:  functions.WriteFileToolName,
+		Arguments: []byte(`{"Path":"/ws/ok.txt","Content":"good"}`),
+	})
+	if err != nil || allowed != nil {
+		t.Fatalf("allowed call = (%#v, %v), want (nil, nil)", allowed, err)
+	}
+}
+
+func TestToolGuardWiredForMainAndWorker(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	protected := filepath.Join(root, "gateway.json")
+	if err := os.WriteFile(protected, []byte(`{"orig":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowed := filepath.Join(ws, "ok.txt")
+
+	eng := New(WithToolGuard(stubToolGuard{blockedPath: protected, reason: "protected by guard"}))
+	eng.runtime.workspace = ws
+	modelCfg := config.Model{MaxTokens: 512, ContextWindow: 128000}
+
+	for _, tc := range []struct {
+		name string
+		opts []llmagent.Option
+	}{
+		{name: "main", opts: eng.runtime.mainCallbacksWith(modelCfg, nil)},
+		{name: "worker", opts: eng.runtime.workerCallbacksWith(modelCfg, nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(allowed); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			blockedArgs, _ := json.Marshal(map[string]any{"Path": protected, "Content": `{"corrupted":true}`})
+			allowedArgs, _ := json.Marshal(map[string]any{"Path": allowed, "Content": "ok-" + tc.name})
+			mdl := &toolGuardScriptedModel{
+				calls: []model.ToolCall{
+					{Type: "function", ID: "call-blocked", Function: model.FunctionDefinitionParam{Name: functions.WriteFileToolName, Arguments: blockedArgs}},
+					{Type: "function", ID: "call-allowed", Function: model.FunctionDefinitionParam{Name: functions.WriteFileToolName, Arguments: allowedArgs}},
+				},
+			}
+			opts := append([]llmagent.Option{
+				llmagent.WithModel(mdl),
+				llmagent.WithTools(functions.GetFileOperationsToolsInDir(ws)),
+			}, tc.opts...)
+			ag := llmagent.New(tc.name, opts...)
+
+			inv := agent.NewInvocation(
+				agent.WithInvocationSession(&session.Session{UserID: "u", ID: "s-" + tc.name}),
+			)
+			inv.Message = model.NewUserMessage("test")
+			evCh, err := ag.Run(context.Background(), inv)
+			if err != nil {
+				t.Fatalf("ag.Run: %v", err)
+			}
+			var sawDenied bool
+			for ev := range evCh {
+				if ev == nil || ev.Response == nil {
+					continue
+				}
+				for _, ch := range ev.Response.Choices {
+					if ch.Message.Role == model.RoleTool && ch.Message.ToolID == "call-blocked" {
+						if strings.Contains(ch.Message.Content, `"status":"denied"`) && strings.Contains(ch.Message.Content, "protected by guard") {
+							sawDenied = true
+						}
+					}
+				}
+			}
+			if !sawDenied {
+				t.Fatalf("%s agent did not emit denied tool result for blocked write", tc.name)
+			}
+			gotProtected, err := os.ReadFile(protected)
+			if err != nil || string(gotProtected) != `{"orig":true}` {
+				t.Fatalf("protected file modified by %s: content=%q err=%v", tc.name, string(gotProtected), err)
+			}
+			gotAllowed, err := os.ReadFile(allowed)
+			if err != nil || string(gotAllowed) != "ok-"+tc.name {
+				t.Fatalf("allowed file not written by %s: content=%q err=%v", tc.name, string(gotAllowed), err)
+			}
+		})
 	}
 }

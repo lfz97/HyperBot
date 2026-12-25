@@ -225,18 +225,18 @@ func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textB
 		skip := codeResultFields[name] // 代码字段由代码块单独渲染，不重复出行
 		var rows []kvRow
 		var blocks []textBlock
-		for _, k := range r.orderedKeys(name, obj, false) {
+		appendField := func(k string) {
 			if skip != "" && k == skip {
-				continue
+				return
 			}
 			v, exists := obj[k]
 			if !exists || v == nil {
-				continue
+				return
 			}
 			str := stringValue(v)
 			if expanded, ok := expandJSONList(str); ok {
 				blocks = append(blocks, textBlock{text: expanded})
-				continue
+				return
 			}
 			if isMultiline(str) {
 				blocks = append(blocks, textBlock{text: str, isDiff: isDiff(str)})
@@ -244,6 +244,18 @@ func (r *toolRenderer) resultParts(name string, result string) ([]kvRow, []textB
 				s := truncateRunes(compactLine(str), argValueMaxRunes)
 				if s != "" {
 					rows = append(rows, kvRow{key: k, val: s})
+				}
+			}
+		}
+		for _, k := range r.orderedKeys(name, obj, false) {
+			appendField(k)
+		}
+		// 固定非空 Out 白名单未命中任何字段时（如 BeforeTool 拒绝返回 status/reason），兜底展示错误/拒绝信息；
+		// 显式空切片 Out: []string{} 仍保持隐藏语义。
+		if len(rows) == 0 && len(blocks) == 0 {
+			if m := r.mapper(name); m != nil && len(m.Out) > 0 {
+				for _, k := range []string{"status", "reason", "error", "Error"} {
+					appendField(k)
 				}
 			}
 		}

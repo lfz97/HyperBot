@@ -123,6 +123,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 				engine.WithHostTools(opts.HostTools...),
 				engine.WithBuiltinSkills(opts.BuiltinSkills),
 				engine.WithToolFilter(opts.ToolFilter),
+				engine.WithToolGuard(opts.ToolGuard),
 			)
 		},
 	})

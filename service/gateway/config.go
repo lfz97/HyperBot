@@ -35,6 +35,8 @@ const (
 	DefaultConfigFolder = api.DefaultConfigFolder
 	DefaultConfigFile   = "gateway.json"
 	DefaultMCPFile      = "mcp.json"
+	DefaultAdaptersFile = "adapters.json"
+	DefaultTUIFile      = "tui.json"
 	DefaultAgentsFolder = api.DefaultAgentsFolder
 	DefaultAgentFile    = "agent.json"
 	DefaultAgentID      = "main"

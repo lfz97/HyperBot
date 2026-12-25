@@ -31,6 +31,7 @@ type EngineOptions struct {
 	HostTools     []tool.Tool
 	BuiltinSkills skill.Repository
 	ToolFilter    tool.FilterFunc
+	ToolGuard     engine.ToolGuard
 	BorrowedTools toolsets.AgentTools
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/logx"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -12,6 +13,11 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
+
+// ToolGuard 定义引擎在 BeforeTool 阶段校验工具调用权限的最小契约。
+type ToolGuard interface {
+	CheckTool(workDir string, args *tool.BeforeToolArgs) (reason string, blocked bool)
+}
 
 func newTokenClampFor(modelConfig config.Model, counter model.TokenCounter) *TokenClampConfig {
 	return &TokenClampConfig{
@@ -26,13 +32,35 @@ func (r *runtimeState) mainCallbacksWith(modelConfig config.Model, counter model
 	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(r.mainModelCallbacksWith(modelConfig, counter)),
 	}
-	// 所有 AfterTool 回调必须注册在同一次 WithToolCallbacks 里（整体覆盖语义）。
+	// 所有 BeforeTool/AfterTool 回调必须注册在同一次 WithToolCallbacks 里（整体覆盖语义）。
 	toolCallbacks := tool.NewCallbacks().RegisterAfterTool(r.todoSnapshotAfterTool)
+	if r.toolGuard != nil {
+		toolCallbacks.RegisterBeforeTool(r.toolGuardBeforeTool)
+	}
 	if modelConfig.Vision {
 		toolCallbacks.RegisterAfterTool(viewSteerAfterTool(r.enqueueViewImage))
 	}
 	opts = append(opts, llmagent.WithToolCallbacks(toolCallbacks))
 	return opts
+}
+
+// toolGuardBeforeTool 在工具执行前调用注入的 ToolGuard；拦截时通过 CustomResult 短路，
+// 避免直接返回 error 触发框架 toolAdmissionError 而中止整轮 turn。
+func (r *runtimeState) toolGuardBeforeTool(
+	_ context.Context,
+	args *tool.BeforeToolArgs,
+) (*tool.BeforeToolResult, error) {
+	if r.toolGuard == nil || args == nil {
+		return nil, nil
+	}
+	if reason, blocked := r.toolGuard.CheckTool(r.workspace, args); blocked {
+		logx.Agent(r.agentID).Warnf("tool guard blocked tool=%s: %s", args.ToolName, reason)
+		return &tool.BeforeToolResult{
+			CustomResult:   tool.PermissionResultFor(args.ToolName, tool.DenyPermission(reason)),
+			SkipStateDelta: true,
+		}, nil
+	}
+	return nil, nil
 }
 
 // todoSnapshotAfterTool 在 todo_write 成功后读取 invocation 的内存 session
@@ -92,11 +120,11 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter 
 	)
 }
 
-// workerCallbacksWith 构建 Worker 的全量框架回调，仅注入基础状态栏与 max_tokens 钳制。
+// workerCallbacksWith 构建 Worker 的全量框架回调：注入基础状态栏、max_tokens 钳制与 ToolGuard（若已配置）。
 func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter model.TokenCounter) []llmagent.Option {
 	clamp := newTokenClampFor(modelConfig, counter)
 	workspace := r.workspace
-	return []llmagent.Option{
+	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
 				// 标记 Worker 子会话以便 /resume 在 ListSessions 中剔除
@@ -113,6 +141,12 @@ func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter mod
 			},
 		)),
 	}
+	if r.toolGuard != nil {
+		opts = append(opts, llmagent.WithToolCallbacks(
+			tool.NewCallbacks().RegisterBeforeTool(r.toolGuardBeforeTool),
+		))
+	}
+	return opts
 }
 
 func scopeFromInv(inv *agent.Invocation) EventScope {

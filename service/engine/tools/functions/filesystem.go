@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	listDirToolName  string = "list_dir"
-	makeDirToolName  string = "make_dir"
-	copyPathToolName string = "copy_path"
-	movePathToolName string = "move_path"
-	globToolName     string = "glob"
+	ListDirToolName  string = "list_dir"
+	MakeDirToolName  string = "make_dir"
+	CopyPathToolName string = "copy_path"
+	MovePathToolName string = "move_path"
+	GlobToolName     string = "glob"
 )
 
 type fileInfo struct {
@@ -297,35 +297,35 @@ func GetFileSystemToolsInDir(workDir string) []tool.Tool {
 		func(ctx context.Context, req listDirRequest) (map[string]string, error) {
 			return listDirInDir(ctx, workDir, req)
 		},
-		function.WithName(listDirToolName),
+		function.WithName(ListDirToolName),
 		function.WithDescription("List the files and subdirectories in the specified directory."),
 	)
 	makeDirTool := function.NewFunctionTool(
 		func(ctx context.Context, req makeDirRequest) (map[string]string, error) {
 			return makeDirInDir(ctx, workDir, req)
 		},
-		function.WithName(makeDirToolName),
+		function.WithName(MakeDirToolName),
 		function.WithDescription("Create a directory, optionally creating parent directories recursively."),
 	)
 	copyPathTool := function.NewFunctionTool(
 		func(ctx context.Context, req copyPathRequest) (map[string]string, error) {
 			return copyPathInDir(ctx, workDir, req)
 		},
-		function.WithName(copyPathToolName),
+		function.WithName(CopyPathToolName),
 		function.WithDescription("Copy a file or directory, including across devices."),
 	)
 	movePathTool := function.NewFunctionTool(
 		func(ctx context.Context, req movePathRequest) (map[string]string, error) {
 			return movePathInDir(ctx, workDir, req)
 		},
-		function.WithName(movePathToolName),
+		function.WithName(MovePathToolName),
 		function.WithDescription("Move or rename a file or directory, including across devices."),
 	)
 	globTool := function.NewFunctionTool(
 		func(ctx context.Context, req globRequest) (map[string]string, error) {
 			return globInDir(ctx, workDir, req)
 		},
-		function.WithName(globToolName),
+		function.WithName(GlobToolName),
 		function.WithDescription("Search for file names by regular expression, with a configurable root directory and search depth."),
 	)
 	return []tool.Tool{listDirTool, makeDirTool, copyPathTool, movePathTool, globTool}

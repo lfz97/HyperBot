@@ -107,6 +107,7 @@ func (g *Gateway) newEngine(agentID string, leased toolsets.AgentTools) Engine {
 		HostTools:     tools,
 		BuiltinSkills: hostBuiltinSkills,
 		ToolFilter:    g.outboundToolFilter(agentID),
+		ToolGuard:     g.toolGuard(agentID),
 		BorrowedTools: leased,
 	})
 }
@@ -120,6 +121,7 @@ func New(opts Options) *Gateway {
 				engine.WithHostTools(eo.HostTools...),
 				engine.WithBuiltinSkills(eo.BuiltinSkills),
 				engine.WithToolFilter(eo.ToolFilter),
+				engine.WithToolGuard(eo.ToolGuard),
 				engine.WithBorrowedTools(eo.BorrowedTools),
 			)
 		}

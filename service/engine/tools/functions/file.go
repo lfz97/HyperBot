@@ -187,13 +187,13 @@ func diffFilesInDir(_ context.Context, workDir string, req diffFilesRequest) (ma
 }
 
 const (
-	writeFileToolName  string = "write_file"
-	readFileToolName   string = "read_file"
-	editFileToolName   string = "edit_file"
-	grepToolName       string = "grep"
-	deleteFileToolName string = "delete_file"
-	fileStatToolName   string = "file_stat"
-	diffFilesToolName  string = "diff_files"
+	WriteFileToolName  string = "write_file"
+	ReadFileToolName   string = "read_file"
+	EditFileToolName   string = "edit_file"
+	GrepToolName       string = "grep"
+	DeleteFileToolName string = "delete_file"
+	FileStatToolName   string = "file_stat"
+	DiffFilesToolName  string = "diff_files"
 )
 
 // GetFileOperationsTools 返回默认工作目录下的文件操作工具列表。
@@ -207,49 +207,49 @@ func GetFileOperationsToolsInDir(workDir string) []tool.Tool {
 		func(ctx context.Context, req writeFileRequest) (map[string]string, error) {
 			return writeFileInDir(ctx, workDir, req)
 		},
-		function.WithName(writeFileToolName),
+		function.WithName(WriteFileToolName),
 		function.WithDescription("Write content to the specified file. The file is created if it does not exist and overwritten if it does."),
 	)
 	readFileTool := function.NewFunctionTool(
 		func(ctx context.Context, req readFileRequest) (map[string]string, error) {
 			return readFileInDir(ctx, workDir, req)
 		},
-		function.WithName(readFileToolName),
+		function.WithName(ReadFileToolName),
 		function.WithDescription("Read content from the specified file. Supports two modes: (1) line-range mode (default, or with 1-based StartLine and optional Limit), returning line-numbered Content and NextLine; (2) byte-pagination mode (with Offset/Bytes, e.g. for reading large command output tails), returning raw Content and NextOffset. Both modes enforce the 64KB inline JSON budget."),
 	)
 	editFileTool := function.NewFunctionTool(
 		func(ctx context.Context, req editFileRequest) (map[string]string, error) {
 			return editFileInDir(ctx, workDir, req)
 		},
-		function.WithName(editFileToolName),
+		function.WithName(EditFileToolName),
 		function.WithDescription("Edit the specified file by replacing old content with new content. By default only a unique match may be replaced (multiple matches return an error); set `ReplaceAll` to true to replace every occurrence."),
 	)
 	grepTool := function.NewFunctionTool(
 		func(ctx context.Context, req grepRequest) (map[string]string, error) {
 			return grepInDir(ctx, workDir, req)
 		},
-		function.WithName(grepToolName),
+		function.WithName(GrepToolName),
 		function.WithDescription("Search the specified file with a regular expression and return the line numbers and full matching lines (overly long lines are truncated around the match with '…'). Uses Go RE2 syntax: lookahead, lookbehind and backreference are not supported. `.` does not match newlines by default; use `(?s)` to match across lines. `^` and `$` match the start and end of the whole text by default; use `(?m)` to match line starts and ends. The result is capped at the inline budget: when truncated, `Truncated` is true and `TotalMatches` reports the total count."),
 	)
 	deleteFileTool := function.NewFunctionTool(
 		func(ctx context.Context, req deleteFileRequest) (map[string]string, error) {
 			return deleteFileInDir(ctx, workDir, req)
 		},
-		function.WithName(deleteFileToolName),
+		function.WithName(DeleteFileToolName),
 		function.WithDescription("Delete the specified file or directory. Directories are removed recursively, so use this with caution."),
 	)
 	fileStatTool := function.NewFunctionTool(
 		func(ctx context.Context, req fileStatRequest) (map[string]string, error) {
 			return fileStatInDir(ctx, workDir, req)
 		},
-		function.WithName(fileStatToolName),
+		function.WithName(FileStatToolName),
 		function.WithDescription("Get information about the specified file or directory, including name, size, whether it is a directory, permission mode and modification time."),
 	)
 	diffFilesTool := function.NewFunctionTool(
 		func(ctx context.Context, req diffFilesRequest) (map[string]string, error) {
 			return diffFilesInDir(ctx, workDir, req)
 		},
-		function.WithName(diffFilesToolName),
+		function.WithName(DiffFilesToolName),
 		function.WithDescription("Compare two files and return the differences in unified diff format."),
 	)
 	return []tool.Tool{writeFileTool, readFileTool, editFileTool, grepTool, deleteFileTool, fileStatTool, diffFilesTool}

@@ -9,16 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/adapter"
-	"HyperBot/service/adapter/httpapi"
-	"HyperBot/service/adapter/im"
-	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 	"HyperBot/service/observability"
-	"HyperBot/service/tui"
 
 	"go.uber.org/zap"
 	"trpc.group/trpc-go/trpc-agent-go/agent"
@@ -28,7 +23,7 @@ import (
 
 const (
 	// EnvHomeDir 允许通过环境变量覆盖默认的 ~/.hyperbot/ 根目录。
-	EnvHomeDir = "HYPERBOT_HOME"
+	EnvHomeDir = layout.EnvHomeDir
 	// EnvLogLevel 允许通过环境变量覆盖默认日志级别（debug/info/warn/error）。
 	EnvLogLevel = "HYPERBOT_LOG_LEVEL"
 	// EnvAddr 允许通过环境变量覆盖 HTTP/SSE 监听地址。
@@ -50,6 +45,7 @@ type ProcessEnv struct {
 	WorkDir            string
 	ExeDir             string
 	HomeDir            string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	Layout             layout.Home
 	GatewayConfigPath  string // <HomeDir>/gateway.json
 	MCPConfigPath      string // <HomeDir>/mcp.json
 	AdaptersConfigPath string // <HomeDir>/adapters.json
@@ -107,7 +103,7 @@ func ResolveHomeDirWith(override string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve user home directory: %w", err)
 	}
-	return filepath.Join(home, api.DefaultConfigFolder), nil
+	return layout.DefaultHome(home).Dir(), nil
 }
 
 // PrepareProcessEnv 按 Daemon 模式初始化 ~/.hyperbot（或 HYPERBOT_HOME）目录结构并重定向进程日志。
@@ -132,7 +128,9 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	if err != nil {
 		return nil, err
 	}
-	env.HomeDir = homeDir
+	home := layout.NewHome(homeDir)
+	env.Layout = home
+	env.HomeDir = home.Dir()
 
 	if exePath, err := os.Executable(); err == nil {
 		env.ExeDir = filepath.Dir(exePath)
@@ -143,17 +141,17 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 		env.WorkDir = env.HomeDir
 	}
 
-	env.GatewayConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
-	env.MCPConfigPath = filepath.Join(env.HomeDir, gateway.DefaultMCPFile)
-	env.AdaptersConfigPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
-	env.TUIConfigPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
-	env.SkillsDir = filepath.Join(env.HomeDir, api.DefaultSkillsFolder)
-	env.StateDir = filepath.Join(env.HomeDir, api.DefaultStateFolder)
-	env.DaemonInfoPath = filepath.Join(env.StateDir, httpapi.DefaultDaemonFile)
-	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
-	env.SchedulesPath = filepath.Join(env.StateDir, scheduler.DefaultSchedulesFile)
-	env.CacheDir = filepath.Join(env.HomeDir, api.DefaultCacheFolder)
-	env.LogsDir = filepath.Join(env.HomeDir, api.DefaultLogsFolder)
+	env.GatewayConfigPath = home.GatewayConfig()
+	env.MCPConfigPath = home.MCPConfig()
+	env.AdaptersConfigPath = home.AdaptersConfig()
+	env.TUIConfigPath = home.TUIConfig()
+	env.SkillsDir = home.SkillsDir()
+	env.StateDir = home.StateDir()
+	env.DaemonInfoPath = home.DaemonState()
+	env.IMBindingsPath = home.IMBindings()
+	env.SchedulesPath = home.Schedules()
+	env.CacheDir = home.CacheDir()
+	env.LogsDir = home.LogsDir()
 
 	if _, err := os.Stat(env.HomeDir); err != nil {
 		if !os.IsNotExist(err) {
@@ -228,7 +226,7 @@ func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
 func (e *ProcessEnv) redirectFrameworkLogWithLevel(mode logx.Mode, level string) {
 	logsDir := strings.TrimSpace(e.LogsDir)
 	if logsDir == "" && strings.TrimSpace(e.HomeDir) != "" {
-		logsDir = filepath.Join(e.HomeDir, api.DefaultLogsFolder)
+		logsDir = layout.NewHome(e.HomeDir).LogsDir()
 		e.LogsDir = logsDir
 	}
 	level = strings.TrimSpace(level)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 )
 
 type submittedCall struct {
@@ -90,7 +91,7 @@ func intPtr(i int) *int       { return &i }
 
 func TestStoreCRUDValidationAndPersistence(t *testing.T) {
 	baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), DefaultSchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
 	port := newFakePort("main", "ops")
 
 	mgr, err := NewManager(Options{
@@ -227,7 +228,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	storePath := filepath.Join(t.TempDir(), DefaultSchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
 	port := newFakePort("main")
 	mgr, err := NewManager(Options{
 		Port:            port,
@@ -378,7 +379,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 
 func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), DefaultSchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
 	target := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s1"}
 
 	// 预先落盘：1 个离线 2h 的 one_off（应补发）、1 个离线 30h 的 one_off（应标 expired）、1 个离线 cron（应跳到未来下一拍）
@@ -462,7 +463,7 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 
 func TestRebindSessionAndLiveTarget(t *testing.T) {
 	baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), DefaultSchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
 	port := newFakePort("main", "ops")
 	mgr, err := NewManager(Options{
 		Port:      port,

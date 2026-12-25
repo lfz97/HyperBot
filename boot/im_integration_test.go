@@ -24,6 +24,7 @@ import (
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -119,10 +120,10 @@ func newIntegrationGateway(
 ) (*gateway.Gateway, *adapter.ConfigStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
-	homeDir := filepath.Join(root, api.DefaultConfigFolder)
-	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	adaptersPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
-	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
+	homeDir := filepath.Join(root, layout.HomeFolder)
+	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	adaptersPath := filepath.Join(homeDir, layout.AdaptersConfigFile)
+	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +160,12 @@ func newIntegrationGateway(
 		"main": {Name: "MainBot", Model: gateway.DefaultModelPreset},
 		"ops":  {Name: "OpsBot", Model: gateway.DefaultModelPreset},
 	} {
-		dir := filepath.Join(homeDir, api.DefaultAgentsFolder, id)
+		dir := filepath.Join(homeDir, layout.AgentsFolder, id)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		agBytes, _ := json.MarshalIndent(ag, "", "  ")
-		if err := os.WriteFile(filepath.Join(dir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -200,7 +201,7 @@ func newIntegrationGateway(
 		HasAgent:   gw.HasAgent,
 		OnNotice:   gw.PublishNotice,
 	})
-	return gw, adapterStore, adaptersPath, filepath.Join(outDir, im.DefaultInboxFolder), seenTools, seenFilters
+	return gw, adapterStore, adaptersPath, filepath.Join(outDir, layout.IMInboxFolder), seenTools, seenFilters
 }
 
 type fakeIMChannel struct {
@@ -1057,7 +1058,7 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	schedPath := filepath.Join(t.TempDir(), scheduler.DefaultSchedulesFile)
+	schedPath := filepath.Join(t.TempDir(), layout.SchedulesFile)
 	schedMgr, err := scheduler.NewManager(scheduler.Options{
 		Port:            gw,
 		StorePath:       schedPath,

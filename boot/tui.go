@@ -9,12 +9,13 @@ import (
 
 	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 	"HyperBot/service/tui"
 )
 
 func discoverHealthyDaemon(stateDir string, hc *http.Client) (httpapi.DaemonInfo, error) {
-	daemonPath := filepath.Join(stateDir, httpapi.DefaultDaemonFile)
+	daemonPath := filepath.Join(stateDir, layout.DaemonStateFile)
 	info, err := httpapi.ReadDaemonInfo(daemonPath)
 	if err != nil {
 		return httpapi.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
@@ -37,7 +38,7 @@ func TUI(opts EnvOptions) error {
 	if err != nil {
 		return err
 	}
-	info, err := discoverHealthyDaemon(filepath.Join(homeDir, api.DefaultStateFolder), nil)
+	info, err := discoverHealthyDaemon(layout.NewHome(homeDir).StateDir(), nil)
 	if err != nil {
 		return err
 	}

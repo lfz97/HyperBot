@@ -3,21 +3,17 @@ package logx
 import (
 	"bytes"
 	"io"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"HyperBot/service/layout"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
 
 const (
-	DaemonLogFile  = "daemon.log"
-	AdapterLogFile = "adapter.log"
-	TUILogFile     = "tui.log"
-	AgentsDirName  = "agents"
-
 	ComponentDaemon    = "daemon"
 	ComponentGateway   = "gateway"
 	ComponentAdapter   = "adapter"
@@ -103,15 +99,12 @@ func NewManager(opts Options) *Manager {
 	if mode != ModeTUI {
 		mode = ModeDaemon
 	}
-	logsDir := strings.TrimSpace(opts.LogsDir)
-	primaryName := DaemonLogFile
+	logs := layout.NewLogsDir(opts.LogsDir)
+	primaryPath := logs.Daemon()
 	if mode == ModeTUI {
-		primaryName = TUILogFile
+		primaryPath = logs.TUI()
 	}
-	primaryPath := ""
-	if logsDir != "" {
-		primaryPath = filepath.Join(logsDir, primaryName)
-	}
+	logsDir := logs.Dir()
 
 	level := ParseLevel(opts.Level)
 	m := &Manager{
@@ -208,7 +201,7 @@ func (m *Manager) AdapterPath() string {
 	if m == nil || m.logsDir == "" || m.mode != ModeDaemon {
 		return ""
 	}
-	return filepath.Join(m.logsDir, AdapterLogFile)
+	return layout.NewLogsDir(m.logsDir).Adapter()
 }
 
 // AgentPath 返回指定 Agent 的独立日志文件路径（仅 Daemon 模式有效）。
@@ -216,7 +209,7 @@ func (m *Manager) AgentPath(agentID string) string {
 	if m == nil || m.logsDir == "" || m.mode != ModeDaemon {
 		return ""
 	}
-	return filepath.Join(m.logsDir, AgentsDirName, SanitizeAgentLogName(agentID)+".log")
+	return layout.NewLogsDir(m.logsDir).Agent(SanitizeAgentLogName(agentID))
 }
 
 // Daemon 返回 Daemon HTTP/SSE 控制面 logger。
@@ -296,7 +289,7 @@ func (m *Manager) Adapter() *zap.SugaredLogger {
 	}
 	sink := m.primarySink
 	if m.logsDir != "" && m.openErr == nil {
-		if rw, err := NewRotatingWriter(filepath.Join(m.logsDir, AdapterLogFile), m.rotate); err == nil {
+		if rw, err := NewRotatingWriter(layout.NewLogsDir(m.logsDir).Adapter(), m.rotate); err == nil {
 			m.adapterWriter = rw
 			sink = rw
 		} else {
@@ -361,7 +354,7 @@ func (m *Manager) agentEntry(agentID string) *agentLogEntry {
 	sink := m.primarySink
 	var rw *RotatingWriter
 	if m.logsDir != "" && m.openErr == nil {
-		path := filepath.Join(m.logsDir, AgentsDirName, safeName+".log")
+		path := layout.NewLogsDir(m.logsDir).Agent(safeName)
 		var err error
 		rw, err = NewRotatingWriter(path, m.rotate)
 		if err == nil {

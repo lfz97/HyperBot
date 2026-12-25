@@ -14,6 +14,7 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -192,7 +193,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 	bindingsPath := strings.TrimSpace(opts.BindingsPath)
 	if bindingsPath == "" && rawInboxDir != "" {
-		bindingsPath = filepath.Join(rawInboxDir, DefaultBindingsFile)
+		bindingsPath = filepath.Join(rawInboxDir, layout.IMBindingsFile)
 	}
 	httpClient := opts.HTTPClient
 	if httpClient == nil {

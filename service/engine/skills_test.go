@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -196,9 +197,9 @@ func skillEnumHas(tl tool.Tool, want string) bool {
 
 func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
-	skillsDir := filepath.Join(cfgDir, "skills")
-	dataDir := filepath.Join(cfgDir, "agents", "main")
+	cfgDir := layout.DefaultHome(root).Dir()
+	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

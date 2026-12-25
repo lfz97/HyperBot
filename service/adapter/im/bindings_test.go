@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 )
 
 func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), "adapters.json")
+	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -181,8 +182,8 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 
 func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), "adapters.json")
+	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -396,8 +397,8 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 
 func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), "adapters.json")
+	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

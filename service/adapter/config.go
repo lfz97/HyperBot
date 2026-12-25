@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	// DefaultConfigFile 是所有外围接入适配器（HTTP/SSE 控制面、IM 渠道等）的统一配置文件名（位于 <HYPERBOT_HOME>/adapters.json）。
-	DefaultConfigFile = "adapters.json"
 	// DefaultHTTPAddr 是 Gin HTTP/SSE 控制面适配器的默认监听地址。
 	DefaultHTTPAddr = "127.0.0.1:18789"
 )

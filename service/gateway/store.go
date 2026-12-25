@@ -12,6 +12,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/fsutil"
+	"HyperBot/service/layout"
 )
 
 // ConfigStore 负责 gateway.json 与 agents/<id>/agent.json 包的加载、校验与原子写回。
@@ -34,7 +35,7 @@ func (s *ConfigStore) homeDir() string {
 // NewConfigStore 构造基于 gateway.json 与 agents/ 目录的配置存储。
 func NewConfigStore(opts StoreOptions) *ConfigStore {
 	if opts.ConfigPath == "" && opts.HomeDir != "" {
-		opts.ConfigPath = filepath.Join(opts.HomeDir, DefaultConfigFile)
+		opts.ConfigPath = layout.NewHome(opts.HomeDir).GatewayConfig()
 	}
 	if opts.HomeDir == "" && opts.ConfigPath != "" {
 		opts.HomeDir = filepath.Dir(opts.ConfigPath)
@@ -187,7 +188,7 @@ func (s *ConfigStore) readDiskForReload(accept func(*GatewayConfig) error) (disk
 		return diskReloadState{}, err
 	}
 	if len(cfg.Agents) == 0 {
-		return diskReloadState{}, fmt.Errorf("no valid agents found in %s", filepath.Join(s.homeDir(), DefaultAgentsFolder))
+		return diskReloadState{}, fmt.Errorf("no valid agents found in %s", layout.NewHome(s.homeDir()).AgentsDir())
 	}
 	if accept != nil {
 		if err := accept(cfg); err != nil {
@@ -321,12 +322,12 @@ func (s *ConfigStore) saveModelPresetWithBind(preset string, fields map[string]s
 		if err := api.ValidateAgentID(bindAgentID); err != nil {
 			return nil, err
 		}
-		ag, err := loadAgentManifest(agentManifestPath(homeDir, bindAgentID))
+		ag, err := loadAgentManifest(layout.NewHome(homeDir).Agent(bindAgentID).Config())
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("agent %q not found", bindAgentID)
 			}
-			return nil, fmt.Errorf("agent %q load %s: %w", bindAgentID, DefaultAgentFile, err)
+			return nil, fmt.Errorf("agent %q load %s: %w", bindAgentID, layout.AgentConfigFile, err)
 		}
 		ag.Model = preset
 		NormalizeAgentConfig(&ag)
@@ -378,7 +379,8 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		return nil, err
 	}
 	homeDir := s.homeDir()
-	manifestPath := agentManifestPath(homeDir, agentID)
+	agentLayout := layout.NewHome(homeDir).Agent(agentID)
+	manifestPath := agentLayout.Config()
 	if _, err := os.Stat(manifestPath); err == nil {
 		return nil, fmt.Errorf("agent %q already exists; pick a different id (agents cannot be overwritten or deleted)", agentID)
 	} else if !os.IsNotExist(err) {
@@ -397,7 +399,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		return nil, err
 	}
 
-	dir := agentDataDir(homeDir, agentID)
+	dir := agentLayout.Dir()
 	_, dirStatErr := os.Stat(dir)
 	dirExisted := dirStatErr == nil
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -441,12 +443,12 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 		return nil, err
 	}
 	homeDir := s.homeDir()
-	ag, err := loadAgentManifest(agentManifestPath(homeDir, agentID))
+	ag, err := loadAgentManifest(layout.NewHome(homeDir).Agent(agentID).Config())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("agent %q not found; use %s to see available agents", agentID, GatewayListAgentsToolName)
 		}
-		return nil, fmt.Errorf("agent %q load %s: %w", agentID, DefaultAgentFile, err)
+		return nil, fmt.Errorf("agent %q load %s: %w", agentID, layout.AgentConfigFile, err)
 	}
 	if err := mutate(&ag); err != nil {
 		return nil, err
@@ -524,7 +526,7 @@ func (s *ConfigStore) RemoveMCPServer(id string) (*GatewayConfig, error) {
 		return nil, err
 	}
 	if _, exists := cfg.MCPs[id]; !exists {
-		return nil, fmt.Errorf("MCP server %q not found in %s", id, DefaultMCPFile)
+		return nil, fmt.Errorf("MCP server %q not found in %s", id, layout.MCPConfigFile)
 	}
 	homeDir := s.homeDir()
 	agents, _ := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)

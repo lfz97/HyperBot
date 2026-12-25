@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/kardianos/service"
+
+	"HyperBot/service/layout"
 )
 
 type fakeService struct {
@@ -360,7 +362,7 @@ func TestManagerInstallIdempotentAndNotes(t *testing.T) {
 		mkdirAll: os.MkdirAll,
 	}
 
-	homeDir := filepath.Join(tmp, ".hyperbot")
+	homeDir := layout.DefaultHome(tmp).Dir()
 	res, err := mgr.install(context.Background(), Config{
 		Scope:      ScopeUser,
 		Executable: filepath.Join(tmp, "go-build123", "b001", "exe", "HyperBot"),
@@ -444,7 +446,7 @@ func TestManagerInstallRecoversFromCorruptUnitFile(t *testing.T) {
 	res, err := mgr.install(context.Background(), Config{
 		Scope:      ScopeUser,
 		Executable: "/usr/local/bin/hyperbot",
-		HomeDir:    filepath.Join(tmp, ".hyperbot"),
+		HomeDir:    layout.DefaultHome(tmp).Dir(),
 		WorkDir:    tmp,
 	})
 	if err != nil {
@@ -682,7 +684,7 @@ func TestManagerOpenRCReinstallAndOrphanSupervisorRecovery(t *testing.T) {
 		mkdirAll: os.MkdirAll,
 	}
 
-	homeDir := filepath.Join(tmp, ".hyperbot")
+	homeDir := layout.DefaultHome(tmp).Dir()
 	res, err := mgr.install(context.Background(), Config{
 		Scope:      ScopeSystem,
 		Executable: filepath.Join(tmp, "HyperBot"),
@@ -744,4 +746,3 @@ func TestManagerOpenRCReinstallAndOrphanSupervisorRecovery(t *testing.T) {
 		t.Fatalf("expected rc-service hint for OpenRC system scope, got %q", sysHint.Error())
 	}
 }
-

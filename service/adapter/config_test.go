@@ -9,10 +9,11 @@ import (
 	"testing"
 
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 )
 
 func TestHTTPConfigEnsurePersistenceAndTokenResolution(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), ".hyperbot", DefaultConfigFile)
+	cfgPath := layout.DefaultHome(t.TempDir()).AdaptersConfig()
 	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath})
 
 	// 1. 首次自动生成 0600 权限 adapters.json，默认监听 127.0.0.1:18789 与 64 位随机 token，且无 IM 时省略 im 段。
@@ -42,7 +43,7 @@ func TestHTTPConfigEnsurePersistenceAndTokenResolution(t *testing.T) {
 	}
 
 	// 3. 仅手写 http.addr 省略 token 且带有已有 im 段时：补齐 token 并完整保留 im 段。
-	partialPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	partialPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	partialJSON := `{
   "http": {"addr": "0.0.0.0:19999"},
   "im": {
@@ -98,7 +99,7 @@ func TestIMConfigValidationResolveSecretAndParseAllowUsers(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, DefaultConfigFile)
+	path := filepath.Join(dir, layout.AdaptersConfigFile)
 	raw := `{
   "http": {"addr": "127.0.0.1:18789", "token": "tok-1"},
   "im": {
@@ -240,7 +241,7 @@ func TestIMConfigValidationResolveSecretAndParseAllowUsers(t *testing.T) {
 }
 
 func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	agents := map[string]bool{"main": true, "ops": true}
 	var lastNotice api.Notice
 	store := NewConfigStore(StoreOptions{
@@ -397,7 +398,7 @@ func TestTelegramIMChannelConfigAndCRUD(t *testing.T) {
 		t.Fatalf("env-miss TG identity = (%q, %q)", envMiss.RuntimeID(), envMiss.DisplayAccount())
 	}
 
-	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
 		HasAgent:   func(id string) bool { return id == "main" || id == "ops" },
@@ -469,7 +470,7 @@ func TestComponentNormalizeAndValidate(t *testing.T) {
 	}
 
 	// EnsureHTTPConfig 面对磁盘上非法 http.addr 必须直接报错，不得静默覆盖。
-	badPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	badPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	if err := os.WriteFile(badPath, []byte(`{"http":{"addr":"not-a-host-port"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -506,9 +507,9 @@ func TestComponentNormalizeAndValidate(t *testing.T) {
 	imCfg := &IMConfig{
 		Channels: map[string]IMChannelConfig{
 			"qq-main": {
-				Type:    " QQ ",
-				Enabled: true,
-				Options: map[string]string{api.IMFieldAppID: " 102000001 ", api.IMFieldAppSecret: " sec "},
+				Type:       " QQ ",
+				Enabled:    true,
+				Options:    map[string]string{api.IMFieldAppID: " 102000001 ", api.IMFieldAppSecret: " sec "},
 				AllowUsers: []string{" u1 "},
 			},
 		},
@@ -639,7 +640,7 @@ func TestDingTalkIMChannelConfigAndCRUD(t *testing.T) {
 		t.Fatalf("IMSenderIDLabel(dingtalk) = %q, want staff_id", got)
 	}
 
-	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
 		HasAgent:   func(id string) bool { return id == "main" || id == "ops" },
@@ -699,7 +700,7 @@ func TestDingTalkIMChannelConfigAndCRUD(t *testing.T) {
 }
 
 func TestIMRoutesValidateCloneAndDeleteGuard(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	raw := `{
   "http": {"addr": "127.0.0.1:18789", "token": "tok-1"},
   "im": {

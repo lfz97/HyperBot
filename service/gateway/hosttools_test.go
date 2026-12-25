@@ -15,6 +15,7 @@ import (
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -148,7 +149,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 			t.Errorf("%s(%s) must be rejected", GatewayAddAgentToolName, args)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(gw.store.Options().HomeDir, DefaultAgentsFolder, "..", "escape")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(gw.store.Options().HomeDir, layout.AgentsFolder, "..", "escape")); !os.IsNotExist(err) {
 		t.Errorf("invalid id must not create directories, stat err = %v", err)
 	}
 
@@ -176,15 +177,15 @@ func TestAddAgentGuardrails(t *testing.T) {
 		}
 	}
 
-	dataDir := agentDataDir(gw.store.homeDir(), "reviewer")
+	dataDir := layout.NewHome(gw.store.homeDir()).Agent("reviewer").Dir()
 	if out.DataDir != dataDir {
 		t.Fatalf("out.DataDir = %q, want %q", out.DataDir, dataDir)
 	}
-	manifest, err := loadAgentManifest(agentManifestPath(gw.store.homeDir(), "reviewer"))
+	manifest, err := loadAgentManifest(layout.NewHome(gw.store.homeDir()).Agent("reviewer").Config())
 	if err != nil || !slices.Equal(manifest.MCPs, []string{"rea"}) {
 		t.Fatalf("new agent manifest = (%+v, %v), want mcps=[rea]", manifest, err)
 	}
-	for name, want := range map[string]string{PersonaSoulFile: "Be strict.", PersonaAgentsFile: "Cite files.", PersonaWorkerFile: "Report findings cleanly."} {
+	for name, want := range map[string]string{layout.SoulFile: "Be strict.", layout.AgentsRulesFile: "Cite files.", layout.WorkerRulesFile: "Report findings cleanly."} {
 		raw, err := os.ReadFile(filepath.Join(dataDir, name))
 		if err != nil || !strings.Contains(string(raw), want) {
 			t.Errorf("%s = (%q, %v), want %q", name, raw, err, want)
@@ -216,7 +217,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 		`{"agent_id":"broken","model_preset":"default","soul":"Should never persist.","mcps":["missing"]}`); err == nil {
 		t.Fatal("add_agent with unknown mcp id must fail")
 	}
-	if _, err := os.Stat(agentDataDir(gw.store.homeDir(), "broken")); !os.IsNotExist(err) {
+	if _, err := os.Stat(layout.NewHome(gw.store.homeDir()).Agent("broken").Dir()); !os.IsNotExist(err) {
 		t.Fatalf("failed add_agent must not leave orphan agent directory, stat err = %v", err)
 	}
 }
@@ -287,7 +288,7 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	if err != nil || len(diskMCPs) != 1 || diskMCPs["local"].Command != "npx" {
 		t.Fatalf("mcp.json mismatch: (%+v, %v)", diskMCPs, err)
 	}
-	diskOps, err := loadAgentManifest(agentManifestPath(gw.store.homeDir(), "ops"))
+	diskOps, err := loadAgentManifest(layout.NewHome(gw.store.homeDir()).Agent("ops").Config())
 	if err != nil || !slices.Equal(diskOps.MCPs, []string{"local"}) {
 		t.Fatalf("ops/agent.json mismatch: (%+v, %v)", diskOps, err)
 	}

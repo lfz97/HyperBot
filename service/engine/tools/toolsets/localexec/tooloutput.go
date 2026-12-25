@@ -12,20 +12,16 @@ import (
 
 	"HyperBot/service/engine/tools/modeltext"
 	"HyperBot/service/fsutil"
+	"HyperBot/service/layout"
 )
 
 const (
-	inlineMaxBytes = modeltext.MaxInlineBytes
-	previewBytes   = 2 << 10 // 2 KB
-	spillDirName   = "tool-outputs"
-	spillMaxAge    = 24 * time.Hour
+	inlineMaxBytes  = modeltext.MaxInlineBytes
+	previewBytes    = 2 << 10 // 2 KB
+	spillMaxAge     = 24 * time.Hour
 	spillGCInterval = time.Hour
-	// 与 boot 的 cacheDir 保持一致
-	defaultHomeFolderName  = ".hyperbot"
-	defaultCacheFolderName = "cache"
-	envHomeDir             = "HYPERBOT_HOME"
-	spillExt               = ".output" // GC 只认这个后缀
-	spillTimeLayout        = "20060102-150405"
+	spillExt        = ".output" // GC 只认这个后缀
+	spillTimeLayout = "20060102-150405"
 )
 
 // gcLastRun 记录各落盘目录最近一次执行旧文件清理的时间，避免每次写入都扫盘。
@@ -80,15 +76,15 @@ func deliverSpilledInOutputDir(outputDir string, res map[string]string, data []b
 func spillDirInOutputDir(outputDir string) (string, error) {
 	base := strings.TrimSpace(outputDir)
 	if base == "" {
-		if home := strings.TrimSpace(os.Getenv(envHomeDir)); home != "" {
-			base = filepath.Join(filepath.Clean(home), defaultCacheFolderName)
+		if home := strings.TrimSpace(os.Getenv(layout.EnvHomeDir)); home != "" {
+			base = layout.NewHome(home).CacheDir()
 		} else if userHome, err := os.UserHomeDir(); err == nil && strings.TrimSpace(userHome) != "" {
-			base = filepath.Join(userHome, defaultHomeFolderName, defaultCacheFolderName)
+			base = layout.DefaultHome(userHome).CacheDir()
 		} else {
-			base = filepath.Join(os.TempDir(), "hyperbot-"+defaultCacheFolderName)
+			base = filepath.Join(os.TempDir(), "hyperbot-"+layout.CacheFolder)
 		}
 	}
-	dir := filepath.Join(base, spillDirName)
+	dir := filepath.Join(base, layout.ToolOutputsFolder)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create spill directory %s: %w", dir, err)
 	}

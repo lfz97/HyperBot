@@ -14,6 +14,7 @@ import (
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 )
 
 func TestBuildChannelBindings(t *testing.T) {
@@ -257,7 +258,7 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 	}
 
 	// 2. daemon.json 存在但指向的 Daemon 不可达 -> 拒绝回退内嵌并提示启动 HyperBot serve。
-	daemonPath := filepath.Join(cfgDir, httpapi.DefaultDaemonFile)
+	daemonPath := filepath.Join(cfgDir, layout.DaemonStateFile)
 	if err := httpapi.WriteDaemonInfo(daemonPath, httpapi.DaemonInfo{
 		PID:       99999,
 		Addr:      "127.0.0.1:19999",
@@ -291,10 +292,10 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 	// 1. 首启未配置模型状态：Gateway.Init 直接进入就绪态 (Ready=true, HasModels=false)，且零适配器下 adapter.RunAll 可常驻运行并随 ctx 退出。
 	root := t.TempDir()
-	homeDir := filepath.Join(root, api.DefaultConfigFolder)
+	homeDir := filepath.Join(root, layout.HomeFolder)
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		HomeDir:    homeDir,
-		ConfigPath: filepath.Join(homeDir, gateway.DefaultConfigFile),
+		ConfigPath: filepath.Join(homeDir, layout.GatewayConfigFile),
 		WorkDir:    root,
 		OutputDir:  filepath.Join(root, "output"),
 	})
@@ -319,7 +320,7 @@ func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 }
 
 func TestResolveServeSettingsPrecedence(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{ConfigPath: cfgPath})
 
 	// 1. 首次自动落盘 adapters.json (http 段) 并复用同一固定端口与 token。

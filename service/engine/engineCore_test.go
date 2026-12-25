@@ -13,6 +13,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets"
+	"HyperBot/service/layout"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
@@ -272,10 +273,10 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
-	skillsDir := filepath.Join(cfgDir, "skills")
+	cfgDir := layout.DefaultHome(root).Dir()
+	skillsDir := layout.NewHome(cfgDir).SkillsDir()
 	skillDir := filepath.Join(skillsDir, "ops-check")
-	dataDir := filepath.Join(cfgDir, "agents", "main")
+	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	outDir := filepath.Join(root, "output")
 	for _, d := range []string{cfgDir, skillDir, dataDir, cwd} {
@@ -385,10 +386,10 @@ func TestBuildGenerationConfigAnthropicThinking(t *testing.T) {
 
 func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
-	skillsDir := filepath.Join(cfgDir, "skills")
+	cfgDir := layout.DefaultHome(root).Dir()
+	skillsDir := layout.NewHome(cfgDir).SkillsDir()
 	demoSkillDir := filepath.Join(skillsDir, "demo")
-	dataDir := filepath.Join(cfgDir, "agents", "main")
+	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	for _, d := range []string{cfgDir, demoSkillDir, dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -469,7 +470,7 @@ func (c *countingToolSet) Close() error {
 
 func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	root := t.TempDir()
-	dataDir := filepath.Join(root, "agents", "main")
+	dataDir := filepath.Join(root, layout.AgentsFolder, "main")
 	cwd := filepath.Join(root, "cwd")
 	for _, d := range []string{dataDir, cwd} {
 		if err := os.MkdirAll(d, 0o755); err != nil {

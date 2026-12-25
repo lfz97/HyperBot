@@ -11,9 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// DefaultConfigFile 是 TUI 客户端持久化的配置文件名（位于 <HYPERBOT_HOME>/tui.json）。
-const DefaultConfigFile = "tui.json"
-
 // Config 描述 TUI 客户端自身的身份与会话偏好配置，与服务端 gateway.json 解耦。
 type Config struct {
 	UserID    string `json:"userid"`

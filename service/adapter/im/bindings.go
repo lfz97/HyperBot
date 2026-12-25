@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	// DefaultBindingsFile 是 IM 回复路由持久化文件名（位于 <HYPERBOT_HOME>/state/im-reply-bindings.json）。
-	DefaultBindingsFile  = "im-reply-bindings.json"
 	persistedBindingsVer = 2
 )
 

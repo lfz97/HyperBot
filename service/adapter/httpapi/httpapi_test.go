@@ -16,6 +16,7 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 )
 
 type sseResponseWriter struct {
@@ -531,7 +532,7 @@ func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
 
 	token := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	path := filepath.Join(t.TempDir(), ".hyperbot", DefaultDaemonFile)
+	path := layout.NewHome(filepath.Join(t.TempDir(), layout.HomeFolder)).DaemonState()
 	want := DaemonInfo{
 		PID:       4321,
 		Addr:      "127.0.0.1:18789",

@@ -13,6 +13,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 )
 
 func writeGatewayJSONForTest(t *testing.T, cfgPath string, cfg *GatewayConfig) {
@@ -37,11 +38,11 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 	cfg.Agents = nil
 
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+	cfgDir := filepath.Join(dir, layout.HomeFolder)
+	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
 	writeGatewayJSONForTest(t, cfgPath, cfg)
 
-	agentsRoot := filepath.Join(cfgDir, DefaultAgentsFolder)
+	agentsRoot := filepath.Join(cfgDir, layout.AgentsFolder)
 	if err := os.MkdirAll(agentsRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(agentsRoot, "helper"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agentsRoot, "helper", DefaultAgentFile), []byte("{}"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(agentsRoot, "helper", layout.AgentConfigFile), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// 正常显式 main 包
@@ -74,7 +75,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 		"badmodel": `{"model":"ghost-preset"}`,
 		"badmcp":   `{"model":"default","mcps":["unknown-mcp"]}`,
 	} {
-		p := filepath.Join(agentsRoot, id, DefaultAgentFile)
+		p := filepath.Join(agentsRoot, id, layout.AgentConfigFile)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +134,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 	}
 
 	// 损坏的 mcp.json 必须在 LoadOrInit / Reload 时显式报错，绝不静默忽略
-	mcpPath := mcpConfigPath(cfgDir)
+	mcpPath := layout.NewHome(cfgDir).MCPConfig()
 	if err := os.WriteFile(mcpPath, []byte(`{"servers":{"bad":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +148,12 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 
 func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+	cfgDir := filepath.Join(dir, layout.HomeFolder)
+	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
 
 	// 1. 模型已配全，但磁盘 agents/main/agent.json 存在且已损坏：Init 允许以 0 Agent Ready 进入并绝不覆盖损坏文件
 	brokenBody := `{"model":"default","mcps":[`
-	mainPath := agentManifestPath(cfgDir, testAgentID)
+	mainPath := layout.NewHome(cfgDir).Agent(testAgentID).Config()
 	if err := os.MkdirAll(filepath.Dir(mainPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +232,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	homeDir := store.homeDir()
 
 	// 在 agents/ 下先放一个不含 agent.json 的空草稿目录
-	draftDir := agentDataDir(homeDir, "draft")
+	draftDir := layout.NewHome(homeDir).Agent("draft").Dir()
 	if err := os.MkdirAll(draftDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 
 	// 3. 把空闲 ops 的 agent.json 改坏：先启动 ops，再破坏文件后 Reload，发出 agent_ignored 告警并淘汰损坏的 ops，其余有效 Agent 不受影响
 	mustEnsureAgent(t, gw, "ops")
-	opsManifest := agentManifestPath(homeDir, "ops")
+	opsManifest := layout.NewHome(homeDir).Agent("ops").Config()
 	if err := os.WriteFile(opsManifest, []byte(`{"name":"Broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +378,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("fresh turn did not start")
 	}
-	if err := os.RemoveAll(agentDataDir(homeDir, "fresh")); err != nil {
+	if err := os.RemoveAll(layout.NewHome(homeDir).Agent("fresh").Dir()); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range []string{"", "fresh"} {
@@ -409,7 +410,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 
 	// 删光最后剩余的有效 Agent：Reload 返回错误、保留既有快照并发出 config_reload_failed 告警
 	for _, id := range []string{"draft", "main"} {
-		if err := os.RemoveAll(agentDataDir(homeDir, id)); err != nil {
+		if err := os.RemoveAll(layout.NewHome(homeDir).Agent(id).Dir()); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -17,9 +17,6 @@ import (
 )
 
 const (
-	// DefaultSchedulesFile 是定时任务持久化文件名（位于 <HYPERBOT_HOME>/state/schedules.json）。
-	DefaultSchedulesFile = "schedules.json"
-
 	defaultCommandTimeoutSec = 30
 	maxCommandTimeoutSec     = 300
 	defaultMinCronInterval   = time.Minute

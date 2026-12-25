@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"HyperBot/service/api"
+	"HyperBot/service/layout"
 	"HyperBot/service/sysservice"
 )
 
@@ -110,7 +110,7 @@ func buildServiceConfig(scope sysservice.Scope, opts ServeOptions) (sysservice.C
 		}
 		homeDir = resolved
 	} else if effHome != "" {
-		homeDir = filepath.Join(effHome, api.DefaultConfigFolder)
+		homeDir = layout.DefaultHome(effHome).Dir()
 	} else {
 		resolved, err := ResolveHomeDir()
 		if err != nil {
@@ -142,7 +142,7 @@ func buildServiceConfig(scope sysservice.Scope, opts ServeOptions) (sysservice.C
 		Scope:    scope,
 		HomeDir:  absHome,
 		WorkDir:  workDir,
-		LogsDir:  filepath.Join(absHome, api.DefaultLogsFolder),
+		LogsDir:  layout.NewHome(absHome).LogsDir(),
 		LogLevel: strings.TrimSpace(opts.LogLevel),
 		Addr:     strings.TrimSpace(opts.Addr),
 		Token:    strings.TrimSpace(opts.Token),

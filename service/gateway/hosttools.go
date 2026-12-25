@@ -10,6 +10,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
@@ -219,7 +220,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.listIMChannels(agentID, req.AgentID)
 			},
 			function.WithName(GatewayListIMChannelsToolName),
-			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, and bound_agent_id. Secrets are never returned; modifying IM channels or bindings is human-only via /im or "+DefaultAdaptersFile+"."),
+			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, and bound_agent_id. Secrets are never returned; modifying IM channels or bindings is human-only via /im or "+layout.AdaptersConfigFile+"."),
 		))
 	}
 	return tools
@@ -301,7 +302,7 @@ func (h *hostToolset) addAgent(req addAgentRequest) (addAgentResult, error) {
 		Name:        ag.Name,
 		ModelPreset: ag.Model,
 		MCPs:        slices.Clone(ag.MCPs),
-		DataDir:     agentDataDir(h.store.homeDir(), id),
+		DataDir:     layout.NewHome(h.store.homeDir()).Agent(id).Dir(),
 	}, nil
 }
 
@@ -519,7 +520,7 @@ func (h *hostToolset) upsertMCP(req mcpUpsertRequest) (map[string]string, error)
 		"id":     id,
 		"type":   string(savedType),
 		"status": "saved",
-		"note":   "Saved to " + DefaultMCPFile + ". Attach it via " + GatewayUpdateAgentToolName + " if needed, then ask the user to run /reload (or /reload all) to apply.",
+		"note":   "Saved to " + layout.MCPConfigFile + ". Attach it via " + GatewayUpdateAgentToolName + " if needed, then ask the user to run /reload (or /reload all) to apply.",
 	}, nil
 }
 
@@ -538,6 +539,6 @@ func (h *hostToolset) removeMCP(req mcpRemoveRequest) (map[string]string, error)
 	return map[string]string{
 		"id":     id,
 		"status": "removed",
-		"note":   "Removed from " + DefaultMCPFile + ".",
+		"note":   "Removed from " + layout.MCPConfigFile + ".",
 	}, nil
 }

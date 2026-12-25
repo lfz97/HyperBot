@@ -72,9 +72,19 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
+	checkPackageImports(t, filepath.Join("..", "layout"), func(file, imp string) {
+		firstSeg, _, _ := strings.Cut(imp, "/")
+		if strings.Contains(firstSeg, ".") || imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") {
+			t.Errorf("%s: service/layout must depend on Go stdlib only, found %q", file, imp)
+		}
+	})
+
 	checkPackageImports(t, filepath.Join("..", "logx"), func(file, imp string) {
+		if imp == "HyperBot/service/layout" {
+			return
+		}
 		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
-			t.Errorf("%s: service/logx must not import internal HyperBot or trpc.group packages, found %q", file, imp)
+			t.Errorf("%s: service/logx must not import internal HyperBot (except service/layout) or trpc.group packages, found %q", file, imp)
 		}
 	})
 
@@ -85,8 +95,11 @@ func TestLayerImportBoundaries(t *testing.T) {
 	})
 
 	checkPackageImports(t, filepath.Join("..", "sysservice"), func(file, imp string) {
+		if imp == "HyperBot/service/layout" {
+			return
+		}
 		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
-			t.Errorf("%s: service/sysservice must not import internal HyperBot or trpc.group packages, found %q", file, imp)
+			t.Errorf("%s: service/sysservice must not import internal HyperBot (except service/layout) or trpc.group packages, found %q", file, imp)
 		}
 	})
 

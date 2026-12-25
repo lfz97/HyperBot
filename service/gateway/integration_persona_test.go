@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"HyperBot/service/engine"
+	"HyperBot/service/layout"
 )
 
 // TestRealEnginePersonaAndAgentPackages 用真实 Engine（非桩）验证端到端装配：
 // 目录式 Agent 包、人设分层、全员宿主工具与内置运维技能注入、存储归口、技能优先级与改名不丢历史。不触发任何模型网络调用。
 func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
+	cfgDir := layout.DefaultHome(root).Dir()
 	repo := filepath.Join(root, "repo")
 	for _, d := range []string{cfgDir, repo} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -35,7 +36,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("test config: %v", err)
 	}
-	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +50,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		}
 	}
 
-	reviewerData := agentDataDir(cfgDir, "reviewer")
+	reviewerData := layout.NewHome(cfgDir).Agent("reviewer").Dir()
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -59,13 +60,13 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(reviewerData, PersonaSoulFile), "# Soul\nYou are a meticulous Go reviewer. Be blunt.\n")
-	write(filepath.Join(reviewerData, PersonaWorkerFile), "# Domain Consensus\nWrite raw output to files and open final reply with status paths.\n")
-	write(filepath.Join(cfgDir, PersonaUserFile), "# User\nThe maintainer prefers concise Chinese replies.\n")
+	write(filepath.Join(reviewerData, layout.SoulFile), "# Soul\nYou are a meticulous Go reviewer. Be blunt.\n")
+	write(filepath.Join(reviewerData, layout.WorkerRulesFile), "# Domain Consensus\nWrite raw output to files and open final reply with status paths.\n")
+	write(filepath.Join(cfgDir, layout.UserProfileFile), "# User\nThe maintainer prefers concise Chinese replies.\n")
 	// 私有技能覆盖同名共享技能
-	write(filepath.Join(reviewerData, "skills", "lint", "SKILL.md"),
+	write(filepath.Join(layout.NewAgentDir(reviewerData).SkillsDir(), "lint", "SKILL.md"),
 		"---\nname: lint\ndescription: private lint\n---\nprivate body\n")
-	write(filepath.Join(cfgDir, "skills", "lint", "SKILL.md"),
+	write(filepath.Join(layout.NewHome(cfgDir).SkillsDir(), "lint", "SKILL.md"),
 		"---\nname: lint\ndescription: shared lint\n---\nshared body\n")
 
 	store := NewConfigStore(StoreOptions{
@@ -85,7 +86,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		t.Fatalf("resolve reviewer: %v", err)
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
-		!strings.Contains(mainCfg.AgentPrompt, DefaultConfigFile) ||
+		!strings.Contains(mainCfg.AgentPrompt, layout.GatewayConfigFile) ||
 		!strings.Contains(mainCfg.AgentPrompt, personaBootstrapHeading) {
 		t.Fatal("uninitialized main must receive host management context and persona bootstrap signal")
 	}
@@ -134,7 +135,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if gw.engineFor(testAgentID) != nil || gw.engineFor("reviewer") != nil {
 		t.Fatal("Init must register catalog only without eagerly starting engines")
 	}
-	if _, err := os.Stat(filepath.Join(reviewerData, "session.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(layout.NewAgentDir(reviewerData).SessionDB()); !os.IsNotExist(err) {
 		t.Fatalf("session.db must not be created before first lazy use, stat err = %v", err)
 	}
 
@@ -156,16 +157,16 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 
 	// 存储归口：两个 Agent 各自 DataDir 下的 session.db / memory.db，业务工作目录保持干净
 	for id, dir := range map[string]string{
-		testAgentID: agentDataDir(cfgDir, testAgentID),
+		testAgentID: layout.NewHome(cfgDir).Agent(testAgentID).Dir(),
 		"reviewer":  reviewerData,
 	} {
-		for _, name := range []string{"session.db", "memory.db"} {
+		for _, name := range []string{layout.SessionDBFile, layout.MemoryDBFile} {
 			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 				t.Errorf("agent %s: %s must live in its DataDir: %v", id, name, err)
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(repo, ".hyperbot")); !os.IsNotExist(err) {
+	if _, err := os.Stat(layout.DefaultHome(repo).Dir()); !os.IsNotExist(err) {
 		t.Errorf("business workspace must stay clean, stat err = %v", err)
 	}
 

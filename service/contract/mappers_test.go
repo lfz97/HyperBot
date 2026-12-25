@@ -19,6 +19,7 @@ import (
 	"HyperBot/service/engine/tools/functions"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 	"HyperBot/service/tui"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -114,8 +115,8 @@ func (*stubContractEngine) Shutdown()                      {}
 func gatewayHostTools(t *testing.T) []tool.Tool {
 	t.Helper()
 	root := t.TempDir()
-	homeDir := filepath.Join(root, api.DefaultConfigFolder)
-	if err := os.MkdirAll(filepath.Join(homeDir, api.DefaultAgentsFolder, gateway.DefaultAgentID), 0o755); err != nil {
+	homeDir := filepath.Join(root, layout.HomeFolder)
+	if err := os.MkdirAll(filepath.Join(homeDir, layout.AgentsFolder, gateway.DefaultAgentID), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := gateway.DefaultGatewayConfig()
@@ -126,7 +127,7 @@ func gatewayHostTools(t *testing.T) []tool.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
 	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func gatewayHostTools(t *testing.T) []tool.Tool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(homeDir, api.DefaultAgentsFolder, gateway.DefaultAgentID, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(homeDir, layout.AgentsFolder, gateway.DefaultAgentID, layout.AgentConfigFile), agBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,7 +144,7 @@ func gatewayHostTools(t *testing.T) []tool.Tool {
 		ConfigPath: cfgPath,
 		HomeDir:    homeDir,
 		WorkDir:    root,
-		OutputDir:  filepath.Join(homeDir, api.DefaultCacheFolder),
+		OutputDir:  filepath.Join(homeDir, layout.CacheFolder),
 	})
 	gw := gateway.New(gateway.Options{
 		Store:      store,

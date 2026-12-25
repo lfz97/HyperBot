@@ -16,6 +16,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -25,12 +26,12 @@ import (
 
 func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	root := t.TempDir()
-	homeDir := filepath.Join(root, api.DefaultConfigFolder)
-	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	adaptersPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
-	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
+	homeDir := filepath.Join(root, layout.HomeFolder)
+	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	adaptersPath := filepath.Join(homeDir, layout.AdaptersConfigFile)
+	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, api.DefaultStateFolder, scheduler.DefaultSchedulesFile)
+	schedPath := filepath.Join(root, layout.StateFolder, layout.SchedulesFile)
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -50,12 +51,12 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mainDir := filepath.Join(homeDir, api.DefaultAgentsFolder, "main")
+	mainDir := filepath.Join(homeDir, layout.AgentsFolder, "main")
 	if err := os.MkdirAll(mainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
-	if err := os.WriteFile(filepath.Join(mainDir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(mainDir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -117,7 +118,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		Port:       gw,
 		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
 		ConfigPath: adaptersPath,
-		InboxDir:   filepath.Join(outDir, im.DefaultInboxFolder),
+		InboxDir:   filepath.Join(outDir, layout.IMInboxFolder),
 	})
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
@@ -345,11 +346,11 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	root := t.TempDir()
-	homeDir := filepath.Join(root, api.DefaultConfigFolder)
-	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
+	homeDir := filepath.Join(root, layout.HomeFolder)
+	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, api.DefaultStateFolder, scheduler.DefaultSchedulesFile)
+	schedPath := filepath.Join(root, layout.StateFolder, layout.SchedulesFile)
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -365,12 +366,12 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mainDir := filepath.Join(homeDir, api.DefaultAgentsFolder, "main")
+	mainDir := filepath.Join(homeDir, layout.AgentsFolder, "main")
 	if err := os.MkdirAll(mainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
-	if err := os.WriteFile(filepath.Join(mainDir, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(mainDir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -8,14 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"HyperBot/service/adapter"
-	"HyperBot/service/adapter/httpapi"
-	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
-	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 	"HyperBot/service/logx"
-	"HyperBot/service/tui"
 
 	"trpc.group/trpc-go/trpc-agent-go/log"
 )
@@ -30,7 +26,7 @@ func TestResolveHomeDirDefaultAndEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserHomeDir: %v", err)
 	}
-	wantDefault := filepath.Join(userHome, api.DefaultConfigFolder)
+	wantDefault := filepath.Join(userHome, layout.HomeFolder)
 	if gotDefault != wantDefault {
 		t.Fatalf("default HomeDir = %q, want %q", gotDefault, wantDefault)
 	}
@@ -57,7 +53,7 @@ func TestResolveHomeDirDefaultAndEnvOverride(t *testing.T) {
 }
 
 func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".hyperbot")
+	home := layout.DefaultHome(t.TempDir()).Dir()
 	t.Setenv(EnvHomeDir, home)
 	t.Setenv(EnvLogLevel, "debug")
 
@@ -75,25 +71,28 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.WorkDir == "" {
 		t.Fatalf("WorkDir must be non-empty")
 	}
-	if env.GatewayConfigPath != filepath.Join(home, gateway.DefaultConfigFile) {
+	if env.Layout.Dir() != home {
+		t.Fatalf("Layout.Dir() = %q, want %q", env.Layout.Dir(), home)
+	}
+	if env.GatewayConfigPath != filepath.Join(home, layout.GatewayConfigFile) {
 		t.Fatalf("GatewayConfigPath = %q", env.GatewayConfigPath)
 	}
-	if env.MCPConfigPath != filepath.Join(home, gateway.DefaultMCPFile) {
+	if env.MCPConfigPath != filepath.Join(home, layout.MCPConfigFile) {
 		t.Fatalf("MCPConfigPath = %q", env.MCPConfigPath)
 	}
-	if env.AdaptersConfigPath != filepath.Join(home, adapter.DefaultConfigFile) {
+	if env.AdaptersConfigPath != filepath.Join(home, layout.AdaptersConfigFile) {
 		t.Fatalf("AdaptersConfigPath = %q", env.AdaptersConfigPath)
 	}
-	if env.TUIConfigPath != filepath.Join(home, tui.DefaultConfigFile) {
+	if env.TUIConfigPath != filepath.Join(home, layout.TUIConfigFile) {
 		t.Fatalf("TUIConfigPath = %q", env.TUIConfigPath)
 	}
-	if env.DaemonInfoPath != filepath.Join(home, api.DefaultStateFolder, httpapi.DefaultDaemonFile) {
+	if env.DaemonInfoPath != filepath.Join(home, layout.StateFolder, layout.DaemonStateFile) {
 		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
 	}
-	if env.IMBindingsPath != filepath.Join(home, api.DefaultStateFolder, im.DefaultBindingsFile) {
+	if env.IMBindingsPath != filepath.Join(home, layout.StateFolder, layout.IMBindingsFile) {
 		t.Fatalf("IMBindingsPath = %q", env.IMBindingsPath)
 	}
-	if env.CacheDir != filepath.Join(home, api.DefaultCacheFolder) {
+	if env.CacheDir != filepath.Join(home, layout.CacheFolder) {
 		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
 	for _, dir := range []string{env.SkillsDir, env.StateDir, env.CacheDir, env.LogsDir} {
@@ -109,7 +108,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	logx.Adapter().Infof("adapter-im-line")
 	env.Close()
 
-	daemonBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.DaemonLogFile))
+	daemonBytes, err := os.ReadFile(filepath.Join(env.LogsDir, layout.DaemonLogFile))
 	if err != nil {
 		t.Fatalf("read daemon.log: %v", err)
 	}
@@ -120,7 +119,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 		t.Errorf("agent-scoped context log must not leak into daemon.log:\n%s", string(daemonBytes))
 	}
 
-	alphaBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.AgentsDirName, "alpha.log"))
+	alphaBytes, err := os.ReadFile(filepath.Join(env.LogsDir, layout.LogAgentsDir, "alpha.log"))
 	if err != nil {
 		t.Fatalf("read agents/alpha.log: %v", err)
 	}
@@ -128,7 +127,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 		t.Errorf("agents/alpha.log unexpected:\n%s", string(alphaBytes))
 	}
 
-	adapterBytes, err := os.ReadFile(filepath.Join(env.LogsDir, logx.AdapterLogFile))
+	adapterBytes, err := os.ReadFile(filepath.Join(env.LogsDir, layout.AdapterLogFile))
 	if err != nil {
 		t.Fatalf("read adapter.log: %v", err)
 	}
@@ -138,7 +137,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 }
 
 func TestPrepareProcessEnvTUIModeIsolatesLogAndSkipsDaemonDirs(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".hyperbot")
+	home := layout.DefaultHome(t.TempDir()).Dir()
 	t.Setenv(EnvHomeDir, home)
 
 	env, err := PrepareProcessEnvForMode(logx.ModeTUI)
@@ -148,10 +147,10 @@ func TestPrepareProcessEnvTUIModeIsolatesLogAndSkipsDaemonDirs(t *testing.T) {
 	logx.TUI().Infof("tui-only-line")
 	env.Close()
 
-	if _, err := os.Stat(filepath.Join(env.LogsDir, logx.TUILogFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(env.LogsDir, layout.TUILogFile)); err != nil {
 		t.Fatalf("tui.log missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(env.LogsDir, logx.DaemonLogFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(env.LogsDir, layout.DaemonLogFile)); !os.IsNotExist(err) {
 		t.Fatalf("TUI mode must not create daemon.log, stat err=%v", err)
 	}
 	if _, err := os.Stat(env.SkillsDir); !os.IsNotExist(err) {
@@ -167,7 +166,7 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := &ProcessEnv{HomeDir: parent, LogsDir: filepath.Join(parent, api.DefaultLogsFolder)}
+	env := &ProcessEnv{HomeDir: parent, LogsDir: filepath.Join(parent, layout.LogsFolder)}
 	env.redirectFrameworkLog(logx.ModeDaemon)
 	defer env.Close()
 
@@ -227,7 +226,7 @@ func TestEnvOptionsOverrideHomeAndLogLevel(t *testing.T) {
 	logx.TUI().Warnf("visible warn line")
 	env.Close()
 
-	raw, err := os.ReadFile(filepath.Join(cliHome, api.DefaultLogsFolder, logx.TUILogFile))
+	raw, err := os.ReadFile(filepath.Join(cliHome, layout.LogsFolder, layout.TUILogFile))
 	if err != nil {
 		t.Fatalf("read tui.log: %v", err)
 	}

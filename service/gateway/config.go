@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets"
 )
@@ -32,21 +31,10 @@ func ValidateModelPresetName(preset string) error {
 }
 
 const (
-	DefaultConfigFolder = api.DefaultConfigFolder
-	DefaultConfigFile   = "gateway.json"
-	DefaultMCPFile      = "mcp.json"
-	DefaultAdaptersFile = "adapters.json"
-	DefaultTUIFile      = "tui.json"
-	DefaultAgentsFolder = api.DefaultAgentsFolder
-	DefaultAgentFile    = "agent.json"
-	DefaultAgentID      = "main"
-	DefaultAgentName    = "HyperBot"
-	DefaultSkillsFolder = api.DefaultSkillsFolder
-	DefaultStateFolder  = api.DefaultStateFolder
-	DefaultCacheFolder  = api.DefaultCacheFolder
-	DefaultLogsFolder   = api.DefaultLogsFolder
-	DefaultModelPreset  = "default"
-	PlaceholderAPIKey   = "your-api-key"
+	DefaultAgentID     = "main"
+	DefaultAgentName   = "HyperBot"
+	DefaultModelPreset = "default"
+	PlaceholderAPIKey  = "your-api-key"
 )
 
 // GatewayConfig 描述 gateway.json 的宿主级配置模型，以及从 mcp.json / agents/ 加载的运行映射。
@@ -344,7 +332,7 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		AgentID:      agentID,
 		AgentName:    name,
 		WorkDir:      p.workDir,
-		DataDir:      p.dataDir,
+		DataDir:      p.agent.Dir(),
 		SkillDirs:    p.skillDirs,
 		OutputDir:    strings.TrimSpace(opts.OutputDir),
 		AgentPrompt:  agentPrompt,

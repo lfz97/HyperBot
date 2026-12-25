@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"HyperBot/service/layout"
 )
 
 func TestRotatingWriterRotatesAndCapsBackups(t *testing.T) {
@@ -141,13 +143,13 @@ func TestManagerDaemonSplitsSubsystemAndAgentLogs(t *testing.T) {
 	}
 
 	// 启动后仅主日志 daemon.log 存在，adapter.log 与 agents/ 均按需惰性创建。
-	if _, err := os.Stat(filepath.Join(logsDir, DaemonLogFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.DaemonLogFile)); err != nil {
 		t.Fatalf("daemon.log missing: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(logsDir, AdapterLogFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.AdapterLogFile)); !os.IsNotExist(err) {
 		t.Fatalf("adapter.log should be lazy, stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(logsDir, AgentsDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.LogAgentsDir)); !os.IsNotExist(err) {
 		t.Fatalf("agents dir should be lazy, stat err=%v", err)
 	}
 
@@ -162,7 +164,7 @@ func TestManagerDaemonSplitsSubsystemAndAgentLogs(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	daemonRaw, err := os.ReadFile(filepath.Join(logsDir, DaemonLogFile))
+	daemonRaw, err := os.ReadFile(filepath.Join(logsDir, layout.DaemonLogFile))
 	if err != nil {
 		t.Fatalf("read daemon.log: %v", err)
 	}
@@ -180,7 +182,7 @@ func TestManagerDaemonSplitsSubsystemAndAgentLogs(t *testing.T) {
 		}
 	}
 
-	adapterRaw, err := os.ReadFile(filepath.Join(logsDir, AdapterLogFile))
+	adapterRaw, err := os.ReadFile(filepath.Join(logsDir, layout.AdapterLogFile))
 	if err != nil {
 		t.Fatalf("read adapter.log: %v", err)
 	}
@@ -189,7 +191,7 @@ func TestManagerDaemonSplitsSubsystemAndAgentLogs(t *testing.T) {
 		t.Errorf("adapter.log unexpected:\n%s", adapterStr)
 	}
 
-	mainRaw, err := os.ReadFile(filepath.Join(logsDir, AgentsDirName, "main.log"))
+	mainRaw, err := os.ReadFile(filepath.Join(logsDir, layout.LogAgentsDir, "main.log"))
 	if err != nil {
 		t.Fatalf("read agents/main.log: %v", err)
 	}
@@ -198,7 +200,7 @@ func TestManagerDaemonSplitsSubsystemAndAgentLogs(t *testing.T) {
 		t.Errorf("agents/main.log unexpected:\n%s", mainStr)
 	}
 
-	opsRaw, err := os.ReadFile(filepath.Join(logsDir, AgentsDirName, "ops.log"))
+	opsRaw, err := os.ReadFile(filepath.Join(logsDir, layout.LogAgentsDir, "ops.log"))
 	if err != nil {
 		t.Fatalf("read agents/ops.log: %v", err)
 	}
@@ -231,17 +233,17 @@ func TestManagerTUIIsolatesToTUILogOnly(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(logsDir, DaemonLogFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.DaemonLogFile)); !os.IsNotExist(err) {
 		t.Fatalf("TUI mode must not create daemon.log, stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(logsDir, AdapterLogFile)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.AdapterLogFile)); !os.IsNotExist(err) {
 		t.Fatalf("TUI mode must not create adapter.log, stat err=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(logsDir, AgentsDirName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(logsDir, layout.LogAgentsDir)); !os.IsNotExist(err) {
 		t.Fatalf("TUI mode must not create agents/, stat err=%v", err)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(logsDir, TUILogFile))
+	raw, err := os.ReadFile(filepath.Join(logsDir, layout.TUILogFile))
 	if err != nil {
 		t.Fatalf("read tui.log: %v", err)
 	}

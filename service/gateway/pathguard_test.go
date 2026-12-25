@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -23,20 +24,22 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		t.Fatal("buildAgentPathGuard returned nil")
 	}
 
+	home := layout.NewHome(homeDir)
+	ag := home.Agent("main")
 	blockedWrites := []string{
-		filepath.Join(homeDir, DefaultConfigFile),
-		filepath.Join(homeDir, DefaultMCPFile),
-		filepath.Join(homeDir, DefaultAdaptersFile),
-		filepath.Join(homeDir, DefaultTUIFile),
-		filepath.Join(homeDir, DefaultStateFolder, "schedules.json"),
-		filepath.Join(homeDir, DefaultStateFolder, "im-reply-bindings.json"),
-		filepath.Join(paths.dataDir, DefaultAgentFile),
-		filepath.Join(paths.dataDir, sessionDBFile),
-		filepath.Join(paths.dataDir, sessionDBFile+"-wal"),
-		filepath.Join(paths.dataDir, sessionDBFile+"-shm"),
-		filepath.Join(paths.dataDir, memoryDBFile),
-		filepath.Join(paths.dataDir, memoryDBFile+"-wal"),
-		filepath.Join(paths.dataDir, memoryDBFile+"-shm"),
+		home.GatewayConfig(),
+		home.MCPConfig(),
+		home.AdaptersConfig(),
+		home.TUIConfig(),
+		home.Join(layout.StateFolder, layout.SchedulesFile),
+		home.Join(layout.StateFolder, layout.IMBindingsFile),
+		ag.Config(),
+		ag.SessionDB(),
+		ag.SessionDBWAL(),
+		ag.SessionDBSHM(),
+		ag.MemoryDB(),
+		ag.MemoryDBWAL(),
+		ag.MemoryDBSHM(),
 	}
 	for _, target := range blockedWrites {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
@@ -64,7 +67,7 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	}
 
 	// Deleting ancestor directories containing protected files must be blocked.
-	for _, ancestor := range []string{homeDir, paths.dataDir} {
+	for _, ancestor := range []string{homeDir, ag.Dir()} {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(ancestor, `\`, `\\`) + `"}`)
 		if _, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
 			ToolName:  functions.DeleteFileToolName,
@@ -76,10 +79,10 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 
 	allowedWrites := []string{
 		filepath.Join(ws, "main.go"),
-		filepath.Join(paths.dataDir, PersonaSoulFile),
-		filepath.Join(paths.dataDir, PersonaAgentsFile),
-		filepath.Join(paths.dataDir, PersonaUserFile),
-		filepath.Join(paths.dataDir, DefaultSkillsFolder, "demo", "SKILL.md"),
+		ag.Soul(),
+		ag.AgentsRules(),
+		ag.UserProfile(),
+		filepath.Join(ag.SkillsDir(), "demo", "SKILL.md"),
 	}
 	for _, target := range allowedWrites {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)

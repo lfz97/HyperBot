@@ -6,11 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"HyperBot/service/layout"
 )
 
 func TestLoadOrCreateConfigLifecycle(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ".hyperbot", DefaultConfigFile)
+	path := layout.NewHome(filepath.Join(dir, layout.HomeFolder)).TUIConfig()
 
 	// 1. 缺失时自动生成 UUID 并写盘
 	created, err := LoadOrCreateConfig(path)
@@ -89,7 +91,7 @@ func TestNewTUIUserIDOptionAndDefault(t *testing.T) {
 
 func TestSaveConfigAndLastAgentPersistence(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ".hyperbot", DefaultConfigFile)
+	path := layout.NewHome(filepath.Join(dir, layout.HomeFolder)).TUIConfig()
 
 	cfg, err := LoadOrCreateConfig(path)
 	if err != nil {

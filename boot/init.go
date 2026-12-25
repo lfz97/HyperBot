@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 	"golang.org/x/term"
 )
 
@@ -52,8 +52,9 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		return err
 	}
 
-	gatewayConfigPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	adaptersConfigPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
+	home := layout.NewHome(homeDir)
+	gatewayConfigPath := home.GatewayConfig()
+	adaptersConfigPath := home.AdaptersConfig()
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: gatewayConfigPath,
@@ -146,7 +147,7 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	}
 	if cfg != nil && len(cfg.Agents) > 0 {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
-		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, api.DefaultAgentsFolder))
+		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), home.AgentsDir())
 	}
 	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersConfigPath, httpCfg.Addr)
 	fmt.Fprintln(out)
@@ -157,12 +158,13 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 }
 
 func ensureInitDirectories(homeDir string) error {
+	home := layout.NewHome(homeDir)
 	dirs := []string{
-		homeDir,
-		filepath.Join(homeDir, api.DefaultSkillsFolder),
-		filepath.Join(homeDir, api.DefaultStateFolder),
-		filepath.Join(homeDir, api.DefaultCacheFolder),
-		filepath.Join(homeDir, api.DefaultLogsFolder),
+		home.Dir(),
+		home.SkillsDir(),
+		home.StateDir(),
+		home.CacheDir(),
+		home.LogsDir(),
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

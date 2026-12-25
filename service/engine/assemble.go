@@ -16,6 +16,7 @@ import (
 	s "HyperBot/service/engine/session"
 	"HyperBot/service/engine/taskrun"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/layout"
 
 	ag "trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/runner"
@@ -23,11 +24,6 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/session/summary"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
-)
-
-const (
-	sessionDBFileName = "session.db"
-	memoryDBFileName  = "memory.db"
 )
 
 //go:embed prompt/*
@@ -67,7 +63,7 @@ func (r *runtimeState) buildRawSessionService() (session.Service, []Notice) {
 		return s.NewMemorySessionService(summarizer), nil
 	}
 
-	dbPath := filepath.Join(r.dataDir, sessionDBFileName)
+	dbPath := layout.NewAgentDir(r.dataDir).SessionDB()
 	svc, err := s.NewSQLiteSessionService(dbPath, summarizer)
 	if err == nil {
 		return svc, nil
@@ -105,7 +101,7 @@ func (r *runtimeState) buildMemoryService() error {
 	if err := os.MkdirAll(r.dataDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create memory data directory: %w", err)
 	}
-	memoryService, err := m.NewSQLiteMemoryService(filepath.Join(r.dataDir, memoryDBFileName))
+	memoryService, err := m.NewSQLiteMemoryService(layout.NewAgentDir(r.dataDir).MemoryDB())
 	if err != nil {
 		return fmt.Errorf("failed to initialize sqlite memory service: %w", err)
 	}

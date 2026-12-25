@@ -10,6 +10,7 @@ import (
 	"HyperBot/service/engine/config"
 	s "HyperBot/service/engine/session"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -21,7 +22,7 @@ import (
 func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string, opts ...Option) (*Engine, string, string) {
 	t.Helper()
 	root := t.TempDir()
-	dataDir := filepath.Join(root, "agents", "main")
+	dataDir := filepath.Join(root, layout.AgentsFolder, "main")
 	ws := filepath.Join(root, "workspace")
 	for _, d := range []string{dataDir, ws} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -55,13 +56,13 @@ func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string, o
 func TestSessionAndMemoryDBLiveInDataDir(t *testing.T) {
 	e, dataDir, ws := newIdentityTestEngine(t, "HyperBot", nil)
 
-	for _, name := range []string{sessionDBFileName, memoryDBFileName} {
+	for _, name := range []string{layout.SessionDBFile, layout.MemoryDBFile} {
 		if _, err := os.Stat(filepath.Join(dataDir, name)); err != nil {
 			t.Errorf("%s must be created under DataDir: %v", name, err)
 		}
 	}
 	// 业务工作目录不得再被写入 .hyperbot/
-	if _, err := os.Stat(filepath.Join(ws, ".hyperbot")); !os.IsNotExist(err) {
+	if _, err := os.Stat(layout.DefaultHome(ws).Dir()); !os.IsNotExist(err) {
 		t.Errorf("workspace must stay clean, stat err = %v", err)
 	}
 	if e.runtime.sessionService == nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/layout"
 	"HyperBot/service/sysservice"
 )
 
@@ -32,8 +33,8 @@ func TestBuildServiceConfigAndValidation(t *testing.T) {
 	if cfg.HomeDir != homeDir || cfg.WorkDir != workDir || cfg.LogLevel != "info" || cfg.Addr != "127.0.0.1:19876" {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
-	if cfg.LogsDir != filepath.Join(homeDir, "logs") {
-		t.Fatalf("LogsDir = %q, want %q", cfg.LogsDir, filepath.Join(homeDir, "logs"))
+	if cfg.LogsDir != layout.NewHome(homeDir).LogsDir() {
+		t.Fatalf("LogsDir = %q, want %q", cfg.LogsDir, layout.NewHome(homeDir).LogsDir())
 	}
 
 	// Non-existent workdir must fail fast before writing any OS service unit.

@@ -8,6 +8,7 @@ import (
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -34,9 +35,9 @@ func equalStrings(a, b []string) bool {
 
 func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
-	skillsDir := filepath.Join(cfgDir, "skills")
-	dataDir := filepath.Join(cfgDir, "agents", "main")
+	cfgDir := layout.DefaultHome(root).Dir()
+	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	outDir := filepath.Join(root, "output")
 	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd, outDir} {

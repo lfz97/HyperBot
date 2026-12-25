@@ -14,6 +14,7 @@ import (
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets"
+	"HyperBot/service/layout"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
@@ -291,7 +292,7 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("timed out waiting for ephemeral start")
 	}
 
-	if err := os.RemoveAll(agentDataDir(store.homeDir(), "ephemeral")); err != nil {
+	if err := os.RemoveAll(layout.NewHome(store.homeDir()).Agent("ephemeral").Dir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -329,7 +330,7 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 	if _, err := gw.CreateAgent("Backup"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(agentDataDir(homeDir, testAgentID)); err != nil {
+	if err := os.RemoveAll(layout.NewHome(homeDir).Agent(testAgentID).Dir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -545,7 +546,7 @@ func (pt *poolTracker) totalCloses(list []*trackedToolSet) int {
 
 func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, DefaultConfigFile)
+	cfgPath := filepath.Join(dir, layout.GatewayConfigFile)
 	cfg := &GatewayConfig{
 		Models: map[string]config.Model{
 			DefaultModelPreset: {
@@ -668,7 +669,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	if err := gw.SwitchModel("main", "claude"); err != nil {
 		t.Fatalf("SwitchModel(main, claude): %v", err)
 	}
-	agMain, err := loadAgentManifest(agentManifestPath(dir, "main"))
+	agMain, err := loadAgentManifest(layout.NewHome(dir).Agent("main").Config())
 	if err != nil || agMain.Model != "claude" {
 		t.Fatalf("agent.json after SwitchModel = %+v (err=%v), want model=claude", agMain, err)
 	}
@@ -759,7 +760,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("SaveModelPreset(add gpt4o): %v", err)
 	}
-	agMain, err = loadAgentManifest(agentManifestPath(dir, "main"))
+	agMain, err = loadAgentManifest(layout.NewHome(dir).Agent("main").Config())
 	if err != nil || agMain.Model != "gpt4o" {
 		t.Fatalf("agent.json after add+auto-switch = %+v (err=%v), want model=gpt4o", agMain, err)
 	}
@@ -961,7 +962,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatal("Submit on temp failed")
 	}
 	<-tempEntered
-	if err := os.RemoveAll(agentDataDir(homeDir, "temp")); err != nil {
+	if err := os.RemoveAll(layout.NewHome(homeDir).Agent("temp").Dir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err == nil {
@@ -1020,7 +1021,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	if ghostExec.closeCount() != 0 || ghostMCP.closeCount() != 0 {
 		t.Fatal("unchanged Reload(ghost) must keep pooled tools alive even after slot eviction")
 	}
-	if err := os.RemoveAll(agentDataDir(homeDir, "ghost")); err != nil {
+	if err := os.RemoveAll(layout.NewHome(homeDir).Agent("ghost").Dir()); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {

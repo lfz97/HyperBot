@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/kardianos/service"
+
+	"HyperBot/service/layout"
 )
 
 // TestSystemdRenderEndToEndWithKardianosAndAnalyze 直接驱动 kardianos/service 的真实 linux-systemd
@@ -56,7 +58,7 @@ func TestSystemdRenderEndToEndWithKardianosAndAnalyze(t *testing.T) {
 	sc := buildKardianosConfig("linux", "linux-systemd", Config{
 		Scope:      ScopeUser,
 		Executable: fakeExe,
-		HomeDir:    filepath.Join(tmp, ".hyperbot"),
+		HomeDir:    layout.DefaultHome(tmp).Dir(),
 		WorkDir:    workDir,
 		UserHome:   tmp,
 		UserName:   "lfz",

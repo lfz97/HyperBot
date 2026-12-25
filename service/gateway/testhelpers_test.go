@@ -13,6 +13,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 )
 
 type fakeEngine struct {
@@ -156,8 +157,8 @@ func (f *fakeEngine) Shutdown() {
 func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string) {
 	t.Helper()
 	root := t.TempDir()
-	homeDir := filepath.Join(root, DefaultConfigFolder)
-	cfgPath := filepath.Join(homeDir, DefaultConfigFile)
+	homeDir := filepath.Join(root, layout.HomeFolder)
+	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -18,9 +18,8 @@ import (
 var ErrPermanentDownload = errors.New("permanent attachment download error")
 
 const (
-	ChatTypeC2C        = "c2c"
-	ChatTypeGroup      = "group"
-	DefaultInboxFolder = "im_inbox"
+	ChatTypeC2C   = "c2c"
+	ChatTypeGroup = "group"
 
 	// QueuedNoticeText 是运行中收到追加/插队消息时的即时回执文案。
 	QueuedNoticeText = "消息已入队，请稍等。"

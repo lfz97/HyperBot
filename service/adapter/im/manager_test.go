@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
+	"HyperBot/service/layout"
 )
 
 type fakeChannel struct {
@@ -196,7 +196,7 @@ func (p *fakePort) lastKey() api.SessionKey {
 }
 
 func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	initial := []byte(`{"im":{"channels":{"tg-main":{"type":"telegram","enabled":true,"bot_token":"999001:secret"}}}}`)
 	if err := os.WriteFile(cfgPath, initial, 0o600); err != nil {
 		t.Fatal(err)
@@ -271,8 +271,8 @@ func (l *labeledFakeChannel) SenderIDLabel() string { return l.label }
 
 func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, DefaultBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), adapter.DefaultConfigFile)
+	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
+	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
 	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 
+	"HyperBot/service/layout"
+
 	"github.com/kardianos/service"
 )
 
@@ -146,7 +148,7 @@ func (c Config) NormalizeForInstall() (Config, error) {
 
 	out.LogsDir = strings.TrimSpace(out.LogsDir)
 	if out.LogsDir == "" {
-		out.LogsDir = filepath.Join(out.HomeDir, "logs")
+		out.LogsDir = layout.NewHome(out.HomeDir).LogsDir()
 	} else {
 		absLogs, err := filepath.Abs(out.LogsDir)
 		if err != nil {

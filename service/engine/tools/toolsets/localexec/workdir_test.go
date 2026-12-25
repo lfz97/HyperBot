@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"HyperBot/service/layout"
+
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -47,19 +49,19 @@ func TestLocalExecWorkDirAndOutputDir(t *testing.T) {
 	if err := deliverInOutputDir(ts.mgr.outputDir, spilledRes, big, "job-wd"); err != nil {
 		t.Fatalf("deliverInOutputDir: %v", err)
 	}
-	wantPrefix := filepath.Join(outDir, spillDirName) + string(filepath.Separator)
+	wantPrefix := filepath.Join(outDir, layout.ToolOutputsFolder) + string(filepath.Separator)
 	if !strings.HasPrefix(spilledRes["OutputFile"], wantPrefix) {
 		t.Fatalf("OutputFile = %q, want prefix %q", spilledRes["OutputFile"], wantPrefix)
 	}
 
 	// 验证未注入 outputDir 时回退至 <HYPERBOT_HOME>/cache/tool-outputs
 	homeDir := filepath.Join(t.TempDir(), "hb-home")
-	t.Setenv(envHomeDir, homeDir)
+	t.Setenv(layout.EnvHomeDir, homeDir)
 	fallbackDir, err := spillDirInOutputDir("")
 	if err != nil {
 		t.Fatalf("spillDirInOutputDir fallback: %v", err)
 	}
-	wantFallback := filepath.Join(homeDir, defaultCacheFolderName, spillDirName)
+	wantFallback := layout.NewHome(homeDir).ToolOutputsDir()
 	if fallbackDir != wantFallback {
 		t.Fatalf("fallback spillDir = %q, want %q", fallbackDir, wantFallback)
 	}

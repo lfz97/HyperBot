@@ -10,6 +10,7 @@ import (
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 )
 
 func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T) {
@@ -37,14 +38,14 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 	}
 
 	// 验证目录结构已建立
-	for _, sub := range []string{api.DefaultSkillsFolder, api.DefaultStateFolder, api.DefaultCacheFolder, api.DefaultLogsFolder} {
+	for _, sub := range []string{layout.SkillsFolder, layout.StateFolder, layout.CacheFolder, layout.LogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
 	}
 
 	// 验证 gateway.json 内容与自动生成的 agents/main/agent.json
-	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
+	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
 	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
 	res, err := store.LoadOrInit()
 	if err != nil {
@@ -70,7 +71,7 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 	}
 
 	// 验证 adapters.json 已落盘且令牌未在 stdout 明文泄漏
-	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
 	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{ConfigPath: adaptersPath})
 	httpCfg, err := adapterStore.EnsureHTTPConfig()
 	if err != nil {
@@ -110,7 +111,7 @@ func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 		t.Fatalf("RunInit with IM failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
+	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
 	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
 	res, err := store.LoadOrInit()
 	if err != nil {
@@ -129,7 +130,7 @@ func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 	if strings.Contains(string(gwRaw), `"channels"`) || strings.Contains(string(gwRaw), `"im_bindings"`) {
 		t.Fatalf("gateway.json must not contain IM channels/bindings:\n%s", string(gwRaw))
 	}
-	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
 	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
 	if err != nil {
 		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)
@@ -187,7 +188,7 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 		t.Fatalf("add second preset RunInit: %v", err)
 	}
 
-	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
+	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
 	cfg, err := gateway.LoadGatewayConfigRaw(cfgPath)
 	if err != nil {
 		t.Fatalf("load gateway.json: %v", err)
@@ -204,7 +205,7 @@ func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
+	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
 	const broken = "{not-valid-json"
 	if err := os.WriteFile(cfgPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
@@ -224,7 +225,7 @@ func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
 	if err := os.MkdirAll(home2, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	adaptersPath := filepath.Join(home2, adapter.DefaultConfigFile)
+	adaptersPath := filepath.Join(home2, layout.AdaptersConfigFile)
 	if err := os.WriteFile(adaptersPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestRunInitWithDingTalkChannelWritesAdaptersJSON(t *testing.T) {
 		t.Fatalf("RunInit with DingTalk failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	adaptersPath := filepath.Join(home, adapter.DefaultConfigFile)
+	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
 	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
 	if err != nil {
 		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)

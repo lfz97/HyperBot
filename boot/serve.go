@@ -15,6 +15,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 	"HyperBot/service/observability"
 	"HyperBot/service/sysservice"
@@ -167,12 +168,16 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 			return err
 		}
 		if len(bindings) > 0 {
+			inboxDir := env.Layout.IMInboxDir()
+			if inboxDir == "" || env.CacheDir != env.Layout.CacheDir() {
+				inboxDir = filepath.Join(env.CacheDir, layout.IMInboxFolder)
+			}
 			mgr, err := im.NewManager(im.ManagerOptions{
 				Port:            gw,
 				Bindings:        bindings,
 				Routes:          routes,
 				ConfigPath:      env.AdaptersConfigPath,
-				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
+				InboxDir:        inboxDir,
 				BindingsPath:    env.IMBindingsPath,
 				OnSessionRotate: schedMgr.RebindSession,
 			})

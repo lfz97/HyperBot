@@ -14,6 +14,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
@@ -283,7 +284,7 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		Model: "ops-model",
 	}
 	store, _ := newTestConfigStore(t, cfg)
-	opsSoulPath := filepath.Join(store.homeDir(), DefaultAgentsFolder, "ops", PersonaSoulFile)
+	opsSoulPath := filepath.Join(store.homeDir(), layout.AgentsFolder, "ops", layout.SoulFile)
 	if err := os.WriteFile(opsSoulPath, []byte("Be conservative with infra."), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +486,7 @@ func TestBootstrapReportsAgentRunningState(t *testing.T) {
 func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 	// 1. 磁盘已有 gateway.json 但缺少 apikey：Ready=true, HasModels=false，ModelPresetFields 预填已有字段（apikey 留空）
 	dir1 := t.TempDir()
-	cfgPath1 := filepath.Join(dir1, DefaultConfigFolder, DefaultConfigFile)
+	cfgPath1 := filepath.Join(dir1, layout.HomeFolder, layout.GatewayConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath1), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +536,7 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 
 	// 2. 磁盘模型已配全但 agents/ 目录为空：自动落盘 agents/main/agent.json，随后仍可用非 ASCII 名称创建额外 Agent 且保持惰性
 	dir2 := t.TempDir()
-	cfgPath2 := filepath.Join(dir2, DefaultConfigFolder, DefaultConfigFile)
+	cfgPath2 := filepath.Join(dir2, layout.HomeFolder, layout.GatewayConfigFile)
 	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +556,7 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 	if !bs2.Ready || !bs2.HasModels || len(bs2.Agents) != 1 || bs2.Agents[0].ID != DefaultAgentID {
 		t.Fatalf("empty agents boot = %+v, want Ready=true HasModels=true auto main agent", bs2)
 	}
-	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), DefaultAgentID)); err != nil {
+	if _, err := os.Stat(layout.NewHome(filepath.Dir(cfgPath2)).Agent(DefaultAgentID).Config()); err != nil {
 		t.Fatalf("agents/main/agent.json must be auto-created on disk: stat err=%v", err)
 	}
 	if fe2.startCalls != 0 {
@@ -568,7 +569,7 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 	if fe2.startCalls != 0 {
 		t.Fatalf("CreateAgent must register lazily without starting engine, got %d starts", fe2.startCalls)
 	}
-	if _, err := os.Stat(agentManifestPath(filepath.Dir(cfgPath2), id2)); err != nil {
+	if _, err := os.Stat(layout.NewHome(filepath.Dir(cfgPath2)).Agent(id2).Config()); err != nil {
 		t.Fatalf("created agent manifest missing on disk: %v", err)
 	}
 	rawDisk, _ := os.ReadFile(cfgPath2)

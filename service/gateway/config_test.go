@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"HyperBot/service/engine/config"
+	"HyperBot/service/layout"
 )
 
 func TestDefaultGatewayConfigValidates(t *testing.T) {
@@ -28,7 +29,7 @@ func TestDefaultGatewayConfigValidates(t *testing.T) {
 
 func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, DefaultConfigFile)
+	path := filepath.Join(dir, layout.GatewayConfigFile)
 	raw := `{
   "observability": {"service": "langfuse", "enabled": true, "host": "lf:4317"},
   "models": {
@@ -132,12 +133,12 @@ func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
 
 func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, ".hyperbot")
-	opsDir := filepath.Join(cfgDir, DefaultAgentsFolder, "ops")
+	cfgDir := layout.DefaultHome(dir).Dir()
+	opsDir := filepath.Join(cfgDir, layout.AgentsFolder, "ops")
 	if err := os.MkdirAll(opsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(opsDir, PersonaSoulFile), []byte("Ops persona."), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(opsDir, layout.SoulFile), []byte("Ops persona."), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,7 +157,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	gwCfg.Normalize()
 
 	opts := StoreOptions{
-		ConfigPath: filepath.Join(cfgDir, DefaultConfigFile),
+		ConfigPath: filepath.Join(cfgDir, layout.GatewayConfigFile),
 		HomeDir:    cfgDir,
 		WorkDir:    "/default/ws",
 		OutputDir:  filepath.Join(dir, "output"),
@@ -173,13 +174,13 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
-	if mainCfg.WorkDir != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, DefaultAgentsFolder, "main") ||
+	if mainCfg.WorkDir != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, layout.AgentsFolder, "main") ||
 		mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
 	wantMainSkills := []string{
-		filepath.Join(cfgDir, DefaultAgentsFolder, "main", DefaultSkillsFolder),
-		filepath.Join(cfgDir, DefaultSkillsFolder),
+		filepath.Join(cfgDir, layout.AgentsFolder, "main", layout.SkillsFolder),
+		filepath.Join(cfgDir, layout.SkillsFolder),
 	}
 	if !reflect.DeepEqual(mainCfg.SkillDirs, wantMainSkills) {
 		t.Fatalf("main SkillDirs = %v, want private-then-global %v", mainCfg.SkillDirs, wantMainSkills)
@@ -200,8 +201,8 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 
 func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := filepath.Join(dir, ".hyperbot")
-	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+	cfgDir := layout.DefaultHome(dir).Dir()
+	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
 		HomeDir:    cfgDir,
@@ -239,7 +240,7 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveModelPreset(create): %v", err)
 	}
-	if _, err := os.Stat(agentManifestPath(cfgDir, testAgentID)); err != nil {
+	if _, err := os.Stat(layout.NewHome(cfgDir).Agent(testAgentID).Config()); err != nil {
 		t.Fatalf("agents/main/agent.json must be auto-created by first valid saveModelPreset, stat err=%v", err)
 	}
 	if mainAg, ok := saved.Agents[testAgentID]; !ok || mainAg.Model != DefaultModelPreset || mainAg.Name != DefaultAgentName {
@@ -434,8 +435,8 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 	newStore := func(t *testing.T) (*ConfigStore, string, string) {
 		t.Helper()
 		dir := t.TempDir()
-		homeDir := filepath.Join(dir, ".hyperbot")
-		cfgPath := filepath.Join(homeDir, DefaultConfigFile)
+		homeDir := layout.DefaultHome(dir).Dir()
+		cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
 		return NewConfigStore(StoreOptions{
 			ConfigPath: cfgPath,
 			HomeDir:    homeDir,
@@ -505,7 +506,7 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if !ok || mainAg.Name != DefaultAgentName || mainAg.Model != DefaultModelPreset {
 			t.Fatalf("expected auto-created main agent, got %+v", res.Config.Agents)
 		}
-		if _, err := os.Stat(agentManifestPath(homeDir, DefaultAgentID)); err != nil {
+		if _, err := os.Stat(layout.NewHome(homeDir).Agent(DefaultAgentID).Config()); err != nil {
 			t.Fatalf("agents/main/agent.json must be auto-created on disk, stat err=%v", err)
 		}
 	})
@@ -527,11 +528,11 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if err := writeAgentManifestAtomic(homeDir, "ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}); err != nil {
 			t.Fatal(err)
 		}
-		badDir := agentDataDir(homeDir, "badjson")
+		badDir := layout.NewHome(homeDir).Agent("badjson").Dir()
 		if err := os.MkdirAll(badDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(badDir, DefaultAgentFile), []byte("{broken"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(badDir, layout.AgentConfigFile), []byte("{broken"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 

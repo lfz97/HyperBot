@@ -80,11 +80,22 @@ func (bc *boundChannel) send(ctx context.Context, chatType string, msg OutboundM
 	}
 }
 
+type turnEventKind uint8
+
+const (
+	turnEventText turnEventKind = iota
+	turnEventError
+)
+
+type turnEvent struct {
+	Kind turnEventKind
+	Text string
+}
+
 type turnTracker struct {
-	Key           api.SessionKey
-	LastFinalText string
-	LastErrorText string
-	SentByTool    bool
+	Key        api.SessionKey
+	SentByTool bool
+	Events     []turnEvent
 }
 
 // Manager 管理监听模式下挂载的 IM 渠道、静态入站路由、动态会话回邮表、入站去重与兜底回复状态。

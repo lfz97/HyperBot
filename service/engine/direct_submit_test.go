@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -345,5 +346,42 @@ func TestRunTurnConcurrentDifferentSessions(t *testing.T) {
 	if byScope[EventScope{UserID: "u1", SessionID: "s1", RequestID: "r1"}] != "reply-1" ||
 		byScope[EventScope{UserID: "u2", SessionID: "s2", RequestID: "r2"}] != "reply-2" {
 		t.Fatalf("session records mixed up: %+v", byScope)
+	}
+}
+
+func TestRetryExhaustedIncludesLastError(t *testing.T) {
+	fake := newFakeManagedRunner()
+	e, sink := newTestRunEngine(fake)
+	e.retryGap = time.Millisecond
+
+	errEvent := func(msg string) *event.Event {
+		return &event.Event{Response: &model.Response{
+			Done:  true,
+			Error: &model.ResponseError{Type: "api_error", Message: msg},
+		}}
+	}
+
+	done := make(chan TurnOutcome, 1)
+	go func() {
+		done <- e.RunTurn(context.Background(), TurnRequest{UserID: "u1", SessionID: "s1", RequestID: "r-exhaust", Prompt: "hi"})
+	}()
+
+	fake.sendAndClose(<-fake.runCalled, errEvent("429 rate limit #1"))
+	fake.sendAndClose(<-fake.runCalled, errEvent("429 rate limit #2"))
+	fake.sendAndClose(<-fake.runCalled, errEvent("401 invalid api key"))
+
+	if out := <-done; out != TurnOutcomeFailed {
+		t.Fatalf("outcome = %q, want failed", out)
+	}
+	recs := sink.snapshotRecords()
+	if len(recs) == 0 {
+		t.Fatal("expected error records")
+	}
+	last := recs[len(recs)-1].rec
+	if last.Type != RecError {
+		t.Fatalf("last record type = %q, want %q", last.Type, RecError)
+	}
+	if !strings.Contains(last.Text, "auto-retry stopped") || !strings.Contains(last.Text, "401 invalid api key") {
+		t.Fatalf("exhausted error record = %q, want auto-retry stopped + last error detail", last.Text)
 	}
 }

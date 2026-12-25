@@ -96,6 +96,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 			m.turns[reqID] = tracker
 		}
 		tracker.SentByTool = true
+		tracker.Events = nil
 		m.mu.Unlock()
 	}
 
@@ -137,12 +138,12 @@ func (m *Manager) onRecord(key api.SessionKey, reqID string, rec api.Record) {
 	}
 	if rec.Type == api.RecMessage && rec.Msg != nil && rec.Msg.Role == "assistant" && len(rec.Msg.ToolCalls) == 0 {
 		if txt := strings.TrimSpace(rec.Msg.Content); txt != "" {
-			tracker.LastFinalText = txt
+			tracker.Events = append(tracker.Events, turnEvent{Kind: turnEventText, Text: txt})
 		}
 	}
 	if rec.Type == api.RecError {
 		if txt := strings.TrimSpace(rec.Text); txt != "" {
-			tracker.LastErrorText = txt
+			tracker.Events = append(tracker.Events, turnEvent{Kind: turnEventError, Text: txt})
 		}
 	}
 }
@@ -156,7 +157,7 @@ func (m *Manager) onSteerConsumed(key api.SessionKey, reqID string) {
 	m.mu.Lock()
 	if tracker := m.turns[reqID]; tracker != nil && tracker.Key == key {
 		tracker.SentByTool = false
-		tracker.LastFinalText = ""
+		tracker.Events = nil
 	}
 	m.mu.Unlock()
 }
@@ -181,13 +182,18 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 	}
 
 	var fallback string
-	switch {
-	case strings.TrimSpace(errText) != "":
-		fallback = "执行失败: " + strings.TrimSpace(errText)
-	case tracker != nil && tracker.LastErrorText != "" && !tracker.SentByTool:
-		fallback = "执行失败: " + tracker.LastErrorText
-	case tracker != nil && !tracker.SentByTool && tracker.LastFinalText != "":
-		fallback = tracker.LastFinalText
+	if errText = strings.TrimSpace(errText); errText != "" {
+		fallback = "执行失败: " + errText
+	} else if tracker != nil && len(tracker.Events) > 0 {
+		last := tracker.Events[len(tracker.Events)-1]
+		switch last.Kind {
+		case turnEventText:
+			if !tracker.SentByTool {
+				fallback = last.Text
+			}
+		case turnEventError:
+			fallback = "执行失败: " + last.Text
+		}
 	}
 	if fallback == "" {
 		return

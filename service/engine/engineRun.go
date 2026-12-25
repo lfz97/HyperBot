@@ -80,13 +80,14 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 
 	prompt := req.Prompt
 	streak := 0
+	lastErr := ""
 	for {
 		if ar.ctx.Err() != nil {
 			agentLog.Infof("turn cancelled: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
 		}
 		// 复用同一 requestID 重试，失败的 run 在 Run 返回错误前已注销。
-		status, persisted := e.agentRunOnce(ar, scope, prompt, &streak, bo)
+		status, persisted, errDetail := e.agentRunOnce(ar, scope, prompt, &streak, bo)
 		switch status {
 		case runOnceCancelled:
 			agentLog.Infof("turn cancelled: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
@@ -99,13 +100,20 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			agentLog.Infof("turn completed: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCompleted
 		case runOnceFailed:
+			if errDetail != "" {
+				lastErr = errDetail
+			}
 			e.runtime.sink.restoreSteer(scope)
 		}
 
 		streak++
 		if streak >= defaultErrorMaxTimes {
 			agentLog.Errorf("turn failed after %d retries: req_id=%s duration=%s", streak, ar.requestID, time.Since(started).Round(time.Millisecond))
-			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", streak))
+			msg := fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", streak)
+			if lastErr != "" {
+				msg = fmt.Sprintf("failed %d times in a row, auto-retry stopped (last error: %s). Check network/config and try again.", streak, lastErr)
+			}
+			e.runtime.sink.emitTyped(scope, RecError, msg)
 			return TurnOutcomeFailed
 		}
 		delay := bo.NextBackOff()
@@ -161,12 +169,12 @@ func (e *Engine) retrySleep(ar *activeRun, d time.Duration) bool {
 }
 
 // agentRunOnce 执行单次 Runner.Run 并通过 EngineSink 转发清洗后的流式/定稿事件；
-// 第二个返回值表示 Runner.Run 是否已成功启动（即 userPrompt 是否已入库）。
-func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string, streak *int, bo *backoff.ExponentialBackOff) (runOnceStatus, bool) {
+// 第二个返回值表示 Runner.Run 是否已成功启动（即 userPrompt 是否已入库），第三个返回值携带本次失败的底层错误详情。
+func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string, streak *int, bo *backoff.ExponentialBackOff) (runOnceStatus, bool, string) {
 	r := e.runtime.agentRunner
 	if r == nil {
 		e.runtime.sink.emitTyped(scope, RecError, "AgentRunner.Run failed: runner is not ready")
-		return runOnceFailed, false
+		return runOnceFailed, false, "runner is not ready"
 	}
 	eventChan, err := r.Run(
 		ar.ctx,
@@ -183,11 +191,11 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 	)
 	if err != nil {
 		if ar.ctx.Err() != nil {
-			return runOnceCancelled, false
+			return runOnceCancelled, false, ""
 		}
 		log.WarnfContext(ar.ctx, "AgentRunner.Run failed (req_id=%s): %v", ar.requestID, err)
 		e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
-		return runOnceFailed, false
+		return runOnceFailed, false, err.Error()
 	}
 
 	outcomeCancelled := false
@@ -202,7 +210,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 			if event.IsTerminalError() {
 				log.WarnfContext(ar.ctx, "terminal event error (req_id=%s): %v", ar.requestID, event.Error)
 				e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
-				return runOnceFailed, true
+				return runOnceFailed, true, fmt.Sprint(event.Error)
 			}
 			log.WarnfContext(ar.ctx, "non-terminal event error (req_id=%s): %v", ar.requestID, event.Error)
 			continue
@@ -230,9 +238,9 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		}
 	}
 	if outcomeCancelled {
-		return runOnceCancelled, true
+		return runOnceCancelled, true, ""
 	}
-	return runOnceCompleted, true
+	return runOnceCompleted, true, ""
 }
 
 func (e *Engine) emitChoice(scope EventScope, choice model.Choice, isPartial bool) {

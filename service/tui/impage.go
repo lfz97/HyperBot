@@ -23,10 +23,10 @@ const (
 )
 
 var (
-	imNameFieldSpec = configFieldSpec{key: api.IMFieldName, label: "Name", placeholder: "e.g. im-main (empty: auto)"}
+	imNameFieldSpec = modalFormFieldSpec{key: api.IMFieldName, label: "Name", placeholder: "e.g. im-main (empty: auto)"}
 
 	// fallbackIMFieldSpecs 仅在后端未下发 Fields 元数据时兜底通用字段。
-	fallbackIMFieldSpecs = []configFieldSpec{
+	fallbackIMFieldSpecs = []modalFormFieldSpec{
 		{key: api.IMFieldAllowUsers, label: "Allow Users", placeholder: "user_id1, user_id2 (empty=reply id, *=all)", appendPaste: true},
 		{key: api.IMFieldEnabled, label: "Enabled", choices: []string{"true", "false"}},
 	}
@@ -90,7 +90,7 @@ type imPage struct {
 	currentType  string
 	isNew        bool
 	returnToList bool
-	fields       []*configField
+	fields       []*modalFormField
 	draft        map[string]string
 	focus        int
 	errText      string
@@ -104,22 +104,22 @@ func newIMPage() *imPage {
 		types:       normalizeIMTypes(nil, ""),
 		currentType: api.IMPlatformQQ,
 		draft:       make(map[string]string),
-		vp:          NewPrettyViewport(0, 1),
+		vp:          newViewport(0, 1),
 	}
 	p.rebuildFields()
 	return p
 }
 
-func (p *imPage) fieldsForType(imType string) ([]configFieldSpec, map[string]string) {
+func (p *imPage) fieldsForType(imType string) ([]modalFormFieldSpec, map[string]string) {
 	target := strings.ToLower(strings.TrimSpace(imType))
 	for _, ts := range p.types {
 		if ts.Type != target || len(ts.Fields) == 0 {
 			continue
 		}
-		specs := make([]configFieldSpec, 0, len(ts.Fields))
+		specs := make([]modalFormFieldSpec, 0, len(ts.Fields))
 		choiceDefaults := make(map[string]string)
 		for _, f := range ts.Fields {
-			specs = append(specs, configFieldSpec{
+			specs = append(specs, modalFormFieldSpec{
 				key:         f.Key,
 				label:       f.Label,
 				placeholder: f.Placeholder,
@@ -143,19 +143,19 @@ func (p *imPage) typeFieldIndex() int {
 }
 
 func (p *imPage) rebuildFields() {
-	var fields []*configField
+	var fields []*modalFormField
 	if p.isNew {
-		fields = append(fields, newConfigField(imNameFieldSpec))
+		fields = append(fields, newModalFormField(imNameFieldSpec))
 	}
-	typeSpec := configFieldSpec{
+	typeSpec := modalFormFieldSpec{
 		key:     api.IMFieldType,
 		label:   "IM Type",
 		choices: imTypeChoices(p.types),
 	}
-	fields = append(fields, newConfigField(typeSpec))
+	fields = append(fields, newModalFormField(typeSpec))
 	specs, choiceDefaults := p.fieldsForType(p.currentType)
 	for _, spec := range specs {
-		fields = append(fields, newConfigField(spec))
+		fields = append(fields, newModalFormField(spec))
 	}
 
 	for _, f := range fields {
@@ -284,11 +284,11 @@ func (p *imPage) moveFocus(delta int) {
 }
 
 func (p *imPage) values() map[string]string {
-	vals := make(map[string]string, len(p.fields))
+	fields := make(map[string]string, len(p.fields))
 	for _, f := range p.fields {
-		vals[f.key] = f.value()
+		fields[f.key] = f.value()
 	}
-	return vals
+	return fields
 }
 
 func (p *imPage) titleAndHint() (string, string) {
@@ -303,14 +303,7 @@ func (p *imPage) titleAndHint() (string, string) {
 }
 
 func (p *imPage) valueWidth(termWidth, termHeight int) int {
-	if termWidth <= 0 {
-		termWidth = imFormBoxWidth
-	}
-	if termHeight <= 0 {
-		termHeight = imFormBoxHeight
-	}
-	textW, _ := modalTextBounds(imFormBoxWidth, imFormBoxHeight, imFormMinTextW, termWidth, termHeight)
-	return max(min(imFormValueW, textW-configFieldW-imFormLabelW-1), 10)
+	return modalFormValueWidth(imFormBoxWidth, imFormBoxHeight, imFormMinTextW, imFormLabelW, imFormValueW, termWidth, termHeight)
 }
 
 // View 渲染水平居中的 IM 渠道配置表单内容；终端过矮时经 viewport 垂直滚动以保证焦点字段可见。
@@ -334,7 +327,7 @@ func (p *imPage) View(termWidth, termHeight int) string {
 		if i == p.focus {
 			label = lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ " + label)
 		} else {
-			label = lipgloss.NewStyle().Foreground(cFgMuted).Render(strings.Repeat(" ", configFieldW) + label)
+			label = lipgloss.NewStyle().Foreground(cFgMuted).Render(strings.Repeat(" ", modalRowPrefixW) + label)
 		}
 		lines = append(lines, label+" "+f.viewValue(i == p.focus, valueW))
 	}
@@ -385,12 +378,12 @@ func (p *imPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		p.busy = true
 		p.errText = ""
-		vals := p.values()
+		fields := p.values()
 		name := p.channelName
 		if p.isNew {
-			name = vals[api.IMFieldName]
+			name = fields[api.IMFieldName]
 		}
-		return t, t.saveIMChannelCmd(p.agentID, name, vals, p.isNew)
+		return t, t.saveIMChannelCmd(p.agentID, name, fields, p.isNew)
 	default:
 		if len(p.fields) == 0 {
 			return t, nil

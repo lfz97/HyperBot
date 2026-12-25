@@ -53,7 +53,7 @@ func serveServiceTo(w io.Writer, action sysservice.Action, opts ServiceOptions) 
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(w, "HyperBot service uninstalled (%s, scope=%s, name=%s)\n", st.Backend, st.Scope, st.ServiceName)
+		fmt.Fprintf(w, "HyperBot service uninstalled (%s, scope=%s, name=%s)\n", st.Platform, st.Scope, st.ServiceName)
 		if st.UnitPath != "" {
 			fmt.Fprintf(w, "Unit file removed: %s\n", st.UnitPath)
 		}
@@ -176,7 +176,7 @@ func resolveExistingDir(raw string) (string, error) {
 }
 
 func printInstallResult(w io.Writer, res sysservice.InstallResult, cfg sysservice.Config) {
-	fmt.Fprintf(w, "HyperBot service installed and started (%s)\n", res.Backend)
+	fmt.Fprintf(w, "HyperBot service installed and started (%s)\n", res.Platform)
 	fmt.Fprintf(w, "  Name:    %s\n", res.ServiceName)
 	fmt.Fprintf(w, "  Scope:   %s\n", res.Scope)
 	if res.UnitPath != "" {
@@ -192,7 +192,7 @@ func printInstallResult(w io.Writer, res sysservice.InstallResult, cfg sysservic
 }
 
 func printServiceStatus(w io.Writer, st sysservice.Status) {
-	fmt.Fprintf(w, "Service:   %s (%s, scope=%s)\n", st.ServiceName, st.Backend, st.Scope)
+	fmt.Fprintf(w, "Service:   %s (%s, scope=%s)\n", st.ServiceName, st.Platform, st.Scope)
 	if st.UnitPath != "" {
 		fmt.Fprintf(w, "Unit:      %s\n", st.UnitPath)
 	}

@@ -24,7 +24,7 @@ type Model struct {
 	ReasoningEffort string `json:"reasoning_effort,omitempty"` // 思考强度档位（low/medium/high/max 等），留空不下发该参数
 	Vision          bool   `json:"vision"`                     // 为 true 时主 Agent 注册 view_image 工具（仅多模态模型开启）
 	MaxViewImages   *int   `json:"max_view_images,omitempty"`  // 单轮最多投递的图片消息数，默认 100，0 表示不限制
-	HttpTimeout     int    `json:"httptimeout"`
+	HTTPTimeout     int    `json:"httptimeout"`
 }
 
 // ReasoningEffortPtr 未配置（空串）返回 nil：框架对 nil 不下发 reasoning_effort 字段。

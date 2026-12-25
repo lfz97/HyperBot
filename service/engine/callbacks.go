@@ -53,7 +53,7 @@ func (r *runtimeState) toolGuardBeforeTool(
 	if r.toolGuard == nil || args == nil {
 		return nil, nil
 	}
-	if reason, blocked := r.toolGuard.CheckTool(r.workspace, args); blocked {
+	if reason, blocked := r.toolGuard.CheckTool(r.workDir, args); blocked {
 		logx.Agent(r.agentID).Warnf("tool guard blocked tool=%s: %s", args.ToolName, reason)
 		return &tool.BeforeToolResult{
 			CustomResult:   tool.PermissionResultFor(args.ToolName, tool.DenyPermission(reason)),
@@ -89,7 +89,7 @@ func (r *runtimeState) todoSnapshotAfterTool(
 // 上一代 agent 的在途 BeforeModel 回调并发读写同一份状态。
 func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter model.TokenCounter) *model.Callbacks {
 	clamp := newTokenClampFor(modelConfig, counter)
-	workspace := r.workspace
+	workDir := r.workDir
 	return model.NewCallbacks().RegisterBeforeModel(
 		func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
 			// 若上一轮终态回复被 AfterModelGuard 拦截，先在此阻塞到至少一个 Worker 结束再重建状态栏
@@ -98,7 +98,7 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter 
 			}
 
 			var status string
-			injectBaseStatus(ctx, workspace, &status)
+			injectBaseStatus(ctx, workDir, &status)
 			injectTodoStatus(ctx, &status)
 			injectMemoryStatus(ctx, args.Request.Messages, &status)
 			r.appendFlightStatus(ctx, &status)
@@ -123,7 +123,7 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter 
 // workerCallbacksWith 构建 Worker 的全量框架回调：注入基础状态栏、max_tokens 钳制与 ToolGuard（若已配置）。
 func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter model.TokenCounter) []llmagent.Option {
 	clamp := newTokenClampFor(modelConfig, counter)
-	workspace := r.workspace
+	workDir := r.workDir
 	opts := []llmagent.Option{
 		llmagent.WithModelCallbacks(model.NewCallbacks().RegisterBeforeModel(
 			func(ctx context.Context, args *model.BeforeModelArgs) (*model.BeforeModelResult, error) {
@@ -133,7 +133,7 @@ func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter mod
 				}
 
 				var status string
-				injectBaseStatus(ctx, workspace, &status)
+				injectBaseStatus(ctx, workDir, &status)
 
 				args.Request.Messages = append(args.Request.Messages, model.NewSystemMessage(status))
 				clampMaxTokens(ctx, args.Request, clamp)

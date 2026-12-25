@@ -8,8 +8,8 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// NewPrettyTextArea 创建并聚焦主输入框。
-func NewPrettyTextArea(width int, height int, charLimit int) (textarea.Model, tea.Cmd) {
+// newMainTextArea 创建并聚焦主输入框。
+func newMainTextArea(width int, height int, charLimit int) (textarea.Model, tea.Cmd) {
 	ta := textarea.New()
 	ta.SetWidth(width)
 	ta.SetHeight(height)
@@ -39,8 +39,8 @@ func NewPrettyTextArea(width int, height int, charLimit int) (textarea.Model, te
 	return ta, cmd
 }
 
-// NewPrettyViewport 创建指定尺寸的展示视口。
-func NewPrettyViewport(width int, height int) viewport.Model {
+// newViewport 创建指定尺寸的展示视口。
+func newViewport(width int, height int) viewport.Model {
 	vp := viewport.New()
 	vp.SetHeight(height)
 	vp.SetWidth(width)

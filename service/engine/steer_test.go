@@ -215,7 +215,7 @@ func TestPullSteerIntegrationWithAfterToolMessagesAndViewImage(t *testing.T) {
 	e := New()
 	r := e.runtime
 	r.agentID = "main"
-	r.workspace = ws
+	r.workDir = ws
 	r.sessionService = inmemory.NewSessionService()
 	r.config.Store(&config.Config{Model: config.Model{
 		APIType:       "openai",

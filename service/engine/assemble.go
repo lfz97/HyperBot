@@ -57,7 +57,8 @@ func (r *runtimeState) summarizerResolver() func(context.Context, *session.Sessi
 // workspaceSessionService，确保所有新创建会话在 CreateSession 时原子带上 hyperbot:workspace 标签。
 func (r *runtimeState) buildSessionService() (session.Service, []Notice) {
 	svc, notices := r.buildRawSessionService()
-	return wrapWorkspaceSessionService(svc, r.workspace), notices
+	// 以当前 workDir 写入历史兼容持久化键 "hyperbot:workspace"
+	return wrapWorkspaceSessionService(svc, r.workDir), notices
 }
 
 func (r *runtimeState) buildRawSessionService() (session.Service, []Notice) {
@@ -125,14 +126,14 @@ func (r *runtimeState) buildBuiltinAssets() {
 		workerSets = append(workerSets, r.borrowedTools.WorkerLocalExec)
 	}
 
-	fileopsTools := functions.GetFileOperationsToolsInDir(r.workspace)
-	fileSystemTools := functions.GetFileSystemToolsInDir(r.workspace)
+	fileopsTools := functions.GetFileOperationsToolsInDir(r.workDir)
+	fileSystemTools := functions.GetFileSystemToolsInDir(r.workDir)
 	tools = append(tools, fileopsTools...)
 	tools = append(tools, fileSystemTools...)
 
 	r.builtinTools = tools
-	r.builtinToolsets = sets
-	r.workerToolsets = workerSets
+	r.mainToolSets = sets
+	r.workerToolSets = workerSets
 }
 
 // mustReadPrompt 读取编译期嵌入的提示词，路径或大小写错误属于构建错误直接 panic。
@@ -148,10 +149,10 @@ func mustReadPrompt(name string) string {
 // 人设在最前确立基调，协议段与代码守卫同源演进，不暴露给用户覆盖。
 func (r *runtimeState) buildSystemPrompt() {
 	p := r.applyPromptPlaceholders(mustReadPrompt("prompt/runtime_protocol.md"))
-	if extra := strings.TrimSpace(r.agentPrompt); extra != "" {
+	if extra := strings.TrimSpace(r.mainExtraPrompt); extra != "" {
 		p = extra + "\n\n" + p
 	}
-	r.systemPrompt = p
+	r.mainSystemPrompt = p
 }
 
 // buildWorkerPrompt 加载并渲染 Worker 的系统提示词；若 Gateway 注入了 WORKER.md，则原样追加在内置角色段之后。
@@ -160,7 +161,7 @@ func (r *runtimeState) buildWorkerPrompt() {
 	if extra := strings.TrimSpace(r.workerExtraPrompt); extra != "" {
 		p = p + "\n\n" + extra
 	}
-	r.workerPrompt = p
+	r.workerSystemPrompt = p
 }
 
 // applyPromptPlaceholders 替换提示词模板中的运行时环境占位符。

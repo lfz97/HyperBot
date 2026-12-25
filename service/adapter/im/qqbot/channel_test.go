@@ -217,7 +217,7 @@ func TestSendTextChunkingMediaUploadTypingAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendC2C long text: %v", err)
 	}
-	chunks := im.SplitTextChunks(longText, MaxTextRunes)
+	chunks := im.SplitTextChunks(longText, DefaultChunkRunes)
 	if len(chunks) != 2 {
 		t.Fatalf("im.SplitTextChunks = %d chunks, want 2", len(chunks))
 	}

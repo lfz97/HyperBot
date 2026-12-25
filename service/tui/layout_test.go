@@ -11,8 +11,8 @@ import (
 )
 
 func TestRecalcComponentSizeKeepsBottomFollow(t *testing.T) {
-	tu := NewTui(&fakeView{})
-	ta, _ := NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(&fakeView{})
+	ta, _ := newMainTextArea(90, 1, 0)
 	tu.ta = ta
 	tu.width, tu.height = 100, 24
 	tu.recalcComponentSize()
@@ -31,8 +31,8 @@ func TestRecalcComponentSizeKeepsBottomFollow(t *testing.T) {
 }
 
 func TestRecalcComponentSizeShrinksToContentAndCapsAtAvailable(t *testing.T) {
-	tu := NewTui(&fakeView{})
-	ta, _ := NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(&fakeView{})
+	ta, _ := newMainTextArea(90, 1, 0)
 	tu.ta = ta
 	tu.width, tu.height = 100, 30
 
@@ -146,7 +146,7 @@ func TestFullWidthRendering(t *testing.T) {
 	fake := &fakeView{records: []api.Record{
 		{Type: api.RecMessage, Msg: &api.Message{Role: "assistant", Content: longSentence}},
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = fullW
 	view, _ := tu.composeView(tu.pull)
 	maxComposeW := 0
@@ -182,10 +182,10 @@ func TestComposeHintFitsWidth(t *testing.T) {
 func TestBottomBarAgentBadgeAndResponsiveWidths(t *testing.T) {
 	newTestBottom := func(agent, notice string, width int) *bottom {
 		b := &bottom{
-			spinner: NewSpinner(defaultDynamicSpinner, defaultStaticSpinner, 60*time.Millisecond),
+			spinner: newSpinner(defaultDynamicSpinner, defaultStaticSpinner, 60*time.Millisecond),
 		}
 		b.SetWidth(width)
-		b.SetAgent(agent)
+		b.setAgentLabel(agent)
 		b.SetNotice(notice)
 		return b
 	}
@@ -278,8 +278,8 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 			Agents:    []api.AgentSummary{{ID: "solo", Name: "Solo Bot", Model: "default"}},
 		},
 	}
-	tu := NewTui(singleFake)
-	ta, _ := NewPrettyTextArea(96, 1, 0)
+	tu := NewTUI(singleFake)
+	ta, _ := newMainTextArea(96, 1, 0)
 	tu.ta = ta
 	tu.width, tu.height = 100, 30
 	tu.recalcComponentSize()
@@ -353,8 +353,8 @@ func TestBottomBarFollowsCurrentAgentLifecycle(t *testing.T) {
 	}
 
 	tu.setTarget(api.SessionKey{})
-	if tu.bottom.agent != "" || tu.currentAgentLabelSnapshot() != "" {
-		t.Fatalf("expected empty bottom agent when target cleared, got bottom=%q snap=%q", tu.bottom.agent, tu.currentAgentLabelSnapshot())
+	if tu.bottom.agentLabel != "" || tu.currentAgentLabelSnapshot() != "" {
+		t.Fatalf("expected empty bottom agent when target cleared, got bottom=%q snap=%q", tu.bottom.agentLabel, tu.currentAgentLabelSnapshot())
 	}
 }
 
@@ -436,8 +436,8 @@ func TestUserBlockPlainTextPreservesRawContentAndColor(t *testing.T) {
 	}
 }
 
-func TestPrettyTextAreaNewlineAfterMultiLinePaste(t *testing.T) {
-	ta, _ := NewPrettyTextArea(60, 1, 0)
+func TestMainTextAreaNewlineAfterMultiLinePaste(t *testing.T) {
+	ta, _ := newMainTextArea(60, 1, 0)
 
 	ta, _ = ta.Update(tea.PasteMsg{Content: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10"})
 	if ta.Height() != 5 {

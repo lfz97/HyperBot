@@ -13,6 +13,14 @@ import (
 )
 
 const (
+	// ScheduleStatusSubmitted 等常量表示定时任务最近一次触发的执行结果状态（持久化于 schedules.json 的 last_status 字段）。
+	ScheduleStatusSubmitted       = "submitted"
+	ScheduleStatusSilent          = "silent"
+	ScheduleStatusSkippedCooldown = "skipped_cooldown"
+	ScheduleStatusCancelled       = "cancelled"
+	ScheduleStatusError           = "error"
+	ScheduleStatusExpired         = "expired"
+
 	defaultTickInterval      = 5 * time.Second
 	defaultOneOffGraceWindow = 24 * time.Hour
 	defaultSubmitRetryBase   = 3 * time.Second
@@ -159,7 +167,7 @@ func (m *Manager) reconcileOnStart() {
 			if err != nil {
 				j.Enabled = false
 				j.NextRunAt = nil
-				j.LastStatus = "error"
+				j.LastStatus = ScheduleStatusError
 				j.LastError = err.Error()
 				changed = true
 				logx.Adapter().Warnf("scheduler disabling invalid cron job %s: %v", j.ID, err)
@@ -173,7 +181,7 @@ func (m *Manager) reconcileOnStart() {
 			if !j.RunAt.After(now) && now.Sub(*j.RunAt) > m.oneOffGraceWindow {
 				j.Enabled = false
 				j.NextRunAt = nil
-				j.LastStatus = "expired"
+				j.LastStatus = ScheduleStatusExpired
 				changed = true
 				logx.Adapter().Infof("scheduler expired missed one-off job: id=%s name=%q run_at=%s",
 					j.ID, j.Name, j.RunAt.Format(time.RFC3339))
@@ -231,7 +239,7 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			if err != nil {
 				j.Enabled = false
 				j.NextRunAt = nil
-				j.LastStatus = "error"
+				j.LastStatus = ScheduleStatusError
 				j.LastError = err.Error()
 				delete(m.running, j.ID)
 				changed = true
@@ -264,13 +272,13 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 }
 
 func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
-	runAt := m.nowTime()
-	status := "submitted"
+	executedAt := m.nowTime()
+	status := ScheduleStatusSubmitted
 	errText := ""
 	triggered := false
 
 	defer func() {
-		m.finishJobRun(job.ID, runAt, status, errText, triggered)
+		m.finishJobRun(job.ID, executedAt, status, errText, triggered)
 	}()
 
 	var cmdRes *commandResult
@@ -281,12 +289,12 @@ func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
 		}
 		res := runShellCommand(ctx, m.workDir, job.Command, timeout)
 		if ctx.Err() != nil {
-			status = "cancelled"
+			status = ScheduleStatusCancelled
 			return
 		}
 		// Claude Code Hook 式 0-Token 门控：脚本正常退出且无 stdout 输出即静默结束。
 		if res.StartErr == nil && !res.TimedOut && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "" {
-			status = "silent"
+			status = ScheduleStatusSilent
 			logx.Adapter().Debugf("scheduler silent skip (exit 0, empty stdout): id=%s name=%q", job.ID, job.Name)
 			return
 		}
@@ -294,8 +302,8 @@ func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
 	}
 
 	if job.CooldownSec > 0 && job.LastTriggeredAt != nil {
-		if runAt.Sub(*job.LastTriggeredAt) < time.Duration(job.CooldownSec)*time.Second {
-			status = "skipped_cooldown"
+		if executedAt.Sub(*job.LastTriggeredAt) < time.Duration(job.CooldownSec)*time.Second {
+			status = ScheduleStatusSkippedCooldown
 			logx.Adapter().Infof("scheduler skipped within cooldown: id=%s name=%q cooldown=%ds", job.ID, job.Name, job.CooldownSec)
 			return
 		}
@@ -308,9 +316,9 @@ func (m *Manager) executeJob(ctx context.Context, job api.ScheduleJob) {
 	}
 	m.mu.Unlock()
 
-	prompt := buildTriggerPrompt(job, runAt, cmdRes)
+	prompt := buildTriggerPrompt(job, executedAt, cmdRes)
 	if !m.submitWithRetry(ctx, targetKey, prompt) {
-		status = "error"
+		status = ScheduleStatusError
 		errText = "failed to submit scheduled trigger to target session (busy/unavailable)"
 		logx.Adapter().Warnf("scheduler submit failed: id=%s name=%q target=%+v", job.ID, job.Name, targetKey)
 		return
@@ -344,22 +352,22 @@ func (m *Manager) submitWithRetry(ctx context.Context, key api.SessionKey, promp
 	return false
 }
 
-func (m *Manager) finishJobRun(id string, runAt time.Time, status, errText string, triggered bool) {
+func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText string, triggered bool) {
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 
 	m.mu.Lock()
 	delete(m.running, id)
 	if j, ok := m.jobs[id]; ok {
-		t := runAt
+		t := executedAt
 		j.LastRunAt = &t
 		j.LastStatus = status
 		j.LastError = errText
 		if triggered {
-			trig := runAt
+			trig := executedAt
 			j.LastTriggeredAt = &trig
 		}
-		if status == "error" {
+		if status == ScheduleStatusError {
 			j.ConsecutiveFailures++
 		} else {
 			j.ConsecutiveFailures = 0
@@ -372,9 +380,9 @@ func (m *Manager) finishJobRun(id string, runAt time.Time, status, errText strin
 	}
 }
 
-func buildTriggerPrompt(job api.ScheduleJob, runAt time.Time, cmdRes *commandResult) string {
+func buildTriggerPrompt(job api.ScheduleJob, executedAt time.Time, cmdRes *commandResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[Schedule %s] 任务: %s (id=%s)", runAt.Format(promptTimeLayout), job.Name, job.ID)
+	fmt.Fprintf(&b, "[Schedule %s] 任务: %s (id=%s)", executedAt.Format(promptTimeLayout), job.Name, job.ID)
 
 	if cmdRes != nil {
 		switch {

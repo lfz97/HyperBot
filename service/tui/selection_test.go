@@ -12,12 +12,12 @@ import (
 )
 
 func newSelectionTestTUI(content string, w, h int) (*TUI, *[]string) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	var copied []string
 	tu.clipboardWrite = func(s string) {
 		copied = append(copied, s)
 	}
-	tu.ta, _ = NewPrettyTextArea(w, 1, 0)
+	tu.ta, _ = newMainTextArea(w, 1, 0)
 	tu.width = w + tu.leftPadding + tu.rightPadding
 	tu.height = h + lipgloss.Height(tu.ta.View()) + lipgloss.Height(tu.bottom.View())
 	tu.vp.SetWidth(w)

@@ -182,11 +182,11 @@ func TestLocalExecToolNamesAndParamErrors(t *testing.T) {
 	m := &Manager{jobs: map[string]*Job{}}
 	tls := getTools(m)
 	want := []string{
-		"command_run",
-		"command_status",
-		"command_output",
-		"command_intervene",
-		"command_kill",
+		CommandRunToolName,
+		CommandStatusToolName,
+		CommandOutputToolName,
+		CommandInterveneToolName,
+		CommandKillToolName,
 	}
 	if len(tls) != len(want) {
 		t.Fatalf("getTools count = %d, want %d", len(tls), len(want))

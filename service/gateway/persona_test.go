@@ -36,7 +36,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatal("store must cache the written config")
 	}
 	opts := store.Options()
-	opsData := agentDir(opts.ConfigDir, "ops")
+	opsData := agentDataDir(opts.HomeDir, "ops")
 
 	// 无任何 .md：所有主 Agent（main 与 ops）均用兜底人设 + 宿主管理段，且不在系统提示词重复工具名
 	mainCfg, err := cfg.ResolveAgentConfig("main", opts)
@@ -46,12 +46,12 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if !strings.HasPrefix(mainCfg.AgentPrompt, "# Agent\nYou are HyperBot, an autonomous agent.") {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
-	for _, want := range []string{"# Host Management Context", DefaultConfigFile, DefaultMCPFile, DefaultAgentFile, PersonaWorkerFile, DefaultLogsFolder + "/", DefaultStateFolder + "/", DefaultCacheFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.ConfigDir, agentDir(opts.ConfigDir, "main")} {
+	for _, want := range []string{"# Host Management Context", "- Config directory:", DefaultConfigFile, DefaultMCPFile, DefaultAdaptersFile, DefaultTUIFile, DefaultAgentFile, PersonaWorkerFile, DefaultLogsFolder + "/", DefaultStateFolder + "/", DefaultCacheFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.HomeDir, agentDataDir(opts.HomeDir, "main")} {
 		if !strings.Contains(mainCfg.AgentPrompt, want) {
 			t.Fatalf("main host context missing %q: %q", want, mainCfg.AgentPrompt)
 		}
 	}
-	for _, repeatedTool := range []string{"gateway_add_agent", "mcp_upsert"} {
+	for _, repeatedTool := range []string{GatewayAddAgentToolName, MCPUpsertToolName} {
 		if strings.Contains(mainCfg.AgentPrompt, repeatedTool) {
 			t.Errorf("hostContext should not repeat tool %q", repeatedTool)
 		}
@@ -71,7 +71,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	writePersona(t, filepath.Join(opsData, PersonaSoulFile), "# Soul\nBe terse.")
 	writePersona(t, filepath.Join(opsData, PersonaAgentsFile), "# Rules\nAlways cite files.")
 	writePersona(t, filepath.Join(opsData, PersonaUserFile), "# User\nPrivate profile.")
-	writePersona(t, filepath.Join(opts.ConfigDir, PersonaUserFile), "# User\nGlobal profile.")
+	writePersona(t, filepath.Join(opts.HomeDir, PersonaUserFile), "# User\nGlobal profile.")
 
 	opsCfg, err = cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
@@ -129,7 +129,7 @@ func TestAssembleAgentPromptEnforcesRuneBudget(t *testing.T) {
 	}
 	cfg := store.Snapshot()
 	opts := store.Options()
-	opsData := agentDir(opts.ConfigDir, "ops")
+	opsData := agentDataDir(opts.HomeDir, "ops")
 
 	writePersona(t, filepath.Join(opsData, PersonaSoulFile), strings.Repeat("s", personaFileMaxRunes+500))
 	writePersona(t, filepath.Join(opsData, PersonaAgentsFile), strings.Repeat("r", personaFileMaxRunes+500))
@@ -155,7 +155,7 @@ func TestReloadPicksUpPersonaFilesAndPreservesSnapshotOnInvalidJSON(t *testing.T
 	}
 
 	opts := store.Options()
-	opsData := agentDir(store.configDir(), "ops")
+	opsData := agentDataDir(store.homeDir(), "ops")
 	soulPath := filepath.Join(opsData, PersonaSoulFile)
 
 	// 修改 / 新增 / 删除人设文件后，显式 Reload 均可重新拼装出最新提示词
@@ -220,7 +220,7 @@ func TestPersonaBootstrapSignalLifecycle(t *testing.T) {
 	}
 	cfg := store.Snapshot()
 	opts := store.Options()
-	opsData := agentDir(opts.ConfigDir, "ops")
+	opsData := agentDataDir(opts.HomeDir, "ops")
 	soulPath := filepath.Join(opsData, PersonaSoulFile)
 	rulesPath := filepath.Join(opsData, PersonaAgentsFile)
 
@@ -236,7 +236,7 @@ func TestPersonaBootstrapSignalLifecycle(t *testing.T) {
 		"/reload",
 		"optional user preferences",
 		filepath.Join(opsData, PersonaUserFile),
-		filepath.Join(opts.ConfigDir, PersonaUserFile),
+		filepath.Join(opts.HomeDir, PersonaUserFile),
 	} {
 		if !strings.Contains(opsCfg.AgentPrompt, want) {
 			t.Fatalf("blank agent prompt missing %q:\n%s", want, opsCfg.AgentPrompt)
@@ -247,7 +247,7 @@ func TestPersonaBootstrapSignalLifecycle(t *testing.T) {
 	}
 
 	// 2. 已有全局 USER.md 但仍无 SOUL/AGENTS：仍注入引导信号，但不再额外提示询问 USER.md
-	writePersona(t, filepath.Join(opts.ConfigDir, PersonaUserFile), "# User\nPrefers concise Chinese.")
+	writePersona(t, filepath.Join(opts.HomeDir, PersonaUserFile), "# User\nPrefers concise Chinese.")
 	opsCfg, err = cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
 		t.Fatalf("resolve blank ops with global USER: %v", err)
@@ -325,7 +325,7 @@ func TestAssembleWorkerPrompt(t *testing.T) {
 	}
 	cfg := store.Snapshot()
 	opts := store.Options()
-	opsData := agentDir(opts.ConfigDir, "ops")
+	opsData := agentDataDir(opts.HomeDir, "ops")
 	workerPath := filepath.Join(opsData, PersonaWorkerFile)
 
 	// 未提供 WORKER.md 时为空，且仅空白同样为空

@@ -82,17 +82,17 @@ func sortedModelPresets(models map[string]config.Model, currentPreset string) []
 	if len(models) == 0 {
 		return nil
 	}
-	names := slices.Sorted(maps.Keys(models))
-	items := make([]api.ModelPreset, 0, len(names))
-	for _, name := range names {
-		m := models[name]
+	presets := slices.Sorted(maps.Keys(models))
+	items := make([]api.ModelPreset, 0, len(presets))
+	for _, preset := range presets {
+		m := models[preset]
 		items = append(items, api.ModelPreset{
-			Preset:        name,
+			Preset:        preset,
 			Model:         m.Model,
 			APIType:       m.APIType,
 			ContextWindow: m.ContextWindow,
 			Vision:        m.Vision,
-			Current:       currentPreset != "" && name == currentPreset,
+			Current:       currentPreset != "" && preset == currentPreset,
 		})
 	}
 	return items
@@ -145,8 +145,8 @@ func (g *Gateway) Bootstrap() api.BootstrapState {
 			summary.Model = info.Model
 		}
 		if ag, ok := cfg.Agents[id]; ok && summary.Model == "" {
-			if preset, ok := cfg.Models[ag.Model]; ok && preset.Model != "" {
-				summary.Model = preset.Model
+			if modelCfg, ok := cfg.Models[ag.Model]; ok && modelCfg.Model != "" {
+				summary.Model = modelCfg.Model
 			} else {
 				summary.Model = ag.Model
 			}
@@ -420,15 +420,15 @@ func workspaceMatches(sessionWorkspace, currentWorkspace string) bool {
 }
 
 func formatStartupInfo(info engine.RuntimeInfo, agentID, sessionID string) api.StartupInfo {
-	cwd := info.CWD
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
-		cwd = "~" + cwd[len(home):]
+	workDir := info.WorkDir
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(workDir, home) {
+		workDir = "~" + workDir[len(home):]
 	}
 	return api.StartupInfo{
 		Model:         info.Model,
 		ContextWindow: info.ContextWindow,
 		Endpoint:      info.Endpoint,
-		CWD:           cwd,
+		CWD:           workDir,
 		Tools:         info.Tools,
 		Skills:        info.Skills,
 		MCP:           info.MCP,

@@ -15,55 +15,96 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
+// 网关宿主管理工具名常量。
+const (
+	GatewayListAgentsToolName     = "gateway_list_agents"
+	GatewayAddAgentToolName       = "gateway_add_agent"
+	GatewayUpdateAgentToolName    = "gateway_update_agent"
+	GatewayListIMChannelsToolName = "gateway_list_im_channels"
+	MCPListToolName               = "mcp_list"
+	MCPUpsertToolName             = "mcp_upsert"
+	MCPRemoveToolName             = "mcp_remove"
+)
+
 // maskedSecret 是对外展示时替换敏感值的占位符；写回时拒收，避免把脱敏串当成真实密钥落盘。
 const maskedSecret = "***"
 
-type agentSummary struct {
-	ID    string   `json:"id"`
-	Name  string   `json:"name"`
-	Model string   `json:"model"`
-	MCPs  []string `json:"mcps,omitempty"`
+type hostAgentSummary struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	ModelPreset string   `json:"model_preset"`
+	MCPs        []string `json:"mcps,omitempty"`
 }
 
-type modelPresetSummary struct {
+type hostModelPresetSummary struct {
 	Preset        string `json:"preset"`
 	Model         string `json:"model"`
-	APIType       string `json:"apitype"`
-	ContextWindow int    `json:"contextwindow"`
+	APIType       string `json:"api_type"`
+	ContextWindow int    `json:"context_window"`
 	Vision        bool   `json:"vision"`
 }
 
 type listAgentsResult struct {
-	Agents []agentSummary       `json:"agents"`
-	Models []modelPresetSummary `json:"models"`
+	Agents []hostAgentSummary       `json:"agents"`
+	Models []hostModelPresetSummary `json:"models"`
 }
 
 type listAgentsRequest struct{}
 
 type addAgentRequest struct {
-	ID     string   `json:"id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
-	Name   string   `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the id."`
-	Model  string   `json:"model" jsonschema:"description=Name of an existing model preset in gateway.json."`
-	Soul   string   `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
-	Rules  string   `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
-	Worker string   `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
-	MCPs   []string `json:"mcps,omitempty" jsonschema:"description=Optional list of MCP server IDs from mcp.json to attach to the new agent."`
+	AgentID     string   `json:"agent_id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
+	Name        string   `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the agent_id."`
+	ModelPreset string   `json:"model_preset" jsonschema:"description=Name of an existing model preset in gateway.json."`
+	MCPs        []string `json:"mcps,omitempty" jsonschema:"description=Optional list of MCP server IDs from mcp.json to attach to the new agent."`
+	Soul        string   `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
+	Rules       string   `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
+	Worker      string   `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
+}
+
+type addAgentResult struct {
+	Status      string   `json:"status"`
+	AgentID     string   `json:"agent_id"`
+	Name        string   `json:"name"`
+	ModelPreset string   `json:"model_preset"`
+	MCPs        []string `json:"mcps,omitempty"`
+	DataDir     string   `json:"data_dir"`
+	Note        string   `json:"note,omitempty"`
 }
 
 type updateAgentRequest struct {
-	AgentID string    `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
-	Name    *string   `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
-	Model   *string   `json:"model,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
-	MCPs    *[]string `json:"mcps,omitempty" jsonschema:"description=Full replacement list of MCP server IDs from mcp.json to attach to this agent. Pass [] to detach all MCPs; omit to keep unchanged."`
+	AgentID     string    `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
+	Name        *string   `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
+	ModelPreset *string   `json:"model_preset,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
+	MCPs        *[]string `json:"mcps,omitempty" jsonschema:"description=Full replacement list of MCP server IDs from mcp.json to attach to this agent. Pass [] to detach all MCPs; omit to keep unchanged."`
+}
+
+type updateAgentResult struct {
+	Status      string   `json:"status"`
+	AgentID     string   `json:"agent_id"`
+	Name        string   `json:"name"`
+	ModelPreset string   `json:"model_preset"`
+	MCPs        []string `json:"mcps,omitempty"`
+	Note        string   `json:"note,omitempty"`
 }
 
 type listIMChannelsRequest struct {
-	AgentID string `json:"agent_id,omitempty" jsonschema:"description=Target agent id used to mark the 'current' binding flag. Defaults to the calling agent."`
+	AgentID string `json:"agent_id,omitempty" jsonschema:"description=Target agent id used to mark the 'bound_to_this_agent' binding flag. Defaults to the calling agent."`
+}
+
+type hostIMChannelSummary struct {
+	Name             string `json:"name"`
+	Type             string `json:"type"`
+	Enabled          bool   `json:"enabled"`
+	AccountID        string `json:"account_id,omitempty"`
+	AllowUsersCount  int    `json:"allow_users_count,omitempty"`
+	AllowAll         bool   `json:"allow_all,omitempty"`
+	BoundAgentID     string `json:"bound_agent_id,omitempty"`
+	BoundToThisAgent bool   `json:"bound_to_this_agent,omitempty"`
 }
 
 type listIMChannelsResult struct {
 	AgentID  string                 `json:"agent_id"`
-	Channels []api.IMChannelSummary `json:"channels"`
+	Channels []hostIMChannelSummary `json:"channels"`
 }
 
 type mcpServerSummary struct {
@@ -129,46 +170,46 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 			func(_ context.Context, _ listAgentsRequest) (listAgentsResult, error) {
 				return h.listAgents()
 			},
-			function.WithName("gateway_list_agents"),
-			function.WithDescription("List every agent on this HyperBot host (id, display name, model preset, attached MCP IDs) and the available model presets. Credentials are never returned."),
+			function.WithName(GatewayListAgentsToolName),
+			function.WithDescription("List every agent on this HyperBot host (id, display name, model_preset, attached MCP IDs) and the available model presets. Credentials are never returned."),
 		),
 		function.NewFunctionTool(
-			func(_ context.Context, req addAgentRequest) (map[string]string, error) {
+			func(_ context.Context, req addAgentRequest) (addAgentResult, error) {
 				return h.addAgent(req)
 			},
-			function.WithName("gateway_add_agent"),
-			function.WithDescription("Create a new agent package (agents/<id>/agent.json) from an existing model preset and optional MCP server IDs from mcp.json, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithName(GatewayAddAgentToolName),
+			function.WithDescription("Create a new agent package (agents/<agent_id>/agent.json) from an existing model_preset and optional MCP server IDs from mcp.json, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an agent_id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
-			func(_ context.Context, req updateAgentRequest) (map[string]string, error) {
+			func(_ context.Context, req updateAgentRequest) (updateAgentResult, error) {
 				return h.updateAgent(agentID, req)
 			},
-			function.WithName("gateway_update_agent"),
-			function.WithDescription("Update an existing agent's display name, model preset (existing preset in gateway.json), and/or attached MCP server ID list (existing IDs in mcp.json; pass [] to detach all), writing atomically to agents/<id>/agent.json. Never modifies gateway.json, mcp.json, or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
+			function.WithName(GatewayUpdateAgentToolName),
+			function.WithDescription("Update an existing agent's display name, model_preset (existing preset in gateway.json), and/or attached MCP server ID list (existing IDs in mcp.json; pass [] to detach all), writing atomically to agents/<agent_id>/agent.json. Never modifies gateway.json, mcp.json, or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, _ mcpListRequest) (mcpListResult, error) {
 				return h.listMCP()
 			},
-			function.WithName("mcp_list"),
-			function.WithDescription("List every MCP server defined in mcp.json along with which agents reference each ID. Header values are masked; use mcp_upsert without the headers field to keep the stored values."),
+			function.WithName(MCPListToolName),
+			function.WithDescription("List every MCP server defined in mcp.json along with which agents reference each ID. Header values are masked; use "+MCPUpsertToolName+" without the headers field to keep the stored values."),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req mcpUpsertRequest) (map[string]string, error) {
 				return h.upsertMCP(req)
 			},
-			function.WithName("mcp_upsert"),
-			function.WithDescription("Add or update one named MCP server in host-wide mcp.json and validate atomically without touching gateway.json or agent.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Attach IDs to agents via gateway_update_agent and ask the user to run /reload (or /reload all) to apply changes."),
+			function.WithName(MCPUpsertToolName),
+			function.WithDescription("Add or update one named MCP server in host-wide mcp.json and validate atomically without touching gateway.json or agent.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Attach IDs to agents via "+GatewayUpdateAgentToolName+" and ask the user to run /reload (or /reload all) to apply changes."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req mcpRemoveRequest) (map[string]string, error) {
 				return h.removeMCP(req)
 			},
-			function.WithName("mcp_remove"),
-			function.WithDescription("Remove one MCP server from mcp.json (refuses if any agent still references its ID; detach with gateway_update_agent first). Never touches gateway.json or agent.json."),
+			function.WithName(MCPRemoveToolName),
+			function.WithDescription("Remove one MCP server from mcp.json (refuses if any agent still references its ID; detach with "+GatewayUpdateAgentToolName+" first). Never touches gateway.json or agent.json."),
 			function.WithConcurrencySafe(false),
 		),
 	}
@@ -177,8 +218,8 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 			func(_ context.Context, req listIMChannelsRequest) (listIMChannelsResult, error) {
 				return h.listIMChannels(agentID, req.AgentID)
 			},
-			function.WithName("gateway_list_im_channels"),
-			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram) on this host, including platform type, enabled state, redacted account ID, allowlist count, and which agent each channel is bound to. Secrets are never returned; modifying IM channels or bindings is human-only via /im or adapters.json."),
+			function.WithName(GatewayListIMChannelsToolName),
+			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, and bound_agent_id. Secrets are never returned; modifying IM channels or bindings is human-only via /im or "+DefaultAdaptersFile+"."),
 		))
 	}
 	return tools
@@ -203,35 +244,39 @@ func (h *hostToolset) listAgents() (listAgentsResult, error) {
 		return listAgentsResult{}, fmt.Errorf("gateway config is not loaded")
 	}
 	res := listAgentsResult{
-		Agents: make([]agentSummary, 0, len(cfg.Agents)),
-		Models: make([]modelPresetSummary, 0, len(cfg.Models)),
+		Agents: make([]hostAgentSummary, 0, len(cfg.Agents)),
+		Models: make([]hostModelPresetSummary, 0, len(cfg.Models)),
 	}
 	for _, id := range sortedAgentIDs(cfg.Agents) {
 		ag := cfg.Agents[id]
-		res.Agents = append(res.Agents, agentSummary{
-			ID:    id,
-			Name:  cfg.AgentDisplayName(id),
-			Model: ag.Model,
-			MCPs:  slices.Clone(ag.MCPs),
+		res.Agents = append(res.Agents, hostAgentSummary{
+			ID:          id,
+			Name:        cfg.AgentDisplayName(id),
+			ModelPreset: ag.Model,
+			MCPs:        slices.Clone(ag.MCPs),
 		})
 	}
 	// 刻意不含 apikey / auth_header / baseurl 值：密钥与含鉴权参数的 URL 只归人管
 	for _, p := range sortedModelPresets(cfg.Models, "") {
-		res.Models = append(res.Models, modelPresetSummary{
-			Preset: p.Preset, Model: p.Model, APIType: p.APIType, ContextWindow: p.ContextWindow, Vision: p.Vision,
+		res.Models = append(res.Models, hostModelPresetSummary{
+			Preset:        p.Preset,
+			Model:         p.Model,
+			APIType:       p.APIType,
+			ContextWindow: p.ContextWindow,
+			Vision:        p.Vision,
 		})
 	}
 	return res, nil
 }
 
-func (h *hostToolset) addAgent(req addAgentRequest) (map[string]string, error) {
-	id := strings.TrimSpace(req.ID)
+func (h *hostToolset) addAgent(req addAgentRequest) (addAgentResult, error) {
+	id := strings.TrimSpace(req.AgentID)
 	if err := api.ValidateAgentID(id); err != nil {
-		return nil, err
+		return addAgentResult{}, err
 	}
-	preset := strings.TrimSpace(req.Model)
+	preset := strings.TrimSpace(req.ModelPreset)
 	if preset == "" {
-		return nil, fmt.Errorf("model preset name is required")
+		return addAgentResult{}, fmt.Errorf("model_preset is required")
 	}
 
 	ag := AgentConfig{
@@ -242,43 +287,45 @@ func (h *hostToolset) addAgent(req addAgentRequest) (map[string]string, error) {
 	if ag.Name == "" {
 		ag.Name = id
 	}
+	NormalizeAgentConfig(&ag)
 
 	err := h.commitCatalog(func() (*GatewayConfig, error) {
 		return h.store.CreateAgent(id, ag, req.Soul, req.Rules, req.Worker)
 	}, fmt.Sprintf("agent %q persisted but failed to register", id))
 	if err != nil {
-		return nil, err
+		return addAgentResult{}, err
 	}
-	return map[string]string{
-		"id":       id,
-		"name":     ag.Name,
-		"model":    preset,
-		"data_dir": agentDir(h.store.configDir(), id),
-		"status":   "registered",
+	return addAgentResult{
+		Status:      "registered",
+		AgentID:     id,
+		Name:        ag.Name,
+		ModelPreset: ag.Model,
+		MCPs:        slices.Clone(ag.MCPs),
+		DataDir:     agentDataDir(h.store.homeDir(), id),
 	}, nil
 }
 
-func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[string]string, error) {
+func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (updateAgentResult, error) {
 	id, _, err := h.resolveAgentID(caller, req.AgentID)
 	if err != nil {
-		return nil, err
+		return updateAgentResult{}, err
 	}
-	if req.Name == nil && req.Model == nil && req.MCPs == nil {
-		return nil, fmt.Errorf("at least one of name, model, or mcps must be provided")
+	if req.Name == nil && req.ModelPreset == nil && req.MCPs == nil {
+		return updateAgentResult{}, fmt.Errorf("at least one of name, model_preset, or mcps must be provided")
 	}
-	if req.Model != nil && strings.TrimSpace(*req.Model) == "" {
-		return nil, fmt.Errorf("model preset name cannot be empty")
+	if req.ModelPreset != nil && strings.TrimSpace(*req.ModelPreset) == "" {
+		return updateAgentResult{}, fmt.Errorf("model_preset cannot be empty")
 	}
 
-	var updatedName, updatedModel string
+	var updatedName, updatedPreset string
 	var updatedMCPs []string
 	err = h.commitCatalog(func() (*GatewayConfig, error) {
 		return h.store.PatchAgent(id, func(ag *AgentConfig) error {
 			if req.Name != nil {
 				ag.Name = strings.TrimSpace(*req.Name)
 			}
-			if req.Model != nil {
-				ag.Model = strings.TrimSpace(*req.Model)
+			if req.ModelPreset != nil {
+				ag.Model = strings.TrimSpace(*req.ModelPreset)
 			}
 			if req.MCPs != nil {
 				ag.MCPs = slices.Clone(*req.MCPs)
@@ -288,21 +335,21 @@ func (h *hostToolset) updateAgent(caller string, req updateAgentRequest) (map[st
 			if updatedName == "" {
 				updatedName = id
 			}
-			updatedModel = ag.Model
+			updatedPreset = ag.Model
 			updatedMCPs = slices.Clone(ag.MCPs)
 			return nil
 		})
 	}, fmt.Sprintf("agent %q updated on disk but catalog update failed", id))
 	if err != nil {
-		return nil, err
+		return updateAgentResult{}, err
 	}
-	return map[string]string{
-		"status": "updated",
-		"agent":  id,
-		"name":   updatedName,
-		"model":  updatedModel,
-		"mcps":   strings.Join(updatedMCPs, ","),
-		"note":   "Agent manifest updated. Ask the user to run /reload (or /reload all) to apply changes to the running instance.",
+	return updateAgentResult{
+		Status:      "updated",
+		AgentID:     id,
+		Name:        updatedName,
+		ModelPreset: updatedPreset,
+		MCPs:        updatedMCPs,
+		Note:        "Agent manifest updated. Ask the user to run /reload (or /reload all) to apply changes to the running instance.",
 	}, nil
 }
 
@@ -314,9 +361,19 @@ func (h *hostToolset) listIMChannels(caller, requested string) (listIMChannelsRe
 	if err != nil {
 		return listIMChannelsResult{}, err
 	}
-	channels := h.imChannels(id)
-	if channels == nil {
-		channels = []api.IMChannelSummary{}
+	raw := h.imChannels(id)
+	channels := make([]hostIMChannelSummary, 0, len(raw))
+	for _, ch := range raw {
+		channels = append(channels, hostIMChannelSummary{
+			Name:             ch.Name,
+			Type:             ch.Type,
+			Enabled:          ch.Enabled,
+			AccountID:        ch.Account,
+			AllowUsersCount:  ch.AllowUsersCount,
+			AllowAll:         ch.AllowAll,
+			BoundAgentID:     ch.BoundAgent,
+			BoundToThisAgent: ch.Current,
+		})
 	}
 	return listIMChannelsResult{
 		AgentID:  id,
@@ -335,7 +392,7 @@ func (h *hostToolset) resolveAgentID(caller, requested string) (string, *Gateway
 		id = caller
 	}
 	if _, ok := cfg.Agents[id]; !ok {
-		return "", nil, fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", id)
+		return "", nil, fmt.Errorf("agent %q not found; use %s to see available agents", id, GatewayListAgentsToolName)
 	}
 	return id, cfg, nil
 }
@@ -462,7 +519,7 @@ func (h *hostToolset) upsertMCP(req mcpUpsertRequest) (map[string]string, error)
 		"id":     id,
 		"type":   string(savedType),
 		"status": "saved",
-		"note":   "Saved to mcp.json. Attach it via gateway_update_agent if needed, then ask the user to run /reload (or /reload all) to apply.",
+		"note":   "Saved to " + DefaultMCPFile + ". Attach it via " + GatewayUpdateAgentToolName + " if needed, then ask the user to run /reload (or /reload all) to apply.",
 	}, nil
 }
 
@@ -481,6 +538,6 @@ func (h *hostToolset) removeMCP(req mcpRemoveRequest) (map[string]string, error)
 	return map[string]string{
 		"id":     id,
 		"status": "removed",
-		"note":   "Removed from mcp.json.",
+		"note":   "Removed from " + DefaultMCPFile + ".",
 	}, nil
 }

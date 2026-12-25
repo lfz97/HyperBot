@@ -29,7 +29,7 @@ func New(cfg config.Model, opts ...Options) (model.Model, error) {
 			// 覆盖 DeepSeek 变体默认纯文本模式，仅在启用多模态时向主模型传递图片内容
 			extra = append(extra, openai.WithTextOnlyMessageContent(false))
 		}
-		return Openai(cfg, extra...), nil
+		return OpenAI(cfg, extra...), nil
 	case config.APITypeAnthropic:
 		return Anthropic(cfg), nil
 	default:

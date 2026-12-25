@@ -14,7 +14,7 @@ func renderNotice(kind, code string, params map[string]string) string {
 		return colorText(cInfo, "new conversation started")
 	case api.NoticeCancelled:
 		return colorText(cWarning, "session cancelled")
-	case api.NoticeClear:
+	case api.NoticeCleared:
 		return colorText(cInfo, "history cleared")
 	}
 	text := noticeText(code, params)
@@ -73,11 +73,11 @@ func noticeText(code string, params map[string]string) string {
 	case api.NoticeCodeNoModelConfigured:
 		return "no model configured yet, run /model to add one"
 	case api.NoticeCodeIMBound:
-		return "bound agent " + p("agent") + " to IM channel " + p("name") + " (restart serve to apply)"
+		return "bound agent " + p(api.NoticeParamAgentID) + " to IM channel " + p("name") + " (restart serve to apply)"
 	case api.NoticeCodeIMUnbound:
-		return "unbound IM channel for agent " + p("agent") + " (restart serve to apply)"
+		return "unbound IM channel for agent " + p(api.NoticeParamAgentID) + " (restart serve to apply)"
 	case api.NoticeCodeIMAdded:
-		if ag := p("agent"); ag != "" {
+		if ag := p(api.NoticeParamAgentID); ag != "" {
 			return "added IM channel " + p("name") + " (" + p("type") + ") and bound to " + ag + " (restart serve to apply)"
 		}
 		return "added IM channel " + p("name") + " (" + p("type") + ") (restart serve to apply)"
@@ -95,17 +95,17 @@ func noticeText(code string, params map[string]string) string {
 		}
 		return "message queue full"
 	case api.NoticeCodeAgentUnknown:
-		return "unknown agent " + p("id") + ", use /agent to list them"
+		return "unknown agent " + p(api.NoticeParamAgentID) + ", use /agent to list them"
 	case api.NoticeCodeAgentSwitched:
-		return "switched to agent " + p("id")
+		return "switched to agent " + p(api.NoticeParamAgentID)
 	case api.NoticeCodeAgentCreated:
-		return "created agent " + p("id")
+		return "created agent " + p(api.NoticeParamAgentID)
 	case api.NoticeCodeAgentCreateFailed:
 		return "failed to create agent: " + p("err")
 	case api.NoticeCodeConfigReloaded:
 		return "config reloaded"
 	case api.NoticeCodeAgentReloaded:
-		return "agent " + p("id") + " reloaded"
+		return "agent " + p(api.NoticeParamAgentID) + " reloaded"
 	case api.NoticeCodeReloadUsage:
 		return "usage: /reload [all]"
 	case api.NoticeCodeGoalUsage:
@@ -123,7 +123,7 @@ func noticeText(code string, params map[string]string) string {
 	case api.NoticeCodeResumeFailed:
 		return "failed to read session list: " + p("err")
 	case api.NoticeCodeResumed:
-		return "resumed session " + p("id")
+		return "resumed session " + p(api.NoticeParamSessionID)
 	case api.NoticeCodeObsUnsupported:
 		return fmt.Sprintf("observability service %q is not supported, tracing disabled", p("service"))
 	case api.NoticeCodeObsStartFailed:
@@ -135,7 +135,7 @@ func noticeText(code string, params map[string]string) string {
 	case api.NoticeCodeAgentIgnored:
 		return "ignored invalid agent config: " + p("err")
 	case api.NoticeCodeAgentStartFailed:
-		return "failed to start agent " + p("id") + ": " + p("err")
+		return "failed to start agent " + p(api.NoticeParamAgentID) + ": " + p("err")
 	case api.NoticeCodeSessionDBDirFailed:
 		return "sqlite session db directory create failed (" + p("err") + "), fallback to in-memory session service"
 	case api.NoticeCodeSessionServiceFailed:

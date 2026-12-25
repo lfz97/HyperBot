@@ -299,13 +299,13 @@ func (g *Gateway) evictIdleRooms(now time.Time) int {
 	return evicted
 }
 
-// Init 经 ConfigStore.Bootstrap 完成配置加载与目录扫描，随后直接进入就绪态；
+// Init 经 ConfigStore.LoadOrInit 完成配置加载与目录扫描，随后直接进入就绪态；
 // 无 gateway.json 时以空模型池就绪，存在可用模型且无 Agent 时自动落盘默认 main Agent，Engine 实例按需惰性启动。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
 	}
-	res, err := g.store.Bootstrap()
+	res, err := g.store.LoadOrInit()
 	if err != nil {
 		logx.Gateway().Errorf("gateway bootstrap failed: %v", err)
 		return err
@@ -559,7 +559,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	} else {
 		var leased toolsets.AgentTools
 		if g.tools != nil {
-			leased, err = g.tools.Acquire(startGen, agentID, engCfg.Workspace, engCfg.OutputDir, cfg.ResolveAgentMCPs(agentID))
+			leased, err = g.tools.Acquire(startGen, agentID, engCfg.WorkDir, engCfg.OutputDir, cfg.ResolveAgentMCPs(agentID))
 			if err != nil {
 				if errors.Is(err, toolsets.ErrStaleGeneration) || errors.Is(err, toolsets.ErrPoolClosed) {
 					staleAcquire = true
@@ -605,7 +605,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 				n := engine.Notice{
 					Kind:   engine.NoticeWarning,
 					Code:   api.NoticeCodeAgentStartFailed,
-					Params: map[string]string{"id": agentID, "err": startErr.Error()},
+					Params: map[string]string{api.NoticeParamAgentID: agentID, "err": startErr.Error()},
 				}
 				g.applyGlobalNoticeLocked(n)
 				an := toAPINotice(g.globalNotice.current)

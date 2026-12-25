@@ -16,25 +16,25 @@ import (
 )
 
 type fakeEngine struct {
-	mu             sync.Mutex
-	sink           engine.EngineSink
-	startInfo      engine.RuntimeInfo
-	startNotices   []engine.Notice
-	startHook      func(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
-	startErr       error
-	startCalls     int
-	startedCfgs    []*config.Config
-	skills         []engine.SkillItem
-	sessions       []engine.SessionMeta
-	listErr        error
-	snapshots      map[string]*engine.SessionSnapshot
-	loadErr        error
-	loadHook       func(ctx context.Context, userID, id string) (*engine.SessionSnapshot, error)
-	goalErr        error
-	goals          map[string]string
-	runHandler     func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome
-	cancelledIDs   []string
-	shutdowns      int
+	mu           sync.Mutex
+	sink         engine.EngineSink
+	startInfo    engine.RuntimeInfo
+	startNotices []engine.Notice
+	startHook    func(ctx context.Context, cfg *config.Config) (engine.RuntimeInfo, []engine.Notice, error)
+	startErr     error
+	startCalls   int
+	startedCfgs  []*config.Config
+	skills       []engine.SkillItem
+	sessions     []engine.SessionMeta
+	listErr      error
+	snapshots    map[string]*engine.SessionSnapshot
+	loadErr      error
+	loadHook     func(ctx context.Context, userID, id string) (*engine.SessionSnapshot, error)
+	goalErr      error
+	goals        map[string]string
+	runHandler   func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome
+	cancelledIDs []string
+	shutdowns    int
 }
 
 func newFakeEngine() *fakeEngine {
@@ -45,7 +45,7 @@ func newFakeEngine() *fakeEngine {
 			Model:         "test-model",
 			ContextWindow: 64000,
 			Endpoint:      "api.example.com",
-			CWD:           "/tmp/ws",
+			WorkDir:       "/tmp/ws",
 			Tools:         5,
 			Skills:        1,
 			MCP:           2,
@@ -156,9 +156,9 @@ func (f *fakeEngine) Shutdown() {
 func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string) {
 	t.Helper()
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+	homeDir := filepath.Join(root, DefaultConfigFolder)
+	cfgPath := filepath.Join(homeDir, DefaultConfigFile)
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if cfg != nil {
@@ -167,12 +167,12 @@ func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string)
 			t.Fatalf("invalid test GatewayConfig: %v", err)
 		}
 		if len(cfg.MCPs) > 0 {
-			if err := writeMCPFileAtomic(cfgDir, cfg.MCPs); err != nil {
+			if err := writeMCPFileAtomic(homeDir, cfg.MCPs); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for _, id := range sortedAgentIDs(cfg.Agents) {
-			if err := writeAgentManifestAtomic(cfgDir, id, cfg.Agents[id]); err != nil {
+			if err := writeAgentManifestAtomic(homeDir, id, cfg.Agents[id]); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -186,7 +186,7 @@ func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string)
 	}
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    homeDir,
 		WorkDir:    filepath.Join(root, "ws"),
 		OutputDir:  filepath.Join(root, "output"),
 	})

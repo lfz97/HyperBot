@@ -75,8 +75,8 @@ func (s *ConfigStore) IMChannelFields(name string) (map[string]string, bool) {
 }
 
 // SaveIMChannel 在 adapters.json 渠道池中新增（isNew=true 时支持空名自动生成并自动绑定到 agentID）或编辑命名 IM 渠道。
-func (s *ConfigStore) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error {
-	_, savedName, savedType, err := s.SaveIMChannelDetail(agentID, name, vals, isNew)
+func (s *ConfigStore) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
+	_, savedName, savedType, err := s.SaveIMChannelDetail(agentID, name, fields, isNew)
 	if err != nil {
 		return err
 	}
@@ -85,21 +85,21 @@ func (s *ConfigStore) SaveIMChannel(agentID, name string, vals map[string]string
 		code = api.NoticeCodeIMAdded
 	}
 	s.emitNotice(api.NoticeSuccess, code, map[string]string{
-		"name":  savedName,
-		"type":  savedType,
-		"agent": strings.TrimSpace(agentID),
+		"name":                 savedName,
+		"type":                 savedType,
+		api.NoticeParamAgentID: strings.TrimSpace(agentID),
 	})
 	return nil
 }
 
 // SaveIMChannelDetail 校验并原子保存命名 IM 渠道配置，返回持久化后的配置快照、最终渠道名与平台类型。
-func (s *ConfigStore) SaveIMChannelDetail(agentID, name string, vals map[string]string, isNew bool) (*AdapterConfig, string, string, error) {
+func (s *ConfigStore) SaveIMChannelDetail(agentID, name string, fields map[string]string, isNew bool) (*AdapterConfig, string, string, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, "", "", fmt.Errorf("adapter config path is not configured")
 	}
 	agentID = strings.TrimSpace(agentID)
 	name = strings.TrimSpace(name)
-	next, err := parseIMChannelFieldMap(vals)
+	next, err := parseIMChannelFieldMap(fields)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -234,7 +234,7 @@ func (s *ConfigStore) BindIMChannel(agentID, name string) error {
 		}
 		return err
 	}
-	s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMBound, map[string]string{"agent": agentID, "name": name})
+	s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMBound, map[string]string{api.NoticeParamAgentID: agentID, "name": name})
 	return nil
 }
 
@@ -277,7 +277,7 @@ func (s *ConfigStore) UnbindIMChannel(agentID string) error {
 		return err
 	}
 	if removed {
-		s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMUnbound, map[string]string{"agent": agentID})
+		s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: agentID})
 	}
 	return nil
 }
@@ -379,8 +379,8 @@ func formatIMChannelFields(ch IMChannelConfig) map[string]string {
 	return fields
 }
 
-func parseIMEnabledField(vals map[string]string) (bool, error) {
-	raw, ok := vals[api.IMFieldEnabled]
+func parseIMEnabledField(fields map[string]string) (bool, error) {
+	raw, ok := fields[api.IMFieldEnabled]
 	if !ok {
 		return true, nil
 	}
@@ -394,9 +394,9 @@ func parseIMEnabledField(vals map[string]string) (bool, error) {
 	}
 }
 
-func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
-	imType := strings.ToLower(strings.TrimSpace(vals[api.IMFieldType]))
-	enabled, err := parseIMEnabledField(vals)
+func parseIMChannelFieldMap(fields map[string]string) (IMChannelConfig, error) {
+	imType := strings.ToLower(strings.TrimSpace(fields[api.IMFieldType]))
+	enabled, err := parseIMEnabledField(fields)
 	if err != nil {
 		return IMChannelConfig{}, err
 	}
@@ -407,7 +407,7 @@ func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
 
 	var opts map[string]string
 	for _, f := range driver.PlatformFields {
-		v := strings.TrimSpace(vals[f.Key])
+		v := strings.TrimSpace(fields[f.Key])
 		if v == "" {
 			continue
 		}
@@ -428,7 +428,7 @@ func parseIMChannelFieldMap(vals map[string]string) (IMChannelConfig, error) {
 	return IMChannelConfig{
 		Type:       driver.Type,
 		Enabled:    enabled,
-		AllowUsers: parseIMAllowUsersInput(vals[api.IMFieldAllowUsers]),
+		AllowUsers: parseIMAllowUsersInput(fields[api.IMFieldAllowUsers]),
 		Options:    opts,
 	}, nil
 }

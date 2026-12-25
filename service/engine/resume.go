@@ -57,20 +57,20 @@ func (e *Engine) ListSessions(ctx context.Context, userID string) ([]SessionMeta
 }
 
 // LoadSession 加载指定用户会话的历史记录与待办清单快照，不持有任何 UI 展示状态。
-func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSnapshot, error) {
+func (e *Engine) LoadSession(ctx context.Context, userID, sessionID string) (*SessionSnapshot, error) {
 	ctx, userID, err := e.prepareSessionCall(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 	sess, err := e.runtime.sessionService.GetSession(
 		ctx,
-		session.Key{AppName: e.runtime.agentID, UserID: userID, SessionID: id},
+		session.Key{AppName: e.runtime.agentID, UserID: userID, SessionID: sessionID},
 	)
 	if err != nil {
 		return nil, err
 	}
 	if sess == nil {
-		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 	}
 	// 根 invocation 的 Branch 默认为 agent 主键，todo_write 按该 branch 写入。
 	items, _ := todo.GetTodos(sess, e.runtime.agentID)
@@ -79,7 +79,7 @@ func (e *Engine) LoadSession(ctx context.Context, userID, id string) (*SessionSn
 		records = append(records, replayEventToRecords(&sess.Events[i])...)
 	}
 	return &SessionSnapshot{
-		ID:      id,
+		ID:      sessionID,
 		Records: records,
 		Todos:   items,
 	}, nil

@@ -109,7 +109,7 @@ func (a *agentSinkAdapter) OnTodoSnapshot(scope engine.EventScope, items []todo.
 	}
 	room := a.hub.g.getOrCreateRoom(key)
 	room.mu.Lock()
-	room.storeTodoLocked(items)
+	room.storeTodosLocked(items)
 	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventTodo,
 		SessionKey: key,

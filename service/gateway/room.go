@@ -40,10 +40,10 @@ func (s *noticeSlot) apply(n engine.Notice) {
 type sessionRoom struct {
 	mu sync.Mutex
 
-	records       []api.Record
-	notice        noticeSlot
-	todos         []todo.Item
-	todoDismissed bool
+	records        []api.Record
+	notice         noticeSlot
+	todos          []todo.Item
+	todosDismissed bool
 
 	queued        []string // 用户交互插队（支持轮中 steer、TUI QueuedBar 展示及 ↑/ESC 撤回）
 	queuedPaused  bool     // 轮次失败后保留的用户草稿暂停自动续跑/steer，直至用户再次提交或清空
@@ -110,22 +110,22 @@ func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item) 
 		cp[i] = toAPIRecord(rec)
 	}
 	r.records = cp
-	r.storeTodoLocked(todos)
+	r.storeTodosLocked(todos)
 	r.clearQueuedLocked()
 	r.lastActive = time.Now()
 }
 
-func (r *sessionRoom) storeTodoLocked(items []todo.Item) {
+func (r *sessionRoom) storeTodosLocked(items []todo.Item) {
 	r.todos = slices.Clone(items)
-	r.todoDismissed = false
+	r.todosDismissed = false
 	r.lastActive = time.Now()
 }
 
-// requestTodoDismissLocked 在用户提交新输入时将“全部完成”的清单快照标记为隐藏。
+// requestTodosDismissLocked 在用户提交新输入时将“全部完成”的清单快照标记为隐藏。
 // 只影响展示策略，不触碰持久化会话状态；返回本次是否新触发了隐藏状态切换。
-func (r *sessionRoom) requestTodoDismissLocked() bool {
-	if !r.todoDismissed && allTodosCompleted(r.todos) {
-		r.todoDismissed = true
+func (r *sessionRoom) requestTodosDismissLocked() bool {
+	if !r.todosDismissed && allTodosCompleted(r.todos) {
+		r.todosDismissed = true
 		r.lastActive = time.Now()
 		return true
 	}
@@ -133,7 +133,7 @@ func (r *sessionRoom) requestTodoDismissLocked() bool {
 }
 
 func (r *sessionRoom) todosSnapshotLocked() []api.TodoItem {
-	if len(r.todos) == 0 || r.todoDismissed {
+	if len(r.todos) == 0 || r.todosDismissed {
 		return nil
 	}
 	return toAPITodos(r.todos)

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestModelHelpers(t *testing.T) {
 	var nilModel *Model
@@ -35,6 +38,26 @@ func TestModelHelpers(t *testing.T) {
 	if ptr := m.ReasoningEffortPtr(); ptr == nil || *ptr != "high" {
 		t.Fatalf("ReasoningEffortPtr() = %v, want \"high\"", ptr)
 	}
+
+	m.HTTPTimeout = 180
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal Model: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal Model payload: %v", err)
+	}
+	if got, ok := payload["httptimeout"].(float64); !ok || int(got) != 180 {
+		t.Fatalf("Model JSON httptimeout = %v, want 180 (raw=%s)", payload["httptimeout"], raw)
+	}
+	var decoded Model
+	if err := json.Unmarshal([]byte(`{"httptimeout":240}`), &decoded); err != nil {
+		t.Fatalf("unmarshal Model httptimeout: %v", err)
+	}
+	if decoded.HTTPTimeout != 240 {
+		t.Fatalf("decoded HTTPTimeout = %d, want 240", decoded.HTTPTimeout)
+	}
 }
 
 func TestConfigCloneDeepCopyIsolation(t *testing.T) {
@@ -47,13 +70,14 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 	orig := &Config{
 		AgentID:      "main",
 		AgentName:    "HyperBot",
-		Workspace:    "/ws/main",
+		WorkDir:      "/ws/main",
 		SkillDirs:    []string{"/skills/a"},
 		AgentPrompt:  "main prompt",
 		WorkerPrompt: "worker extra",
 		Model: Model{
 			Model:         "deepseek-chat",
 			MaxViewImages: &limit,
+			HTTPTimeout:   120,
 		},
 	}
 
@@ -61,6 +85,12 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 	*orig.Model.MaxViewImages = 99
 	orig.SkillDirs[0] = "/skills/mutated"
 
+	if cloned.WorkDir != "/ws/main" {
+		t.Fatalf("cloned WorkDir = %q, want %q", cloned.WorkDir, "/ws/main")
+	}
+	if cloned.Model.HTTPTimeout != 120 {
+		t.Fatalf("cloned HTTPTimeout = %d, want 120", cloned.Model.HTTPTimeout)
+	}
 	if cloned.Model.MaxViewImages == nil || *cloned.Model.MaxViewImages != 12 {
 		t.Fatalf("cloned MaxViewImages was mutated: %v", cloned.Model.MaxViewImages)
 	}

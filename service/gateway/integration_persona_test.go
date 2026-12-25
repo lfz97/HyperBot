@@ -49,7 +49,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		}
 	}
 
-	reviewerData := agentDir(cfgDir, "reviewer")
+	reviewerData := agentDataDir(cfgDir, "reviewer")
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -70,7 +70,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    cfgDir,
 		WorkDir:    repo,
 		OutputDir:  filepath.Join(root, "output"),
 	})
@@ -156,7 +156,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 
 	// 存储归口：两个 Agent 各自 DataDir 下的 session.db / memory.db，业务工作目录保持干净
 	for id, dir := range map[string]string{
-		testAgentID: agentDir(cfgDir, testAgentID),
+		testAgentID: agentDataDir(cfgDir, testAgentID),
 		"reviewer":  reviewerData,
 	} {
 		for _, name := range []string{"session.db", "memory.db"} {
@@ -181,9 +181,9 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	}
 
 	// 宿主工具经真实框架入口可调用且不泄密
-	res, err := callHostTool(t, gw, "reviewer", "gateway_list_agents", `{}`)
+	res, err := callHostTool(t, gw, "reviewer", GatewayListAgentsToolName, `{}`)
 	if err != nil {
-		t.Fatalf("gateway_list_agents through real gateway: %v", err)
+		t.Fatalf("%s through real gateway: %v", GatewayListAgentsToolName, err)
 	}
 	raw, _ := json.Marshal(res)
 	if strings.Contains(string(raw), "sk-integration") {

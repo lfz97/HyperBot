@@ -291,10 +291,10 @@ func TestDiscoverHealthyDaemonStrictClientGuard(t *testing.T) {
 func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 	// 1. 首启未配置模型状态：Gateway.Init 直接进入就绪态 (Ready=true, HasModels=false)，且零适配器下 adapter.RunAll 可常驻运行并随 ctx 退出。
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, ".hyperbot")
+	homeDir := filepath.Join(root, api.DefaultConfigFolder)
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigDir:  cfgDir,
-		ConfigPath: filepath.Join(cfgDir, gateway.DefaultConfigFile),
+		HomeDir:    homeDir,
+		ConfigPath: filepath.Join(homeDir, gateway.DefaultConfigFile),
 		WorkDir:    root,
 		OutputDir:  filepath.Join(root, "output"),
 	})

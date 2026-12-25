@@ -73,7 +73,7 @@ func (c *Channel) withAuthRetry(ctx context.Context, fn func() error) error {
 func (c *Channel) sendC2COutgoing(
 	ctx context.Context,
 	peerID string,
-	replyMsgID string,
+	replyToMsgID string,
 	base qqmsg.Outgoing,
 ) (*qqmsg.ReplyResult, error) {
 	sendOnce := func(msgID string, msgSeq int, payload qqmsg.Outgoing) (*qqmsg.ReplyResult, error) {
@@ -107,7 +107,7 @@ func (c *Channel) sendC2COutgoing(
 		return res, sendErr
 	}
 
-	useMsgID, msgSeq := c.limiter.allocate(replyMsgID)
+	useMsgID, msgSeq := c.limiter.allocate(replyToMsgID)
 	res, err := sendOnce(useMsgID, msgSeq, base)
 	if err == nil || res != nil {
 		return res, err
@@ -241,14 +241,14 @@ func (c *Channel) uploadC2CMedia(ctx context.Context, peerID, filePath, mediaTyp
 	return uploaded.FileInfo, nil
 }
 
-func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyMsgID, chunk string) (*qqmsg.ReplyResult, error) {
-	res, err := c.sendC2COutgoing(ctx, peerID, replyMsgID, qqmsg.Markdown(chunk))
+func (c *Channel) sendC2CTextChunk(ctx context.Context, peerID, replyToMsgID, chunk string) (*qqmsg.ReplyResult, error) {
+	res, err := c.sendC2COutgoing(ctx, peerID, replyToMsgID, qqmsg.Markdown(chunk))
 	if err == nil || res != nil {
 		return res, err
 	}
 	if isMarkdownRejected(err) {
 		c.logf("qqbot[%s]: markdown message rejected (%v), falling back to plain text", c.id, err)
-		return c.sendC2COutgoing(ctx, peerID, replyMsgID, qqmsg.Text(chunk))
+		return c.sendC2COutgoing(ctx, peerID, replyToMsgID, qqmsg.Text(chunk))
 	}
 	return nil, err
 }
@@ -284,7 +284,7 @@ func (c *Channel) SendC2C(ctx context.Context, msg im.OutboundMessage) (im.SendR
 		}
 	}
 
-	for _, chunk := range im.SplitTextChunks(text, MaxTextRunes) {
+	for _, chunk := range im.SplitTextChunks(text, DefaultChunkRunes) {
 		res, err := c.sendC2CTextChunk(ctx, peerID, msg.ReplyToMsgID, chunk)
 		if res != nil {
 			result.MessageID = res.ID

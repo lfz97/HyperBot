@@ -17,8 +17,12 @@ import (
 )
 
 const (
-	waitToolName       = "wait_task_run"
-	transcriptToolName = "read_task_run_transcript"
+	StartTaskRunToolName          = "start_task_run"
+	ListTaskRunsToolName          = "list_task_runs"
+	GetTaskRunToolName            = "get_task_run"
+	CancelTaskRunToolName         = "cancel_task_run"
+	WaitTaskRunToolName           = "wait_task_run"
+	ReadTaskRunTranscriptToolName = "read_task_run_transcript"
 
 	defaultTranscriptLimit = 40
 	maxTranscriptLimit     = 200
@@ -44,13 +48,13 @@ func WrapTools(raw []tool.Tool, ctrl taskrun.Controller, sess session.Service) (
 			return nil, fmt.Errorf("taskrun: tool %T at index %d has nil or unnamed declaration", tl, i)
 		}
 		switch decl.Name {
-		case waitToolName:
+		case WaitTaskRunToolName:
 			callable, ok := tl.(tool.CallableTool)
 			if !ok {
 				return nil, fmt.Errorf("taskrun: %s (%T) does not implement tool.CallableTool", decl.Name, tl)
 			}
 			wrapped = append(wrapped, &waitTaskRunTool{inner: callable, ctrl: ctrl})
-		case transcriptToolName:
+		case ReadTaskRunTranscriptToolName:
 			callable, ok := tl.(tool.CallableTool)
 			if !ok {
 				return nil, fmt.Errorf("taskrun: %s (%T) does not implement tool.CallableTool", decl.Name, tl)

@@ -25,13 +25,13 @@ import (
 
 func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
-	adaptersPath := filepath.Join(cfgDir, adapter.DefaultConfigFile)
-	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
+	homeDir := filepath.Join(root, api.DefaultConfigFolder)
+	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	adaptersPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
+	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, "state", scheduler.DefaultSchedulesFile)
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+	schedPath := filepath.Join(root, api.DefaultStateFolder, scheduler.DefaultSchedulesFile)
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -50,7 +50,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mainDir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, "main")
+	mainDir := filepath.Join(homeDir, api.DefaultAgentsFolder, "main")
 	if err := os.MkdirAll(mainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    homeDir,
 		WorkDir:    workDir,
 		OutputDir:  outDir,
 	})
@@ -156,40 +156,52 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 			)
 			invCtx := agent.NewInvocationContext(ctx, inv)
 
-			mustUpsert := func(payload map[string]any) api.ScheduleJob {
+			mustUpsert := func(payload map[string]any) string {
 				raw, _ := json.Marshal(payload)
 				res, err := callable.Call(invCtx, raw)
 				if err != nil {
 					t.Errorf("schedule_upsert(%s) failed: %v", raw, err)
-					return api.ScheduleJob{}
+					return ""
 				}
-				return res.(api.ScheduleJob)
+				resJSON, err := json.Marshal(res)
+				if err != nil {
+					t.Errorf("marshal schedule_upsert result: %v", err)
+					return ""
+				}
+				var view struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(resJSON, &view); err != nil || view.ID == "" {
+					t.Errorf("decode schedule_upsert result %s: id=%q err=%v", resJSON, view.ID, err)
+					return ""
+				}
+				return view.ID
 			}
 
-			silentJob := mustUpsert(map[string]any{
+			silentID := mustUpsert(map[string]any{
 				"name":     "silent-health",
 				"cron":     "1 9 * * *",
 				"timezone": "UTC",
 				"command":  "true",
 				"prompt":   "should never wake agent",
 			})
-			alertJob := mustUpsert(map[string]any{
+			alertID := mustUpsert(map[string]any{
 				"name":     "disk-alert",
 				"cron":     "1 9 * * *",
 				"timezone": "UTC",
 				"command":  "printf 'disk 95%% full'",
 				"prompt":   "请立即汇报磁盘告警",
 			})
-			reminderJob := mustUpsert(map[string]any{
+			reminderID := mustUpsert(map[string]any{
 				"name":      "standup",
 				"run_after": "2m",
 				"prompt":    "提醒用户参加站会",
 			})
 
 			idsMu.Lock()
-			silentJobID = silentJob.ID
-			alertJobID = alertJob.ID
-			reminderJobID = reminderJob.ID
+			silentJobID = silentID
+			alertJobID = alertID
+			reminderJobID = reminderID
 			idsMu.Unlock()
 
 			sink.OnRecord(scope, engine.Record{
@@ -268,7 +280,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 	waitCondition(t, 2*time.Second, "silent job recorded as silent", func() bool {
 		for _, j := range schedMgr.List("main") {
-			if j.ID == silentJobID && j.LastStatus == "silent" && j.LastRunAt != nil {
+			if j.ID == silentJobID && j.LastStatus == scheduler.ScheduleStatusSilent && j.LastRunAt != nil {
 				return true
 			}
 		}
@@ -290,7 +302,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 	waitCondition(t, 2*time.Second, "one-off reminder disabled after run", func() bool {
 		for _, j := range schedMgr.List("main") {
-			if j.ID == reminderJobID && !j.Enabled && j.NextRunAt == nil && j.LastStatus == "submitted" {
+			if j.ID == reminderJobID && !j.Enabled && j.NextRunAt == nil && j.LastStatus == scheduler.ScheduleStatusSubmitted {
 				return true
 			}
 		}
@@ -333,12 +345,12 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
-	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
+	homeDir := filepath.Join(root, api.DefaultConfigFolder)
+	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, "state", scheduler.DefaultSchedulesFile)
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+	schedPath := filepath.Join(root, api.DefaultStateFolder, scheduler.DefaultSchedulesFile)
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -353,7 +365,7 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mainDir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, "main")
+	mainDir := filepath.Join(homeDir, api.DefaultAgentsFolder, "main")
 	if err := os.MkdirAll(mainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +391,7 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    homeDir,
 		WorkDir:    workDir,
 		OutputDir:  outDir,
 	})

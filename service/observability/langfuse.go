@@ -13,11 +13,11 @@ import (
 const shutdownTimeout = 5 * time.Second
 
 type langfuse struct {
-	public   string
-	secret   string
-	host     string
-	insecure bool
-	clean    func(context.Context) error
+	publicKey string
+	secretKey string
+	host      string
+	insecure  bool
+	clean     func(context.Context) error
 }
 
 // Start 启动 Langfuse 导出（yaml 优先、env 兜底）；每进程仅可调用一次，重复调用会双份导出 span。
@@ -31,11 +31,11 @@ func (l *langfuse) Start() error {
 	if l.host != "" {
 		opts = append(opts, lf.WithHost(l.host))
 	}
-	if l.public != "" {
-		opts = append(opts, lf.WithPublicKey(l.public))
+	if l.publicKey != "" {
+		opts = append(opts, lf.WithPublicKey(l.publicKey))
 	}
-	if l.secret != "" {
-		opts = append(opts, lf.WithSecretKey(l.secret))
+	if l.secretKey != "" {
+		opts = append(opts, lf.WithSecretKey(l.secretKey))
 	}
 	if l.insecure {
 		opts = append(opts, lf.WithInsecure())
@@ -58,11 +58,11 @@ func (l *langfuse) Stop() error {
 	return l.clean(ctx)
 }
 
-func newLangfuseService(public string, secret string, host string, insecure bool) *langfuse {
+func newLangfuseService(publicKey string, secretKey string, host string, insecure bool) *langfuse {
 	return &langfuse{
-		public:   public,
-		secret:   secret,
-		host:     host,
-		insecure: insecure,
+		publicKey: publicKey,
+		secretKey: secretKey,
+		host:      host,
+		insecure:  insecure,
 	}
 }

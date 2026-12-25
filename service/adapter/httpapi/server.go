@@ -350,7 +350,7 @@ func (s *Server) handleSwitchModel(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleSaveModelPreset(c *gin.Context) {
@@ -358,11 +358,11 @@ func (s *Server) handleSaveModelPreset(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	if err := s.backend.SaveModelPreset(req.AgentID, req.Preset, req.Vals, req.IsNew); err != nil {
+	if err := s.backend.SaveModelPreset(req.AgentID, req.Preset, req.Fields, req.IsNew); err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleIMTypes(c *gin.Context) {
@@ -388,7 +388,7 @@ func (s *Server) handleBindIMChannel(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleUnbindIMChannel(c *gin.Context) {
@@ -400,23 +400,23 @@ func (s *Server) handleUnbindIMChannel(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleSaveIMChannel(c *gin.Context) {
-	var req saveNamedValsRequest
+	var req saveIMChannelRequest
 	if !bindJSON(c, &req) {
 		return
 	}
-	if err := s.backend.SaveIMChannel(req.AgentID, req.Name, req.Vals, req.IsNew); err != nil {
+	if err := s.backend.SaveIMChannel(req.AgentID, req.Name, req.Fields, req.IsNew); err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleDeleteIMChannel(c *gin.Context) {
-	var req nameRequest
+	var req deleteIMChannelRequest
 	if !bindJSON(c, &req) {
 		return
 	}
@@ -424,7 +424,7 @@ func (s *Server) handleDeleteIMChannel(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleReload(c *gin.Context) {
@@ -436,11 +436,11 @@ func (s *Server) handleReload(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleCreateAgent(c *gin.Context) {
-	var req nameRequest
+	var req createAgentRequest
 	if !bindJSON(c, &req) {
 		return
 	}
@@ -533,7 +533,7 @@ func (s *Server) handleCheckout(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleStartGoal(c *gin.Context) {
@@ -545,7 +545,7 @@ func (s *Server) handleStartGoal(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, map[string]bool{"ok": true})
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 type errorResponse struct {
@@ -607,7 +607,11 @@ type agentRequest struct {
 	AgentID string `json:"agentId"`
 }
 
-type nameRequest struct {
+type deleteIMChannelRequest struct {
+	Name string `json:"name"`
+}
+
+type createAgentRequest struct {
 	Name string `json:"name"`
 }
 
@@ -628,14 +632,14 @@ type agentPresetRequest struct {
 type savePresetRequest struct {
 	AgentID string            `json:"agentId"`
 	Preset  string            `json:"preset"`
-	Vals    map[string]string `json:"vals"`
+	Fields  map[string]string `json:"fields"`
 	IsNew   bool              `json:"isNew"`
 }
 
-type saveNamedValsRequest struct {
+type saveIMChannelRequest struct {
 	AgentID string            `json:"agentId"`
 	Name    string            `json:"name"`
-	Vals    map[string]string `json:"vals"`
+	Fields  map[string]string `json:"fields"`
 	IsNew   bool              `json:"isNew"`
 }
 

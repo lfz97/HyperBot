@@ -388,7 +388,7 @@ func (b *fakeBackend) ClearRecords(key api.SessionKey) bool {
 	defer b.mu.Unlock()
 	r := b.roomLocked(key)
 	r.records = nil
-	r.notice = api.Notice{Kind: api.NoticeClear, SetAt: time.Now()}
+	r.notice = api.Notice{Kind: api.NoticeCleared, SetAt: time.Now()}
 	n := r.notice
 	b.publishLocked(api.GatewayEvent{Type: api.EventRoomState, SessionKey: key, RoomState: &api.RoomState{Reset: true}})
 	b.publishLocked(api.GatewayEvent{Type: api.EventNotice, SessionKey: key, Notice: &n})
@@ -448,10 +448,10 @@ func (b *fakeBackend) SwitchModel(_, preset string) error {
 	return nil
 }
 
-func (b *fakeBackend) SaveModelPreset(_, preset string, vals map[string]string, _ bool) error {
+func (b *fakeBackend) SaveModelPreset(_, preset string, fields map[string]string, _ bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.modelFields[preset] = vals
+	b.modelFields[preset] = fields
 	return nil
 }
 
@@ -477,21 +477,21 @@ func (b *fakeBackend) IMChannelFields(name string) (map[string]string, bool) {
 func (b *fakeBackend) BindIMChannel(agentID, name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMBound, Params: map[string]string{"agent": agentID, "name": name}, SetAt: time.Now()}
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMBound, Params: map[string]string{api.NoticeParamAgentID: agentID, "name": name}, SetAt: time.Now()}
 	return nil
 }
 
 func (b *fakeBackend) UnbindIMChannel(agentID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: map[string]string{"agent": agentID}, SetAt: time.Now()}
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: map[string]string{api.NoticeParamAgentID: agentID}, SetAt: time.Now()}
 	return nil
 }
 
-func (b *fakeBackend) SaveIMChannel(_, name string, vals map[string]string, _ bool) error {
+func (b *fakeBackend) SaveIMChannel(_, name string, fields map[string]string, _ bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.imFields[name] = vals
+	b.imFields[name] = fields
 	return nil
 }
 
@@ -505,7 +505,7 @@ func (b *fakeBackend) DeleteIMChannel(name string) error {
 func (b *fakeBackend) Reload(agentID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeAgentReloaded, Params: map[string]string{"id": agentID}, SetAt: time.Now()}
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeAgentReloaded, Params: map[string]string{api.NoticeParamAgentID: agentID}, SetAt: time.Now()}
 	b.publishLocked(api.GatewayEvent{Type: api.EventCatalog})
 	return nil
 }
@@ -1288,6 +1288,66 @@ func TestRemoteClientSSELivenessWatchdogReconnectsOnStall(t *testing.T) {
 		recs := c.Records(key)
 		return len(recs) == 1 && recs[0].Text == "after-watchdog-reconnect"
 	})
+}
+
+func TestSaveEndpointsUseFieldsJSONKey(t *testing.T) {
+	backend := newFakeBackend()
+	const token = "fields-token"
+	srv := NewServer(backend, token)
+
+	var (
+		mu       sync.Mutex
+		captured = make(map[string]map[string]any)
+	)
+	baseRT := &handlerRoundTripper{handler: srv.Handler()}
+	hc := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil && (r.URL.Path == "/v1/models/save" || r.URL.Path == "/v1/im/save") {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			captured[r.URL.Path] = decoded
+			mu.Unlock()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		return baseRT.RoundTrip(r)
+	}}}
+
+	c := NewRemoteClient("127.0.0.1:9999", token, WithHTTPClient(hc))
+	if err := c.SaveModelPreset("main", "fast", map[string]string{api.ModelFieldModel: "gpt-fast"}, true); err != nil {
+		t.Fatalf("SaveModelPreset: %v", err)
+	}
+	if err := c.SaveIMChannel("main", "qq-new", map[string]string{api.IMFieldAppID: "1002"}, true); err != nil {
+		t.Fatalf("SaveIMChannel: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/v1/models/save", "/v1/im/save"} {
+		body, ok := captured[path]
+		if !ok {
+			t.Fatalf("missing captured request for %s", path)
+		}
+		if _, hasVals := body["vals"]; hasVals {
+			t.Fatalf("%s unexpectedly sent legacy \"vals\" key: %+v", path, body)
+		}
+		fieldsMap, ok := body["fields"].(map[string]any)
+		if !ok || len(fieldsMap) == 0 {
+			t.Fatalf("%s missing non-empty \"fields\" object: %+v", path, body)
+		}
+	}
+
+	if got, ok := c.ModelPresetFields("fast"); !ok || got[api.ModelFieldModel] != "gpt-fast" {
+		t.Fatalf("ModelPresetFields(fast) = (%+v, %v)", got, ok)
+	}
+	if got, ok := c.IMChannelFields("qq-new"); !ok || got[api.IMFieldAppID] != "1002" {
+		t.Fatalf("IMChannelFields(qq-new) = (%+v, %v)", got, ok)
+	}
 }
 
 func waitCond(t *testing.T, desc string, cond func() bool) {

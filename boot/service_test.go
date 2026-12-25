@@ -61,7 +61,7 @@ func TestPrintServiceOutputs(t *testing.T) {
 	var buf bytes.Buffer
 	printInstallResult(&buf, sysservice.InstallResult{
 		Status: sysservice.Status{
-			Backend:     "systemd",
+			Platform:    "linux-systemd",
 			Scope:       sysservice.ScopeUser,
 			ServiceName: sysservice.DefaultLinuxUnitName,
 			UnitPath:    "/home/alice/.config/systemd/user/hyperbot.service",
@@ -77,7 +77,7 @@ func TestPrintServiceOutputs(t *testing.T) {
 		WorkDir:    "/home/alice",
 	})
 	out := buf.String()
-	for _, want := range []string{"systemd", "hyperbot.service", "/usr/local/bin/HyperBot", "Tip: enable-linger"} {
+	for _, want := range []string{"linux-systemd", "hyperbot.service", "/usr/local/bin/HyperBot", "Tip: enable-linger"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("install output missing %q:\n%s", want, out)
 		}
@@ -85,7 +85,7 @@ func TestPrintServiceOutputs(t *testing.T) {
 
 	buf.Reset()
 	printServiceStatus(&buf, sysservice.Status{
-		Backend:     "launchd",
+		Platform:    "darwin-launchd",
 		Scope:       sysservice.ScopeUser,
 		ServiceName: sysservice.DefaultDarwinLabel,
 		Installed:   true,
@@ -93,7 +93,7 @@ func TestPrintServiceOutputs(t *testing.T) {
 		Running:     false,
 		State:       "stopped (not loaded)",
 	})
-	if !strings.Contains(buf.String(), "com.hyperbot.daemon") || !strings.Contains(buf.String(), "Running:   false") {
+	if !strings.Contains(buf.String(), "darwin-launchd") || !strings.Contains(buf.String(), "com.hyperbot.daemon") || !strings.Contains(buf.String(), "Running:   false") {
 		t.Fatalf("unexpected status output:\n%s", buf.String())
 	}
 }

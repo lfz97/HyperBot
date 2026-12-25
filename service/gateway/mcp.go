@@ -17,7 +17,7 @@ import (
 // mcpIDPattern 约束 mcp.json 中服务 ID 的格式：字母或数字开头，仅含字母/数字/下划线/短横，最长 64。
 var mcpIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
-// MCPFileConfig 描述宿主级 <ConfigDir>/mcp.json 的文件结构。
+// MCPFileConfig 描述宿主级 <HomeDir>/mcp.json 的文件结构。
 type MCPFileConfig struct {
 	Servers map[string]config.MCPServer `json:"servers"`
 }
@@ -33,8 +33,8 @@ func ValidateMCPID(id string) error {
 	return nil
 }
 
-func mcpConfigPath(configDir string) string {
-	return filepath.Join(configDir, DefaultMCPFile)
+func mcpConfigPath(homeDir string) string {
+	return filepath.Join(homeDir, DefaultMCPFile)
 }
 
 // NormalizeMCPServer 规范化单个 MCP 服务条目（去空白、统一 type 别名并补全默认值）。
@@ -92,11 +92,11 @@ func validateMCPServers(servers map[string]config.MCPServer) error {
 	return nil
 }
 
-func loadMCPFile(configDir string) (map[string]config.MCPServer, error) {
-	if strings.TrimSpace(configDir) == "" {
+func loadMCPFile(homeDir string) (map[string]config.MCPServer, error) {
+	if strings.TrimSpace(homeDir) == "" {
 		return map[string]config.MCPServer{}, nil
 	}
-	path := mcpConfigPath(configDir)
+	path := mcpConfigPath(homeDir)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -120,7 +120,7 @@ func loadMCPFile(configDir string) (map[string]config.MCPServer, error) {
 	return out, nil
 }
 
-func writeMCPFileAtomic(configDir string, servers map[string]config.MCPServer) error {
+func writeMCPFileAtomic(homeDir string, servers map[string]config.MCPServer) error {
 	out := make(map[string]config.MCPServer, len(servers))
 	for id, srv := range servers {
 		cp := srv.Clone()
@@ -135,5 +135,5 @@ func writeMCPFileAtomic(configDir string, servers map[string]config.MCPServer) e
 		return fmt.Errorf("marshal %s: %w", DefaultMCPFile, err)
 	}
 	data = append(data, '\n')
-	return fsutil.WriteFileAtomic(mcpConfigPath(configDir), data, 0o600)
+	return fsutil.WriteFileAtomic(mcpConfigPath(homeDir), data, 0o600)
 }

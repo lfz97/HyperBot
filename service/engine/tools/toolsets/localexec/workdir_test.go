@@ -44,8 +44,8 @@ func TestLocalExecWorkDirAndOutputDir(t *testing.T) {
 	// 验证超限输出落盘至注入的 outputDir/tool-outputs
 	big := make([]byte, inlineMaxBytes+10)
 	spilledRes := map[string]string{}
-	if err := deliverInDir(ts.mgr.outputDir, spilledRes, big, "job-wd"); err != nil {
-		t.Fatalf("deliverInDir: %v", err)
+	if err := deliverInOutputDir(ts.mgr.outputDir, spilledRes, big, "job-wd"); err != nil {
+		t.Fatalf("deliverInOutputDir: %v", err)
 	}
 	wantPrefix := filepath.Join(outDir, spillDirName) + string(filepath.Separator)
 	if !strings.HasPrefix(spilledRes["OutputFile"], wantPrefix) {
@@ -55,9 +55,9 @@ func TestLocalExecWorkDirAndOutputDir(t *testing.T) {
 	// 验证未注入 outputDir 时回退至 <HYPERBOT_HOME>/cache/tool-outputs
 	homeDir := filepath.Join(t.TempDir(), "hb-home")
 	t.Setenv(envHomeDir, homeDir)
-	fallbackDir, err := spillDirIn("")
+	fallbackDir, err := spillDirInOutputDir("")
 	if err != nil {
-		t.Fatalf("spillDirIn fallback: %v", err)
+		t.Fatalf("spillDirInOutputDir fallback: %v", err)
 	}
 	wantFallback := filepath.Join(homeDir, defaultCacheFolderName, spillDirName)
 	if fallbackDir != wantFallback {

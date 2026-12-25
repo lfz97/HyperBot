@@ -23,8 +23,8 @@ type ConfigStore struct {
 	warnings []string
 }
 
-func (s *ConfigStore) configDir() string {
-	dir := strings.TrimSpace(s.opts.ConfigDir)
+func (s *ConfigStore) homeDir() string {
+	dir := strings.TrimSpace(s.opts.HomeDir)
 	if dir == "" && strings.TrimSpace(s.opts.ConfigPath) != "" {
 		dir = filepath.Dir(s.opts.ConfigPath)
 	}
@@ -33,11 +33,11 @@ func (s *ConfigStore) configDir() string {
 
 // NewConfigStore 构造基于 gateway.json 与 agents/ 目录的配置存储。
 func NewConfigStore(opts StoreOptions) *ConfigStore {
-	if opts.ConfigPath == "" && opts.ConfigDir != "" {
-		opts.ConfigPath = filepath.Join(opts.ConfigDir, DefaultConfigFile)
+	if opts.ConfigPath == "" && opts.HomeDir != "" {
+		opts.ConfigPath = filepath.Join(opts.HomeDir, DefaultConfigFile)
 	}
-	if opts.ConfigDir == "" && opts.ConfigPath != "" {
-		opts.ConfigDir = filepath.Dir(opts.ConfigPath)
+	if opts.HomeDir == "" && opts.ConfigPath != "" {
+		opts.HomeDir = filepath.Dir(opts.ConfigPath)
 	}
 	return &ConfigStore{opts: opts}
 }
@@ -70,7 +70,7 @@ func (s *ConfigStore) commitCatalogLocked(cfg *GatewayConfig, warnings []string)
 }
 
 func (s *ConfigStore) rescanAndCommitLocked(cfg *GatewayConfig) *GatewayConfig {
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
+	agents, warnings := scanAgentsDir(s.homeDir(), cfg.Models, cfg.MCPs)
 	cfg.Agents = agents
 	return s.commitCatalogLocked(cfg, warnings)
 }
@@ -81,11 +81,11 @@ type BootstrapLoadResult struct {
 	Warnings []string
 }
 
-// Bootstrap 一次性加载 gateway.json、mcp.json 与 agents/ 目录：
+// LoadOrInit 一次性加载 gateway.json、mcp.json 与 agents/ 目录：
 // - gateway.json 不存在时以空白模型池进入就绪态（绝不写出含占位符的半成品文件）；
 // - 存在可用模型且 agents/ 下无任何 agent.json 时自动落盘默认 agents/main/agent.json；
 // - gateway.json / mcp.json 语法或结构错误直接返回 error（绝不静默覆盖）。
-func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
+func (s *ConfigStore) LoadOrInit() (BootstrapLoadResult, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return BootstrapLoadResult{}, fmt.Errorf("gateway config path is not configured")
 	}
@@ -110,21 +110,22 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 		cfg = loaded
 	}
 
-	mcps, err := loadMCPFile(s.configDir())
+	homeDir := s.homeDir()
+	mcps, err := loadMCPFile(homeDir)
 	if err != nil {
 		return BootstrapLoadResult{}, err
 	}
 	cfg.MCPs = mcps
 
-	agents, warnings := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
+	agents, warnings := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
-	if HasValidModels(cfg) && !hasAnyAgentManifest(s.configDir()) {
+	if HasValidModels(cfg) && !hasAnyAgentManifest(homeDir) {
 		if err := s.ensureDefaultAgentLocked(cfg, defaultModelPresetFor(cfg.Models)); err != nil {
 			return BootstrapLoadResult{}, err
 		}
-		agents, warnings = scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
+		agents, warnings = scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
 		cfg.Agents = agents
 	}
 
@@ -132,10 +133,10 @@ func (s *ConfigStore) Bootstrap() (BootstrapLoadResult, error) {
 }
 
 // ensureDefaultAgentLocked 在尚未存在任何 agent.json 时原子写入默认 agents/main/agent.json。
-// 调用方须持 s.mu 且已确认 HasValidModels(cfg) 与 !hasAnyAgentManifest(configDir)。
+// 调用方须持 s.mu 且已确认 HasValidModels(cfg) 与 !hasAnyAgentManifest(homeDir)。
 func (s *ConfigStore) ensureDefaultAgentLocked(cfg *GatewayConfig, preferredPreset string) error {
-	configDir := s.configDir()
-	if configDir == "" || hasAnyAgentManifest(configDir) {
+	homeDir := s.homeDir()
+	if homeDir == "" || hasAnyAgentManifest(homeDir) {
 		return nil
 	}
 	preset := strings.TrimSpace(preferredPreset)
@@ -150,7 +151,7 @@ func (s *ConfigStore) ensureDefaultAgentLocked(cfg *GatewayConfig, preferredPres
 		Model: preset,
 	}
 	NormalizeAgentConfig(&ag)
-	if err := writeAgentManifestAtomic(configDir, DefaultAgentID, ag); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, DefaultAgentID, ag); err != nil {
 		return fmt.Errorf("create default %s agent: %w", DefaultAgentID, err)
 	}
 	return nil
@@ -186,7 +187,7 @@ func (s *ConfigStore) readDiskForReload(accept func(*GatewayConfig) error) (disk
 		return diskReloadState{}, err
 	}
 	if len(cfg.Agents) == 0 {
-		return diskReloadState{}, fmt.Errorf("no valid agents found in %s", filepath.Join(s.configDir(), DefaultAgentsFolder))
+		return diskReloadState{}, fmt.Errorf("no valid agents found in %s", filepath.Join(s.homeDir(), DefaultAgentsFolder))
 	}
 	if accept != nil {
 		if err := accept(cfg); err != nil {
@@ -238,41 +239,41 @@ const (
 )
 
 // UpsertModelPreset 校验并新增或更新指定模型预设，且在无任何 Agent 时自动创建默认 main Agent（供 init 命令使用）。
-func (s *ConfigStore) UpsertModelPreset(presetName string, vals map[string]string) (*GatewayConfig, error) {
-	return s.saveModelPresetInternal(presetName, vals, presetSaveUpsert, "")
+func (s *ConfigStore) UpsertModelPreset(preset string, fields map[string]string) (*GatewayConfig, error) {
+	return s.saveModelPresetInternal(preset, fields, presetSaveUpsert, "")
 }
 
 // saveModelPresetAndBindAgent 在单次锁与单次目录扫描内新增预设并绑定到指定 Agent（若尚无任何 Agent 则创建默认 main）。
-func (s *ConfigStore) saveModelPresetAndBindAgent(presetName string, vals map[string]string, bindAgentID string) (*GatewayConfig, bool, error) {
+func (s *ConfigStore) saveModelPresetAndBindAgent(preset string, fields map[string]string, bindAgentID string) (*GatewayConfig, bool, error) {
 	var bound bool
-	cfg, err := s.saveModelPresetWithBind(presetName, vals, presetSaveCreate, bindAgentID, &bound)
+	cfg, err := s.saveModelPresetWithBind(preset, fields, presetSaveCreate, bindAgentID, &bound)
 	return cfg, bound, err
 }
 
 // saveModelPreset 校验表单字段并按预设名新增或更新 gateway.json 中的模型条目，完整保留其余宿主段与各 Agent 清单。
 // 当磁盘上尚无任何 agent.json 且保存后存在有效模型时，自动创建默认 agents/main/agent.json 指向当前预设。
-func (s *ConfigStore) saveModelPreset(presetName string, vals map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
-	return s.saveModelPresetInternal(presetName, vals, mode, "")
+func (s *ConfigStore) saveModelPreset(preset string, fields map[string]string, mode presetSaveMode) (*GatewayConfig, error) {
+	return s.saveModelPresetInternal(preset, fields, mode, "")
 }
 
-func (s *ConfigStore) saveModelPresetInternal(presetName string, vals map[string]string, mode presetSaveMode, bindAgentID string) (*GatewayConfig, error) {
-	return s.saveModelPresetWithBind(presetName, vals, mode, bindAgentID, nil)
+func (s *ConfigStore) saveModelPresetInternal(preset string, fields map[string]string, mode presetSaveMode, bindAgentID string) (*GatewayConfig, error) {
+	return s.saveModelPresetWithBind(preset, fields, mode, bindAgentID, nil)
 }
 
-func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string]string, mode presetSaveMode, bindAgentID string, boundOut *bool) (*GatewayConfig, error) {
+func (s *ConfigStore) saveModelPresetWithBind(preset string, fields map[string]string, mode presetSaveMode, bindAgentID string, boundOut *bool) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
 	}
-	presetName = strings.TrimSpace(presetName)
+	preset = strings.TrimSpace(preset)
 	bindAgentID = strings.TrimSpace(bindAgentID)
 	if mode == presetSaveCreate || mode == presetSaveUpsert {
-		if err := ValidateModelPresetName(presetName); err != nil {
+		if err := ValidateModelPresetName(preset); err != nil {
 			return nil, err
 		}
-	} else if presetName == "" {
+	} else if preset == "" {
 		return nil, fmt.Errorf("model preset name is required")
 	}
-	parsed, err := parseModelFieldMap(vals)
+	parsed, err := parseModelFieldMap(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -288,53 +289,53 @@ func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string
 	if cfg.Models == nil {
 		cfg.Models = map[string]config.Model{}
 	}
-	existing, exists := cfg.Models[presetName]
+	modelCfg, exists := cfg.Models[preset]
 	switch mode {
 	case presetSaveCreate:
 		if exists {
-			return nil, fmt.Errorf("model preset %q already exists", presetName)
+			return nil, fmt.Errorf("model preset %q already exists", preset)
 		}
-		existing = defaultModelTemplate()
+		modelCfg = defaultModelTemplate()
 	case presetSaveUpdate:
 		if !exists {
-			return nil, fmt.Errorf("unknown model preset %q", presetName)
+			return nil, fmt.Errorf("unknown model preset %q", preset)
 		}
 	case presetSaveUpsert:
 		if !exists {
-			existing = defaultModelTemplate()
+			modelCfg = defaultModelTemplate()
 		}
 	}
 
-	applyParsedModelFields(&existing, parsed)
-	cfg.Models[presetName] = existing
+	applyParsedModelFields(&modelCfg, parsed)
+	cfg.Models[preset] = modelCfg
 
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
-	configDir := s.configDir()
-	hasAgents := hasAnyAgentManifest(configDir)
+	homeDir := s.homeDir()
+	hasAgents := hasAnyAgentManifest(homeDir)
 	var bindManifest *AgentConfig
 	if mode == presetSaveCreate && bindAgentID != "" && hasAgents {
 		if err := api.ValidateAgentID(bindAgentID); err != nil {
 			return nil, err
 		}
-		ag, err := loadAgentManifest(agentManifestPath(configDir, bindAgentID))
+		ag, err := loadAgentManifest(agentManifestPath(homeDir, bindAgentID))
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("agent %q not found", bindAgentID)
 			}
 			return nil, fmt.Errorf("agent %q load %s: %w", bindAgentID, DefaultAgentFile, err)
 		}
-		ag.Model = presetName
+		ag.Model = preset
 		NormalizeAgentConfig(&ag)
 		if err := ValidateAgentConfig(bindAgentID, ag, cfg.Models, cfg.MCPs); err != nil {
 			return nil, err
 		}
 		bindManifest = &ag
 	} else if HasValidModels(cfg) && !hasAgents {
-		if err := s.ensureDefaultAgentLocked(cfg, presetName); err != nil {
+		if err := s.ensureDefaultAgentLocked(cfg, preset); err != nil {
 			return nil, err
 		}
 	}
@@ -343,7 +344,7 @@ func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string
 		if err := s.writeGatewayFileLocked(cfg); err != nil {
 			return nil, err
 		}
-		if err := writeAgentManifestAtomic(configDir, bindAgentID, *bindManifest); err != nil {
+		if err := writeAgentManifestAtomic(homeDir, bindAgentID, *bindManifest); err != nil {
 			return nil, err
 		}
 		if boundOut != nil {
@@ -352,14 +353,14 @@ func (s *ConfigStore) saveModelPresetWithBind(presetName string, vals map[string
 		return s.rescanAndCommitLocked(cfg), nil
 	}
 
-	agents, warnings := scanAgentsDir(configDir, cfg.Models, cfg.MCPs)
+	agents, warnings := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
 	if len(agents) > 0 {
 		cfg.Agents = agents
 	}
 	return s.persistLocked(cfg, warnings)
 }
 
-// CreateAgent 在 <ConfigDir>/agents/<agentID>/ 下先校验再原子写入 agent.json 与可选人设文件，绝不改写 gateway.json。
+// CreateAgent 在 <HomeDir>/agents/<agentID>/ 下先校验再原子写入 agent.json 与可选人设文件，绝不改写 gateway.json。
 func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, worker string) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
@@ -376,8 +377,8 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 	if err != nil {
 		return nil, err
 	}
-	configDir := s.configDir()
-	manifestPath := agentManifestPath(configDir, agentID)
+	homeDir := s.homeDir()
+	manifestPath := agentManifestPath(homeDir, agentID)
 	if _, err := os.Stat(manifestPath); err == nil {
 		return nil, fmt.Errorf("agent %q already exists; pick a different id (agents cannot be overwritten or deleted)", agentID)
 	} else if !os.IsNotExist(err) {
@@ -390,13 +391,13 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 	}
 	NormalizeAgentConfig(&cp)
 	if _, ok := cfg.Models[cp.Model]; !ok {
-		return nil, fmt.Errorf("unknown model preset %q; use gateway_list_agents to see the available presets", cp.Model)
+		return nil, fmt.Errorf("unknown model preset %q; use %s to see the available presets", cp.Model, GatewayListAgentsToolName)
 	}
 	if err := ValidateAgentConfig(agentID, cp, cfg.Models, cfg.MCPs); err != nil {
 		return nil, err
 	}
 
-	dir := agentDir(configDir, agentID)
+	dir := agentDataDir(homeDir, agentID)
 	_, dirStatErr := os.Stat(dir)
 	dirExisted := dirStatErr == nil
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -411,7 +412,7 @@ func (s *ConfigStore) CreateAgent(agentID string, ag AgentConfig, soul, rules, w
 		cleanupOnErr()
 		return nil, err
 	}
-	if err := writeAgentManifestAtomic(configDir, agentID, cp); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, agentID, cp); err != nil {
 		cleanupOnErr()
 		return nil, err
 	}
@@ -439,11 +440,11 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	if err != nil {
 		return nil, err
 	}
-	configDir := s.configDir()
-	ag, err := loadAgentManifest(agentManifestPath(configDir, agentID))
+	homeDir := s.homeDir()
+	ag, err := loadAgentManifest(agentManifestPath(homeDir, agentID))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("agent %q not found; use gateway_list_agents to see available agents", agentID)
+			return nil, fmt.Errorf("agent %q not found; use %s to see available agents", agentID, GatewayListAgentsToolName)
 		}
 		return nil, fmt.Errorf("agent %q load %s: %w", agentID, DefaultAgentFile, err)
 	}
@@ -454,14 +455,14 @@ func (s *ConfigStore) PatchAgent(agentID string, mutate func(*AgentConfig) error
 	if err := ValidateAgentConfig(agentID, ag, cfg.Models, cfg.MCPs); err != nil {
 		return nil, err
 	}
-	if err := writeAgentManifestAtomic(configDir, agentID, ag); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, agentID, ag); err != nil {
 		return nil, err
 	}
 
 	return s.rescanAndCommitLocked(cfg), nil
 }
 
-// UpsertMCPServer 在 <ConfigDir>/mcp.json 中原子新增或更新单个具名 MCP 服务，绝不改写 gateway.json 或 agent.json。
+// UpsertMCPServer 在 <HomeDir>/mcp.json 中原子新增或更新单个具名 MCP 服务，绝不改写 gateway.json 或 agent.json。
 func (s *ConfigStore) UpsertMCPServer(id string, mutate func(existing *config.MCPServer, exists bool) (config.MCPServer, error)) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
@@ -499,13 +500,13 @@ func (s *ConfigStore) UpsertMCPServer(id string, mutate func(existing *config.MC
 		return nil, err
 	}
 	cfg.MCPs[id] = srv
-	if err := writeMCPFileAtomic(s.configDir(), cfg.MCPs); err != nil {
+	if err := writeMCPFileAtomic(s.homeDir(), cfg.MCPs); err != nil {
 		return nil, err
 	}
 	return s.rescanAndCommitLocked(cfg), nil
 }
 
-// RemoveMCPServer 从 <ConfigDir>/mcp.json 中移除未被任何 Agent 引用的 MCP 服务，绝不改写 gateway.json 或 agent.json。
+// RemoveMCPServer 从 <HomeDir>/mcp.json 中移除未被任何 Agent 引用的 MCP 服务，绝不改写 gateway.json 或 agent.json。
 func (s *ConfigStore) RemoveMCPServer(id string) (*GatewayConfig, error) {
 	if s == nil || strings.TrimSpace(s.opts.ConfigPath) == "" {
 		return nil, fmt.Errorf("gateway config path is not configured")
@@ -525,7 +526,8 @@ func (s *ConfigStore) RemoveMCPServer(id string) (*GatewayConfig, error) {
 	if _, exists := cfg.MCPs[id]; !exists {
 		return nil, fmt.Errorf("MCP server %q not found in %s", id, DefaultMCPFile)
 	}
-	agents, _ := scanAgentsDir(s.configDir(), cfg.Models, cfg.MCPs)
+	homeDir := s.homeDir()
+	agents, _ := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
 	var refs []string
 	for _, agentID := range sortedAgentIDs(agents) {
 		if slices.Contains(agents[agentID].MCPs, id) {
@@ -533,10 +535,10 @@ func (s *ConfigStore) RemoveMCPServer(id string) (*GatewayConfig, error) {
 		}
 	}
 	if len(refs) > 0 {
-		return nil, fmt.Errorf("MCP server %q is still referenced by agents (%s); detach it with gateway_update_agent first", id, strings.Join(refs, ", "))
+		return nil, fmt.Errorf("MCP server %q is still referenced by agents (%s); detach it with %s first", id, strings.Join(refs, ", "), GatewayUpdateAgentToolName)
 	}
 	delete(cfg.MCPs, id)
-	if err := writeMCPFileAtomic(s.configDir(), cfg.MCPs); err != nil {
+	if err := writeMCPFileAtomic(homeDir, cfg.MCPs); err != nil {
 		return nil, err
 	}
 	return s.rescanAndCommitLocked(cfg), nil
@@ -562,7 +564,7 @@ func (s *ConfigStore) loadGatewayFileLocked(validate bool) (*GatewayConfig, erro
 		}
 		cfg = loaded
 	}
-	mcps, err := loadMCPFile(s.configDir())
+	mcps, err := loadMCPFile(s.homeDir())
 	if err != nil {
 		return nil, err
 	}

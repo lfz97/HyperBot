@@ -89,7 +89,7 @@ func (m *Manager) Start(id string) error {
 	if runtime.GOOS == "windows" {
 		return m.startCmdWithPipe(id)
 	}
-	return m.startCmdWithPty(id)
+	return m.startCmdWithPTY(id)
 }
 
 // WaitChan 返回在任务进入终态（done/failed/killed）后关闭的只读通知通道。
@@ -192,7 +192,7 @@ func (m *Manager) startCmdWithPipe(id string) error {
 	})
 }
 
-func (m *Manager) startCmdWithPty(id string) error {
+func (m *Manager) startCmdWithPTY(id string) error {
 	return m.startJob(id, func(job *Job, cmd *exec.Cmd) (func(error) error, error) {
 		// 用 PTY 替代 pipe，防止交互式程序直写 /dev/tty 破坏 TUI
 		ptmx, err := pty.Start(cmd)

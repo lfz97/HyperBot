@@ -89,7 +89,7 @@ func (t *TUI) openIMPicker() {
 		t.setLocalNotice(api.NoticeWarning, api.NoticeCodeEngineNotReady, nil)
 		return
 	}
-	t.imList.open(agentID, t.engine.IMChannels(agentID))
+	t.imList.open(agentID, t.client.IMChannels(agentID))
 }
 
 func (m *imList) openSelectedEdit(t *TUI) (tea.Model, tea.Cmd) {
@@ -97,14 +97,14 @@ func (m *imList) openSelectedEdit(t *TUI) (tea.Model, tea.Cmd) {
 	if !ok {
 		return t, nil
 	}
-	fields, found := t.engine.IMChannelFields(sel.Name)
+	fields, found := t.client.IMChannelFields(sel.Name)
 	if !found {
 		m.errText = fmt.Sprintf("failed to load IM channel %q", sel.Name)
 		return t, nil
 	}
 	m.visible = false
 	m.errText = ""
-	t.imPage.openEdit(m.agentID, sel.Name, t.engine.IMTypes(), fields, true)
+	t.imPage.openEdit(m.agentID, sel.Name, t.client.IMTypes(), fields, true)
 	return t, nil
 }
 
@@ -133,7 +133,7 @@ func (m *imList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.isAddSelected() {
 			m.visible = false
 			m.errText = ""
-			t.imPage.openAdd(m.agentID, t.engine.IMTypes(), true)
+			t.imPage.openAdd(m.agentID, t.client.IMTypes(), true)
 			return t, nil
 		}
 		if m.isUnbindSelected() {

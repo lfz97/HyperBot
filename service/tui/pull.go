@@ -58,7 +58,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 		st.lastCompose = time.Time{}
 	}
 
-	rs := t.engine.RunState(st.target)
+	rs := t.client.RunState(st.target)
 
 	// 切换 Agent / 会话后作废旧帧缓存，保证新目标立刻重排
 	if st.target != st.lastTarget {
@@ -79,7 +79,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 	st.lastRunning = rs.Running
 	if !st.bannerDone && w > 0 && st.target.Valid() {
-		if info, ok := t.engine.StartupInfo(st.target.AgentID, st.target.SessionID); ok {
+		if info, ok := t.client.StartupInfo(st.target.AgentID, st.target.SessionID); ok {
 			st.bannerDone = true
 			st.bannerInfo = info
 			st.banner = composeBanner(info, w)
@@ -99,7 +99,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	}
 
 	notice := t.fetchNotice(st.target, rs.Running, w)
-	queued := renderQueuedBar(t.engine.Queued(st.target), t.engine.DeferredCount(st.target), w)
+	queued := renderQueuedBar(t.client.Queued(st.target), t.client.DeferredCount(st.target), w)
 
 	// 启动后读取网关就绪态：有 Agent 直接按 last_agent -> main -> 首个建立视图目标；
 	// 尚无可用模型时自动弹出一次可取消的 /model 表单引导配置。
@@ -107,7 +107,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 	var bootPromptModel bool
 	var agents []api.AgentSummary
 	if !st.bootDone || !st.target.Valid() {
-		if bs := t.engine.Bootstrap(); bs.Ready {
+		if bs := t.client.Bootstrap(); bs.Ready {
 			st.bootDone = true
 			agents = bs.Agents
 			if !bs.HasModels && !st.bootModelPrompted {
@@ -119,7 +119,7 @@ func (t *TUI) pullOnce(w int) (frameMsg, bool) {
 			}
 		}
 	} else if t.agentList.isVisibleAtomic() {
-		if bs := t.engine.Bootstrap(); len(bs.Agents) > 0 {
+		if bs := t.client.Bootstrap(); len(bs.Agents) > 0 {
 			agents = bs.Agents
 		}
 	}

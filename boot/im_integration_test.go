@@ -50,7 +50,7 @@ func newStubGatewayEngine() *stubGatewayEngine {
 			Model:         "test-model",
 			ContextWindow: 64000,
 			Endpoint:      "api.example.com",
-			CWD:           "/tmp/ws",
+			WorkDir:       "/tmp/ws",
 			Tools:         6,
 		},
 	}
@@ -119,11 +119,11 @@ func newIntegrationGateway(
 ) (*gateway.Gateway, *adapter.ConfigStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, gateway.DefaultConfigFolder)
-	cfgPath := filepath.Join(cfgDir, gateway.DefaultConfigFile)
-	adaptersPath := filepath.Join(cfgDir, adapter.DefaultConfigFile)
-	outDir := filepath.Join(cfgDir, gateway.DefaultCacheFolder)
-	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+	homeDir := filepath.Join(root, api.DefaultConfigFolder)
+	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	adaptersPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
+	outDir := filepath.Join(homeDir, api.DefaultCacheFolder)
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -159,7 +159,7 @@ func newIntegrationGateway(
 		"main": {Name: "MainBot", Model: gateway.DefaultModelPreset},
 		"ops":  {Name: "OpsBot", Model: gateway.DefaultModelPreset},
 	} {
-		dir := filepath.Join(cfgDir, gateway.DefaultAgentsFolder, id)
+		dir := filepath.Join(homeDir, api.DefaultAgentsFolder, id)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +171,7 @@ func newIntegrationGateway(
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    homeDir,
 		WorkDir:    filepath.Join(root, "ws"),
 		OutputDir:  outDir,
 	})
@@ -560,9 +560,9 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 
 	// 7. 非 IM 会话（如 TUI）：ToolFilter 隐藏 send_message（保留其他宿主工具），CanDeliver 为 false，直接调用报错且不落盘不误投。
 	sendMsgTool, _ := findTool(seenTools["main"], api.SendMessageToolName)
-	otherHostTool, ok := findTool(seenTools["main"], "gateway_list_agents")
+	otherHostTool, ok := findTool(seenTools["main"], gateway.GatewayListAgentsToolName)
 	if !ok {
-		t.Fatal("gateway_list_agents tool missing")
+		t.Fatalf("%s tool missing", gateway.GatewayListAgentsToolName)
 	}
 	modeMu.Lock()
 	imSessionID := lastMainSessionID
@@ -1009,7 +1009,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	for time.Now().Before(noticeDeadline) {
 		sseMu.Lock()
 		for _, ev := range rawEvents {
-			if ev.Type == api.EventNotice && ev.Notice != nil && ev.Notice.Code == api.NoticeCodeIMAdded && ev.Notice.Params["name"] == "qq_main" {
+			if ev.Type == api.EventNotice && ev.Notice != nil && ev.Notice.Code == api.NoticeCodeIMAdded && ev.Notice.Params["name"] == "qq_main" && ev.Notice.Params[api.NoticeParamAgentID] == "main" {
 				sawIMNotice = true
 				break
 			}

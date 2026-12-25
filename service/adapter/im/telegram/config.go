@@ -1,13 +1,17 @@
 package telegram
 
-import "net/http"
+import (
+	"net/http"
+
+	"HyperBot/service/api"
+)
 
 const (
 	// DefaultBaseURL 是 Telegram Bot API 默认接入地址。
 	DefaultBaseURL = "https://api.telegram.org"
 
 	// PlatformName 是该渠道在 Gateway 中上报的平台标识。
-	PlatformName = "telegram"
+	PlatformName = api.IMPlatformTelegram
 
 	// MaxMessageUTF16Units 是 Telegram 单条文本消息的 UTF-16 代码单元上限。
 	MaxMessageUTF16Units = 4096

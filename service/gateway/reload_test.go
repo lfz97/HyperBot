@@ -129,7 +129,7 @@ func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
 	if err := gw.Reload("nonexistent"); err == nil {
 		t.Fatal("Reload(nonexistent) must return error")
 	}
-	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params["id"] != "nonexistent" {
+	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params[api.NoticeParamAgentID] != "nonexistent" {
 		t.Fatalf("expected agent_unknown(nonexistent), got %+v", n)
 	}
 	if _, sh2 := fakeStats(fe2); sh2 != 0 {
@@ -291,7 +291,7 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("timed out waiting for ephemeral start")
 	}
 
-	if err := os.RemoveAll(agentDir(store.configDir(), "ephemeral")); err != nil {
+	if err := os.RemoveAll(agentDataDir(store.homeDir(), "ephemeral")); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -324,12 +324,12 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("expected main slot to exist while active")
 	}
 
-	cfgDir := store.configDir()
+	homeDir := store.homeDir()
 	// 增加第二个临时 Agent 后删除 main，确保目录扫描仍有有效 Agent 可通过 Reload。
 	if _, err := gw.CreateAgent("Backup"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(agentDir(cfgDir, testAgentID)); err != nil {
+	if err := os.RemoveAll(agentDataDir(homeDir, testAgentID)); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -828,7 +828,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		MCPs:  []string{"keep-http", "temp-http"},
 	}
 	store, _ := newTestConfigStore(t, cfg)
-	cfgDir := store.configDir()
+	homeDir := store.homeDir()
 
 	tracker := newPoolTracker()
 	var mu sync.Mutex
@@ -891,13 +891,13 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	// 1. 仅改显示名并在 mcp.json 新增 1 个 MCP 挂到 main：Reload 复用 localexec 与全部未变 MCP（0 close）。
 	mcps := config.CloneMCPServers(cfg.MCPs)
 	mcps["added-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://added.example.com", Enabled: true}
-	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
+	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
 		t.Fatal(err)
 	}
 	agMain := cfg.Agents["main"]
 	agMain.Name = "Main Renamed"
 	agMain.MCPs = append(slices.Clone(agMain.MCPs), "added-http")
-	if err := writeAgentManifestAtomic(cfgDir, "main", agMain); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, "main", agMain); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err != nil {
@@ -930,7 +930,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	keep := mcps["keep-http"]
 	keep.Description = "updated for reload"
 	mcps["keep-http"] = keep
-	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
+	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err != nil {
@@ -961,7 +961,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatal("Submit on temp failed")
 	}
 	<-tempEntered
-	if err := os.RemoveAll(agentDir(cfgDir, "temp")); err != nil {
+	if err := os.RemoveAll(agentDataDir(homeDir, "temp")); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err == nil {
@@ -991,13 +991,13 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 
 	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被删档后 Reload 同样会被释放。
 	mcps["ghost-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://ghost.example.com", Enabled: true}
-	if err := writeMCPFileAtomic(cfgDir, mcps); err != nil {
+	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gw.CreateAgent("Ghost"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAgentManifestAtomic(cfgDir, "ghost", AgentConfig{
+	if err := writeAgentManifestAtomic(homeDir, "ghost", AgentConfig{
 		Name:  "Ghost",
 		Model: DefaultModelPreset,
 		MCPs:  []string{"ghost-http"},
@@ -1020,7 +1020,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	if ghostExec.closeCount() != 0 || ghostMCP.closeCount() != 0 {
 		t.Fatal("unchanged Reload(ghost) must keep pooled tools alive even after slot eviction")
 	}
-	if err := os.RemoveAll(agentDir(cfgDir, "ghost")); err != nil {
+	if err := os.RemoveAll(agentDataDir(homeDir, "ghost")); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {

@@ -78,7 +78,7 @@ type Config struct {
 
 // Status 描述系统服务当前的安装与运行状态。
 type Status struct {
-	Backend     string
+	Platform    string
 	Scope       Scope
 	ServiceName string
 	UnitPath    string

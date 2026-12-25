@@ -275,7 +275,7 @@ func TestGrepFullLineAndLongLineTruncation(t *testing.T) {
 	if err := json.Unmarshal([]byte(resDup["0"]), &info1); err != nil {
 		t.Fatal(err)
 	}
-	if info1.StartlineNum != 1 || info1.EndlineNum != 1 || info1.MatchContent != "prefix foo middle foo suffix" {
+	if info1.StartLineNum != 1 || info1.EndLineNum != 1 || info1.MatchContent != "prefix foo middle foo suffix" {
 		t.Fatalf("unexpected line1 match: %+v", info1)
 	}
 

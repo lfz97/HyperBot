@@ -127,9 +127,9 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	rt.agentRunner = r
 	rt.sessionService = sess
 	rt.memoryService = mem
-	rt.mcpToolsets = []tool.ToolSet{mcpTS}
-	rt.builtinToolsets = []tool.ToolSet{builtinTS}
-	rt.workerToolsets = []tool.ToolSet{workerTS}
+	rt.mcpToolSets = []tool.ToolSet{mcpTS}
+	rt.mainToolSets = []tool.ToolSet{builtinTS}
+	rt.workerToolSets = []tool.ToolSet{workerTS}
 
 	e.Shutdown()
 	e.Shutdown()
@@ -290,7 +290,7 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	initialCfg := &config.Config{
 		AgentID:      "main",
 		AgentName:    "HyperBot",
-		Workspace:    cwd,
+		WorkDir:      cwd,
 		DataDir:      dataDir,
 		SkillDirs:    []string{skillsDir},
 		OutputDir:    outDir,
@@ -318,7 +318,7 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	initialCfg.Model.Model = "mutated-by-caller"
 	initialCfg.SkillDirs[0] = "mutated-dir"
 
-	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.CWD != cwd {
+	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.WorkDir != cwd {
 		t.Fatalf("unexpected RuntimeInfo: %+v", info)
 	}
 	if snap := e.runtime.config.Load(); snap == nil || snap.Model.Model != "claude-opus-4-6" {
@@ -333,14 +333,14 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	if e.runtime.sessionService == nil || e.runtime.memoryService == nil {
 		t.Fatal("sessionService and memoryService must be initialized after Start")
 	}
-	if !strings.Contains(e.runtime.systemPrompt, "initial role extra") {
-		t.Fatalf("Start did not prepend AgentPrompt in systemPrompt")
+	if !strings.Contains(e.runtime.mainSystemPrompt, "initial role extra") {
+		t.Fatalf("Start did not prepend AgentPrompt in mainSystemPrompt")
 	}
-	if strings.Contains(e.runtime.systemPrompt, "worker domain consensus") {
-		t.Fatalf("WorkerPrompt must not leak into main systemPrompt")
+	if strings.Contains(e.runtime.mainSystemPrompt, "worker domain consensus") {
+		t.Fatalf("WorkerPrompt must not leak into mainSystemPrompt")
 	}
-	if !strings.HasSuffix(e.runtime.workerPrompt, "\n\nworker domain consensus {{NAME}}") {
-		t.Fatalf("Start did not append WorkerPrompt verbatim to workerPrompt:\n%s", e.runtime.workerPrompt)
+	if !strings.HasSuffix(e.runtime.workerSystemPrompt, "\n\nworker domain consensus {{NAME}}") {
+		t.Fatalf("Start did not append WorkerPrompt verbatim to workerSystemPrompt:\n%s", e.runtime.workerSystemPrompt)
 	}
 	if _, _, err := e.Start(context.Background(), initialCfg); err == nil {
 		t.Fatal("second Start on an already started engine must fail")
@@ -403,7 +403,7 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	cfg := &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
-		Workspace: cwd,
+		WorkDir:   cwd,
 		DataDir:   dataDir,
 		SkillDirs: []string{skillsDir},
 		OutputDir: filepath.Join(root, "output"),
@@ -489,7 +489,7 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	initialCfg := &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
-		Workspace: cwd,
+		WorkDir:   cwd,
 		DataDir:   dataDir,
 		OutputDir: filepath.Join(root, "output"),
 		Model: config.Model{
@@ -511,7 +511,7 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	if info1.MCP != 1 {
 		t.Fatalf("e1 StartupInfo.MCP = %d, want 1", info1.MCP)
 	}
-	if e1.runtime.builtinToolsets[0] != mainLE || e1.runtime.workerToolsets[0] != workerLE || e1.runtime.mcpToolsets[0] != mcpTS {
+	if e1.runtime.mainToolSets[0] != mainLE || e1.runtime.workerToolSets[0] != workerLE || e1.runtime.mcpToolSets[0] != mcpTS {
 		t.Fatal("e1 must mount exact borrowed toolsets")
 	}
 
@@ -546,7 +546,7 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	if info2.Model != "claude-sonnet-4-6" || info2.ContextWindow != 200000 || info2.Endpoint != "api.anthropic.com" || info2.MCP != 1 {
 		t.Fatalf("e2 StartupInfo = %+v", info2)
 	}
-	if e2.runtime.builtinToolsets[0] != mainLE || e2.runtime.workerToolsets[0] != workerLE || e2.runtime.mcpToolsets[0] != mcpTS {
+	if e2.runtime.mainToolSets[0] != mainLE || e2.runtime.workerToolSets[0] != workerLE || e2.runtime.mcpToolSets[0] != mcpTS {
 		t.Fatal("rebuilt Engine must reuse exact borrowed toolsets")
 	}
 	if got := e2.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {

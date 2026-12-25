@@ -10,8 +10,8 @@ import (
 
 func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	fake := &fakeView{}
-	tu := NewTui(fake, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu := NewTUI(fake, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(0, 1, 0)
 	tu.width, tu.height = 100, 30
 
 	// 网关就绪前不建立目标
@@ -45,7 +45,7 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 	if next.bootAgent != "" {
 		t.Fatal("boot polling must stop once the target is established")
 	}
-	if !tu.engine.SubmitInput(tu.currentTarget(), "hello") {
+	if !tu.client.SubmitInput(tu.currentTarget(), "hello") {
 		t.Fatal("SubmitInput failed")
 	}
 	if fake.lastKey != tgt {
@@ -55,7 +55,7 @@ func TestPullBootstrapsClientOwnedTarget(t *testing.T) {
 
 func TestPullRecomposesBannerOnTargetSwitch(t *testing.T) {
 	eng := &bannerPullView{fakeView: &fakeView{}, info: sampleBannerInfo()}
-	tu := NewTui(eng)
+	tu := NewTUI(eng)
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-a"})
 
 	if _, ok := tu.pullOnce(140); !ok {
@@ -88,10 +88,10 @@ func TestPullMultiAgentDirectEntryRespectsLastAgentAndFallback(t *testing.T) {
 	// 1. 存在有效 last_agent 时直接进入该 Agent（不弹启动选择器，且不触发冗余写盘）
 	var saved1 []string
 	fake1 := &fakeView{bootstrap: &api.BootstrapState{Ready: true, HasModels: true, Agents: agents}}
-	tu1 := NewTui(fake1, WithUserID("uid-1"), WithLastAgent("ops"), WithOnAgentChange(func(id string) {
+	tu1 := NewTUI(fake1, WithUserID("uid-1"), WithLastAgent("ops"), WithOnAgentChange(func(id string) {
 		saved1 = append(saved1, id)
 	}))
-	tu1.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu1.ta, _ = newMainTextArea(0, 1, 0)
 	tu1.width, tu1.height = 100, 30
 
 	frame, ok := tu1.pullOnce(100)
@@ -115,10 +115,10 @@ func TestPullMultiAgentDirectEntryRespectsLastAgentAndFallback(t *testing.T) {
 	// 2. last_agent 不存在或为空时回退到 main，并更新持久化记录
 	var saved2 []string
 	fake2 := &fakeView{bootstrap: &api.BootstrapState{Ready: true, HasModels: true, Agents: agents}}
-	tu2 := NewTui(fake2, WithUserID("uid-2"), WithLastAgent("deleted-agent"), WithOnAgentChange(func(id string) {
+	tu2 := NewTUI(fake2, WithUserID("uid-2"), WithLastAgent("deleted-agent"), WithOnAgentChange(func(id string) {
 		saved2 = append(saved2, id)
 	}))
-	tu2.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu2.ta, _ = newMainTextArea(0, 1, 0)
 	tu2.width, tu2.height = 100, 30
 	f2, _ := tu2.pullOnce(100)
 	m, _ = tu2.applyFrame(f2)
@@ -136,8 +136,8 @@ func TestPullMultiAgentDirectEntryRespectsLastAgentAndFallback(t *testing.T) {
 		HasModels: true,
 		Agents:    []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "fast"}, {ID: "qa", Name: "QABot", Model: "default"}},
 	}}
-	tu3 := NewTui(fake3, WithUserID("uid-3"))
-	tu3.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu3 := NewTUI(fake3, WithUserID("uid-3"))
+	tu3.ta, _ = newMainTextArea(0, 1, 0)
 	tu3.width, tu3.height = 100, 30
 	f3, _ := tu3.pullOnce(100)
 	m, _ = tu3.applyFrame(f3)
@@ -155,8 +155,8 @@ func TestPullStartupSingleAgentEntersDirectly(t *testing.T) {
 			Agents:    []api.AgentSummary{{ID: "ops", Name: "OpsBot", Model: "default"}},
 		},
 	}
-	tu := NewTui(fake, WithUserID("uid-single"))
-	tu.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tu := NewTUI(fake, WithUserID("uid-single"))
+	tu.ta, _ = newMainTextArea(0, 1, 0)
 	tu.width, tu.height = 100, 30
 
 	frame, ok := tu.pullOnce(100)
@@ -198,7 +198,7 @@ func TestPullRefreshesBannerOnModelSaveRunningDoneAndEmptyTarget(t *testing.T) {
 		info:     sampleBannerInfo(),
 	}
 	eng.info.Endpoint = "ep-1"
-	tu := NewTui(eng)
+	tu := NewTUI(eng)
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-main"})
 
 	f1, ok := tu.pullOnce(140)

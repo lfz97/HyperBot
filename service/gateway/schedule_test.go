@@ -181,16 +181,27 @@ func TestScheduleToolsWiringAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schedule_upsert create: %v", err)
 	}
-	created, ok := res.(api.ScheduleJob)
+	created, ok := res.(scheduleJobView)
 	if !ok {
 		t.Fatalf("unexpected create result type %T", res)
 	}
-	wantKey := api.SessionKey{AgentID: "main", UserID: "im:qq:u1", SessionID: "im:qq:peer1"}
+	wantKey := scheduleTargetKeyView{AgentID: "main", UserID: "im:qq:u1", SessionID: "im:qq:peer1"}
 	if created.TargetKey != wantKey {
 		t.Fatalf("TargetKey = %+v, want %+v", created.TargetKey, wantKey)
 	}
 	if created.TimeoutSec != 45 || created.CooldownSec != 120 || created.Command != "df -h" || created.Prompt != "inspect disk" {
 		t.Fatalf("unexpected created job: %+v", created)
+	}
+	createdJSON, _ := json.Marshal(created)
+	for _, want := range []string{`"target_key"`, `"agent_id":"main"`, `"user_id":"im:qq:u1"`, `"session_id":"im:qq:peer1"`} {
+		if !strings.Contains(string(createdJSON), want) {
+			t.Fatalf("schedule_upsert JSON missing %s: %s", want, createdJSON)
+		}
+	}
+	for _, forbid := range []string{`"agentId"`, `"userId"`, `"sessionId"`} {
+		if strings.Contains(string(createdJSON), forbid) {
+			t.Fatalf("schedule_upsert JSON leaked camelCase key %s: %s", forbid, createdJSON)
+		}
 	}
 
 	// Partial update by ID must preserve existing TargetKey and work even without re-binding session context.
@@ -202,7 +213,7 @@ func TestScheduleToolsWiringAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schedule_upsert update: %v", err)
 	}
-	updated := res.(api.ScheduleJob)
+	updated := res.(scheduleJobView)
 	if updated.Enabled {
 		t.Fatalf("expected enabled=false after update, got %+v", updated)
 	}
@@ -219,8 +230,14 @@ func TestScheduleToolsWiringAndRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected list result type %T", listRes)
 	}
-	if listed.AgentID != "main" || len(listed.Jobs) != 1 || listed.Jobs[0].ID != created.ID {
+	if listed.AgentID != "main" || len(listed.Jobs) != 1 || listed.Jobs[0].ID != created.ID || listed.Jobs[0].TargetKey != wantKey {
 		t.Fatalf("unexpected schedule_list result: %+v", listed)
+	}
+	listedJSON, _ := json.Marshal(listed)
+	for _, forbid := range []string{`"agentId"`, `"userId"`, `"sessionId"`} {
+		if strings.Contains(string(listedJSON), forbid) {
+			t.Fatalf("schedule_list JSON leaked camelCase key %s: %s", forbid, listedJSON)
+		}
 	}
 
 	// Delete removes the job and trims ID whitespace.

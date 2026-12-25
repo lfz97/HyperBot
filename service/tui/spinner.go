@@ -55,7 +55,7 @@ type spinner struct {
 	static    string
 }
 
-func NewSpinner(frames []string, static string, fps time.Duration) *spinner {
+func newSpinner(frames []string, static string, fps time.Duration) *spinner {
 	return &spinner{
 		spinner: sp.New(
 			sp.WithSpinner(sp.Spinner{

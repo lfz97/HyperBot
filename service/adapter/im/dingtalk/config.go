@@ -3,11 +3,13 @@ package dingtalk
 import (
 	"net/http"
 	"time"
+
+	"HyperBot/service/api"
 )
 
 const (
 	// PlatformName 是该渠道在 Gateway 中上报的平台标识。
-	PlatformName = "dingtalk"
+	PlatformName = api.IMPlatformDingTalk
 
 	// DefaultAPIBaseURL 是钉钉新版 OpenAPI / Stream 接入地址。
 	DefaultAPIBaseURL = "https://api.dingtalk.com"

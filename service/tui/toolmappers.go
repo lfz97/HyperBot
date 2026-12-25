@@ -21,7 +21,7 @@ var paramMappers = []ToolMapper{
 	// todo_write 入参为整份清单数组，In 留空仅展示返回的 nudge 文案。
 	{Name: "todo_write", In: []string{}, Out: []string{"message"}},
 	{Name: "view_image", In: []string{"Path"}, Out: []string{"Path", "Format", "Note", "Failed"}},
-	{Name: "send_message", In: []string{"text", "file_path", "media_type"}, Out: []string{"status", "channel", "message_id"}},
+	{Name: "send_message", In: []string{"text", "file_path", "media_type"}, Out: []string{"status", "channel_id", "message_id"}},
 
 	// 本地命令。
 	{Name: "command_run", In: []string{"Process", "Args"}, Out: []string{"Status", "ExitCode", "Id", "Output", "Message", "Error", "OutputFile", "TotalBytes", "Note"}},
@@ -45,8 +45,8 @@ var paramMappers = []ToolMapper{
 
 	// 宿主管理。
 	{Name: "gateway_list_agents", In: []string{}, Out: []string{"agents", "models"}},
-	{Name: "gateway_add_agent", In: []string{"id", "name", "model", "mcps"}, Out: []string{"id", "name", "model", "status"}},
-	{Name: "gateway_update_agent", In: []string{"agent_id", "name", "model", "mcps"}, Out: []string{"agent", "name", "model", "mcps", "status"}},
+	{Name: "gateway_add_agent", In: []string{"agent_id", "name", "model_preset", "mcps"}, Out: []string{"status", "agent_id", "name", "model_preset", "mcps", "data_dir"}},
+	{Name: "gateway_update_agent", In: []string{"agent_id", "name", "model_preset", "mcps"}, Out: []string{"status", "agent_id", "name", "model_preset", "mcps"}},
 	{Name: "gateway_list_im_channels", In: []string{"agent_id"}, Out: []string{"agent_id", "channels"}},
 	{Name: "mcp_list", In: []string{}, Out: []string{"servers"}},
 	{Name: "mcp_upsert", In: []string{"id", "type", "enabled", "endpoint", "command"}, Out: []string{"status", "id", "type"}},

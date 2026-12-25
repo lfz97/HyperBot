@@ -116,7 +116,7 @@ func (c *RemoteClient) consumeSSE(ctx context.Context) (bool, error) {
 		eventsURL += "?" + q.Encode()
 	}
 
-	timeout := c.sseReadTimeout
+	timeout := c.sseLivenessTimeout
 	if timeout <= 0 {
 		timeout = defaultSSELivenessTimeout
 	}

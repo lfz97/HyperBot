@@ -160,7 +160,7 @@ func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 			docs1.closed.Load(), fetch1.closed.Load(), mainLE.closed.Load(), workerLE.closed.Load(), opsDocs.closed.Load())
 	}
 
-	// Change workspace for main: main's localexec pair rebuilds and closes old, MCPs stay alive.
+	// Change workDir for main: main's localexec pair rebuilds and closes old, MCPs stay alive.
 	got4, err := pool.Acquire(3, "main", "/ws-2", "/out", []NamedMCP{
 		{ID: "docs", Config: docsHeader},
 		{ID: "fetch", Config: fetchCfg},
@@ -171,10 +171,10 @@ func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 	mainLE2 := unwrapToolSet(got4.MainLocalExec)
 	workerLE2 := unwrapToolSet(got4.WorkerLocalExec)
 	if mainLE2 == mainLE || workerLE2 == workerLE {
-		t.Fatal("workspace change must rebuild localexec pair")
+		t.Fatal("workDir change must rebuild localexec pair")
 	}
 	if mainLE.closed.Load() != 1 || workerLE.closed.Load() != 1 || docs2.closed.Load() != 0 || fetch1.closed.Load() != 0 {
-		t.Fatalf("unexpected closes after workspace change: mainLE=%d workerLE=%d docs2=%d fetch1=%d",
+		t.Fatalf("unexpected closes after workDir change: mainLE=%d workerLE=%d docs2=%d fetch1=%d",
 			mainLE.closed.Load(), workerLE.closed.Load(), docs2.closed.Load(), fetch1.closed.Load())
 	}
 

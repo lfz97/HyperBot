@@ -11,28 +11,28 @@ import (
 )
 
 // Anthropic 根据配置构造 Anthropic 协议模型实例。
-func Anthropic(config config.Model) *anthropic.Model {
+func Anthropic(modelCfg config.Model) *anthropic.Model {
 	clientOpts := []option.RequestOption{
-		option.WithRequestTimeout(time.Duration(config.HttpTimeout) * time.Second),
+		option.WithRequestTimeout(time.Duration(modelCfg.HTTPTimeout) * time.Second),
 	}
 	opts := []anthropic.Option{
-		anthropic.WithBaseURL(config.BaseURL),
-		anthropic.WithContextWindow(config.ContextWindow),
+		anthropic.WithBaseURL(modelCfg.BaseURL),
+		anthropic.WithContextWindow(modelCfg.ContextWindow),
 	}
 
-	hdr := strings.TrimSpace(config.AuthHeader)
+	hdr := strings.TrimSpace(modelCfg.AuthHeader)
 	switch {
 	case hdr == "" || strings.EqualFold(hdr, "X-Api-Key"):
-		opts = append(opts, anthropic.WithAPIKey(config.APIKey))
+		opts = append(opts, anthropic.WithAPIKey(modelCfg.APIKey))
 	case strings.EqualFold(hdr, "Authorization"):
 		// 显式删除可能从环境变量带出的 X-Api-Key，再注入 Bearer token
-		token := stripBearerPrefix(config.APIKey)
+		token := stripBearerPrefix(modelCfg.APIKey)
 		clientOpts = append(clientOpts,
 			option.WithHeaderDel("X-Api-Key"),
 			option.WithAuthToken(token),
 		)
 	default:
-		hdrName, hdrVal := formatAuthHeader(hdr, config.APIKey)
+		hdrName, hdrVal := formatAuthHeader(hdr, modelCfg.APIKey)
 		// 通过 Middleware 注入自定义头，同时合法绕过 anthropic-sdk-go 的 noCredentialsSentinel 校验
 		clientOpts = append(clientOpts,
 			option.WithHeaderDel("X-Api-Key"),
@@ -45,5 +45,5 @@ func Anthropic(config config.Model) *anthropic.Model {
 	}
 
 	opts = append(opts, anthropic.WithAnthropicClientOptions(clientOpts...))
-	return anthropic.New(config.Model, opts...)
+	return anthropic.New(modelCfg.Model, opts...)
 }

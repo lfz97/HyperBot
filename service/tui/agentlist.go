@@ -101,13 +101,13 @@ func (t *TUI) enterAgent(agentID string) {
 	})
 	t.resetExpand()
 	if wasValid {
-		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentSwitched, map[string]string{"id": agentID})
+		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentSwitched, map[string]string{api.NoticeParamAgentID: agentID})
 	}
 }
 
-// switchAgentByID 按显式名称或 ID 本地切换到指定 Agent（/agent <name|id>），未命中时在本地通知栏报错。
-func (t *TUI) switchAgentByID(agentID string) bool {
-	query := strings.TrimSpace(agentID)
+// switchAgent 按显式名称或 ID 本地切换到指定 Agent（/agent <name|id>），未命中时在本地通知栏报错。
+func (t *TUI) switchAgent(query string) bool {
+	query = strings.TrimSpace(query)
 	if query == "" {
 		return false
 	}
@@ -117,7 +117,7 @@ func (t *TUI) switchAgentByID(agentID string) bool {
 		id = t.resolveAgentID(query)
 	}
 	if id == "" {
-		t.setLocalNotice(api.NoticeWarning, api.NoticeCodeAgentUnknown, map[string]string{"id": query})
+		t.setLocalNotice(api.NoticeWarning, api.NoticeCodeAgentUnknown, map[string]string{api.NoticeParamAgentID: query})
 		return false
 	}
 	t.enterAgent(id)

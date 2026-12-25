@@ -171,8 +171,8 @@ func TestWrapToolsFailsFastOnMalformedOrNonCallableTarget(t *testing.T) {
 		"nil element":                {nil},
 		"nil declaration":            {stubRawTool{}},
 		"unnamed declaration":        {stubRawTool{decl: &tool.Declaration{}}},
-		"non-callable wait_task_run": {stubRawTool{decl: &tool.Declaration{Name: waitToolName}}},
-		"non-callable transcript":    {stubRawTool{decl: &tool.Declaration{Name: transcriptToolName}}},
+		"non-callable wait_task_run": {stubRawTool{decl: &tool.Declaration{Name: WaitTaskRunToolName}}},
+		"non-callable transcript":    {stubRawTool{decl: &tool.Declaration{Name: ReadTaskRunTranscriptToolName}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := WrapTools(raw, ctrl, nil); err == nil || got != nil {
@@ -203,7 +203,7 @@ func TestWaitTaskRunTimeoutReturnsRunningStatusInsteadOfError(t *testing.T) {
 	})
 
 	mgr := mustNewManager(t, ctrl, "Worker", nil)
-	waitTool := findTool(t, mgr.Tools(), waitToolName)
+	waitTool := findTool(t, mgr.Tools(), WaitTaskRunToolName)
 	ctx, _ := testInvocationContext("app", "u1", "s1")
 
 	res, err := waitTool.Call(ctx, []byte(`{"id":"run-1","timeout_seconds":1}`))
@@ -238,7 +238,7 @@ func TestWaitTaskRunParentCancelStillErrors(t *testing.T) {
 	})
 
 	mgr := mustNewManager(t, ctrl, "Worker", nil)
-	waitTool := findTool(t, mgr.Tools(), waitToolName)
+	waitTool := findTool(t, mgr.Tools(), WaitTaskRunToolName)
 	baseCtx, _ := testInvocationContext("app", "u1", "s1")
 	ctx, cancel := context.WithCancel(baseCtx)
 	go func() {
@@ -317,7 +317,7 @@ func TestReadTaskRunTranscriptEnrichesArgsAndTruncatesOutputs(t *testing.T) {
 	})
 
 	mgr := mustNewManager(t, ctrl, "Worker", sessSvc)
-	trTool := findTool(t, mgr.Tools(), transcriptToolName)
+	trTool := findTool(t, mgr.Tools(), ReadTaskRunTranscriptToolName)
 	ctx, _ := testInvocationContext("app", "u1", "s1")
 
 	res, err := trTool.Call(ctx, []byte(`{"id":"run-t","limit":10}`))
@@ -370,7 +370,7 @@ func TestAfterModelGuardAndBeforeModelWaitFlow(t *testing.T) {
 			Choices: []model.Choice{{
 				Message: model.Message{
 					Role:      model.RoleAssistant,
-					ToolCalls: []model.ToolCall{{ID: "1", Function: model.FunctionDefinitionParam{Name: "get_task_run"}}},
+					ToolCalls: []model.ToolCall{{ID: "1", Function: model.FunctionDefinitionParam{Name: GetTaskRunToolName}}},
 				},
 			}},
 		},
@@ -579,7 +579,7 @@ func TestAppendFlightStatusIncludesFullRunID(t *testing.T) {
 		if strings.Contains(status, "()") {
 			t.Fatalf("empty ID should not produce empty parens, got %q", status)
 		}
-		want := "[IN-FLIGHT] task-runs: finished=1 (worker completed)"
+		want := "[IN-FLIGHT] task-runs: finished=1 (Worker completed)"
 		if status != want {
 			t.Fatalf("status = %q, want %q", status, want)
 		}

@@ -31,6 +31,12 @@ const (
 	EnvHomeDir = "HYPERBOT_HOME"
 	// EnvLogLevel 允许通过环境变量覆盖默认日志级别（debug/info/warn/error）。
 	EnvLogLevel = "HYPERBOT_LOG_LEVEL"
+	// EnvAddr 允许通过环境变量覆盖 HTTP/SSE 监听地址。
+	EnvAddr = "HYPERBOT_ADDR"
+	// EnvToken 允许通过环境变量覆盖 HTTP/SSE 鉴权 Bearer Token。
+	EnvToken = "HYPERBOT_TOKEN"
+	// EnvWorkDir 允许通过环境变量覆盖守护进程工作目录。
+	EnvWorkDir = "HYPERBOT_WORKDIR"
 )
 
 // EnvOptions 允许 CLI（如 Cobra/Viper）显式覆盖根目录与日志级别；留空字段回退环境变量与默认值。
@@ -41,24 +47,22 @@ type EnvOptions struct {
 
 // ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
-	CWD             string
-	ExeDir          string
-	HomeDir         string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
-	ConfigDir       string // 与 HomeDir 一致
-	ConfigPath      string // <HomeDir>/gateway.json
-	MCPCfgPath      string // <HomeDir>/mcp.json
-	AdaptersCfgPath string // <HomeDir>/adapters.json
-	TUICfgPath      string // <HomeDir>/tui.json
-	SkillsDir       string // <HomeDir>/skills
-	StateDir        string // <HomeDir>/state
-	DaemonInfoPath  string // <HomeDir>/state/daemon.json
-	IMBindingsPath  string // <HomeDir>/state/im-reply-bindings.json
-	SchedulesPath   string // <HomeDir>/state/schedules.json
-	CacheDir        string // <HomeDir>/cache
-	OutputDir       string // 与 CacheDir 一致，供 Engine/localexec 落盘使用
-	LogsDir         string // <HomeDir>/logs
-	LogManager      *logx.Manager
-	Notices         []api.Notice
+	WorkDir            string
+	ExeDir             string
+	HomeDir            string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	GatewayConfigPath  string // <HomeDir>/gateway.json
+	MCPConfigPath      string // <HomeDir>/mcp.json
+	AdaptersConfigPath string // <HomeDir>/adapters.json
+	TUIConfigPath      string // <HomeDir>/tui.json
+	SkillsDir          string // <HomeDir>/skills
+	StateDir           string // <HomeDir>/state
+	DaemonInfoPath     string // <HomeDir>/state/daemon.json
+	IMBindingsPath     string // <HomeDir>/state/im-reply-bindings.json
+	SchedulesPath      string // <HomeDir>/state/schedules.json
+	CacheDir           string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
+	LogsDir            string // <HomeDir>/logs
+	LogManager         *logx.Manager
+	Notices            []api.Notice
 
 	restoreLog func()
 }
@@ -129,28 +133,26 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 		return nil, err
 	}
 	env.HomeDir = homeDir
-	env.ConfigDir = homeDir
 
 	if exePath, err := os.Executable(); err == nil {
 		env.ExeDir = filepath.Dir(exePath)
 	}
-	// Getwd 失败时回退到 HomeDir，保证 CWD 非空
-	env.CWD, err = os.Getwd()
+	// Getwd 失败时回退到 HomeDir，保证 WorkDir 非空
+	env.WorkDir, err = os.Getwd()
 	if err != nil {
-		env.CWD = env.HomeDir
+		env.WorkDir = env.HomeDir
 	}
 
-	env.ConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
-	env.MCPCfgPath = filepath.Join(env.HomeDir, gateway.DefaultMCPFile)
-	env.AdaptersCfgPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
-	env.TUICfgPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
+	env.GatewayConfigPath = filepath.Join(env.HomeDir, gateway.DefaultConfigFile)
+	env.MCPConfigPath = filepath.Join(env.HomeDir, gateway.DefaultMCPFile)
+	env.AdaptersConfigPath = filepath.Join(env.HomeDir, adapter.DefaultConfigFile)
+	env.TUIConfigPath = filepath.Join(env.HomeDir, tui.DefaultConfigFile)
 	env.SkillsDir = filepath.Join(env.HomeDir, api.DefaultSkillsFolder)
 	env.StateDir = filepath.Join(env.HomeDir, api.DefaultStateFolder)
 	env.DaemonInfoPath = filepath.Join(env.StateDir, httpapi.DefaultDaemonFile)
 	env.IMBindingsPath = filepath.Join(env.StateDir, im.DefaultBindingsFile)
 	env.SchedulesPath = filepath.Join(env.StateDir, scheduler.DefaultSchedulesFile)
 	env.CacheDir = filepath.Join(env.HomeDir, api.DefaultCacheFolder)
-	env.OutputDir = env.CacheDir
 	env.LogsDir = filepath.Join(env.HomeDir, api.DefaultLogsFolder)
 
 	if _, err := os.Stat(env.HomeDir); err != nil {
@@ -225,8 +227,8 @@ func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
 
 func (e *ProcessEnv) redirectFrameworkLogWithLevel(mode logx.Mode, level string) {
 	logsDir := strings.TrimSpace(e.LogsDir)
-	if logsDir == "" && strings.TrimSpace(e.ConfigDir) != "" {
-		logsDir = filepath.Join(e.ConfigDir, api.DefaultLogsFolder)
+	if logsDir == "" && strings.TrimSpace(e.HomeDir) != "" {
+		logsDir = filepath.Join(e.HomeDir, api.DefaultLogsFolder)
 		e.LogsDir = logsDir
 	}
 	level = strings.TrimSpace(level)
@@ -328,11 +330,11 @@ func resolveAgentIDFromContext(ctx context.Context) string {
 }
 
 // StartObservability 在进程级初始化可观测性服务（每进程至多调用一次），失败时软告警降级。
-func StartObservability(obs config.Observability) (observability.ObserverService, []api.Notice) {
+func StartObservability(obs config.Observability) (observability.Service, []api.Notice) {
 	if !obs.Enabled {
 		return nil, nil
 	}
-	ob := observability.NewObservabilityService(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
+	ob := observability.New(observability.ServiceType(obs.Service), obs.Public, obs.Secret, obs.Host, obs.Insecure)
 	if ob == nil {
 		return nil, []api.Notice{{
 			Kind:   api.NoticeWarning,

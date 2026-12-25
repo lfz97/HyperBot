@@ -101,8 +101,8 @@ func (g *Gateway) handleSendMessage(ctx context.Context, agentID string, req sen
 	out := map[string]string{
 		"status": "sent",
 	}
-	if ch := strings.TrimSpace(res.Channel); ch != "" {
-		out["channel"] = ch
+	if ch := strings.TrimSpace(res.ChannelID); ch != "" {
+		out["channel_id"] = ch
 	}
 	if msgID := strings.TrimSpace(res.MessageID); msgID != "" {
 		out["message_id"] = msgID

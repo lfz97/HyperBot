@@ -12,11 +12,11 @@ import (
 
 func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	root := t.TempDir()
-	cfgDir := filepath.Join(root, "cfg")
+	homeDir := filepath.Join(root, "cfg")
 	ws := filepath.Join(root, "ws")
 	paths := resolveAgentPaths("main", StoreOptions{
-		ConfigDir: cfgDir,
-		WorkDir:   ws,
+		HomeDir: homeDir,
+		WorkDir: ws,
 	})
 	pg := buildAgentPathGuard(paths)
 	if pg == nil {
@@ -24,19 +24,19 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	}
 
 	blockedWrites := []string{
-		filepath.Join(cfgDir, DefaultConfigFile),
-		filepath.Join(cfgDir, DefaultMCPFile),
-		filepath.Join(cfgDir, DefaultAdaptersFile),
-		filepath.Join(cfgDir, DefaultTUIFile),
-		filepath.Join(cfgDir, DefaultStateFolder, "schedules.json"),
-		filepath.Join(cfgDir, DefaultStateFolder, "im-reply-bindings.json"),
+		filepath.Join(homeDir, DefaultConfigFile),
+		filepath.Join(homeDir, DefaultMCPFile),
+		filepath.Join(homeDir, DefaultAdaptersFile),
+		filepath.Join(homeDir, DefaultTUIFile),
+		filepath.Join(homeDir, DefaultStateFolder, "schedules.json"),
+		filepath.Join(homeDir, DefaultStateFolder, "im-reply-bindings.json"),
 		filepath.Join(paths.dataDir, DefaultAgentFile),
-		filepath.Join(paths.dataDir, "session.db"),
-		filepath.Join(paths.dataDir, "session.db-wal"),
-		filepath.Join(paths.dataDir, "session.db-shm"),
-		filepath.Join(paths.dataDir, "memory.db"),
-		filepath.Join(paths.dataDir, "memory.db-wal"),
-		filepath.Join(paths.dataDir, "memory.db-shm"),
+		filepath.Join(paths.dataDir, sessionDBFile),
+		filepath.Join(paths.dataDir, sessionDBFile+"-wal"),
+		filepath.Join(paths.dataDir, sessionDBFile+"-shm"),
+		filepath.Join(paths.dataDir, memoryDBFile),
+		filepath.Join(paths.dataDir, memoryDBFile+"-wal"),
+		filepath.Join(paths.dataDir, memoryDBFile+"-shm"),
 	}
 	for _, target := range blockedWrites {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
@@ -64,7 +64,7 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	}
 
 	// Deleting ancestor directories containing protected files must be blocked.
-	for _, ancestor := range []string{cfgDir, paths.dataDir} {
+	for _, ancestor := range []string{homeDir, paths.dataDir} {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(ancestor, `\`, `\\`) + `"}`)
 		if _, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
 			ToolName:  functions.DeleteFileToolName,
@@ -98,13 +98,13 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	}
 }
 
-func TestGatewayToolGuardReturnsUntypedNilWhenNoConfigDir(t *testing.T) {
+func TestGatewayToolGuardReturnsUntypedNilWhenNoHomeDir(t *testing.T) {
 	gwNilStore := &Gateway{}
 	if g := gwNilStore.toolGuard("main"); g != nil {
 		t.Fatalf("toolGuard with nil store = %#v, want untyped nil", g)
 	}
 	gwEmptyOpts := &Gateway{store: NewConfigStore(StoreOptions{})}
 	if g := gwEmptyOpts.toolGuard("main"); g != nil {
-		t.Fatalf("toolGuard with empty configDir = %#v, want untyped nil", g)
+		t.Fatalf("toolGuard with empty homeDir = %#v, want untyped nil", g)
 	}
 }

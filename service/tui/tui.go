@@ -42,7 +42,7 @@ func WithOnAgentChange(fn func(agentID string)) Option {
 
 // TUI 实现 bubbletea Model，事件循环只消费渲染帧与终端事件，重组渲染在 pullCmd goroutine 执行。
 type TUI struct {
-	engine api.Client
+	client api.Client
 
 	vp viewport.Model
 	ta textarea.Model
@@ -61,7 +61,7 @@ type TUI struct {
 	modelList   *modelList
 	imList      *imList
 	imPage      *imPage
-	cfgPage     *configPage
+	modelPage   *modelPage
 	modals      []modalOverlay
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
@@ -88,7 +88,7 @@ type TUI struct {
 
 	pull *pullState
 
-	toolRender *toolRenderer
+	toolRenderer *toolRenderer
 
 	// 以下状态仅在事件循环内读写。
 	viewText       string
@@ -99,31 +99,31 @@ type TUI struct {
 	clipboardWrite func(string)
 }
 
-// NewTui 组装主界面与子组件，并注入引擎状态源。
-func NewTui(view api.Client, opts ...Option) *TUI {
+// NewTUI 组装主界面与子组件，并注入客户端状态源。
+func NewTUI(client api.Client, opts ...Option) *TUI {
 	t := &TUI{
 		leftPadding:  2,
 		rightPadding: 2,
-		vp:           NewPrettyViewport(0, 1),
+		vp:           newViewport(0, 1),
 		slashPopup:   newSlashPopup(),
 		bottom: &bottom{
-			spinner: NewSpinner(defaultDynamicSpinner, defaultStaticSpinner,
+			spinner: newSpinner(defaultDynamicSpinner, defaultStaticSpinner,
 				60*time.Millisecond),
 		},
-		engine:         view,
+		client:         client,
 		resume:         newResumeList(),
 		agentList:      newAgentList(),
 		agentCreate:    newAgentCreatePage(),
 		modelList:      newModelList(),
 		imList:         newIMList(),
 		imPage:         newIMPage(),
-		cfgPage:        newConfigPage(),
+		modelPage:      newModelPage(),
 		pull:           newPullState(),
 		expand:         newExpandState(),
-		toolRender:     newToolRenderer(paramMappers),
+		toolRenderer:   newToolRenderer(paramMappers),
 		clipboardWrite: writeLocalClipboard,
 	}
-	t.modals = []modalOverlay{t.cfgPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.slashPopup, t.resume}
+	t.modals = []modalOverlay{t.modelPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.slashPopup, t.resume}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -137,7 +137,7 @@ func NewTui(view api.Client, opts ...Option) *TUI {
 
 // Init 初始化输入框并启动 pull 状态拉取链。
 func (t *TUI) Init() tea.Cmd {
-	ta, tacmd := NewPrettyTextArea(0, 1, 0)
+	ta, tacmd := newMainTextArea(0, 1, 0)
 	t.ta = ta
 	return tea.Batch(tacmd, t.pullCmd())
 }
@@ -212,7 +212,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t, nil
 
 	case modelSavedMsg:
-		page := t.cfgPage
+		page := t.modelPage
 		page.busy = false
 		if m.err != nil {
 			page.errText = m.err.Error()
@@ -298,7 +298,7 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.input.Blur()
 		t.syncBootstrapMeta()
 		t.enterAgent(m.agentID)
-		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentCreated, map[string]string{"id": m.agentID})
+		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentCreated, map[string]string{api.NoticeParamAgentID: m.agentID})
 		t.refreshAfterMutation(false)
 		return t, nil
 

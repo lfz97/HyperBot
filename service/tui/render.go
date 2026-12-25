@@ -9,7 +9,7 @@ import (
 
 // composeView 全量重放消息日志，生成整屏视图文本与可折叠块行号索引。
 func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
-	recs := t.engine.Records(st.target)
+	recs := t.client.Records(st.target)
 	var blocks []viewBlock
 	if st.bannerDone {
 		blocks = append(blocks, viewBlock{text: strings.Trim(st.banner, "\n")})
@@ -71,7 +71,7 @@ func (t *TUI) composeView(st *pullState) (string, []blockSpan) {
 	}
 	// 末尾活跃流式尾段暂用伪 ID，待定稿或边界记录冲刷。
 	blocks = t.flushTailBlocks(blocks, tailReasoning, tailContent, w, tailThinkID)
-	st.todo = renderTodoBar(t.engine.Todo(st.target), w)
+	st.todo = renderTodoBar(t.client.Todo(st.target), w)
 	return composeBlocks(blocks)
 }
 

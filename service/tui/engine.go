@@ -34,7 +34,7 @@ func (t *TUI) fetchNotice(tgt api.SessionKey, running bool, w int) string {
 			best = n
 		}
 	}
-	wn := t.engine.Notice(tgt)
+	wn := t.client.Notice(tgt)
 	pick(&wn)
 	pick(t.localNotice.Load())
 	if best != nil {
@@ -45,7 +45,7 @@ func (t *TUI) fetchNotice(tgt api.SessionKey, running bool, w int) string {
 
 // fetchSkillItems 拉取指定 Agent 的技能命令列表并补全斜杠前缀。
 func (t *TUI) fetchSkillItems(agentID string) []api.SkillItem {
-	items := t.engine.SkillItems(agentID)
+	items := t.client.SkillItems(agentID)
 	if len(items) == 0 {
 		return nil
 	}
@@ -68,7 +68,7 @@ func (t *TUI) newConversation() bool {
 	}
 	tgt := t.currentTarget()
 	tgt.SessionID = newSessionID()
-	if !t.engine.NewSession(tgt) {
+	if !t.client.NewSession(tgt) {
 		return false
 	}
 	t.setTarget(tgt)
@@ -77,7 +77,7 @@ func (t *TUI) newConversation() bool {
 
 // syncBootstrapMeta 从网关同步最新 Agent 列表。
 func (t *TUI) syncBootstrapMeta() api.BootstrapState {
-	bs := t.engine.Bootstrap()
+	bs := t.client.Bootstrap()
 	t.recordBootstrapMeta(bs)
 	return bs
 }
@@ -95,7 +95,7 @@ func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces, fromToggle bool) tea.Cmd 
 	tgt := t.currentTarget()
 	return func() tea.Msg {
 		return resumeLoadedMsg{
-			items:         t.engine.ListResumeItems(tgt, includeAllWorkspaces),
+			items:         t.client.ListResumeItems(tgt, includeAllWorkspaces),
 			allWorkspaces: includeAllWorkspaces,
 			fromToggle:    fromToggle,
 		}
@@ -106,21 +106,21 @@ func (t *TUI) loadResumeItemsCmd(includeAllWorkspaces, fromToggle bool) tea.Cmd 
 // 三元组在构造 cmd 时值捕获，结果消息带回目标，避免与后续切换竞争。
 func (t *TUI) checkoutSessionCmd(tgt api.SessionKey) tea.Cmd {
 	return func() tea.Msg {
-		return sessionCheckedOutMsg{err: t.engine.CheckoutSession(tgt), target: tgt}
+		return sessionCheckedOutMsg{err: t.client.CheckoutSession(tgt), target: tgt}
 	}
 }
 
 // reloadCmd 异步执行网关配置与目录显式重载（/reload 重载当前 Agent，/reload all 传空串重载全部 Agent）。
 func (t *TUI) reloadCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
-		return reloadDoneMsg{err: t.engine.Reload(agentID)}
+		return reloadDoneMsg{err: t.client.Reload(agentID)}
 	}
 }
 
 // createAgentCmd 异步按名称创建首个 Agent 并登记到网关目录。
 func (t *TUI) createAgentCmd(name string) tea.Cmd {
 	return func() tea.Msg {
-		id, err := t.engine.CreateAgent(name)
+		id, err := t.client.CreateAgent(name)
 		return agentCreatedMsg{agentID: id, err: err}
 	}
 }
@@ -128,41 +128,41 @@ func (t *TUI) createAgentCmd(name string) tea.Cmd {
 // switchModelCmd 异步切换当前 Agent 的模型预设（写回 agent.json 并进程内热换）。
 func (t *TUI) switchModelCmd(agentID, preset string) tea.Cmd {
 	return func() tea.Msg {
-		return modelSwitchedMsg{err: t.engine.SwitchModel(agentID, preset)}
+		return modelSwitchedMsg{err: t.client.SwitchModel(agentID, preset)}
 	}
 }
 
 // saveModelPresetCmd 异步新增或更新模型预设（新增时自动切换当前 Agent 并热换）。
-func (t *TUI) saveModelPresetCmd(agentID, preset string, vals map[string]string, isNew bool) tea.Cmd {
+func (t *TUI) saveModelPresetCmd(agentID, preset string, fields map[string]string, isNew bool) tea.Cmd {
 	return func() tea.Msg {
-		return modelSavedMsg{err: t.engine.SaveModelPreset(agentID, preset, vals, isNew)}
+		return modelSavedMsg{err: t.client.SaveModelPreset(agentID, preset, fields, isNew)}
 	}
 }
 
 // bindIMChannelCmd 异步将当前 Agent 绑定或切换到指定命名 IM 渠道。
 func (t *TUI) bindIMChannelCmd(agentID, name string) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.engine.BindIMChannel(agentID, name)}
+		return imListActionMsg{err: t.client.BindIMChannel(agentID, name)}
 	}
 }
 
 // unbindIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
 func (t *TUI) unbindIMChannelCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.engine.UnbindIMChannel(agentID)}
+		return imListActionMsg{err: t.client.UnbindIMChannel(agentID)}
 	}
 }
 
 // saveIMChannelCmd 异步新增（并绑定）或编辑命名 IM 渠道配置。
-func (t *TUI) saveIMChannelCmd(agentID, name string, vals map[string]string, isNew bool) tea.Cmd {
+func (t *TUI) saveIMChannelCmd(agentID, name string, fields map[string]string, isNew bool) tea.Cmd {
 	return func() tea.Msg {
-		return imSavedMsg{err: t.engine.SaveIMChannel(agentID, name, vals, isNew)}
+		return imSavedMsg{err: t.client.SaveIMChannel(agentID, name, fields, isNew)}
 	}
 }
 
 // deleteIMChannelCmd 异步删除未被绑定的命名 IM 渠道。
 func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.engine.DeleteIMChannel(name)}
+		return imListActionMsg{err: t.client.DeleteIMChannel(name)}
 	}
 }

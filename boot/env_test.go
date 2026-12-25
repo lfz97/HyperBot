@@ -30,7 +30,7 @@ func TestResolveHomeDirDefaultAndEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UserHomeDir: %v", err)
 	}
-	wantDefault := filepath.Join(userHome, gateway.DefaultConfigFolder)
+	wantDefault := filepath.Join(userHome, api.DefaultConfigFolder)
 	if gotDefault != wantDefault {
 		t.Fatalf("default HomeDir = %q, want %q", gotDefault, wantDefault)
 	}
@@ -66,32 +66,35 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 		t.Fatalf("PrepareProcessEnvForMode(daemon) error = %v", err)
 	}
 
-	if _, err := os.Stat(env.ConfigPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(env.GatewayConfigPath); !os.IsNotExist(err) {
 		t.Fatalf("首启不得写出半成品 gateway.json，stat err = %v", err)
 	}
-	if env.HomeDir != home || env.ConfigDir != home {
-		t.Fatalf("HomeDir/ConfigDir = (%q, %q), want %q", env.HomeDir, env.ConfigDir, home)
+	if env.HomeDir != home {
+		t.Fatalf("HomeDir = %q, want %q", env.HomeDir, home)
 	}
-	if env.ConfigPath != filepath.Join(home, gateway.DefaultConfigFile) {
-		t.Fatalf("ConfigPath = %q", env.ConfigPath)
+	if env.WorkDir == "" {
+		t.Fatalf("WorkDir must be non-empty")
 	}
-	if env.MCPCfgPath != filepath.Join(home, gateway.DefaultMCPFile) {
-		t.Fatalf("MCPCfgPath = %q", env.MCPCfgPath)
+	if env.GatewayConfigPath != filepath.Join(home, gateway.DefaultConfigFile) {
+		t.Fatalf("GatewayConfigPath = %q", env.GatewayConfigPath)
 	}
-	if env.AdaptersCfgPath != filepath.Join(home, adapter.DefaultConfigFile) {
-		t.Fatalf("AdaptersCfgPath = %q", env.AdaptersCfgPath)
+	if env.MCPConfigPath != filepath.Join(home, gateway.DefaultMCPFile) {
+		t.Fatalf("MCPConfigPath = %q", env.MCPConfigPath)
 	}
-	if env.TUICfgPath != filepath.Join(home, tui.DefaultConfigFile) {
-		t.Fatalf("TUICfgPath = %q", env.TUICfgPath)
+	if env.AdaptersConfigPath != filepath.Join(home, adapter.DefaultConfigFile) {
+		t.Fatalf("AdaptersConfigPath = %q", env.AdaptersConfigPath)
 	}
-	if env.DaemonInfoPath != filepath.Join(home, gateway.DefaultStateFolder, httpapi.DefaultDaemonFile) {
+	if env.TUIConfigPath != filepath.Join(home, tui.DefaultConfigFile) {
+		t.Fatalf("TUIConfigPath = %q", env.TUIConfigPath)
+	}
+	if env.DaemonInfoPath != filepath.Join(home, api.DefaultStateFolder, httpapi.DefaultDaemonFile) {
 		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
 	}
-	if env.IMBindingsPath != filepath.Join(home, gateway.DefaultStateFolder, im.DefaultBindingsFile) {
+	if env.IMBindingsPath != filepath.Join(home, api.DefaultStateFolder, im.DefaultBindingsFile) {
 		t.Fatalf("IMBindingsPath = %q", env.IMBindingsPath)
 	}
-	if env.CacheDir != filepath.Join(home, gateway.DefaultCacheFolder) || env.OutputDir != env.CacheDir {
-		t.Fatalf("CacheDir/OutputDir = (%q, %q)", env.CacheDir, env.OutputDir)
+	if env.CacheDir != filepath.Join(home, api.DefaultCacheFolder) {
+		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
 	for _, dir := range []string{env.SkillsDir, env.StateDir, env.CacheDir, env.LogsDir} {
 		info, err := os.Stat(dir)
@@ -164,14 +167,14 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := &ProcessEnv{ConfigDir: parent, LogsDir: filepath.Join(parent, api.DefaultLogsFolder)}
+	env := &ProcessEnv{HomeDir: parent, LogsDir: filepath.Join(parent, api.DefaultLogsFolder)}
 	env.redirectFrameworkLog(logx.ModeDaemon)
 	defer env.Close()
 
 	if env.LogManager == nil || env.LogManager.OpenErr() == nil {
 		t.Fatalf("打开失败时 LogManager.OpenErr() 应非 nil")
 	}
-	if len(env.Notices) != 1 || env.Notices[0].Kind != api.NoticeWarning || env.Notices[0].Code != "boot_log_unwritable" {
+	if len(env.Notices) != 1 || env.Notices[0].Kind != api.NoticeWarning || env.Notices[0].Code != api.NoticeCodeBootLogUnwritable {
 		t.Fatalf("打开失败应推送 1 条 boot_log_unwritable warning notice，got %+v", env.Notices)
 	}
 	if stdlog.Writer() == os.Stderr {
@@ -189,7 +192,7 @@ func TestStartObservabilityDisabledAndUnsupported(t *testing.T) {
 	}
 
 	ob, notices = StartObservability(config.Observability{Enabled: true, Service: "unknown"})
-	if ob != nil || len(notices) != 1 || notices[0].Code != "obs_unsupported" || notices[0].Kind != api.NoticeWarning {
+	if ob != nil || len(notices) != 1 || notices[0].Code != api.NoticeCodeObsUnsupported || notices[0].Kind != api.NoticeWarning {
 		t.Fatalf("unsupported observability = (%v, %+v), want obs_unsupported warning", ob, notices)
 	}
 }

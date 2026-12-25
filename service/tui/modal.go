@@ -45,7 +45,7 @@ type scrollList struct {
 }
 
 func newScrollList() scrollList {
-	return scrollList{vp: NewPrettyViewport(0, 1)}
+	return scrollList{vp: newViewport(0, 1)}
 }
 
 func (l *scrollList) moveUp(n int) {
@@ -85,6 +85,88 @@ func busyModalKey(t *TUI, input string) (tea.Model, tea.Cmd) {
 		return t, tea.Quit
 	}
 	return t, nil
+}
+
+const modalFormCharLimit = 512
+
+// modalFormFieldSpec 描述模态表单中单个配置字段的静态元数据。
+type modalFormFieldSpec struct {
+	key         string
+	label       string
+	placeholder string
+	choices     []string
+	appendPaste bool
+}
+
+// modalFormField 表示模态表单中的单个配置项（文本输入或选项切换）。
+type modalFormField struct {
+	key         string
+	label       string
+	placeholder string
+	input       textinput.Model
+	choices     []string
+	choiceIdx   int
+	appendPaste bool
+}
+
+func newModalFormField(spec modalFormFieldSpec) *modalFormField {
+	f := &modalFormField{
+		key:         spec.key,
+		label:       spec.label,
+		placeholder: spec.placeholder,
+		choices:     spec.choices,
+		appendPaste: spec.appendPaste,
+	}
+	if !f.isChoice() {
+		f.input = newModalTextInput(modalFormCharLimit)
+	}
+	return f
+}
+
+func (f *modalFormField) isChoice() bool { return len(f.choices) > 0 }
+
+func (f *modalFormField) moveChoice(delta int) {
+	f.choiceIdx = (f.choiceIdx + delta + len(f.choices)) % len(f.choices)
+}
+
+func (f *modalFormField) value() string {
+	if f.isChoice() {
+		return f.choices[f.choiceIdx]
+	}
+	return f.input.Value()
+}
+
+// viewValue 按真实宽度渲染字段值（文本输入框保留 1 列虚拟光标，支持长文本横滚）。
+func (f *modalFormField) viewValue(focused bool, valueW int) string {
+	if f.isChoice() {
+		parts := make([]string, 0, len(f.choices))
+		for i, c := range f.choices {
+			if i == f.choiceIdx {
+				style := lipgloss.NewStyle().Foreground(cSuccess)
+				if focused {
+					style = style.Bold(true)
+				}
+				parts = append(parts, style.Render("● "+c))
+			} else {
+				parts = append(parts, lipgloss.NewStyle().Foreground(cFgMuted).Render("○ "+c))
+			}
+		}
+		return strings.Join(parts, "   ")
+	}
+
+	return renderModalTextValue(&f.input, f.placeholder, focused, valueW)
+}
+
+// modalFormValueWidth 计算模态表单值列可用宽度（扣除前缀列宽、标签列宽与中间空格）。
+func modalFormValueWidth(boxW, boxH, minTextW, labelW, maxValueW, termWidth, termHeight int) int {
+	if termWidth <= 0 {
+		termWidth = boxW
+	}
+	if termHeight <= 0 {
+		termHeight = boxH
+	}
+	textW, _ := modalTextBounds(boxW, boxH, minTextW, termWidth, termHeight)
+	return max(min(maxValueW, textW-modalRowPrefixW-labelW-1), 10)
 }
 
 func newModalTextInput(charLimit int) textinput.Model {

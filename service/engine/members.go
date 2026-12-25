@@ -24,7 +24,7 @@ type agentRole struct {
 	prompt      string
 	description string
 	extraTools  []tool.Tool
-	toolsets    []tool.ToolSet
+	toolSets    []tool.ToolSet
 	skillRepo   skill.Repository
 	toolFilter  tool.FilterFunc
 	withGoal    bool
@@ -47,15 +47,15 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, coun
 	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
 
-	mcps := r.mcpToolsets
-	toolsets := make([]tool.ToolSet, 0, len(role.toolsets)+len(mcps))
-	toolsets = append(toolsets, role.toolsets...)
-	toolsets = append(toolsets, mcps...)
+	mcps := r.mcpToolSets
+	toolSets := make([]tool.ToolSet, 0, len(role.toolSets)+len(mcps))
+	toolSets = append(toolSets, role.toolSets...)
+	toolSets = append(toolSets, mcps...)
 
 	opts := []llmagent.Option{
 		llmagent.WithGenerationConfig(buildGenerationConfig(modelConfig)), llmagent.WithTools(tools),
 		llmagent.WithGlobalInstruction(role.prompt),
-		llmagent.WithToolSets(toolsets),
+		llmagent.WithToolSets(toolSets),
 		llmagent.WithRefreshToolSetsOnRun(true),
 		llmagent.WithSkillsLoadedContentInToolResults(true),
 		llmagent.WithAddSessionSummary(true),
@@ -122,17 +122,17 @@ func (r *runtimeState) initMainAgentWith(modelConfig config.Model, counter model
 	}
 	// 仅主 agent 注册 view_image，Worker 无可延续的用户对话流接收图片
 	if modelConfig.Vision {
-		extra = append(extra, functions.GetViewImageToolsInDir(r.workspace)...)
+		extra = append(extra, functions.GetViewImageToolsInDir(r.workDir)...)
 	}
 
 	// 宿主级工具只挂主 agent：Worker 是无状态后台执行体，不持有控制面能力
 	extra = append(extra, r.hostTools...)
 	return r.buildAgent(agentRole{
 		name:        r.agentID,
-		prompt:      r.systemPrompt,
+		prompt:      r.mainSystemPrompt,
 		description: fmt.Sprintf("%s — interactive command-line assistant: talks to the user, executes directly, and dispatches self-contained background work to Workers via task runs.", r.displayName()),
 		extraTools:  extra,
-		toolsets:    r.builtinToolsets,
+		toolSets:    r.mainToolSets,
 		skillRepo:   r.mainSkillRepo(),
 		toolFilter:  r.toolFilter,
 		withGoal:    true,
@@ -143,9 +143,9 @@ func (r *runtimeState) initMainAgentWith(modelConfig config.Model, counter model
 func (r *runtimeState) initWorkerWith(modelConfig config.Model, counter model.TokenCounter) (*llmagent.LLMAgent, error) {
 	return r.buildAgent(agentRole{
 		name:        workerAgentName,
-		prompt:      r.workerPrompt,
+		prompt:      r.workerSystemPrompt,
 		description: "Worker — stateless background execution agent. Give it one self-contained task; it executes with the standard tool set and returns a final report. No memory, no delegation, no follow-up questions.",
-		toolsets:    r.workerToolsets,
+		toolSets:    r.workerToolSets,
 		skillRepo:   r.skillRepo,
 		callbacks:   r.workerCallbacksWith(modelConfig, counter),
 	}, modelConfig, counter)

@@ -85,7 +85,7 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    cfgDir,
 		WorkDir:    filepath.Join(dir, "ws"),
 		OutputDir:  filepath.Join(dir, "out"),
 	})
@@ -132,13 +132,13 @@ func TestScanAgentsDirConventionAndWarnings(t *testing.T) {
 		}
 	}
 
-	// 损坏的 mcp.json 必须在 Bootstrap / Reload 时显式报错，绝不静默忽略
+	// 损坏的 mcp.json 必须在 LoadOrInit / Reload 时显式报错，绝不静默忽略
 	mcpPath := mcpConfigPath(cfgDir)
 	if err := os.WriteFile(mcpPath, []byte(`{"servers":{"bad":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Bootstrap(); err == nil {
-		t.Fatal("Bootstrap with corrupt mcp.json must fail")
+	if _, err := store.LoadOrInit(); err == nil {
+		t.Fatal("LoadOrInit with corrupt mcp.json must fail")
 	}
 	if err := gw.Reload(""); err == nil {
 		t.Fatal("Reload with corrupt mcp.json must fail")
@@ -166,7 +166,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	cfg.Agents = nil
 	writeGatewayJSONForTest(t, cfgPath, cfg)
 
-	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")})
+	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, HomeDir: cfgDir, WorkDir: filepath.Join(dir, "ws")})
 	gw := New(Options{Store: store, EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() }})
 	defer gw.Close()
 	if err := gw.Init(); err != nil {
@@ -197,7 +197,7 @@ func TestBrokenAgentManifestNeverOverwrittenOnBootOrCreate(t *testing.T) {
 	writeGatewayJSONForTest(t, cfgPath, cfg)
 
 	gw2 := New(Options{
-		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath, ConfigDir: cfgDir, WorkDir: filepath.Join(dir, "ws")}),
+		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath, HomeDir: cfgDir, WorkDir: filepath.Join(dir, "ws")}),
 		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
 	})
 	defer gw2.Close()
@@ -228,10 +228,10 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: "alt"}
 	store, cfgPath := newTestConfigStore(t, cfg)
-	cfgDir := store.configDir()
+	homeDir := store.homeDir()
 
 	// 在 agents/ 下先放一个不含 agent.json 的空草稿目录
-	draftDir := agentDir(cfgDir, "draft")
+	draftDir := agentDataDir(homeDir, "draft")
 	if err := os.MkdirAll(draftDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 
 	// 1. 磁盘新建 agents/fresh/agent.json：Submit 不应触发自动热加载，显式 Reload 后才登记 fresh 且暂不提前 Start
-	if err := writeAgentManifestAtomic(cfgDir, "fresh", AgentConfig{Name: "Fresh", Model: DefaultModelPreset}); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, "fresh", AgentConfig{Name: "Fresh", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}
 	vMain := newTestView(gw, "s-hot")
@@ -283,7 +283,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 
 	// 2. 给先前跳过的空目录 draft/ 补入 agent.json：显式 Reload 后登记
-	if err := writeAgentManifestAtomic(cfgDir, "draft", AgentConfig{Name: "Draft", Model: DefaultModelPreset}); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, "draft", AgentConfig{Name: "Draft", Model: DefaultModelPreset}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -295,7 +295,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 
 	// 3. 把空闲 ops 的 agent.json 改坏：先启动 ops，再破坏文件后 Reload，发出 agent_ignored 告警并淘汰损坏的 ops，其余有效 Agent 不受影响
 	mustEnsureAgent(t, gw, "ops")
-	opsManifest := agentManifestPath(cfgDir, "ops")
+	opsManifest := agentManifestPath(homeDir, "ops")
 	if err := os.WriteFile(opsManifest, []byte(`{"name":"Broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	}
 
 	// 修复 ops/agent.json 后显式 Reload 恢复注册，下次使用时按新名字惰性 Start
-	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{Name: "FixedOps", Model: "alt"}); err != nil {
+	if err := writeAgentManifestAtomic(homeDir, "ops", AgentConfig{Name: "FixedOps", Model: "alt"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("ops"); err != nil {
@@ -377,7 +377,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("fresh turn did not start")
 	}
-	if err := os.RemoveAll(agentDir(cfgDir, "fresh")); err != nil {
+	if err := os.RemoveAll(agentDataDir(homeDir, "fresh")); err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range []string{"", "fresh"} {
@@ -409,7 +409,7 @@ func TestAgentDirectoryHotReloadLifecycle(t *testing.T) {
 
 	// 删光最后剩余的有效 Agent：Reload 返回错误、保留既有快照并发出 config_reload_failed 告警
 	for _, id := range []string{"draft", "main"} {
-		if err := os.RemoveAll(agentDir(cfgDir, id)); err != nil {
+		if err := os.RemoveAll(agentDataDir(homeDir, id)); err != nil {
 			t.Fatal(err)
 		}
 	}

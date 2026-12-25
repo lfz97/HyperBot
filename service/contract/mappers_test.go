@@ -6,39 +6,181 @@ package contract_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"HyperBot/service/api"
+	"HyperBot/service/engine"
+	"HyperBot/service/engine/config"
+	"HyperBot/service/engine/taskrun"
 	"HyperBot/service/engine/tools/functions"
 	"HyperBot/service/engine/tools/toolsets/localexec"
+	"HyperBot/service/gateway"
 	"HyperBot/service/tui"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
-// taskrun 与 gateway 运行时宿主工具（send_message / schedule_* / gateway_* / mcp_*）需要运行时实例才能构造，契约测试只校验名称存在性，跳过 schema。
+// taskrun 工具依赖进程内 runner 且包含包装层动态注入字段（如 wait_task_run 的 elapsed/note），契约测试校验名称存在性并跳过 schema。
 var schemaExempt = map[string]bool{
-	"start_task_run": true, "list_task_runs": true, "get_task_run": true,
-	"cancel_task_run": true, "wait_task_run": true, "read_task_run_transcript": true,
-	"send_message":    true,
-	"schedule_upsert": true, "schedule_list": true, "schedule_delete": true,
-	"gateway_list_agents": true, "gateway_add_agent": true, "gateway_update_agent": true,
-	"gateway_list_im_channels": true,
-	"mcp_list":                 true, "mcp_upsert": true, "mcp_remove": true,
+	taskrun.StartTaskRunToolName:          true,
+	taskrun.ListTaskRunsToolName:          true,
+	taskrun.GetTaskRunToolName:            true,
+	taskrun.CancelTaskRunToolName:         true,
+	taskrun.WaitTaskRunToolName:           true,
+	taskrun.ReadTaskRunTranscriptToolName: true,
 }
 
-func realTools() []tool.Tool {
+// exportedToolNames 汇总各层导出的全部内置与宿主工具名常量，用于校验与 tui.ParamMappers 双向对齐。
+var exportedToolNames = []string{
+	// functions (文件操作 / 文件系统 / Todo / 图片查看)
+	functions.WriteFileToolName,
+	functions.ReadFileToolName,
+	functions.EditFileToolName,
+	functions.GrepToolName,
+	functions.DeleteFileToolName,
+	functions.FileStatToolName,
+	functions.DiffFilesToolName,
+	functions.ListDirToolName,
+	functions.MakeDirToolName,
+	functions.CopyPathToolName,
+	functions.MovePathToolName,
+	functions.GlobToolName,
+	functions.TodoWriteToolName,
+	functions.ViewImageToolName,
+
+	// localexec (本地命令)
+	localexec.CommandRunToolName,
+	localexec.CommandStatusToolName,
+	localexec.CommandOutputToolName,
+	localexec.CommandInterveneToolName,
+	localexec.CommandKillToolName,
+
+	// taskrun (后台任务)
+	taskrun.StartTaskRunToolName,
+	taskrun.ListTaskRunsToolName,
+	taskrun.GetTaskRunToolName,
+	taskrun.CancelTaskRunToolName,
+	taskrun.WaitTaskRunToolName,
+	taskrun.ReadTaskRunTranscriptToolName,
+
+	// api (出站消息与定时任务)
+	api.SendMessageToolName,
+	api.ScheduleUpsertToolName,
+	api.ScheduleListToolName,
+	api.ScheduleDeleteToolName,
+
+	// gateway (宿主管理)
+	gateway.GatewayListAgentsToolName,
+	gateway.GatewayAddAgentToolName,
+	gateway.GatewayUpdateAgentToolName,
+	gateway.GatewayListIMChannelsToolName,
+	gateway.MCPListToolName,
+	gateway.MCPUpsertToolName,
+	gateway.MCPRemoveToolName,
+}
+
+type noopScheduleService struct{}
+
+func (noopScheduleService) List(string) []api.ScheduleJob { return nil }
+func (noopScheduleService) Upsert(api.SchedulePatch) (api.ScheduleJob, error) {
+	return api.ScheduleJob{}, nil
+}
+func (noopScheduleService) Delete(string, string) error { return nil }
+
+type stubContractEngine struct{}
+
+func (*stubContractEngine) SetSink(engine.EngineSink) {}
+func (*stubContractEngine) Start(context.Context, *config.Config) (engine.RuntimeInfo, []engine.Notice, error) {
+	return engine.RuntimeInfo{}, nil, nil
+}
+func (*stubContractEngine) RunTurn(context.Context, engine.TurnRequest) engine.TurnOutcome {
+	return engine.TurnOutcomeCompleted
+}
+func (*stubContractEngine) Cancel(string) bool                                      { return false }
+func (*stubContractEngine) StartGoal(context.Context, string, string, string) error { return nil }
+func (*stubContractEngine) ListSessions(context.Context, string) ([]engine.SessionMeta, error) {
+	return nil, nil
+}
+func (*stubContractEngine) LoadSession(context.Context, string, string) (*engine.SessionSnapshot, error) {
+	return nil, nil
+}
+func (*stubContractEngine) SkillItems() []engine.SkillItem { return nil }
+func (*stubContractEngine) Shutdown()                      {}
+
+func gatewayHostTools(t *testing.T) []tool.Tool {
+	t.Helper()
+	root := t.TempDir()
+	homeDir := filepath.Join(root, api.DefaultConfigFolder)
+	if err := os.MkdirAll(filepath.Join(homeDir, api.DefaultAgentsFolder, gateway.DefaultAgentID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := gateway.DefaultGatewayConfig()
+	m := cfg.Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-contract-test"
+	cfg.Models[gateway.DefaultModelPreset] = m
+	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agBytes, err := json.MarshalIndent(gateway.AgentConfig{Name: "Main", Model: gateway.DefaultModelPreset}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, api.DefaultAgentsFolder, gateway.DefaultAgentID, gateway.DefaultAgentFile), agBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var captured []tool.Tool
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		ConfigPath: cfgPath,
+		HomeDir:    homeDir,
+		WorkDir:    root,
+		OutputDir:  filepath.Join(homeDir, api.DefaultCacheFolder),
+	})
+	gw := gateway.New(gateway.Options{
+		Store:      store,
+		Schedule:   noopScheduleService{},
+		IMChannels: func(string) []api.IMChannelSummary { return nil },
+		EngineFactory: func(_ string, opts gateway.EngineOptions) gateway.Engine {
+			captured = append([]tool.Tool(nil), opts.HostTools...)
+			return &stubContractEngine{}
+		},
+	})
+	t.Cleanup(gw.Close)
+	if err := gw.Init(); err != nil {
+		t.Fatalf("gateway Init: %v", err)
+	}
+	if _, err := gw.ListSessionsFor(context.Background(), gateway.DefaultAgentID, "contract-test", ""); err != nil {
+		t.Fatalf("gateway ListSessionsFor: %v", err)
+	}
+	if len(captured) == 0 {
+		t.Fatal("expected non-empty gateway host tools")
+	}
+	return captured
+}
+
+func realTools(t *testing.T) []tool.Tool {
+	t.Helper()
 	tools := functions.GetFileOperationsTools()
 	tools = append(tools, functions.GetFileSystemTools()...)
 	tools = append(tools, functions.GetTodoTools()...)
 	tools = append(tools, functions.GetViewImageTools()...)
 	tools = append(tools, localexec.LocalExec().Tools(context.Background())...)
+	tools = append(tools, gatewayHostTools(t)...)
 	return tools
 }
 
 func TestParamMappersMatchRealToolSchemas(t *testing.T) {
 	byName := make(map[string]tool.Tool)
-	for _, tl := range realTools() {
+	for _, tl := range realTools(t) {
 		if decl := tl.Declaration(); decl != nil {
 			byName[decl.Name] = tl
 		}
@@ -87,6 +229,19 @@ func TestParamMapperNamesAreUnique(t *testing.T) {
 		seen[m.Name] = true
 		if strings.TrimSpace(m.Name) == "" {
 			t.Error("mapper with empty tool name")
+		}
+	}
+
+	known := make(map[string]bool, len(exportedToolNames))
+	for _, name := range exportedToolNames {
+		known[name] = true
+		if !seen[name] {
+			t.Errorf("exported tool %q missing from tui.ParamMappers()", name)
+		}
+	}
+	for name := range seen {
+		if !known[name] {
+			t.Errorf("tui.ParamMappers() contains unexported/unknown tool %q", name)
 		}
 	}
 }

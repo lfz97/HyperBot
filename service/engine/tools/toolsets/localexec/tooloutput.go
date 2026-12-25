@@ -37,23 +37,23 @@ var (
 var spillSeq atomic.Uint64
 
 func deliver(res map[string]string, data []byte, id string) error {
-	return deliverInDir("", res, data, id)
+	return deliverInOutputDir("", res, data, id)
 }
 
-// deliverInDir 将命令输出写入结果：未超内联预算则原样返回，超限则落盘至 outputDir 并返回头部预览与路径（走正常返回而非 error）。
-func deliverInDir(outputDir string, res map[string]string, data []byte, id string) error {
+// deliverInOutputDir 将命令输出写入结果：未超内联预算则原样返回，超限则落盘至 outputDir 并返回头部预览与路径（走正常返回而非 error）。
+func deliverInOutputDir(outputDir string, res map[string]string, data []byte, id string) error {
 	// 按 JSON 序列化后大小判断（非法 UTF-8/控制字符会放大至 6 倍）
 	text := string(data)
 	if modeltext.Size(text) <= inlineMaxBytes {
 		res["Output"] = text
 		return nil
 	}
-	return deliverSpilledInDir(outputDir, res, data, id)
+	return deliverSpilledInOutputDir(outputDir, res, data, id)
 }
 
-// deliverSpilledInDir 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
-func deliverSpilledInDir(outputDir string, res map[string]string, data []byte, id string) error {
-	path, err := spillInDir(outputDir, id, data)
+// deliverSpilledInOutputDir 将超限输出落盘并返回预览与磁盘原始字节偏移（供 read_file 直接定位尾部）。
+func deliverSpilledInOutputDir(outputDir string, res map[string]string, data []byte, id string) error {
+	path, err := spillInOutputDir(outputDir, id, data)
 	if err != nil {
 		return err
 	}
@@ -75,9 +75,9 @@ func deliverSpilledInDir(outputDir string, res map[string]string, data []byte, i
 	return nil
 }
 
-// spillDirIn 解析并确保指定输出根目录下命令输出落盘目录存在。
+// spillDirInOutputDir 解析并确保指定输出根目录下命令输出落盘目录存在。
 // outputDir 为空时回退至 <HYPERBOT_HOME>/cache/tool-outputs（默认 ~/.hyperbot/cache/tool-outputs）。
-func spillDirIn(outputDir string) (string, error) {
+func spillDirInOutputDir(outputDir string) (string, error) {
 	base := strings.TrimSpace(outputDir)
 	if base == "" {
 		if home := strings.TrimSpace(os.Getenv(envHomeDir)); home != "" {
@@ -95,9 +95,9 @@ func spillDirIn(outputDir string) (string, error) {
 	return dir, nil
 }
 
-// spillInDir 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），并按小时节流触发旧文件清理。
-func spillInDir(outputDir, id string, data []byte) (string, error) {
-	dir, err := spillDirIn(outputDir)
+// spillInOutputDir 原子写入输出文件（命名 <id>.<时间>.<序号>.output 以防同 id 覆盖并供 GC 判定新旧），并按小时节流触发旧文件清理。
+func spillInOutputDir(outputDir, id string, data []byte) (string, error) {
+	dir, err := spillDirInOutputDir(outputDir)
 	if err != nil {
 		return "", err
 	}
@@ -129,9 +129,9 @@ func preview(data []byte) []byte {
 	return modeltext.TrimPartialRune(data[:previewBytes])
 }
 
-// gcSpillDirIn 删除指定输出目录下修改时间早于 maxAge 的落盘文件，仅清理 `.output` / `.output.tmp` 文件以防误删。
-func gcSpillDirIn(outputDir string, maxAge time.Duration) (int, error) {
-	dir, err := spillDirIn(outputDir)
+// gcSpillDirInOutputDir 删除指定输出目录下修改时间早于 maxAge 的落盘文件，仅清理 `.output` / `.output.tmp` 文件以防误删。
+func gcSpillDirInOutputDir(outputDir string, maxAge time.Duration) (int, error) {
+	dir, err := spillDirInOutputDir(outputDir)
 	if err != nil {
 		return 0, err
 	}

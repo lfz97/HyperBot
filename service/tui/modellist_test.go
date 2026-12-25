@@ -98,8 +98,8 @@ func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 			},
 		},
 	}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
@@ -129,12 +129,12 @@ func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 		t.Fatalf("Down from last preset must select + Add model, index=%d", tu.modelList.index)
 	}
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd || len(tu.cfgPage.fields) != 8 {
-		t.Fatalf("Add model must open 8-field add cfgPage, visible=%v mode=%v fields=%d",
-			tu.cfgPage.isVisible(), tu.cfgPage.mode, len(tu.cfgPage.fields))
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeAdd || len(tu.modelPage.fields) != 8 {
+		t.Fatalf("Add model must open 8-field add modelPage, visible=%v mode=%v fields=%d",
+			tu.modelPage.isVisible(), tu.modelPage.mode, len(tu.modelPage.fields))
 	}
-	addView := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
-	if !strings.Contains(addView, configTitleAdd) || !strings.Contains(addView, "Preset") || !strings.Contains(addView, configHintAdd) {
+	addView := ansi.Strip(tu.modelPage.View(tu.width, tu.height))
+	if !strings.Contains(addView, modelPageTitleAdd) || !strings.Contains(addView, "Preset") || !strings.Contains(addView, modelPageHintAdd) {
 		t.Fatalf("Add model View missing title/Preset/hint:\n%s", addView)
 	}
 	// 填写 Preset/Model/BaseURL/APIKey 并提交
@@ -158,10 +158,10 @@ func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 	}
 	m, _ = tu.Update(saveCmd())
 	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() {
-		t.Fatal("cfgPage must close after successful add")
+	if tu.modelPage.isVisible() {
+		t.Fatal("modelPage must close after successful add")
 	}
-	if len(fv.saveModelCalls) != 1 || !fv.saveModelCalls[0].isNew || fv.saveModelCalls[0].preset != "gpt4o" || fv.saveModelCalls[0].vals["model"] != "gpt-4o" {
+	if len(fv.saveModelCalls) != 1 || !fv.saveModelCalls[0].isNew || fv.saveModelCalls[0].preset != "gpt4o" || fv.saveModelCalls[0].fields["model"] != "gpt-4o" {
 		t.Fatalf("saveModelCalls after add = %+v", fv.saveModelCalls)
 	}
 	if tu.bannerGen.Load() != genBefore+1 {
@@ -172,35 +172,35 @@ func TestModelListSwitchAddAndEditFlows(t *testing.T) {
 	tu.openModelPicker()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit || tu.cfgPage.preset != "claude" || len(tu.cfgPage.fields) != 7 {
-		t.Fatalf("e on claude must open 7-field edit cfgPage, visible=%v mode=%v preset=%q fields=%d",
-			tu.cfgPage.isVisible(), tu.cfgPage.mode, tu.cfgPage.preset, len(tu.cfgPage.fields))
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeEdit || tu.modelPage.preset != "claude" || len(tu.modelPage.fields) != 7 {
+		t.Fatalf("e on claude must open 7-field edit modelPage, visible=%v mode=%v preset=%q fields=%d",
+			tu.modelPage.isVisible(), tu.modelPage.mode, tu.modelPage.preset, len(tu.modelPage.fields))
 	}
 	fv.saveModelErr = errors.New("agent is running")
 	_, editFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = tu.Update(editFailCmd())
 	tu = m.(*TUI)
-	if !tu.cfgPage.isVisible() || !strings.Contains(tu.cfgPage.errText, "agent is running") {
-		t.Fatalf("failed edit must stay open with error, visible=%v err=%q", tu.cfgPage.isVisible(), tu.cfgPage.errText)
+	if !tu.modelPage.isVisible() || !strings.Contains(tu.modelPage.errText, "agent is running") {
+		t.Fatalf("failed edit must stay open with error, visible=%v err=%q", tu.modelPage.isVisible(), tu.modelPage.errText)
 	}
 
 	fv.saveModelErr = nil
 	_, editOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = tu.Update(editOKCmd())
 	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() {
-		t.Fatal("successful edit must close cfgPage")
+	if tu.modelPage.isVisible() {
+		t.Fatal("successful edit must close modelPage")
 	}
 	lastSave := fv.saveModelCalls[len(fv.saveModelCalls)-1]
-	if lastSave.isNew || lastSave.preset != "claude" || lastSave.vals["model"] != "claude-sonnet-4-6" {
+	if lastSave.isNew || lastSave.preset != "claude" || lastSave.fields["model"] != "claude-sonnet-4-6" {
 		t.Fatalf("last saveModelCall = %+v", lastSave)
 	}
 }
 
 func TestPasteMsgBlockedOnNonInputModalsAndBusyConfig(t *testing.T) {
 	fv := &fakeView{}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
@@ -228,11 +228,11 @@ func TestPasteMsgBlockedOnNonInputModalsAndBusyConfig(t *testing.T) {
 	}
 	tu.resume.visible = false
 
-	// cfgPage 处于 busy 提交态时粘贴不得覆盖字段值
-	tu.cfgPage.openEdit("default", map[string]string{api.ModelFieldModel: "orig-model"}, false)
-	tu.cfgPage.busy = true
+	// modelPage 处于 busy 提交态时粘贴不得覆盖字段值
+	tu.modelPage.openEdit("default", map[string]string{api.ModelFieldModel: "orig-model"}, false)
+	tu.modelPage.busy = true
 	tu.Update(paste)
-	if got := tu.cfgPage.values()[api.ModelFieldModel]; got != "orig-model" {
-		t.Fatalf("PasteMsg mutated busy cfgPage field: got %q, want orig-model", got)
+	if got := tu.modelPage.values()[api.ModelFieldModel]; got != "orig-model" {
+		t.Fatalf("PasteMsg mutated busy modelPage field: got %q, want orig-model", got)
 	}
 }

@@ -10,20 +10,20 @@ import (
 
 // activeRun 是一轮执行在引擎内的轻量状态：请求 ID 与可取消上下文。
 type activeRun struct {
-	reqID  string
-	ctx    context.Context
-	cancel context.CancelFunc
+	requestID string
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
-func newActiveRun(parent context.Context, reqID string) *activeRun {
+func newActiveRun(parent context.Context, requestID string) *activeRun {
 	if parent == nil {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
 	return &activeRun{
-		reqID:  reqID,
-		ctx:    ctx,
-		cancel: cancel,
+		requestID: requestID,
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 }
 
@@ -39,20 +39,20 @@ func newRunRegistry() *runRegistry {
 	return &runRegistry{runs: make(map[string]*activeRun)}
 }
 
-func (r *runRegistry) begin(parent context.Context, reqID string) (*activeRun, bool) {
+func (r *runRegistry) begin(parent context.Context, requestID string) (*activeRun, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.shuttingDown {
 		return nil, false
 	}
-	if reqID == "" {
-		reqID = uuid.NewString()
+	if requestID == "" {
+		requestID = uuid.NewString()
 	}
-	if _, exists := r.runs[reqID]; exists {
+	if _, exists := r.runs[requestID]; exists {
 		return nil, false
 	}
-	ar := newActiveRun(parent, reqID)
-	r.runs[reqID] = ar
+	ar := newActiveRun(parent, requestID)
+	r.runs[requestID] = ar
 	r.wg.Add(1)
 	return ar, true
 }
@@ -62,17 +62,17 @@ func (r *runRegistry) finish(ar *activeRun) {
 		return
 	}
 	r.mu.Lock()
-	if cur, ok := r.runs[ar.reqID]; ok && cur == ar {
-		delete(r.runs, ar.reqID)
+	if cur, ok := r.runs[ar.requestID]; ok && cur == ar {
+		delete(r.runs, ar.requestID)
 	}
 	r.mu.Unlock()
 	ar.cancel()
 	r.wg.Done()
 }
 
-func (r *runRegistry) cancel(reqID string) *activeRun {
+func (r *runRegistry) cancel(requestID string) *activeRun {
 	r.mu.Lock()
-	ar := r.runs[reqID]
+	ar := r.runs[requestID]
 	r.mu.Unlock()
 	if ar == nil {
 		return nil

@@ -33,7 +33,7 @@ func TestWireRecordWithMetaRendersToolBlock(t *testing.T) {
 	fake := &fakeView{
 		records: []api.Record{callRec1, callRec2, resultRec},
 	}
-	ft := NewTui(fake)
+	ft := NewTUI(fake)
 	ft.pull.width = 120
 	view, spans := ft.composeView(ft.pull)
 	flat := ansi.Strip(view)
@@ -79,7 +79,7 @@ func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
 			engineWireToolRecord(t, api.RecMessage, api.Message{Role: "tool", ToolID: "t1", Content: `{"BytesWritten":44}`}),
 		},
 	}
-	ft := NewTui(fake)
+	ft := NewTUI(fake)
 	ft.pull.width = 120
 	view, _ := ft.composeView(ft.pull)
 	flat := ansi.Strip(view)
@@ -102,20 +102,34 @@ func TestWireRecordDeltaAndFinalMessageDoesNotDuplicateToolArgs(t *testing.T) {
 }
 
 func TestParamMappersPreserveEmptyVsNilSlices(t *testing.T) {
-	ft := NewTui(&fakeView{})
-	todo := ft.toolRender.mapper("todo_write")
+	ft := NewTUI(&fakeView{})
+	todo := ft.toolRenderer.mapper("todo_write")
 	if todo == nil || todo.In == nil || len(todo.In) != 0 {
 		t.Fatalf("todo_write In must remain non-nil empty slice, got %#v", todo)
 	}
-	if rows := ft.toolRender.argRows("todo_write", []byte(`{"todos":[]}`)); len(rows) != 0 {
+	if rows := ft.toolRenderer.argRows("todo_write", []byte(`{"todos":[]}`)); len(rows) != 0 {
 		t.Fatalf("empty In whitelist must hide all arg rows, got %#v", rows)
 	}
-	grep := ft.toolRender.mapper("grep")
+	grep := ft.toolRenderer.mapper("grep")
 	if grep == nil || grep.Out != nil {
 		t.Fatalf("grep Out must remain nil, got %#v", grep)
 	}
-	keys := ft.toolRender.orderedKeys("grep", map[string]any{"10": "a", "2": "b", "0": "c"}, false)
+	keys := ft.toolRenderer.orderedKeys("grep", map[string]any{"10": "a", "2": "b", "0": "c"}, false)
 	if strings.Join(keys, ",") != "0,2,10" {
 		t.Fatalf("nil Out must keep numeric fallback order, got %v", keys)
+	}
+
+	if sm := ft.toolRenderer.mapper("send_message"); sm == nil || strings.Join(sm.Out, ",") != "status,channel_id,message_id" {
+		t.Fatalf("send_message mapper = %#v", sm)
+	}
+	if add := ft.toolRenderer.mapper("gateway_add_agent"); add == nil ||
+		strings.Join(add.In, ",") != "agent_id,name,model_preset,mcps" ||
+		strings.Join(add.Out, ",") != "status,agent_id,name,model_preset,mcps,data_dir" {
+		t.Fatalf("gateway_add_agent mapper = %#v", add)
+	}
+	if upd := ft.toolRenderer.mapper("gateway_update_agent"); upd == nil ||
+		strings.Join(upd.In, ",") != "agent_id,name,model_preset,mcps" ||
+		strings.Join(upd.Out, ",") != "status,agent_id,name,model_preset,mcps" {
+		t.Fatalf("gateway_update_agent mapper = %#v", upd)
 	}
 }

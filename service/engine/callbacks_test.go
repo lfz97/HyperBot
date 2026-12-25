@@ -309,7 +309,7 @@ func TestToolGuardWiredForMainAndWorker(t *testing.T) {
 	allowed := filepath.Join(ws, "ok.txt")
 
 	eng := New(WithToolGuard(stubToolGuard{blockedPath: protected, reason: "protected by guard"}))
-	eng.runtime.workspace = ws
+	eng.runtime.workDir = ws
 	modelCfg := config.Model{MaxTokens: 512, ContextWindow: 128000}
 
 	for _, tc := range []struct {

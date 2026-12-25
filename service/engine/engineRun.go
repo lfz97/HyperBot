@@ -57,19 +57,19 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 		return TurnOutcomeFailed
 	}
 	defer func() {
-		e.runtime.viewSteer.clear(ar.reqID)
+		e.runtime.viewSteer.clear(ar.requestID)
 		e.runs.finish(ar)
 	}()
 
 	scope := EventScope{
 		UserID:    userID,
 		SessionID: sessionID,
-		RequestID: ar.reqID,
+		RequestID: ar.requestID,
 	}
 
 	agentLog := logx.Agent(e.runtime.agentID)
 	started := time.Now()
-	agentLog.Infof("turn started: req=%s user=%s session=%s", ar.reqID, userID, sessionID)
+	agentLog.Infof("turn started: req_id=%s user=%s session=%s", ar.requestID, userID, sessionID)
 
 	baseGap := e.errorSleepGap()
 	bo := backoff.NewExponentialBackOff()
@@ -82,21 +82,21 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 	streak := 0
 	for {
 		if ar.ctx.Err() != nil {
-			agentLog.Infof("turn cancelled: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
+			agentLog.Infof("turn cancelled: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
 		}
-		// 复用同一 reqID 重试，失败的 run 在 Run 返回错误前已注销。
+		// 复用同一 requestID 重试，失败的 run 在 Run 返回错误前已注销。
 		status, persisted := e.agentRunOnce(ar, scope, prompt, &streak, bo)
 		switch status {
 		case runOnceCancelled:
-			agentLog.Infof("turn cancelled: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
+			agentLog.Infof("turn cancelled: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
 		case runOnceCompleted:
 			if ar.ctx.Err() != nil {
-				agentLog.Infof("turn cancelled: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
+				agentLog.Infof("turn cancelled: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 				return TurnOutcomeCancelled
 			}
-			agentLog.Infof("turn completed: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
+			agentLog.Infof("turn completed: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCompleted
 		case runOnceFailed:
 			e.runtime.sink.restoreSteer(scope)
@@ -104,7 +104,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 
 		streak++
 		if streak >= defaultErrorMaxTimes {
-			agentLog.Errorf("turn failed after %d retries: req=%s duration=%s", streak, ar.reqID, time.Since(started).Round(time.Millisecond))
+			agentLog.Errorf("turn failed after %d retries: req_id=%s duration=%s", streak, ar.requestID, time.Since(started).Round(time.Millisecond))
 			e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("failed %d times in a row, auto-retry stopped. Check network/config and try again.", streak))
 			return TurnOutcomeFailed
 		}
@@ -113,10 +113,10 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 			delay = bo.MaxInterval
 		}
 		rounded := delay.Round(100 * time.Millisecond)
-		agentLog.Warnf("turn retrying: req=%s attempt=%d/%d backoff=%s", ar.reqID, streak, defaultErrorMaxTimes, rounded)
+		agentLog.Warnf("turn retrying: req_id=%s attempt=%d/%d backoff=%s", ar.requestID, streak, defaultErrorMaxTimes, rounded)
 		e.runtime.sink.emitTyped(scope, RecWarn, fmt.Sprintf("retrying in %s (attempt %d/%d)...", rounded, streak, defaultErrorMaxTimes))
 		if !e.retrySleep(ar, delay) {
-			agentLog.Infof("turn cancelled during backoff: req=%s duration=%s", ar.reqID, time.Since(started).Round(time.Millisecond))
+			agentLog.Infof("turn cancelled during backoff: req_id=%s duration=%s", ar.requestID, time.Since(started).Round(time.Millisecond))
 			return TurnOutcomeCancelled
 		}
 		// 仅当 Runner.Run 已成功启动（原 prompt 已入库）时重试才传空串以保持模型视图干净。
@@ -140,7 +140,7 @@ func (e *Engine) Cancel(requestID string) bool {
 		return false
 	}
 	if r := e.runtime.agentRunner; r != nil {
-		r.Cancel(ar.reqID)
+		r.Cancel(ar.requestID)
 	}
 	return true
 }
@@ -176,7 +176,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 			Role:    model.RoleUser,
 			Content: userPrompt,
 		},
-		agent.WithRequestID(ar.reqID),
+		agent.WithRequestID(ar.requestID),
 		agent.WithToolCallArgumentsJSONRepairEnabled(true),
 		agent.WithLatencyDiagnostics(true),
 		agent.WithLatencyDiagnosticsEvents(false),
@@ -185,7 +185,7 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		if ar.ctx.Err() != nil {
 			return runOnceCancelled, false
 		}
-		log.WarnfContext(ar.ctx, "AgentRunner.Run failed (reqID=%s): %v", ar.reqID, err)
+		log.WarnfContext(ar.ctx, "AgentRunner.Run failed (req_id=%s): %v", ar.requestID, err)
 		e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("AgentRunner.Run failed: %v", err))
 		return runOnceFailed, false
 	}
@@ -200,11 +200,11 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 				continue
 			}
 			if event.IsTerminalError() {
-				log.WarnfContext(ar.ctx, "terminal event error (reqID=%s): %v", ar.reqID, event.Error)
+				log.WarnfContext(ar.ctx, "terminal event error (req_id=%s): %v", ar.requestID, event.Error)
 				e.runtime.sink.emitTyped(scope, RecError, fmt.Sprintf("event returned TerminalError: %v", event.Error))
 				return runOnceFailed, true
 			}
-			log.WarnfContext(ar.ctx, "non-terminal event error (reqID=%s): %v", ar.reqID, event.Error)
+			log.WarnfContext(ar.ctx, "non-terminal event error (req_id=%s): %v", ar.requestID, event.Error)
 			continue
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {

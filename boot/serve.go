@@ -98,7 +98,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		}
 	}
 
-	var ob observability.ObserverService
+	var ob observability.Service
 	defer func() {
 		if ob != nil {
 			if stopErr := ob.Stop(); stopErr != nil {
@@ -108,10 +108,10 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	}()
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: env.ConfigPath,
-		ConfigDir:  env.ConfigDir,
-		WorkDir:    env.CWD,
-		OutputDir:  env.OutputDir,
+		ConfigPath: env.GatewayConfigPath,
+		HomeDir:    env.HomeDir,
+		WorkDir:    env.WorkDir,
+		OutputDir:  env.CacheDir,
 	})
 
 	gw := gateway.New(gateway.Options{
@@ -131,7 +131,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	schedMgr, err := scheduler.NewManager(scheduler.Options{
 		Port:      gw,
 		StorePath: env.SchedulesPath,
-		WorkDir:   env.CWD,
+		WorkDir:   env.WorkDir,
 	})
 	if err != nil {
 		return fmt.Errorf("init scheduler adapter: %w", err)
@@ -143,7 +143,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	}
 
 	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
-		ConfigPath: env.AdaptersCfgPath,
+		ConfigPath: env.AdaptersConfigPath,
 		HasAgent:   gw.HasAgent,
 		OnNotice:   gw.PublishNotice,
 	})
@@ -171,7 +171,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 				Port:            gw,
 				Bindings:        bindings,
 				Routes:          routes,
-				ConfigPath:      env.AdaptersCfgPath,
+				ConfigPath:      env.AdaptersConfigPath,
 				InboxDir:        filepath.Join(env.CacheDir, im.DefaultInboxFolder),
 				BindingsPath:    env.IMBindingsPath,
 				OnSessionRotate: schedMgr.RebindSession,
@@ -219,7 +219,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")
 	}
 	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
-	fmt.Fprintf(os.Stderr, "Adapters config: %s\n", env.AdaptersCfgPath)
+	fmt.Fprintf(os.Stderr, "Adapters config: %s\n", env.AdaptersConfigPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))

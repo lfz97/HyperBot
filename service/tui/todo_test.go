@@ -14,7 +14,7 @@ func TestComposeViewRendersEngineTodoSnapshot(t *testing.T) {
 		{Content: "读取配置", ActiveForm: "正在读取配置", Status: api.TodoCompleted},
 		{Content: "修复渲染", ActiveForm: "正在修复渲染", Status: api.TodoInProgress},
 	}}
-	tu := NewTui(eng)
+	tu := NewTUI(eng)
 	tu.pull.width = 80
 	_, _ = tu.composeView(tu.pull)
 
@@ -54,7 +54,7 @@ func TestComposeViewRendersIncompleteTodoUntilEngineClearsIt(t *testing.T) {
 		{Content: "已完成A", ActiveForm: "A", Status: api.TodoCompleted},
 		{Content: "未完成B", ActiveForm: "正在B", Status: api.TodoInProgress},
 	}}
-	tu := NewTui(eng)
+	tu := NewTUI(eng)
 	tu.pull.width = 80
 	_, _ = tu.composeView(tu.pull)
 	plain := ansi.Strip(tu.pull.todo)

@@ -216,7 +216,7 @@ func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	plainCfg := &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
-		Workspace: cwd,
+		WorkDir:   cwd,
 		DataDir:   dataDir,
 		SkillDirs: []string{skillsDir},
 		OutputDir: filepath.Join(root, "output"),

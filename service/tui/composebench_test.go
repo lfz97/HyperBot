@@ -60,7 +60,7 @@ func buildSession() []api.Record {
 }
 
 func newBenchTUI() *TUI {
-	t := NewTui(&fakeView{records: buildSession()})
+	t := NewTUI(&fakeView{records: buildSession()})
 	t.width = 124
 	t.height = 40
 	return t

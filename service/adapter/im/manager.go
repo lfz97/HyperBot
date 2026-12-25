@@ -88,12 +88,12 @@ type turnTracker struct {
 }
 
 // Manager 管理监听模式下挂载的 IM 渠道、静态入站路由、动态会话回邮表、入站去重与兜底回复状态。
-// 锁序约束：allowRefreshMu -> mu；routes 自有独立锁序（persistMu -> routes.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、routes、网络发送、HTTP 下载或触盘 I/O。
+// 锁序约束：allowRefreshMu -> mu；replyBindings 自有独立锁序（persistMu -> replyBindings.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、replyBindings、网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
 	port            adapter.Port
 	channels        map[string]*boundChannel
 	router          *routeResolver
-	routes          *routeStore
+	replyBindings   *replyBindingStore
 	configPath      string
 	inboxDir        string
 	httpClient      *http.Client
@@ -196,8 +196,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		nowFn = time.Now
 	}
 
-	routes := newRouteStore(bindingsPath)
-	routes.Load(func(agentID string, conv ConversationKey) bool {
+	replyBindings := newReplyBindingStore(bindingsPath)
+	replyBindings.Load(func(agentID string, conv ConversationKey) bool {
 		bc := channels[conv.ChannelID]
 		return bc != nil && bc.supportsChatType(conv.ChatType) && router.Allows(agentID, conv)
 	})
@@ -211,7 +211,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		port:            opts.Port,
 		channels:        channels,
 		router:          router,
-		routes:          routes,
+		replyBindings:   replyBindings,
 		configPath:      configPath,
 		inboxDir:        inboxDir,
 		httpClient:      httpClient,

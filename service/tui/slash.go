@@ -33,7 +33,7 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true}
 	}},
 	{"/clear", "clear the screen", false, func(t *TUI, _ string) slashResult {
-		if t.engine.ClearRecords(t.currentTarget()) { // running 时历史未清，不可重置展开态
+		if t.client.ClearRecords(t.currentTarget()) { // running 时历史未清，不可重置展开态
 			t.resetExpand()
 		}
 		return slashResult{handled: true}
@@ -41,16 +41,16 @@ var slashRegistry = []slashCmd{
 	{"/resume", "resume a session (/resume all for every workspace)", true, func(t *TUI, args string) slashResult {
 		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"), false)}
 	}},
-	{"/agent", "switch or add an agent (/agent [id])", true, func(t *TUI, args string) slashResult {
+	{"/agent", "switch or add an agent (/agent [name|id])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openAgentPicker()
 			return slashResult{handled: true}
 		}
-		t.switchAgentByID(args)
+		t.switchAgent(args)
 		return slashResult{handled: true}
 	}},
 	{"/goal", "start a goal (usage: /goal <objective>)", true, func(t *TUI, args string) slashResult {
-		if err := t.engine.StartGoal(t.currentTarget(), args); err != nil {
+		if err := t.client.StartGoal(t.currentTarget(), args); err != nil {
 			// 已识别命令须返回 handled=true 并保留输入，防止命令原文被当成普通对话提交。
 			return slashResult{handled: true, keepInput: true}
 		}
@@ -76,12 +76,12 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true, cmd: t.bindIMChannelCmd(t.currentTarget().AgentID, args)}
 	}},
 	{"/reload", "reload current agent (/reload all for every agent)", true, func(t *TUI, args string) slashResult {
-		var targetID string
+		var agentID string
 		switch {
 		case args == "":
-			targetID = t.currentTarget().AgentID
+			agentID = t.currentTarget().AgentID
 		case strings.EqualFold(args, "all"):
-			targetID = ""
+			agentID = ""
 		default:
 			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeReloadUsage, nil)
 			return slashResult{handled: true, keepInput: true}
@@ -90,7 +90,7 @@ var slashRegistry = []slashCmd{
 			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyReload, nil)
 			return slashResult{handled: true}
 		}
-		return slashResult{handled: true, cmd: t.reloadCmd(targetID)}
+		return slashResult{handled: true, cmd: t.reloadCmd(agentID)}
 	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}

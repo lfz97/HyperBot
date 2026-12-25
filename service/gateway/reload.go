@@ -199,7 +199,7 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		opts := g.store.Options()
 		for _, id := range syncedIDs {
 			p := resolveAgentPaths(id, opts)
-			g.tools.SyncExisting(newGen, id, p.workspace, strings.TrimSpace(opts.OutputDir), cfg.ResolveAgentMCPs(id))
+			g.tools.SyncExisting(newGen, id, p.workDir, strings.TrimSpace(opts.OutputDir), cfg.ResolveAgentMCPs(id))
 		}
 	}
 	if dispatch != nil {
@@ -254,7 +254,7 @@ func (g *Gateway) Reload(agentID string) error {
 			g.setGlobalNotice(engine.Notice{
 				Kind:   engine.NoticeWarning,
 				Code:   api.NoticeCodeAgentUnknown,
-				Params: map[string]string{"id": agentID},
+				Params: map[string]string{api.NoticeParamAgentID: agentID},
 			})
 			return fmt.Errorf("agent %q not found", agentID)
 		}
@@ -290,7 +290,7 @@ func (g *Gateway) Reload(agentID string) error {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeSuccess,
 			Code:   api.NoticeCodeAgentReloaded,
-			Params: map[string]string{"id": agentID},
+			Params: map[string]string{api.NoticeParamAgentID: agentID},
 		})
 	} else {
 		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeSuccess, Code: api.NoticeCodeConfigReloaded})

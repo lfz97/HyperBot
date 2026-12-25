@@ -17,18 +17,18 @@ const (
 
 // bottom 渲染底部单行状态栏（左：spinner；右对齐：notice · 绿色高亮 Agent 名）。
 type bottom struct {
-	spinner *spinner
-	width   int
-	agent   string
-	notice  string
+	spinner    *spinner
+	width      int
+	agentLabel string
+	notice     string
 }
 
 func (b *bottom) SetWidth(w int) {
 	b.width = max(0, w)
 }
 
-func (b *bottom) SetAgent(label string) {
-	b.agent = compactLine(label)
+func (b *bottom) setAgentLabel(label string) {
+	b.agentLabel = compactLine(label)
 }
 
 func (b *bottom) SetNotice(notice string) {
@@ -73,7 +73,7 @@ func fitBottomNotice(notice string, avail int) string {
 
 func (b *bottom) View() string {
 	left := b.spinner.View()
-	badge := renderBottomAgentBadge(b.agent, b.width)
+	badge := renderBottomAgentBadge(b.agentLabel, b.width)
 	notice := b.notice
 	if b.width <= 0 {
 		switch {

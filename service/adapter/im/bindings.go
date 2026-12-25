@@ -35,10 +35,10 @@ type persistedBindingsFile struct {
 	Bindings []persistedBinding `json:"bindings"`
 }
 
-// routeStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
+// replyBindingStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
 // 并负责原子持久化到 state/im-reply-bindings.json（刻意不落盘 ReplyToMsgID）。
 // 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行磁盘 I/O 或调用 onRotate。
-type routeStore struct {
+type replyBindingStore struct {
 	persistPath string
 
 	persistMu sync.Mutex
@@ -48,15 +48,15 @@ type routeStore struct {
 	deliveryRoutes map[api.SessionKey]DeliveryRoute
 }
 
-func newRouteStore(persistPath string) *routeStore {
-	return &routeStore{
+func newReplyBindingStore(persistPath string) *replyBindingStore {
+	return &replyBindingStore{
 		persistPath:    strings.TrimSpace(persistPath),
 		activeSessions: make(map[ConversationKey]string),
 		deliveryRoutes: make(map[api.SessionKey]DeliveryRoute),
 	}
 }
 
-func (s *routeStore) Load(canRoute func(agentID string, conv ConversationKey) bool) {
+func (s *replyBindingStore) Load(canRoute func(agentID string, conv ConversationKey) bool) {
 	if s == nil || s.persistPath == "" {
 		return
 	}
@@ -119,7 +119,7 @@ func (s *routeStore) Load(canRoute func(agentID string, conv ConversationKey) bo
 	}
 }
 
-func (s *routeStore) ResolveOrCreate(agentID string, conv ConversationKey, replyToMsgID string, now time.Time) (api.SessionKey, DeliveryRoute, bool) {
+func (s *replyBindingStore) ResolveOrCreate(agentID string, conv ConversationKey, replyToMsgID string, now time.Time) (api.SessionKey, DeliveryRoute, bool) {
 	conv = conv.Normalize()
 	route := DeliveryRoute{
 		Conversation: conv,
@@ -155,7 +155,7 @@ func (s *routeStore) ResolveOrCreate(agentID string, conv ConversationKey, reply
 	return key, route, routeChanged
 }
 
-func (s *routeStore) LookupDelivery(key api.SessionKey) (DeliveryRoute, bool) {
+func (s *replyBindingStore) LookupDelivery(key api.SessionKey) (DeliveryRoute, bool) {
 	if s == nil {
 		return DeliveryRoute{}, false
 	}
@@ -166,7 +166,7 @@ func (s *routeStore) LookupDelivery(key api.SessionKey) (DeliveryRoute, bool) {
 	return route, ok
 }
 
-func (s *routeStore) HasDelivery(key api.SessionKey, canDeliver func(ConversationKey) bool) bool {
+func (s *replyBindingStore) HasDelivery(key api.SessionKey, canDeliver func(ConversationKey) bool) bool {
 	if s == nil {
 		return false
 	}
@@ -186,7 +186,7 @@ func (s *routeStore) HasDelivery(key api.SessionKey, canDeliver func(Conversatio
 	return true
 }
 
-func (s *routeStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate func(oldKey, newKey api.SessionKey) (int, error)) (api.SessionKey, int, error) {
+func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate func(oldKey, newKey api.SessionKey) (int, error)) (api.SessionKey, int, error) {
 	conv := route.Conversation.Normalize()
 	route.Conversation = conv
 
@@ -264,7 +264,7 @@ func (s *routeStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate
 	return newKey, migrated, nil
 }
 
-func (s *routeStore) Persist() error {
+func (s *replyBindingStore) Persist() error {
 	if s == nil || s.persistPath == "" {
 		return nil
 	}

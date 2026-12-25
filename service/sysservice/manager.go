@@ -233,7 +233,7 @@ func (m *serviceManager) uninstall(ctx context.Context, scope Scope) (Status, er
 	}
 
 	notInstalled := Status{
-		Backend:     platform,
+		Platform:    platform,
 		Scope:       scope,
 		ServiceName: displayServiceName(m.goos, platform),
 		UnitPath:    unitPath,
@@ -370,7 +370,7 @@ func (m *serviceManager) queryStatus(ctx context.Context, scope Scope) (Status, 
 
 func (m *serviceManager) queryHandleStatus(s service.Service, scope Scope, platform, unitPath string) (Status, error) {
 	st := Status{
-		Backend:     platform,
+		Platform:    platform,
 		Scope:       scope,
 		ServiceName: displayServiceName(m.goos, platform),
 		UnitPath:    unitPath,

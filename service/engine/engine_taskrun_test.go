@@ -219,7 +219,7 @@ func TestMainPromptGuidesWaitOnActiveFlight(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	e.runtime.outputDir = "/tmp/hyperbot-test/output"
 	e.runtime.buildSystemPrompt()
-	sysPrompt := e.runtime.systemPrompt
+	sysPrompt := e.runtime.mainSystemPrompt
 	if !strings.Contains(sysPrompt, "[IN-FLIGHT]") || !strings.Contains(sysPrompt, "wait_task_run") {
 		t.Fatal("runtime_protocol.md must guide waiting on active [IN-FLIGHT] runs")
 	}

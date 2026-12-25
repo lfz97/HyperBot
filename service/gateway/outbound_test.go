@@ -50,9 +50,9 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 	}
 
 	tl, _ := findTool(seenOpts["main"].HostTools, api.SendMessageToolName)
-	otherTool, ok := findTool(seenOpts["main"].HostTools, "gateway_list_agents")
+	otherTool, ok := findTool(seenOpts["main"].HostTools, GatewayListAgentsToolName)
 	if !ok {
-		t.Fatal("gateway_list_agents tool missing")
+		t.Fatal(GatewayListAgentsToolName + " tool missing")
 	}
 	filter := seenOpts["main"].ToolFilter
 	callable := tl.(tool.CallableTool)
@@ -88,7 +88,7 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 		t.Fatalf("unclaimed send_message wrote records: %+v, want 0", recs)
 	}
 
-	// 3. 适配器认领：ToolFilter 放行，调用返回 channel 与 message_id，发射 EventOutbound 且不写 RecOutbound。
+	// 3. 适配器认领：ToolFilter 放行，调用返回 channel_id 与 message_id，发射 EventOutbound 且不写 RecOutbound。
 	stream, unsub := gw.SubscribeStream("", 16)
 	defer unsub()
 
@@ -101,7 +101,7 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 			if ev.Outbound == nil || ev.Outbound.FilePath != absFile {
 				return api.OutboundResult{}, nil
 			}
-			return api.OutboundResult{Handled: true, Channel: "qq:1001", MessageID: "m-88"}, nil
+			return api.OutboundResult{Handled: true, ChannelID: "qq:1001", MessageID: "m-88"}, nil
 		},
 	})
 	if !filter(invCtx, tl) {
@@ -112,7 +112,7 @@ func TestSendMessageToolChannelAgnosticAndSessionSnapshot(t *testing.T) {
 		t.Fatalf("claimed send_message failed: %v", err)
 	}
 	resMap := resAny.(map[string]string)
-	if resMap["status"] != "sent" || resMap["channel"] != "qq:1001" || resMap["message_id"] != "m-88" {
+	if resMap["status"] != "sent" || resMap["channel_id"] != "qq:1001" || resMap["message_id"] != "m-88" {
 		t.Fatalf("claimed result = %+v", resMap)
 	}
 	select {

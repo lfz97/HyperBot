@@ -62,7 +62,7 @@ func (m *modelList) open(items []api.ModelPreset) {
 
 // openModelPicker 拉取最新模型预设列表并打开 /model 选择浮层。
 func (t *TUI) openModelPicker() {
-	t.modelList.open(t.engine.Models(t.currentTarget().AgentID))
+	t.modelList.open(t.client.Models(t.currentTarget().AgentID))
 }
 
 // handleKey 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑与 Esc 关闭。
@@ -90,7 +90,7 @@ func (m *modelList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		if m.isAddSelected() {
 			m.visible = false
 			m.errText = ""
-			t.cfgPage.openAdd(true)
+			t.modelPage.openAdd(true)
 			return t, nil
 		}
 		if sel, ok := m.selectedPreset(); ok {
@@ -101,14 +101,14 @@ func (m *modelList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		return t, nil
 	case "e", "E":
 		if sel, ok := m.selectedPreset(); ok {
-			fields, found := t.engine.ModelPresetFields(sel.Preset)
+			fields, found := t.client.ModelPresetFields(sel.Preset)
 			if !found {
 				m.errText = fmt.Sprintf("failed to load model preset %q", sel.Preset)
 				return t, nil
 			}
 			m.visible = false
 			m.errText = ""
-			t.cfgPage.openEdit(sel.Preset, fields, true)
+			t.modelPage.openEdit(sel.Preset, fields, true)
 		}
 		return t, nil
 	}

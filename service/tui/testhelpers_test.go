@@ -13,7 +13,7 @@ import (
 type fakeSaveModelCall struct {
 	agentID string
 	preset  string
-	vals    map[string]string
+	fields  map[string]string
 	isNew   bool
 }
 
@@ -190,11 +190,11 @@ func (f *fakeView) SwitchModel(agentID, preset string) error {
 	f.switchModelCalls = append(f.switchModelCalls, [2]string{agentID, preset})
 	return f.switchModelErr
 }
-func (f *fakeView) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+func (f *fakeView) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	f.saveModelCalls = append(f.saveModelCalls, fakeSaveModelCall{
 		agentID: agentID,
 		preset:  preset,
-		vals:    maps.Clone(vals),
+		fields:  maps.Clone(fields),
 		isNew:   isNew,
 	})
 	return f.saveModelErr
@@ -203,7 +203,7 @@ func (f *fakeView) SaveModelPreset(agentID, preset string, vals map[string]strin
 type fakeSaveIMCall struct {
 	agentID string
 	name    string
-	vals    map[string]string
+	fields  map[string]string
 	isNew   bool
 }
 
@@ -359,11 +359,11 @@ func (f *fakeView) UnbindIMChannel(agentID string) error {
 	f.unbindIMCalls = append(f.unbindIMCalls, agentID)
 	return f.unbindIMErr
 }
-func (f *fakeView) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error {
+func (f *fakeView) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
 	f.saveIMCalls = append(f.saveIMCalls, fakeSaveIMCall{
 		agentID: agentID,
 		name:    name,
-		vals:    maps.Clone(vals),
+		fields:  maps.Clone(fields),
 		isNew:   isNew,
 	})
 	return f.saveIMErr

@@ -85,36 +85,46 @@ func TestHostToolsNeverLeakCredentials(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
 
-	res, err := callHostTool(t, gw, "main", "gateway_list_agents", `{}`)
+	res, err := callHostTool(t, gw, "main", GatewayListAgentsToolName, `{}`)
 	if err != nil {
-		t.Fatalf("gateway_list_agents: %v", err)
+		t.Fatalf("%s: %v", GatewayListAgentsToolName, err)
 	}
 	raw, _ := json.Marshal(res)
 	if strings.Contains(string(raw), "sk-super-secret") || strings.Contains(string(raw), "super-secret") || strings.Contains(string(raw), "baseurl") {
-		t.Fatalf("gateway_list_agents leaked credentials or baseurl: %s", raw)
+		t.Fatalf("%s leaked credentials or baseurl: %s", GatewayListAgentsToolName, raw)
+	}
+	for _, want := range []string{`"model_preset"`, `"api_type"`, `"context_window"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("%s JSON missing %s: %s", GatewayListAgentsToolName, want, raw)
+		}
+	}
+	for _, forbid := range []string{`"apitype"`, `"contextwindow"`} {
+		if strings.Contains(string(raw), forbid) {
+			t.Fatalf("%s JSON leaked legacy flat key %s: %s", GatewayListAgentsToolName, forbid, raw)
+		}
 	}
 	list, ok := res.(listAgentsResult)
 	if !ok {
 		t.Fatalf("unexpected result type %T", res)
 	}
-	if len(list.Agents) != 2 || len(list.Models) != 1 {
+	if len(list.Agents) != 2 || len(list.Models) != 1 || list.Agents[0].ModelPreset != DefaultModelPreset {
 		t.Fatalf("unexpected summary: %+v", list)
 	}
 
-	mcpRes, err := callHostTool(t, gw, "main", "mcp_list", `{}`)
+	mcpRes, err := callHostTool(t, gw, "main", MCPListToolName, `{}`)
 	if err != nil {
-		t.Fatalf("mcp_list: %v", err)
+		t.Fatalf("%s: %v", MCPListToolName, err)
 	}
 	raw, _ = json.Marshal(mcpRes)
 	if strings.Contains(string(raw), "super-secret") {
-		t.Fatalf("mcp_list leaked header values: %s", raw)
+		t.Fatalf("%s leaked header values: %s", MCPListToolName, raw)
 	}
 	if !strings.Contains(string(raw), maskedSecret) {
-		t.Fatalf("mcp_list must mask header values: %s", raw)
+		t.Fatalf("%s must mask header values: %s", MCPListToolName, raw)
 	}
 	parsed := mcpRes.(mcpListResult)
 	if len(parsed.Servers) != 1 || parsed.Servers[0].ID != "rea" || !slices.Equal(parsed.Servers[0].UsedBy, []string{"ops"}) {
-		t.Fatalf("unexpected mcp_list result: %+v", parsed)
+		t.Fatalf("unexpected %s result: %+v", MCPListToolName, parsed)
 	}
 }
 
@@ -128,38 +138,49 @@ func TestAddAgentGuardrails(t *testing.T) {
 	}
 
 	for _, args := range []string{
-		`{"id":"../escape","model":"default"}`,
-		`{"id":"Bad ID","model":"default"}`,
-		`{"id":"ops","model":"default"}`,
-		`{"id":"reviewer","model":"no-such-preset"}`,
-		`{"id":"reviewer"}`,
+		`{"agent_id":"../escape","model_preset":"default"}`,
+		`{"agent_id":"Bad ID","model_preset":"default"}`,
+		`{"agent_id":"ops","model_preset":"default"}`,
+		`{"agent_id":"reviewer","model_preset":"no-such-preset"}`,
+		`{"agent_id":"reviewer"}`,
 	} {
-		if _, err := callHostTool(t, gw, "main", "gateway_add_agent", args); err == nil {
-			t.Errorf("gateway_add_agent(%s) must be rejected", args)
+		if _, err := callHostTool(t, gw, "main", GatewayAddAgentToolName, args); err == nil {
+			t.Errorf("%s(%s) must be rejected", GatewayAddAgentToolName, args)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(gw.store.Options().ConfigDir, DefaultAgentsFolder, "..", "escape")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(gw.store.Options().HomeDir, DefaultAgentsFolder, "..", "escape")); !os.IsNotExist(err) {
 		t.Errorf("invalid id must not create directories, stat err = %v", err)
 	}
 
-	res, err := callHostTool(t, gw, "main", "gateway_add_agent",
-		`{"id":"reviewer","name":"Go Reviewer","model":"default","mcps":["rea"],"soul":"Be strict.","rules":"Cite files.","worker":"Report findings cleanly."}`)
+	res, err := callHostTool(t, gw, "main", GatewayAddAgentToolName,
+		`{"agent_id":"reviewer","name":"Go Reviewer","model_preset":"default","mcps":["rea"],"soul":"Be strict.","rules":"Cite files.","worker":"Report findings cleanly."}`)
 	if err != nil {
-		t.Fatalf("gateway_add_agent: %v", err)
+		t.Fatalf("%s: %v", GatewayAddAgentToolName, err)
 	}
-	out := res.(map[string]string)
-	if out["status"] != "registered" || out["id"] != "reviewer" {
+	out, ok := res.(addAgentResult)
+	if !ok {
+		t.Fatalf("unexpected add result type %T", res)
+	}
+	if out.Status != "registered" || out.AgentID != "reviewer" || out.Name != "Go Reviewer" || out.ModelPreset != "default" || !slices.Equal(out.MCPs, []string{"rea"}) {
 		t.Fatalf("unexpected add result: %+v", out)
 	}
-	if _, hasAdmin := out["admin"]; hasAdmin {
-		t.Fatalf("add result must not expose admin field: %+v", out)
+	outJSON, _ := json.Marshal(out)
+	for _, want := range []string{`"status":"registered"`, `"agent_id":"reviewer"`, `"model_preset":"default"`, `"mcps":["rea"]`, `"data_dir"`} {
+		if !strings.Contains(string(outJSON), want) {
+			t.Fatalf("%s JSON missing %s: %s", GatewayAddAgentToolName, want, outJSON)
+		}
 	}
-	if _, hasWS := out["workspace"]; hasWS {
-		t.Fatalf("add result must not expose workspace field: %+v", out)
+	for _, forbid := range []string{`"admin"`, `"workspace"`, `"id":`, `"model":`} {
+		if strings.Contains(string(outJSON), forbid) {
+			t.Fatalf("%s JSON must not expose %s: %s", GatewayAddAgentToolName, forbid, outJSON)
+		}
 	}
 
-	dataDir := agentDir(gw.store.configDir(), "reviewer")
-	manifest, err := loadAgentManifest(agentManifestPath(gw.store.configDir(), "reviewer"))
+	dataDir := agentDataDir(gw.store.homeDir(), "reviewer")
+	if out.DataDir != dataDir {
+		t.Fatalf("out.DataDir = %q, want %q", out.DataDir, dataDir)
+	}
+	manifest, err := loadAgentManifest(agentManifestPath(gw.store.homeDir(), "reviewer"))
 	if err != nil || !slices.Equal(manifest.MCPs, []string{"rea"}) {
 		t.Fatalf("new agent manifest = (%+v, %v), want mcps=[rea]", manifest, err)
 	}
@@ -174,7 +195,7 @@ func TestAddAgentGuardrails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
-		t.Fatalf("gateway_add_agent must never modify gateway.json\nbefore: %s\nafter:  %s", gwBytesBefore, gwBytesAfter)
+		t.Fatalf("%s must never modify gateway.json\nbefore: %s\nafter:  %s", GatewayAddAgentToolName, gwBytesBefore, gwBytesAfter)
 	}
 	if !containsString(testAgentIDs(gw), "reviewer") {
 		t.Fatalf("reviewer must appear in AgentIDs immediately, got %v", testAgentIDs(gw))
@@ -191,11 +212,11 @@ func TestAddAgentGuardrails(t *testing.T) {
 	}
 
 	// 验证 invalid addAgent (如引用不存在的 MCP ID) 先校验失败，绝不留下孤儿 SOUL.md 目录
-	if _, err := callHostTool(t, gw, "main", "gateway_add_agent",
-		`{"id":"broken","model":"default","soul":"Should never persist.","mcps":["missing"]}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", GatewayAddAgentToolName,
+		`{"agent_id":"broken","model_preset":"default","soul":"Should never persist.","mcps":["missing"]}`); err == nil {
 		t.Fatal("add_agent with unknown mcp id must fail")
 	}
-	if _, err := os.Stat(agentDir(gw.store.configDir(), "broken")); !os.IsNotExist(err) {
+	if _, err := os.Stat(agentDataDir(gw.store.homeDir(), "broken")); !os.IsNotExist(err) {
 		t.Fatalf("failed add_agent must not leave orphan agent directory, stat err = %v", err)
 	}
 }
@@ -212,61 +233,61 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	mustEnsureAgent(t, gw, "ops")
 
 	// 不带 headers 的更新必须保留已存密钥并写入 mcp.json，绝不驱逐运行中实例（等待用户显式 /reload 生效）
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"rea","timeout":600}`); err != nil {
-		t.Fatalf("mcp_upsert: %v", err)
+		t.Fatalf("%s: %v", MCPUpsertToolName, err)
 	}
 	srv := gw.store.Snapshot().MCPs["rea"]
 	if srv.Headers["Authorization"] != "Bearer super-secret" || srv.Timeout != 600 || srv.Type != config.MCPTypeStreamableHTTP {
 		t.Fatalf("upsert lost stored headers, type, or timeout: %+v", srv)
 	}
 	if _, shOps := fakeStats(engines["ops"]); shOps != 0 {
-		t.Fatalf("mcp_upsert must not evict running ops before /reload, shutdowns = %d", shOps)
+		t.Fatalf("%s must not evict running ops before /reload, shutdowns = %d", MCPUpsertToolName, shOps)
 	}
 	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
 		t.Fatalf("MCP change must not touch running main: start=%d shutdown=%d", stMain, shMain)
 	}
 
 	// 脱敏占位符不得被当成真实密钥写回
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"rea","headers":{"Authorization":"***"}}`); err == nil {
 		t.Fatal("masked placeholder must be rejected")
 	}
 	// 新建缺 type / http 缺 endpoint / 非法 type 均拒绝
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"notype","endpoint":"http://127.0.0.1/mcp"}`); err == nil {
 		t.Fatal("new server without type must be rejected")
 	}
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"newone","type":"streamable_http"}`); err == nil {
 		t.Fatal("http server without endpoint must be rejected")
 	}
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"badtype","type":"grpc","endpoint":"http://127.0.0.1/mcp"}`); err == nil {
 		t.Fatal("invalid type must be rejected")
 	}
 
 	// 新增 stdin server 到 mcp.json
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"local","type":"stdin","command":"npx","args":["-y","server"]}`); err != nil {
 		t.Fatalf("stdin upsert: %v", err)
 	}
 	// rea 仍被 ops 引用时拒绝删除
-	if _, err := callHostTool(t, gw, "main", "mcp_remove", `{"id":"rea"}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", MCPRemoveToolName, `{"id":"rea"}`); err == nil {
 		t.Fatal("removing an MCP still referenced by ops must fail")
 	}
 	// 通过 gateway_update_agent 把 ops 改为绑定 local（同时解绑 rea）后，rea 才允许删除
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"agent_id":"ops","mcps":["local"]}`); err != nil {
-		t.Fatalf("gateway_update_agent mcps: %v", err)
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"agent_id":"ops","mcps":["local"]}`); err != nil {
+		t.Fatalf("%s mcps: %v", GatewayUpdateAgentToolName, err)
 	}
-	if _, err := callHostTool(t, gw, "main", "mcp_remove", `{"id":"rea"}`); err != nil {
-		t.Fatalf("mcp_remove after detach: %v", err)
+	if _, err := callHostTool(t, gw, "main", MCPRemoveToolName, `{"id":"rea"}`); err != nil {
+		t.Fatalf("%s after detach: %v", MCPRemoveToolName, err)
 	}
-	diskMCPs, err := loadMCPFile(gw.store.configDir())
+	diskMCPs, err := loadMCPFile(gw.store.homeDir())
 	if err != nil || len(diskMCPs) != 1 || diskMCPs["local"].Command != "npx" {
 		t.Fatalf("mcp.json mismatch: (%+v, %v)", diskMCPs, err)
 	}
-	diskOps, err := loadAgentManifest(agentManifestPath(gw.store.configDir(), "ops"))
+	diskOps, err := loadAgentManifest(agentManifestPath(gw.store.homeDir(), "ops"))
 	if err != nil || !slices.Equal(diskOps.MCPs, []string{"local"}) {
 		t.Fatalf("ops/agent.json mismatch: (%+v, %v)", diskOps, err)
 	}
@@ -275,10 +296,10 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
-		t.Fatalf("mcp_upsert/mcp_remove must never modify gateway.json")
+		t.Fatalf("%s/%s must never modify gateway.json", MCPUpsertToolName, MCPRemoveToolName)
 	}
 
-	if _, err := callHostTool(t, gw, "main", "mcp_remove", `{"id":"rea"}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", MCPRemoveToolName, `{"id":"rea"}`); err == nil {
 		t.Fatal("removing a missing server must fail")
 	}
 	// 显式 /reload ops 后旧实例关闭，再次使用时按最新 MCP 配置惰性重启
@@ -380,14 +401,14 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 		t.Fatalf("toolUpsertMCP mid-turn: %v", err)
 	}
 	if res["status"] != "saved" || !strings.Contains(res["note"], "/reload") {
-		t.Fatalf("unexpected mcp_upsert result = %+v", res)
+		t.Fatalf("unexpected %s result = %+v", MCPUpsertToolName, res)
 	}
 	mcps := []string{"docs"}
 	if _, err := gw.newHostToolset().updateAgent(testAgentID, updateAgentRequest{MCPs: &mcps}); err != nil {
 		t.Fatalf("updateAgent attach mcp mid-turn: %v", err)
 	}
 	if _, sh := fakeStats(oldEng); sh != 0 {
-		t.Fatal("mid-turn mcp_upsert must not shut down running oldEng")
+		t.Fatalf("mid-turn %s must not shut down running oldEng", MCPUpsertToolName)
 	}
 	if st, _ := fakeStats(newEng); st != 0 {
 		t.Fatalf("new engine must not start before /reload, got %d", st)
@@ -396,7 +417,7 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 	activeMid := gw.activeEngineLocked(testAgentID)
 	gw.mu.Unlock()
 	if activeMid != oldEng {
-		t.Fatal("mid-turn mcp_upsert must keep oldEng active")
+		t.Fatalf("mid-turn %s must keep oldEng active", MCPUpsertToolName)
 	}
 
 	// 3. 轮次结束空闲后执行 /reload：立即关闭 oldEng，下次使用按最新 MCP 配置借用工具启动 newEng
@@ -430,7 +451,7 @@ func TestReloadTargetAgentIsolatesPeers(t *testing.T) {
 	if stMain, shMain := fakeStats(engines["main"]); stMain != 1 || shMain != 0 {
 		t.Fatalf("targeted reload on ops must leave main running untouched: start=%d shutdown=%d", stMain, shMain)
 	}
-	if n := readNotice(t, newTestView(gw, "s-iso")); n.Kind != engine.NoticeSuccess || n.Code != "agent_reloaded" || n.Params["id"] != "ops" {
+	if n := readNotice(t, newTestView(gw, "s-iso")); n.Kind != engine.NoticeSuccess || n.Code != "agent_reloaded" || n.Params[api.NoticeParamAgentID] != "ops" {
 		t.Fatalf("notice after Reload(ops) = %+v, want success agent_reloaded(ops)", n)
 	}
 }
@@ -454,9 +475,9 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := callHostTool(t, gw, "main", "gateway_add_agent",
-		`{"id":"analyst","model":"fresh"}`); err != nil {
-		t.Fatalf("gateway_add_agent with freshly written preset: %v", err)
+	if _, err := callHostTool(t, gw, "main", GatewayAddAgentToolName,
+		`{"agent_id":"analyst","model_preset":"fresh"}`); err != nil {
+		t.Fatalf("%s with freshly written preset: %v", GatewayAddAgentToolName, err)
 	}
 	if !containsString(testAgentIDs(gw), "analyst") || engines["analyst"] != nil {
 		t.Fatalf("analyst must be registered lazily before first use: ids=%v started=%v", testAgentIDs(gw), engines["analyst"] != nil)
@@ -467,11 +488,11 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	}
 
 	// mcp_upsert 用 *string/*int 支持显式清空 description 与重置 timeout=0
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"rea","description":"temp","timeout":120}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := callHostTool(t, gw, "main", "mcp_upsert",
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"rea","description":"","timeout":0}`); err != nil {
 		t.Fatal(err)
 	}
@@ -504,33 +525,44 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 	}
 
 	// 空更新与非法参数均应被拒绝。
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{}`); err == nil {
-		t.Fatal("expected error when none of name, model, or mcps is provided")
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{}`); err == nil {
+		t.Fatal("expected error when none of name, model_preset, or mcps is provided")
 	}
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"model":"   "}`); err == nil {
-		t.Fatal("expected error when model is empty")
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"model_preset":"   "}`); err == nil {
+		t.Fatal("expected error when model_preset is empty")
 	}
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"model":"nonexistent"}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"model_preset":"nonexistent"}`); err == nil {
 		t.Fatal("expected error for unknown model preset")
 	}
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"mcps":["nonexistent"]}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"mcps":["nonexistent"]}`); err == nil {
 		t.Fatal("expected error for unknown mcp id")
 	}
-	if _, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"agent_id":"ghost","name":"Ghost"}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"agent_id":"ghost","name":"Ghost"}`); err == nil {
 		t.Fatal("expected error for unknown agent")
 	}
 
 	// 省略 mcps 时必须保留现有 MCP 引用，且不碰 gateway.json。
-	resAny, err := callHostTool(t, gw, "main", "gateway_update_agent", `{"agent_id":"ops","name":"SRE Bot","model":"fast"}`)
+	resAny, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"agent_id":"ops","name":"SRE Bot","model_preset":"fast"}`)
 	if err != nil {
-		t.Fatalf("gateway_update_agent: %v", err)
+		t.Fatalf("%s: %v", GatewayUpdateAgentToolName, err)
 	}
-	res, ok := resAny.(map[string]string)
-	if !ok || res["status"] != "updated" || res["agent"] != "ops" || res["name"] != "SRE Bot" || res["model"] != "fast" {
+	res, ok := resAny.(updateAgentResult)
+	if !ok || res.Status != "updated" || res.AgentID != "ops" || res.Name != "SRE Bot" || res.ModelPreset != "fast" || !slices.Equal(res.MCPs, []string{"rea"}) {
 		t.Fatalf("unexpected update result: %+v", resAny)
 	}
-	if !strings.Contains(res["note"], "/reload") {
+	if !strings.Contains(res.Note, "/reload") {
 		t.Fatalf("expected /reload guidance in note: %+v", res)
+	}
+	resJSON, _ := json.Marshal(res)
+	for _, want := range []string{`"status":"updated"`, `"agent_id":"ops"`, `"model_preset":"fast"`, `"mcps":["rea"]`} {
+		if !strings.Contains(string(resJSON), want) {
+			t.Fatalf("%s JSON missing %s: %s", GatewayUpdateAgentToolName, want, resJSON)
+		}
+	}
+	for _, forbid := range []string{`"agent":`, `"model":`} {
+		if strings.Contains(string(resJSON), forbid) {
+			t.Fatalf("%s JSON leaked legacy key %s: %s", GatewayUpdateAgentToolName, forbid, resJSON)
+		}
 	}
 
 	ag := gw.store.Snapshot().Agents["ops"]
@@ -539,12 +571,12 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 	}
 
 	// 传空串 name 重置为默认 agent ID，传 mcps: [] 解绑全部 MCP。
-	resResetAny, err := callHostTool(t, gw, "ops", "gateway_update_agent", `{"name":"","mcps":[]}`)
+	resResetAny, err := callHostTool(t, gw, "ops", GatewayUpdateAgentToolName, `{"name":"","mcps":[]}`)
 	if err != nil {
-		t.Fatalf("gateway_update_agent reset name and mcps: %v", err)
+		t.Fatalf("%s reset name and mcps: %v", GatewayUpdateAgentToolName, err)
 	}
-	resReset := resResetAny.(map[string]string)
-	if resReset["name"] != "ops" || resReset["model"] != "fast" || resReset["mcps"] != "" {
+	resReset := resResetAny.(updateAgentResult)
+	if resReset.AgentID != "ops" || resReset.Name != "ops" || resReset.ModelPreset != "fast" || len(resReset.MCPs) != 0 {
 		t.Fatalf("unexpected reset result: %+v", resReset)
 	}
 	if ag = gw.store.Snapshot().Agents["ops"]; len(ag.MCPs) != 0 {
@@ -556,7 +588,7 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(afterGatewayJSON) != string(beforeGatewayJSON) {
-		t.Fatal("gateway_update_agent must never modify gateway.json")
+		t.Fatalf("%s must never modify gateway.json", GatewayUpdateAgentToolName)
 	}
 }
 
@@ -566,12 +598,12 @@ func TestHostToolListIMChannelsReadOnly(t *testing.T) {
 
 	// 未注入 IMChannelLister 时，不应注册 gateway_list_im_channels 工具。
 	for _, tl := range gw.hostTools("main") {
-		if tl.Declaration().Name == "gateway_list_im_channels" {
-			t.Fatal("gateway_list_im_channels should not be registered when IMChannelLister is nil")
+		if tl.Declaration().Name == GatewayListIMChannelsToolName {
+			t.Fatalf("%s should not be registered when IMChannelLister is nil", GatewayListIMChannelsToolName)
 		}
 	}
 
-	// 注入只读 IM 列表后，按调用方/目标 Agent 正确标注 Current 且不含敏感凭据。
+	// 注入只读 IM 列表后，按调用方/目标 Agent 正确标注 BoundToThisAgent 且使用纯 snake_case DTO 不含敏感凭据。
 	gw.SetIMChannelLister(func(agentID string) []api.IMChannelSummary {
 		return []api.IMChannelSummary{
 			{
@@ -589,34 +621,47 @@ func TestHostToolListIMChannelsReadOnly(t *testing.T) {
 				Enabled:         false,
 				Account:         "88990011",
 				AllowUsersCount: 1,
+				AllowAll:        true,
 				BoundAgent:      "ops",
 				Current:         agentID == "ops",
 			},
 		}
 	})
 
-	resAny, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{}`)
+	resAny, err := callHostTool(t, gw, "main", GatewayListIMChannelsToolName, `{}`)
 	if err != nil {
-		t.Fatalf("gateway_list_im_channels(default): %v", err)
+		t.Fatalf("%s(default): %v", GatewayListIMChannelsToolName, err)
 	}
 	res, ok := resAny.(listIMChannelsResult)
 	if !ok || res.AgentID != "main" || len(res.Channels) != 2 {
 		t.Fatalf("unexpected result: %+v", resAny)
 	}
-	if !res.Channels[0].Current || res.Channels[1].Current {
-		t.Fatalf("unexpected Current flags for main: %+v", res.Channels)
+	if !res.Channels[0].BoundToThisAgent || res.Channels[1].BoundToThisAgent ||
+		res.Channels[0].AccountID != "102098412" || res.Channels[0].BoundAgentID != "main" || !res.Channels[1].AllowAll {
+		t.Fatalf("unexpected channel flags for main: %+v", res.Channels)
+	}
+	resJSON, _ := json.Marshal(res)
+	for _, want := range []string{`"account_id"`, `"allow_users_count"`, `"allow_all"`, `"bound_agent_id"`, `"bound_to_this_agent"`} {
+		if !strings.Contains(string(resJSON), want) {
+			t.Fatalf("%s JSON missing %s: %s", GatewayListIMChannelsToolName, want, resJSON)
+		}
+	}
+	for _, forbid := range []string{`"allowUsersCount"`, `"allowAll"`, `"boundAgent"`, `"current"`, `"account":`} {
+		if strings.Contains(string(resJSON), forbid) {
+			t.Fatalf("%s JSON leaked camelCase key %s: %s", GatewayListIMChannelsToolName, forbid, resJSON)
+		}
 	}
 
-	resOpsAny, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{"agent_id":"ops"}`)
+	resOpsAny, err := callHostTool(t, gw, "main", GatewayListIMChannelsToolName, `{"agent_id":"ops"}`)
 	if err != nil {
-		t.Fatalf("gateway_list_im_channels(ops): %v", err)
+		t.Fatalf("%s(ops): %v", GatewayListIMChannelsToolName, err)
 	}
 	resOps := resOpsAny.(listIMChannelsResult)
-	if resOps.AgentID != "ops" || resOps.Channels[0].Current || !resOps.Channels[1].Current {
-		t.Fatalf("unexpected Current flags for ops: %+v", resOps)
+	if resOps.AgentID != "ops" || resOps.Channels[0].BoundToThisAgent || !resOps.Channels[1].BoundToThisAgent {
+		t.Fatalf("unexpected BoundToThisAgent flags for ops: %+v", resOps)
 	}
 
-	if _, err := callHostTool(t, gw, "main", "gateway_list_im_channels", `{"agent_id":"missing"}`); err == nil {
+	if _, err := callHostTool(t, gw, "main", GatewayListIMChannelsToolName, `{"agent_id":"missing"}`); err == nil {
 		t.Fatal("expected error for unknown agent_id")
 	}
 }

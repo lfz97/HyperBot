@@ -48,7 +48,7 @@ func WithUserID(userID string) ClientOption {
 func WithSSELivenessTimeout(d time.Duration) ClientOption {
 	return func(c *RemoteClient) {
 		if d > 0 {
-			c.sseReadTimeout = d
+			c.sseLivenessTimeout = d
 		}
 	}
 }
@@ -57,12 +57,12 @@ func WithSSELivenessTimeout(d time.Duration) ClientOption {
 // TUI 30ms 高频轮询的房间只读方法全部命中内存镜像缓存；SSE 流按 userID 过滤并按单调 Seq 实时推送增量事件，
 // 断线重连、心跳超时或收到服务端缓冲溢出触发的 EventResync 时自动标记重水合，消除丢包与旧快照回写竞态。
 type RemoteClient struct {
-	baseURL        string
-	token          string
-	userID         string
-	sseReadTimeout time.Duration
-	httpClient     *http.Client
-	streamClient   *http.Client
+	baseURL            string
+	token              string
+	userID             string
+	sseLivenessTimeout time.Duration
+	httpClient         *http.Client
+	streamClient       *http.Client
 
 	mu             sync.Mutex
 	rooms          map[api.SessionKey]*cachedRoom
@@ -379,11 +379,11 @@ func (c *RemoteClient) SwitchModel(agentID, preset string) error {
 	return err
 }
 
-func (c *RemoteClient) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+func (c *RemoteClient) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	err := c.doJSON(http.MethodPost, "/v1/models/save", savePresetRequest{
 		AgentID: agentID,
 		Preset:  preset,
-		Vals:    vals,
+		Fields:  fields,
 		IsNew:   isNew,
 	}, nil)
 	c.invalidateBootstrap()
@@ -433,11 +433,11 @@ func (c *RemoteClient) UnbindIMChannel(agentID string) error {
 	return err
 }
 
-func (c *RemoteClient) SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error {
-	err := c.doJSON(http.MethodPost, "/v1/im/save", saveNamedValsRequest{
+func (c *RemoteClient) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
+	err := c.doJSON(http.MethodPost, "/v1/im/save", saveIMChannelRequest{
 		AgentID: agentID,
 		Name:    name,
-		Vals:    vals,
+		Fields:  fields,
 		IsNew:   isNew,
 	}, nil)
 	c.invalidateBootstrap()
@@ -446,7 +446,7 @@ func (c *RemoteClient) SaveIMChannel(agentID, name string, vals map[string]strin
 }
 
 func (c *RemoteClient) DeleteIMChannel(name string) error {
-	err := c.doJSON(http.MethodPost, "/v1/im/delete", nameRequest{Name: name}, nil)
+	err := c.doJSON(http.MethodPost, "/v1/im/delete", deleteIMChannelRequest{Name: name}, nil)
 	c.invalidateBootstrap()
 	c.refreshGlobalNotice()
 	return err
@@ -461,7 +461,7 @@ func (c *RemoteClient) Reload(agentID string) error {
 
 func (c *RemoteClient) CreateAgent(name string) (string, error) {
 	var resp createAgentResponse
-	if err := c.doJSON(http.MethodPost, "/v1/agents", nameRequest{Name: name}, &resp); err != nil {
+	if err := c.doJSON(http.MethodPost, "/v1/agents", createAgentRequest{Name: name}, &resp); err != nil {
 		c.refreshGlobalNotice()
 		return "", err
 	}

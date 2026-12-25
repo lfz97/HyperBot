@@ -309,7 +309,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 				sStatus = j.LastStatus
 			}
 		}
-		if sStatus == "silent" {
+		if sStatus == ScheduleStatusSilent {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -344,10 +344,10 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 	for _, j := range mgr.List("main") {
 		statusByID[j.ID] = j
 	}
-	if statusByID[silentJob.ID].LastStatus != "silent" || statusByID[silentJob.ID].Enabled {
+	if statusByID[silentJob.ID].LastStatus != ScheduleStatusSilent || statusByID[silentJob.ID].Enabled {
 		t.Fatalf("silentJob final = %+v", statusByID[silentJob.ID])
 	}
-	if statusByID[outputJob.ID].LastStatus != "submitted" || statusByID[errJob.ID].LastStatus != "submitted" {
+	if statusByID[outputJob.ID].LastStatus != ScheduleStatusSubmitted || statusByID[errJob.ID].LastStatus != ScheduleStatusSubmitted {
 		t.Fatalf("output/err final = %+v / %+v", statusByID[outputJob.ID], statusByID[errJob.ID])
 	}
 
@@ -367,8 +367,8 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 	coolJob.LastTriggeredAt = &recent
 	mgr.executeJob(context.Background(), coolJob)
 	for _, j := range mgr.List("main") {
-		if j.ID == coolJob.ID && j.LastStatus != "skipped_cooldown" {
-			t.Fatalf("coolJob LastStatus = %q, want skipped_cooldown", j.LastStatus)
+		if j.ID == coolJob.ID && j.LastStatus != ScheduleStatusSkippedCooldown {
+			t.Fatalf("coolJob LastStatus = %q, want %s", j.LastStatus, ScheduleStatusSkippedCooldown)
 		}
 	}
 	if port.count() != 2 {
@@ -452,7 +452,7 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	for _, j := range mgr.List("main") {
 		byID[j.ID] = j
 	}
-	if byID["old"].Enabled || byID["old"].LastStatus != "expired" {
+	if byID["old"].Enabled || byID["old"].LastStatus != ScheduleStatusExpired {
 		t.Fatalf("old job = %+v, want disabled expired", byID["old"])
 	}
 	if byID["daily"].NextRunAt == nil || !byID["daily"].NextRunAt.After(now) {

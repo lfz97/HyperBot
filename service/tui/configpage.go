@@ -4,48 +4,37 @@ import (
 	"strings"
 
 	"HyperBot/service/api"
-	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
 
 const (
-	configBoxWidth     = 84
-	configBoxHeight    = 26
-	configMinTextW     = 30
-	configTitleAdd     = "Add Model"
-	configHintAdd      = "←/→ toggle · tab/↑/↓ switch · enter save & switch · esc back"
-	configHintAddClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
-	configHintEdit     = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
-	configHintEditClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
-	configAdvancedHint = "advanced (auth_header/langfuse/mcp): gateway.json & agents/<id>/agent.json"
+	modelPageBoxWidth      = 84
+	modelPageBoxHeight     = 26
+	modelPageMinTextW      = 30
+	modelPageTitleAdd      = "Add Model"
+	modelPageHintAdd       = "←/→ toggle · tab/↑/↓ switch · enter save & switch · esc back"
+	modelPageHintAddClose  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
+	modelPageHintEdit      = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
+	modelPageHintEditClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
+	modelPageAdvancedHint  = "advanced (auth_header/langfuse/mcp): gateway.json & agents/<id>/agent.json"
 
-	configLabelW    = 15
-	configFieldW    = 2
-	configValueW    = 54
-	configCharLimit = 512
+	modelPageLabelW = 15
+	modelPageValueW = 54
 )
 
-type configPageMode int
+type modelPageMode int
 
 const (
-	configModeAdd configPageMode = iota
-	configModeEdit
+	modelPageModeAdd modelPageMode = iota
+	modelPageModeEdit
 )
 
-type configFieldSpec struct {
-	key         string
-	label       string
-	placeholder string
-	choices     []string
-	appendPaste bool
-}
+var modelPresetFieldSpec = modalFormFieldSpec{api.ModelFieldPreset, "Preset", "e.g. claude", nil, false}
 
-var presetFieldSpec = configFieldSpec{api.ModelFieldPreset, "Preset", "e.g. claude", nil, false}
-
-// configFieldSpecs 定义模型核心配置表单字段及 Tab 焦点顺序。
-var configFieldSpecs = []configFieldSpec{
+// modelPageFieldSpecs 定义模型核心配置表单字段及 Tab 焦点顺序。
+var modelPageFieldSpecs = []modalFormFieldSpec{
 	{api.ModelFieldModel, "Model", "deepseek-reasoner", nil, false},
 	{api.ModelFieldBaseURL, "Base URL", "https://api.deepseek.com", nil, false},
 	{api.ModelFieldAPIKey, "API Key", "sk-...", nil, false},
@@ -55,83 +44,45 @@ var configFieldSpecs = []configFieldSpec{
 	{api.ModelFieldVision, "Vision", "", []string{"false", "true"}, false},
 }
 
-// configField 表示单个配置项（文本输入或二选一）。
-type configField struct {
-	key         string
-	label       string
-	placeholder string
-	input       textinput.Model
-	choices     []string
-	choiceIdx   int
-	appendPaste bool
-}
-
-func newConfigField(spec configFieldSpec) *configField {
-	f := &configField{
-		key:         spec.key,
-		label:       spec.label,
-		placeholder: spec.placeholder,
-		choices:     spec.choices,
-		appendPaste: spec.appendPaste,
-	}
-	if !f.isChoice() {
-		f.input = newModalTextInput(configCharLimit)
-	}
-	return f
-}
-
-func buildConfigFields(includePreset bool) []*configField {
-	n := len(configFieldSpecs)
+func buildModelPageFields(includePreset bool) []*modalFormField {
+	n := len(modelPageFieldSpecs)
 	if includePreset {
 		n++
 	}
-	fields := make([]*configField, 0, n)
+	fields := make([]*modalFormField, 0, n)
 	if includePreset {
-		fields = append(fields, newConfigField(presetFieldSpec))
+		fields = append(fields, newModalFormField(modelPresetFieldSpec))
 	}
-	for _, spec := range configFieldSpecs {
-		fields = append(fields, newConfigField(spec))
+	for _, spec := range modelPageFieldSpecs {
+		fields = append(fields, newModalFormField(spec))
 	}
 	return fields
 }
 
-func (f *configField) isChoice() bool { return len(f.choices) > 0 }
-
-func (f *configField) moveChoice(delta int) {
-	f.choiceIdx = (f.choiceIdx + delta + len(f.choices)) % len(f.choices)
-}
-
-func (f *configField) value() string {
-	if f.isChoice() {
-		return f.choices[f.choiceIdx]
-	}
-	return f.input.Value()
-}
-
-// configPage 维护模型配置表单页状态与渲染（首次无模型引导与 /model 新增/编辑浮层共用）。
-type configPage struct {
-	fields         []*configField
+// modelPage 维护模型配置表单页状态与渲染（首次无模型引导与 /model 新增/编辑浮层共用）。
+type modelPage struct {
+	fields         []*modalFormField
 	focus          int
 	errText        string
 	visible        bool
 	busy           bool // 提交中：引擎装配/保存期间忽略按键
-	mode           configPageMode
-	preset         string // configModeEdit 正在编辑的预设名
+	mode           modelPageMode
+	preset         string // modelPageModeEdit 正在编辑的预设名
 	returnToModels bool   // true=按 Esc 退回 /model 选择浮层
 	vp             viewport.Model
 }
 
-// newConfigPage 创建默认隐藏的常驻模型配置页。
-func newConfigPage() *configPage {
-	return &configPage{
-		fields:  buildConfigFields(false),
+// newModelPage 创建默认隐藏的常驻模型配置页。
+func newModelPage() *modelPage {
+	return &modelPage{
+		fields:  buildModelPageFields(false),
 		visible: false,
-		vp:      NewPrettyViewport(0, 1),
+		vp:      newViewport(0, 1),
 	}
 }
 
-func (p *configPage) loadFields(includePreset bool, prefill map[string]string) {
-	p.fields = buildConfigFields(includePreset)
+func (p *modelPage) loadFields(includePreset bool, prefill map[string]string) {
+	p.fields = buildModelPageFields(includePreset)
 	p.errText = ""
 	p.busy = false
 	p.focus = 0
@@ -156,13 +107,13 @@ func (p *configPage) loadFields(includePreset bool, prefill map[string]string) {
 }
 
 // openAdd 以新增模型预设模式打开表单（8 字段，顶部包含 Preset 别名，保存后自动切换）。
-func (p *configPage) openAdd(returnToModels bool) {
+func (p *modelPage) openAdd(returnToModels bool) {
 	p.openAddWithPreset("", returnToModels)
 }
 
 // openAddWithPreset 以新增模型预设模式打开表单，可选预填 Preset 别名（如首启默认 "default"）。
-func (p *configPage) openAddWithPreset(defaultPreset string, returnToModels bool) {
-	p.mode = configModeAdd
+func (p *modelPage) openAddWithPreset(defaultPreset string, returnToModels bool) {
+	p.mode = modelPageModeAdd
 	p.preset = ""
 	p.returnToModels = returnToModels
 	prefill := map[string]string{
@@ -178,20 +129,20 @@ func (p *configPage) openAddWithPreset(defaultPreset string, returnToModels bool
 }
 
 // openEdit 以编辑已有模型预设模式打开表单（7 字段，标题展示预设名）。
-func (p *configPage) openEdit(preset string, prefill map[string]string, returnToModels bool) {
-	p.mode = configModeEdit
+func (p *modelPage) openEdit(preset string, prefill map[string]string, returnToModels bool) {
+	p.mode = modelPageModeEdit
 	p.preset = strings.TrimSpace(preset)
 	p.returnToModels = returnToModels
 	p.loadFields(false, prefill)
 	p.visible = true
 }
 
-func (p *configPage) isVisible() bool { return p.visible }
+func (p *modelPage) isVisible() bool { return p.visible }
 
-func (p *configPage) boxSize() (int, int) { return configBoxWidth, configBoxHeight }
+func (p *modelPage) boxSize() (int, int) { return modelPageBoxWidth, modelPageBoxHeight }
 
 // moveFocus 切换配置页焦点（刻意丢弃 Focus 返回的闪烁 cmd 以隐藏光标）。
-func (p *configPage) moveFocus(delta int) {
+func (p *modelPage) moveFocus(delta int) {
 	if old := p.fields[p.focus]; !old.isChoice() {
 		old.input.Blur()
 	}
@@ -202,47 +153,40 @@ func (p *configPage) moveFocus(delta int) {
 }
 
 // values 收集所有字段当前原始值映射。
-func (p *configPage) values() map[string]string {
-	vals := make(map[string]string, len(p.fields))
+func (p *modelPage) values() map[string]string {
+	fields := make(map[string]string, len(p.fields))
 	for _, f := range p.fields {
-		vals[f.key] = f.value()
+		fields[f.key] = f.value()
 	}
-	return vals
+	return fields
 }
 
-func (p *configPage) titleAndHint() (string, string) {
+func (p *modelPage) titleAndHint() (string, string) {
 	switch p.mode {
-	case configModeEdit:
+	case modelPageModeEdit:
 		title := "Edit Model"
 		if p.preset != "" {
 			title = "Edit Model · " + p.preset
 		}
 		if p.returnToModels {
-			return title, configHintEdit
+			return title, modelPageHintEdit
 		}
-		return title, configHintEditClose
+		return title, modelPageHintEditClose
 	default:
 		if p.returnToModels {
-			return configTitleAdd, configHintAdd
+			return modelPageTitleAdd, modelPageHintAdd
 		}
-		return configTitleAdd, configHintAddClose
+		return modelPageTitleAdd, modelPageHintAddClose
 	}
 }
 
-func (p *configPage) valueWidth(termWidth, termHeight int) int {
-	if termWidth <= 0 {
-		termWidth = configBoxWidth
-	}
-	if termHeight <= 0 {
-		termHeight = configBoxHeight
-	}
-	textW, _ := modalTextBounds(configBoxWidth, configBoxHeight, configMinTextW, termWidth, termHeight)
-	return max(min(configValueW, textW-configFieldW-configLabelW-1), 10)
+func (p *modelPage) valueWidth(termWidth, termHeight int) int {
+	return modalFormValueWidth(modelPageBoxWidth, modelPageBoxHeight, modelPageMinTextW, modelPageLabelW, modelPageValueW, termWidth, termHeight)
 }
 
 // View 渲染水平居中的配置表单内容；终端过矮时经 viewport 垂直滚动以保证焦点字段可见。
-func (p *configPage) View(termWidth, termHeight int) string {
-	textW, textH := modalTextBounds(configBoxWidth, configBoxHeight, configMinTextW, termWidth, termHeight)
+func (p *modelPage) View(termWidth, termHeight int) string {
+	textW, textH := modalTextBounds(modelPageBoxWidth, modelPageBoxHeight, modelPageMinTextW, termWidth, termHeight)
 	valueW := p.valueWidth(termWidth, termHeight)
 
 	title, hint := p.titleAndHint()
@@ -257,11 +201,11 @@ func (p *configPage) View(termWidth, termHeight int) string {
 		if i == p.focus {
 			focusLine = len(lines)
 		}
-		label := padRightW(f.label, configLabelW)
+		label := padRightW(f.label, modelPageLabelW)
 		if i == p.focus {
 			label = lipgloss.NewStyle().Foreground(cPrimary).Bold(true).Render("▶ " + label)
 		} else {
-			label = lipgloss.NewStyle().Foreground(cFgMuted).Render(strings.Repeat(" ", configFieldW) + label)
+			label = lipgloss.NewStyle().Foreground(cFgMuted).Render(strings.Repeat(" ", modalRowPrefixW) + label)
 		}
 		lines = append(lines, label+" "+f.viewValue(i == p.focus, valueW))
 	}
@@ -273,7 +217,7 @@ func (p *configPage) View(termWidth, termHeight int) string {
 	}
 	lines = append(lines, "",
 		lipgloss.NewStyle().Foreground(cFgMuted).Render(hint),
-		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(configAdvancedHint),
+		lipgloss.NewStyle().Foreground(cFgMostSubtle).Render(modelPageAdvancedHint),
 	)
 
 	if len(lines) > textH {
@@ -286,29 +230,8 @@ func (p *configPage) View(termWidth, termHeight int) string {
 	return centerModalLines(lines, textW)
 }
 
-// viewValue 按真实宽度渲染字段值（文本输入框保留 1 列虚拟光标，支持长文本横滚）。
-func (f *configField) viewValue(focused bool, valueW int) string {
-	if f.isChoice() {
-		parts := make([]string, 0, len(f.choices))
-		for i, c := range f.choices {
-			if i == f.choiceIdx {
-				style := lipgloss.NewStyle().Foreground(cSuccess)
-				if focused {
-					style = style.Bold(true)
-				}
-				parts = append(parts, style.Render("● "+c))
-			} else {
-				parts = append(parts, lipgloss.NewStyle().Foreground(cFgMuted).Render("○ "+c))
-			}
-		}
-		return strings.Join(parts, "   ")
-	}
-
-	return renderModalTextValue(&f.input, f.placeholder, focused, valueW)
-}
-
 // handleKey 模态接管配置页的焦点切换、字段编辑与保存提交。
-func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (p *modelPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := m.String()
 
 	if p.busy {
@@ -325,7 +248,7 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		p.returnToModels = false
 		if returnBack {
 			t.openModelPicker()
-		} else if !t.engine.Bootstrap().HasModels {
+		} else if !t.client.Bootstrap().HasModels {
 			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeNoModelConfigured, nil)
 		}
 		return t, nil
@@ -338,11 +261,11 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		p.busy = true
 		p.errText = ""
-		vals := p.values()
-		if p.mode == configModeEdit {
-			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, p.preset, vals, false)
+		fields := p.values()
+		if p.mode == modelPageModeEdit {
+			return t, t.saveModelPresetCmd(t.currentTarget().AgentID, p.preset, fields, false)
 		}
-		return t, t.saveModelPresetCmd(t.currentTarget().AgentID, vals[api.ModelFieldPreset], vals, true)
+		return t, t.saveModelPresetCmd(t.currentTarget().AgentID, fields[api.ModelFieldPreset], fields, true)
 	default:
 		f := p.fields[p.focus]
 		if f.isChoice() {
@@ -362,7 +285,7 @@ func (p *configPage) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // handlePaste 在非提交态且焦点位于文本字段时清空预填值并粘贴覆盖。
-func (p *configPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
+func (p *modelPage) handlePaste(t *TUI, m tea.PasteMsg) (tea.Model, tea.Cmd) {
 	if p.busy {
 		return t, nil
 	}

@@ -45,8 +45,8 @@ func TestDispatchSlashIMAndPopupCompletion(t *testing.T) {
 
 func TestIMListPoolCRUDFlows(t *testing.T) {
 	fv := &fakeView{}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
@@ -100,9 +100,9 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 	}
 	lastSave := fv.saveIMCalls[len(fv.saveIMCalls)-1]
 	if !lastSave.isNew || lastSave.agentID != "main" || lastSave.name != "qq-main" ||
-		lastSave.vals[api.IMFieldType] != api.IMPlatformQQ ||
-		lastSave.vals[api.IMFieldAppID] != "102000001" ||
-		lastSave.vals[api.IMFieldAllowUsers] != "u1, u2" {
+		lastSave.fields[api.IMFieldType] != api.IMPlatformQQ ||
+		lastSave.fields[api.IMFieldAppID] != "102000001" ||
+		lastSave.fields[api.IMFieldAllowUsers] != "u1, u2" {
 		t.Fatalf("unexpected add call = %+v", lastSave)
 	}
 
@@ -187,8 +187,8 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 
 func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	fv := &fakeView{}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
 	types := []api.IMTypeSpec{
@@ -219,8 +219,8 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	if tu.imPage.fields[2].key != api.IMFieldBotToken || tu.imPage.fields[3].key != api.IMFieldProxy {
 		t.Fatalf("telegram fields[2..3] = (%q, %q), want (bot_token, proxy)", tu.imPage.fields[2].key, tu.imPage.fields[3].key)
 	}
-	if vals := tu.imPage.values(); vals[api.IMFieldName] != "my-bot" || vals[api.IMFieldAllowUsers] != "u1, u2" {
-		t.Fatalf("shared draft lost after type switch: %+v", vals)
+	if fields := tu.imPage.values(); fields[api.IMFieldName] != "my-bot" || fields[api.IMFieldAllowUsers] != "u1, u2" {
+		t.Fatalf("shared draft lost after type switch: %+v", fields)
 	}
 	if tu.imPage.focus != tu.imPage.typeFieldIndex() {
 		t.Fatalf("focus must stay on IM Type after switch, got %d", tu.imPage.focus)
@@ -229,7 +229,7 @@ func TestIMPageDynamicTypeSwitchPreservesDraft(t *testing.T) {
 	// 切回 qq，之前的 App ID 仍在草稿中恢复
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
 	if tu.imPage.currentType != api.IMPlatformQQ || tu.imPage.values()[api.IMFieldAppID] != "102000001" {
-		t.Fatalf("QQ draft lost after switching back: type=%q vals=%+v", tu.imPage.currentType, tu.imPage.values())
+		t.Fatalf("QQ draft lost after switching back: type=%q fields=%+v", tu.imPage.currentType, tu.imPage.values())
 	}
 }
 
@@ -241,8 +241,8 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 			defaultTestDingTalkIMTypeSpec(),
 		},
 	}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
@@ -279,8 +279,8 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 	tu.imPage.focus = tu.imPage.typeFieldIndex()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	if vals := tu.imPage.values(); vals[api.IMFieldClientID] != "ding-app-1" || vals[api.IMFieldRobotCode] != "robot-custom" {
-		t.Fatalf("dingtalk draft lost after switch: %+v", vals)
+	if fields := tu.imPage.values(); fields[api.IMFieldClientID] != "ding-app-1" || fields[api.IMFieldRobotCode] != "robot-custom" {
+		t.Fatalf("dingtalk draft lost after switch: %+v", fields)
 	}
 
 	_, submitCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -293,9 +293,9 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 		t.Fatalf("saveIMCalls len = %d, want 1", len(fv.saveIMCalls))
 	}
 	saved := fv.saveIMCalls[0]
-	if !saved.isNew || saved.name != "dt-main" || saved.vals[api.IMFieldType] != api.IMPlatformDingTalk ||
-		saved.vals[api.IMFieldClientID] != "ding-app-1" || saved.vals[api.IMFieldClientSecret] != "${DINGTALK_CLIENT_SECRET}" ||
-		saved.vals[api.IMFieldRobotCode] != "robot-custom" || saved.vals[api.IMFieldAllowUsers] != "staff1, staff2" {
+	if !saved.isNew || saved.name != "dt-main" || saved.fields[api.IMFieldType] != api.IMPlatformDingTalk ||
+		saved.fields[api.IMFieldClientID] != "ding-app-1" || saved.fields[api.IMFieldClientSecret] != "${DINGTALK_CLIENT_SECRET}" ||
+		saved.fields[api.IMFieldRobotCode] != "robot-custom" || saved.fields[api.IMFieldAllowUsers] != "staff1, staff2" {
 		t.Fatalf("unexpected dingtalk save call: %+v", saved)
 	}
 
@@ -336,8 +336,8 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 
 func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
 	fv := &fakeView{}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
 	feishuSpec := api.IMTypeSpec{
@@ -381,8 +381,8 @@ func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
 	tu.imPage.focus = tu.imPage.typeFieldIndex()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	if vals := tu.imPage.values(); vals["app_id"] != "cli-app-1" || vals["corp_tags"] != "ops, eng" {
-		t.Fatalf("feishu draft lost after round-trip switch: %+v", vals)
+	if fields := tu.imPage.values(); fields["app_id"] != "cli-app-1" || fields["corp_tags"] != "ops, eng" {
+		t.Fatalf("feishu draft lost after round-trip switch: %+v", fields)
 	}
 
 	// 提交新增
@@ -396,17 +396,17 @@ func TestIMPageThirdPlatformSchemaDriven(t *testing.T) {
 		t.Fatalf("saveIMCalls len = %d, want 1", len(fv.saveIMCalls))
 	}
 	saved := fv.saveIMCalls[0]
-	if !saved.isNew || saved.name != "fs-main" || saved.vals[api.IMFieldType] != "feishu" ||
-		saved.vals["app_id"] != "cli-app-1" || saved.vals["app_secret"] != "${FEISHU_SECRET}" ||
-		saved.vals["corp_tags"] != "ops, eng" || saved.vals[api.IMFieldEnabled] != "true" {
+	if !saved.isNew || saved.name != "fs-main" || saved.fields[api.IMFieldType] != "feishu" ||
+		saved.fields["app_id"] != "cli-app-1" || saved.fields["app_secret"] != "${FEISHU_SECRET}" ||
+		saved.fields["corp_tags"] != "ops, eng" || saved.fields[api.IMFieldEnabled] != "true" {
 		t.Fatalf("unexpected feishu save call: %+v", saved)
 	}
 }
 
 func TestIMModalPasteAndNotices(t *testing.T) {
 	fv := &fakeView{}
-	tu := NewTui(fv, WithUserID("uid-test"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
 
@@ -447,9 +447,9 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 		params map[string]string
 		want   string
 	}{
-		{api.NoticeCodeIMBound, map[string]string{"agent": "main", "name": "qq-main"}, "bound agent main to IM channel qq-main (restart serve to apply)"},
-		{api.NoticeCodeIMUnbound, map[string]string{"agent": "main"}, "unbound IM channel for agent main (restart serve to apply)"},
-		{api.NoticeCodeIMAdded, map[string]string{"agent": "main", "name": "qq-main", "type": "qq"}, "added IM channel qq-main (qq) and bound to main (restart serve to apply)"},
+		{api.NoticeCodeIMBound, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main"}, "bound agent main to IM channel qq-main (restart serve to apply)"},
+		{api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: "main"}, "unbound IM channel for agent main (restart serve to apply)"},
+		{api.NoticeCodeIMAdded, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main", "type": "qq"}, "added IM channel qq-main (qq) and bound to main (restart serve to apply)"},
 		{api.NoticeCodeIMUpdated, map[string]string{"name": "qq-main", "type": "qq"}, "updated IM channel qq-main (qq) (restart serve to apply)"},
 		{api.NoticeCodeIMDeleted, map[string]string{"name": "qq-main"}, "deleted IM channel qq-main (restart serve to apply)"},
 		{api.NoticeCodeIMUnknown, map[string]string{"name": "missing"}, "unknown IM channel missing, use /im to list them"},

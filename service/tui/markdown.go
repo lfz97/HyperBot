@@ -41,8 +41,8 @@ func renderMarkdownMain(content string, w int) (string, error) {
 }
 
 const (
-	crushMargin     = 2
-	crushListIndent = 2
+	mdQuoteMargin = 2
+	mdListIndent  = 2
 )
 
 func hexOf(c string) *string { return &c }
@@ -54,10 +54,10 @@ func markdownStyle() ansi.StyleConfig {
 		},
 		BlockQuote: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{},
-			Indent:         new(uint(crushMargin)),
+			Indent:         new(uint(mdQuoteMargin)),
 			IndentToken:    new(string("│ ")),
 		},
-		List: ansi.StyleList{LevelIndent: crushListIndent},
+		List: ansi.StyleList{LevelIndent: mdListIndent},
 		Heading: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{
 				BlockSuffix: "\n",
@@ -115,7 +115,7 @@ func markdownStyle() ansi.StyleConfig {
 		CodeBlock: ansi.StyleCodeBlock{
 			StyleBlock: ansi.StyleBlock{
 				StylePrimitive: ansi.StylePrimitive{Color: hexOf(hexRuleBorder)},
-				Margin:         new(uint(crushMargin)),
+				Margin:         new(uint(mdQuoteMargin)),
 			},
 			Chroma: &ansi.Chroma{
 				Text:            ansi.StylePrimitive{Color: hexOf(hexFgSubtle)},

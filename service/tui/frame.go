@@ -64,7 +64,7 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 
 // openInitialModelSetup 在尚无可用模型时直接复用 /model 的可取消表单（已有未填满预设走编辑，否则走新增并预填 default）。
 func (t *TUI) openInitialModelSetup() {
-	if models := t.engine.Models(t.currentTarget().AgentID); len(models) > 0 {
+	if models := t.client.Models(t.currentTarget().AgentID); len(models) > 0 {
 		preset := models[0].Preset
 		for _, m := range models {
 			if m.Current {
@@ -75,12 +75,12 @@ func (t *TUI) openInitialModelSetup() {
 				preset = m.Preset
 			}
 		}
-		if fields, ok := t.engine.ModelPresetFields(preset); ok {
-			t.cfgPage.openEdit(preset, fields, false)
+		if fields, ok := t.client.ModelPresetFields(preset); ok {
+			t.modelPage.openEdit(preset, fields, false)
 			return
 		}
 	}
-	t.cfgPage.openAddWithPreset("default", false)
+	t.modelPage.openAddWithPreset("default", false)
 }
 
 // applyViewText 将视图全文写入 viewport 并维持底部跟随。

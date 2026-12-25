@@ -92,7 +92,7 @@ func clickViewport(tu *TUI, x, y int, btn tea.MouseButton) {
 }
 
 func TestMouseClickTogglesAndAnchors(t *testing.T) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	tu.clipboardWrite = nil
 	tu.spans = []blockSpan{{start: 5, id: "tool:3"}}
 	tu.vp.SetHeight(10)
@@ -127,7 +127,7 @@ func TestMouseClickTogglesAndAnchors(t *testing.T) {
 }
 
 func TestMouseClickBelowViewportIsNoop(t *testing.T) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	tu.clipboardWrite = nil
 	tu.vp.SetHeight(10)
 	tu.vp.SetWidth(80)
@@ -150,7 +150,7 @@ func TestThinkingCollapsedAndExpand(t *testing.T) {
 	fake := &fakeView{records: []api.Record{
 		engineWireToolRecord(t, api.RecMessage, mm("assistant", "deep thought\n"+strings.Repeat("more ", 50), "")),
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = 120
 	view, spans := tu.composeView(tu.pull)
 	flat := ansi.Strip(view)
@@ -180,7 +180,7 @@ func TestThinkingDeltaAndFinalizeNoDuplicate(t *testing.T) {
 		engineWireToolRecord(t, api.RecDelta, mm("assistant", thinking, "")),
 		engineWireToolRecord(t, api.RecMessage, mm("assistant", thinking, "answer")),
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = 120
 	view, spans := tu.composeView(tu.pull)
 	if len(spans) != 1 || spans[0].id != "think:1" {
@@ -197,7 +197,7 @@ func TestTailExpansionSurvivesStreamingCollapsesAtFinalize(t *testing.T) {
 	fake := &fakeView{records: []api.Record{
 		engineWireToolRecord(t, api.RecDelta, mm("assistant", "streaming thought", "")),
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = 120
 	view, spans := tu.composeView(tu.pull)
 	if len(spans) != 1 || spans[0].id != tailThinkID {
@@ -242,7 +242,7 @@ func TestTailExpansionSurvivesStreamingCollapsesAtFinalize(t *testing.T) {
 }
 
 func TestApplyFrameClearsTailOnlyOnConsumption(t *testing.T) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	tu.expand.m[tailThinkID] = true
 
 	tu.spans = []blockSpan{{start: 3, id: tailThinkID}}
@@ -302,7 +302,7 @@ func TestBoundaryFlushAssignsStableID(t *testing.T) {
 		engineWireToolRecord(t, api.RecDelta, mm("assistant", "partial think", "")),
 		{Type: api.RecUser, Text: "next question"},
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = 120
 	_, spans := tu.composeView(tu.pull)
 	if len(spans) != 1 || spans[0].id != "think:1" {
@@ -315,7 +315,7 @@ func TestBoundaryFlushAssignsStableID(t *testing.T) {
 }
 
 func TestApplyFrameAnchorPinsHeaderRow(t *testing.T) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	tu.vp.SetHeight(10)
 	tu.vp.SetWidth(80)
 	tu.anchor = &scrollAnchor{id: "tool:1", row: 2}
@@ -338,7 +338,7 @@ func TestApplyFrameAnchorPinsHeaderRow(t *testing.T) {
 }
 
 func TestStaleFrameDoesNotConsumeAnchor(t *testing.T) {
-	tu := NewTui(&fakeView{})
+	tu := NewTUI(&fakeView{})
 	tu.vp.SetHeight(10)
 	tu.vp.SetWidth(80)
 	tu.expand.toggle("tool:1")
@@ -366,7 +366,7 @@ func TestExpandedThinkingIndentAligned(t *testing.T) {
 	fake := &fakeView{records: []api.Record{
 		engineWireToolRecord(t, api.RecMessage, mm("assistant", "first line\nsecond line", "")),
 	}}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.pull.width = 80
 	tu.expand.toggle("think:0")
 	view, _ := tu.composeView(tu.pull)
@@ -387,7 +387,7 @@ func TestExpandedThinkingIndentAligned(t *testing.T) {
 
 func TestClearResetsExpandOnlyOnSuccess(t *testing.T) {
 	fake := &fakeView{denyClear: true}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.expand.toggle("think:0")
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
@@ -412,7 +412,7 @@ func TestClearResetsExpandOnlyOnSuccess(t *testing.T) {
 
 func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 	fake := &fakeView{denyNew: true}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.expand.toggle("think:0")
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}
 	tu.forceCompose.Store(false)
@@ -443,7 +443,7 @@ func TestNewResetsExpandOnlyOnSuccess(t *testing.T) {
 
 func TestOpenSessionResetsExpand(t *testing.T) {
 	fake := &fakeView{}
-	tu := NewTui(fake)
+	tu := NewTUI(fake)
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "session-0"})
 	tu.expand.toggle("think:0")
 	tu.anchor = &scrollAnchor{id: "think:0", row: 1, ver: tu.expand.version()}

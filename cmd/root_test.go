@@ -13,8 +13,8 @@ import (
 
 func TestCLIModesAndFlags(t *testing.T) {
 	t.Run("default launches TUI", func(t *testing.T) {
-		t.Setenv("HYPERBOT_HOME", "")
-		t.Setenv("HYPERBOT_LOG_LEVEL", "")
+		t.Setenv(boot.EnvHomeDir, "")
+		t.Setenv(boot.EnvLogLevel, "")
 
 		var got boot.EnvOptions
 		called := false
@@ -42,8 +42,8 @@ func TestCLIModesAndFlags(t *testing.T) {
 
 	t.Run("init and onboard alias", func(t *testing.T) {
 		for _, sub := range []string{"init", "onboard"} {
-			t.Setenv("HYPERBOT_HOME", "")
-			t.Setenv("HYPERBOT_LOG_LEVEL", "")
+			t.Setenv(boot.EnvHomeDir, "")
+			t.Setenv(boot.EnvLogLevel, "")
 
 			var got boot.EnvOptions
 			called := false
@@ -71,11 +71,11 @@ func TestCLIModesAndFlags(t *testing.T) {
 	})
 
 	t.Run("serve explicit flags", func(t *testing.T) {
-		t.Setenv("HYPERBOT_HOME", "")
-		t.Setenv("HYPERBOT_LOG_LEVEL", "")
-		t.Setenv("HYPERBOT_ADDR", "")
-		t.Setenv("HYPERBOT_TOKEN", "")
-		t.Setenv("HYPERBOT_WORKDIR", "")
+		t.Setenv(boot.EnvHomeDir, "")
+		t.Setenv(boot.EnvLogLevel, "")
+		t.Setenv(boot.EnvAddr, "")
+		t.Setenv(boot.EnvToken, "")
+		t.Setenv(boot.EnvWorkDir, "")
 
 		var got boot.ServeOptions
 		called := false
@@ -120,11 +120,11 @@ func TestCLIModesAndFlags(t *testing.T) {
 
 func TestServeServiceSubcommands(t *testing.T) {
 	t.Run("serve install forwards flags and env fallback", func(t *testing.T) {
-		t.Setenv("HYPERBOT_HOME", "/env/home")
-		t.Setenv("HYPERBOT_LOG_LEVEL", "warn")
-		t.Setenv("HYPERBOT_ADDR", "127.0.0.1:28789")
-		t.Setenv("HYPERBOT_TOKEN", "env-token")
-		t.Setenv("HYPERBOT_WORKDIR", "/env/work")
+		t.Setenv(boot.EnvHomeDir, "/env/home")
+		t.Setenv(boot.EnvLogLevel, "warn")
+		t.Setenv(boot.EnvAddr, "127.0.0.1:28789")
+		t.Setenv(boot.EnvToken, "env-token")
+		t.Setenv(boot.EnvWorkDir, "/env/work")
 
 		var gotAction sysservice.Action
 		var gotOpts boot.ServiceOptions
@@ -201,11 +201,11 @@ func TestServeServiceSubcommands(t *testing.T) {
 
 func TestViperEnvBindingAndFlagPrecedence(t *testing.T) {
 	t.Run("env vars applied when flags omitted", func(t *testing.T) {
-		t.Setenv("HYPERBOT_HOME", "/env/home")
-		t.Setenv("HYPERBOT_LOG_LEVEL", "error")
-		t.Setenv("HYPERBOT_ADDR", "127.0.0.1:28789")
-		t.Setenv("HYPERBOT_TOKEN", "env-token")
-		t.Setenv("HYPERBOT_WORKDIR", "/env/ws")
+		t.Setenv(boot.EnvHomeDir, "/env/home")
+		t.Setenv(boot.EnvLogLevel, "error")
+		t.Setenv(boot.EnvAddr, "127.0.0.1:28789")
+		t.Setenv(boot.EnvToken, "env-token")
+		t.Setenv(boot.EnvWorkDir, "/env/ws")
 
 		var got boot.ServeOptions
 		cmd := newRootCmd(cliRunners{
@@ -233,11 +233,11 @@ func TestViperEnvBindingAndFlagPrecedence(t *testing.T) {
 	})
 
 	t.Run("cli flags override env vars", func(t *testing.T) {
-		t.Setenv("HYPERBOT_HOME", "/env/home")
-		t.Setenv("HYPERBOT_LOG_LEVEL", "error")
-		t.Setenv("HYPERBOT_ADDR", "127.0.0.1:28789")
-		t.Setenv("HYPERBOT_TOKEN", "env-token")
-		t.Setenv("HYPERBOT_WORKDIR", "/env/ws")
+		t.Setenv(boot.EnvHomeDir, "/env/home")
+		t.Setenv(boot.EnvLogLevel, "error")
+		t.Setenv(boot.EnvAddr, "127.0.0.1:28789")
+		t.Setenv(boot.EnvToken, "env-token")
+		t.Setenv(boot.EnvWorkDir, "/env/ws")
 
 		var got boot.ServeOptions
 		cmd := newRootCmd(cliRunners{
@@ -313,7 +313,11 @@ func TestCLIValidationHelpAndErrorPropagation(t *testing.T) {
 			t.Fatalf("serve --help error = %v", err)
 		}
 		text := out.String()
-		for _, want := range []string{"--addr", "--token", "--workdir", "--home", "--log-level", "install", "uninstall", "start", "stop", "restart", "status"} {
+		for _, want := range []string{
+			"--addr", "--token", "--workdir", "--home", "--log-level",
+			"HYPERBOT_ADDR", "HYPERBOT_TOKEN", "HYPERBOT_WORKDIR", "HYPERBOT_HOME", "HYPERBOT_LOG_LEVEL",
+			"install", "uninstall", "start", "stop", "restart", "status",
+		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("serve --help missing %q:\n%s", want, text)
 			}

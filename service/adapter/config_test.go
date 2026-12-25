@@ -296,7 +296,7 @@ func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "qq-102000001" || !list[0].Current || list[0].BoundAgent != "main" || list[0].AllowUsersCount != 4 || list[0].AllowAll {
 		t.Fatalf("IMChannels(main) after auto add = %+v", list)
 	}
-	if lastNotice.Code != api.NoticeCodeIMAdded || lastNotice.Params["name"] != "qq-102000001" {
+	if lastNotice.Code != api.NoticeCodeIMAdded || lastNotice.Params["name"] != "qq-102000001" || lastNotice.Params[api.NoticeParamAgentID] != "main" {
 		t.Fatalf("notice after add = %+v", lastNotice)
 	}
 
@@ -323,7 +323,7 @@ func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
 	}, false); err != nil {
 		t.Fatalf("SaveIMChannel(edit): %v", err)
 	}
-	if lastNotice.Code != api.NoticeCodeIMUpdated || lastNotice.Params["name"] != "qq-102000001" {
+	if lastNotice.Code != api.NoticeCodeIMUpdated || lastNotice.Params["name"] != "qq-102000001" || lastNotice.Params[api.NoticeParamAgentID] != "main" {
 		t.Fatalf("notice after edit = %+v", lastNotice)
 	}
 	if err := store.BindIMChannel("main", "ops-qq"); err == nil || !strings.Contains(err.Error(), "ops") {
@@ -343,8 +343,14 @@ func TestConfigStoreIMChannelCRUDPreservesHTTP(t *testing.T) {
 	if err := store.UnbindIMChannel("ops"); err != nil {
 		t.Fatalf("UnbindIMChannel(ops): %v", err)
 	}
+	if lastNotice.Code != api.NoticeCodeIMUnbound || lastNotice.Params[api.NoticeParamAgentID] != "ops" {
+		t.Fatalf("notice after unbind = %+v", lastNotice)
+	}
 	if err := store.BindIMChannel("main", "ops-qq"); err != nil {
 		t.Fatalf("BindIMChannel(main -> ops-qq): %v", err)
+	}
+	if lastNotice.Code != api.NoticeCodeIMBound || lastNotice.Params[api.NoticeParamAgentID] != "main" || lastNotice.Params["name"] != "ops-qq" {
+		t.Fatalf("notice after bind = %+v", lastNotice)
 	}
 	if err := store.DeleteIMChannel("qq-102000001"); err != nil {
 		t.Fatalf("DeleteIMChannel(qq-102000001): %v", err)

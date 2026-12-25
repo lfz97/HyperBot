@@ -62,7 +62,7 @@ type mcpPoolEntry struct {
 
 // agentPool 保存单个 Agent 独占的有状态工具集（主/Worker localexec 与各 MCP 实例）。
 type agentPool struct {
-	workspace       string
+	workDir         string
 	outputDir       string
 	mainLocalExec   tool.ToolSet
 	workerLocalExec tool.ToolSet
@@ -131,7 +131,7 @@ func collectPoolToolSets(pool *agentPool) []tool.ToolSet {
 // Acquire 按 agentID 独占池与目标配置指纹复用或创建有状态工具集，并在锁外关闭被替换或移除的旧实例。
 func (p *ToolPool) Acquire(
 	gen uint64,
-	agentID, workspace, outputDir string,
+	agentID, workDir, outputDir string,
 	mcps []NamedMCP,
 ) (AgentTools, error) {
 	desired := resolveEnabledMCPs(mcps, p.newMCP)
@@ -158,16 +158,16 @@ func (p *ToolPool) Acquire(
 		pool.mcps = make(map[string]mcpPoolEntry, len(desired))
 	}
 
-	if pool.mainLocalExec == nil || pool.workerLocalExec == nil || pool.workspace != workspace || pool.outputDir != outputDir {
+	if pool.mainLocalExec == nil || pool.workerLocalExec == nil || pool.workDir != workDir || pool.outputDir != outputDir {
 		if pool.mainLocalExec != nil {
 			toClose = append(toClose, pool.mainLocalExec)
 		}
 		if pool.workerLocalExec != nil {
 			toClose = append(toClose, pool.workerLocalExec)
 		}
-		pool.mainLocalExec = p.newLocalExec(workspace, outputDir)
-		pool.workerLocalExec = p.newLocalExec(workspace, outputDir)
-		pool.workspace = workspace
+		pool.mainLocalExec = p.newLocalExec(workDir, outputDir)
+		pool.workerLocalExec = p.newLocalExec(workDir, outputDir)
+		pool.workDir = workDir
 		pool.outputDir = outputDir
 	}
 
@@ -207,7 +207,7 @@ func (p *ToolPool) Acquire(
 // 推进该 Agent 的 minGen，立即关闭工作目录变化或被删除/禁用/改参的旧实例，未变实例继续存活。
 func (p *ToolPool) SyncExisting(
 	gen uint64,
-	agentID, workspace, outputDir string,
+	agentID, workDir, outputDir string,
 	mcps []NamedMCP,
 ) {
 	desired := resolveEnabledMCPs(mcps, p.newMCP)
@@ -232,7 +232,7 @@ func (p *ToolPool) SyncExisting(
 		return
 	}
 
-	if pool.workspace != workspace || pool.outputDir != outputDir {
+	if pool.workDir != workDir || pool.outputDir != outputDir {
 		if pool.mainLocalExec != nil {
 			toClose = append(toClose, pool.mainLocalExec)
 			pool.mainLocalExec = nil
@@ -241,7 +241,7 @@ func (p *ToolPool) SyncExisting(
 			toClose = append(toClose, pool.workerLocalExec)
 			pool.workerLocalExec = nil
 		}
-		pool.workspace = ""
+		pool.workDir = ""
 		pool.outputDir = ""
 	}
 

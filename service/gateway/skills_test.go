@@ -3,6 +3,8 @@ package gateway
 import (
 	"strings"
 	"testing"
+
+	"HyperBot/service/api"
 )
 
 func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
@@ -48,16 +50,23 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 	}
 
 	required := []string{
-		"gateway_list_agents",
-		"gateway_add_agent",
-		"gateway_update_agent",
-		"gateway_list_im_channels",
-		"mcp_list",
-		"mcp_upsert",
-		"mcp_remove",
-		"schedule_upsert",
-		"schedule_list",
-		"schedule_delete",
+		GatewayListAgentsToolName,
+		GatewayAddAgentToolName,
+		GatewayUpdateAgentToolName,
+		GatewayListIMChannelsToolName,
+		MCPListToolName,
+		MCPUpsertToolName,
+		MCPRemoveToolName,
+		api.ScheduleUpsertToolName,
+		api.ScheduleListToolName,
+		api.ScheduleDeleteToolName,
+		"agent_id",
+		"model_preset",
+		"api_type",
+		"context_window",
+		"account_id",
+		"bound_agent_id",
+		"bound_to_this_agent",
 		"schedules.json",
 		"serve install",
 		"agent.json",

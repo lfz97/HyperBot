@@ -26,7 +26,7 @@ func TestSpinnerHueAnchoredToBorder(t *testing.T) {
 }
 
 func TestSpinnerViewState(t *testing.T) {
-	s := NewSpinner(defaultDynamicSpinner, defaultStaticSpinner, time.Millisecond)
+	s := newSpinner(defaultDynamicSpinner, defaultStaticSpinner, time.Millisecond)
 	if s.View() != defaultStaticSpinner {
 		t.Fatal("空闲态应显示静态帧")
 	}

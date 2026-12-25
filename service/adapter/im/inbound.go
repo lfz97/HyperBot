@@ -99,9 +99,9 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	logx.Adapter().Infof("im inbound: channel=%s chat_type=%s peer=%s agent=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
 		conv.ChannelID, conv.ChatType, conv.PeerID, agentID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))
 
-	key, route, routeChanged := m.routes.ResolveOrCreate(agentID, conv, msg.MessageID, time.Now())
+	key, route, routeChanged := m.replyBindings.ResolveOrCreate(agentID, conv, msg.MessageID, time.Now())
 	if routeChanged {
-		if err := m.routes.Persist(); err != nil {
+		if err := m.replyBindings.Persist(); err != nil {
 			logx.Adapter().Warnf("im persist reply bindings failed: %v", err)
 		}
 	}
@@ -135,12 +135,12 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	if conv.ChatType == ChatTypeC2C {
 		if tc, ok := bc.ch.(TypingChannel); ok {
 			peerID := msg.PeerID
-			replyMsgID := msg.MessageID
+			replyToMsgID := msg.MessageID
 			typingSeconds := int(typingDuration / time.Second)
 			go func() {
 				typingCtx, cancel := context.WithTimeout(ctx, typingTimeout)
 				defer cancel()
-				if err := tc.NotifyTyping(typingCtx, peerID, replyMsgID, typingSeconds); err != nil {
+				if err := tc.NotifyTyping(typingCtx, peerID, replyToMsgID, typingSeconds); err != nil {
 					logx.Adapter().Debugf("im typing notify failed: channel=%s err=%v", msg.ChannelID, err)
 				}
 			}()
@@ -202,7 +202,7 @@ func (m *Manager) handleSlashCommand(
 			m.sendText(ctx, bc, route, "当前有任务正在运行，请先发送 /stop 中断后再开启新会话。")
 			return true, ""
 		}
-		newKey, migrated, err := m.routes.Rotate(key, route, m.onSessionRotate)
+		newKey, migrated, err := m.replyBindings.Rotate(key, route, m.onSessionRotate)
 		if err != nil {
 			logx.Adapter().Warnf("im session rotate failed: channel=%s peer=%s err=%v",
 				route.Conversation.ChannelID, route.Conversation.PeerID, err)

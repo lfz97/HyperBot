@@ -23,8 +23,8 @@ const (
 )
 
 type matchInfo struct {
-	StartlineNum int    `json:"StartLineNum"`
-	EndlineNum   int    `json:"EndLineNum"`
+	StartLineNum int    `json:"StartLineNum"`
+	EndLineNum   int    `json:"EndLineNum"`
 	MatchContent string `json:"MatchContent"`
 }
 
@@ -170,8 +170,8 @@ func grepInDir(_ context.Context, workDir string, req grepRequest) (map[string]s
 			sb.WriteString("…")
 		}
 		info := matchInfo{
-			StartlineNum: w.startLine,
-			EndlineNum:   w.endLine,
+			StartLineNum: w.startLine,
+			EndLineNum:   w.endLine,
 			MatchContent: sb.String(),
 		}
 		infoBytes, err := json.Marshal(info)

@@ -35,7 +35,7 @@ func (m *Manager) AppendFlightStatus(ctx context.Context, status *string) {
 	for _, run := range runs {
 		agentLabel := strings.TrimSpace(run.AgentName)
 		if agentLabel == "" {
-			agentLabel = "worker"
+			agentLabel = "Worker"
 		}
 		runLabel := agentLabel
 		if id := strings.TrimSpace(run.ID); id != "" {

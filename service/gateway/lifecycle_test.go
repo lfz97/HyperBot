@@ -283,7 +283,7 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 		Model: "ops-model",
 	}
 	store, _ := newTestConfigStore(t, cfg)
-	opsSoulPath := filepath.Join(store.configDir(), DefaultAgentsFolder, "ops", PersonaSoulFile)
+	opsSoulPath := filepath.Join(store.homeDir(), DefaultAgentsFolder, "ops", PersonaSoulFile)
 	if err := os.WriteFile(opsSoulPath, []byte("Be conservative with infra."), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestGatewayMultiAgentBootIsolationAndClientAgentSwitch(t *testing.T) {
 	waitKeyIdle(t, gw, keyOps)
 
 	if len(engines["main"].startedCfgs) != 1 || engines["main"].startedCfgs[0].AgentID != "main" ||
-		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].Workspace != store.Options().WorkDir ||
+		len(engines["ops"].startedCfgs) != 1 || engines["ops"].startedCfgs[0].WorkDir != store.Options().WorkDir ||
 		!strings.Contains(engines["ops"].startedCfgs[0].AgentPrompt, "Be conservative with infra.") {
 		t.Fatalf("injected configs mismatch: main=%+v ops=%+v", engines["main"].startedCfgs, engines["ops"].startedCfgs)
 	}
@@ -401,7 +401,7 @@ func TestBootstrapExposesDefaultsAndAgents(t *testing.T) {
 	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
 	store, _ := newTestConfigStore(t, cfg)
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
-	engines["ops"].startInfo.CWD = "/ws/ops"
+	engines["ops"].startInfo.WorkDir = "/ws/ops"
 	gw := New(Options{
 		Store: store,
 		EngineFactory: func(agentID string, _ EngineOptions) Engine {
@@ -672,7 +672,7 @@ func TestGatewayLazyStartSingleflightAndFailureIsolation(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if failNotice.Code != "agent_start_failed" || failNotice.Params["id"] != "broken" || !strings.Contains(failNotice.Params["err"], "mcp init timeout") {
+	if failNotice.Code != "agent_start_failed" || failNotice.Params[api.NoticeParamAgentID] != "broken" || !strings.Contains(failNotice.Params["err"], "mcp init timeout") {
 		t.Fatalf("failNotice = %+v, want agent_start_failed for broken", failNotice)
 	}
 

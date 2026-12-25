@@ -37,7 +37,7 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 	}
 
 	// 验证目录结构已建立
-	for _, sub := range []string{"skills", "state", "cache", "logs"} {
+	for _, sub := range []string{api.DefaultSkillsFolder, api.DefaultStateFolder, api.DefaultCacheFolder, api.DefaultLogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
@@ -45,10 +45,10 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 
 	// 验证 gateway.json 内容与自动生成的 agents/main/agent.json
 	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
-	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, ConfigDir: home})
-	res, err := store.Bootstrap()
+	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
+	res, err := store.LoadOrInit()
 	if err != nil {
-		t.Fatalf("Bootstrap after RunInit: %v", err)
+		t.Fatalf("LoadOrInit after RunInit: %v", err)
 	}
 	if !gateway.HasValidModels(res.Config) {
 		t.Fatalf("expected HasValidModels=true after RunInit")
@@ -111,10 +111,10 @@ func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 	}
 
 	cfgPath := filepath.Join(home, gateway.DefaultConfigFile)
-	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, ConfigDir: home})
-	res, err := store.Bootstrap()
+	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
+	res, err := store.LoadOrInit()
 	if err != nil {
-		t.Fatalf("Bootstrap: %v", err)
+		t.Fatalf("LoadOrInit: %v", err)
 	}
 	m := res.Config.Models["claude"]
 	if m.APIType != "anthropic" || m.Model != initAnthropicDefaultModel || m.ContextWindow != 200000 {

@@ -201,7 +201,7 @@ func TestGatewayNewClearGoalResumeAndMonotonicSeq(t *testing.T) {
 	if len(v.Records()) != 0 || gw.SessionSnapshot(v.key).Seq <= seqBeforeClear {
 		t.Fatalf("ClearRecords did not clear/bump seq")
 	}
-	if n := readNotice(t, v); n.Kind != api.NoticeClear {
+	if n := readNotice(t, v); n.Kind != api.NoticeCleared {
 		t.Fatalf("notice = %+v, want cleared", n)
 	}
 
@@ -250,7 +250,7 @@ func TestGatewayNewClearGoalResumeAndMonotonicSeq(t *testing.T) {
 	if todos := v.Todo(); len(todos) == 0 || todos[0].Content != "resumed task" {
 		t.Fatalf("Todo after resume = %+v", todos)
 	}
-	if n := readNotice(t, v); n.Code != "resumed" || n.Params["id"] != "sess-123" {
+	if n := readNotice(t, v); n.Code != "resumed" || n.Params[api.NoticeParamSessionID] != "sess-123" {
 		t.Fatalf("resumed notice = %+v", n)
 	}
 	if info, ok := v.StartupInfo(); !ok || info.Session != "sess-123" {
@@ -607,7 +607,7 @@ func TestGatewayStartGoalDoesNotDisturbOtherSessions(t *testing.T) {
 
 func TestListResumeItemsFiltersByWorkspace(t *testing.T) {
 	fe := newFakeEngine()
-	fe.startInfo.CWD = "/ws/current"
+	fe.startInfo.WorkDir = "/ws/current"
 	fe.sessions = []engine.SessionMeta{
 		{ID: "here-1", FirstText: "in this workspace", Workspace: "/ws/current"},
 		{ID: "elsewhere", FirstText: "other project", Workspace: "/ws/other"},
@@ -679,7 +679,7 @@ func TestCheckoutSessionHydratesOrErrors(t *testing.T) {
 	if err := gw.CheckoutSession(api.SessionKey{AgentID: "ghost", UserID: "uid-test", SessionID: "whatever"}); err == nil {
 		t.Fatal("CheckoutSession on an unknown agent must fail")
 	}
-	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params["id"] != "ghost" {
+	if n := readNotice(t, v); n.Code != "agent_unknown" || n.Params[api.NoticeParamAgentID] != "ghost" {
 		t.Fatalf("notice = %+v, want agent_unknown for ghost", n)
 	}
 }
@@ -1267,7 +1267,7 @@ func TestRoomCompactsTrailingDeltasAndEvictsIdleRooms(t *testing.T) {
 
 func TestResumeListsAndAttachesLiveRunningRoom(t *testing.T) {
 	fe := newFakeEngine()
-	fe.startInfo.CWD = "/ws/current"
+	fe.startInfo.WorkDir = "/ws/current"
 	fe.sessions = []engine.SessionMeta{
 		{ID: "hist-1", FirstText: "older persisted chat", UpdatedAt: time.Now().Add(-time.Hour), Workspace: "/ws/current"},
 	}

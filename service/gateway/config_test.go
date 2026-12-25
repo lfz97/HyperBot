@@ -157,7 +157,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 
 	opts := StoreOptions{
 		ConfigPath: filepath.Join(cfgDir, DefaultConfigFile),
-		ConfigDir:  cfgDir,
+		HomeDir:    cfgDir,
 		WorkDir:    "/default/ws",
 		OutputDir:  filepath.Join(dir, "output"),
 	}
@@ -173,7 +173,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
-	if mainCfg.Workspace != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, DefaultAgentsFolder, "main") ||
+	if mainCfg.WorkDir != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, DefaultAgentsFolder, "main") ||
 		mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
@@ -189,7 +189,7 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(ops): %v", err)
 	}
-	if opsCfg.AgentName != "ops" || opsCfg.Workspace != "/default/ws" ||
+	if opsCfg.AgentName != "ops" || opsCfg.WorkDir != "/default/ws" ||
 		opsCfg.Model.Model != "claude-sonnet-4-6" || !opsCfg.Model.Vision || opsCfg.Model.MaxTokens != config.DefaultMaxTokens {
 		t.Fatalf("unexpected ops resolved config: %+v", opsCfg)
 	}
@@ -204,16 +204,16 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
 	store := NewConfigStore(StoreOptions{
 		ConfigPath: cfgPath,
-		ConfigDir:  cfgDir,
+		HomeDir:    cfgDir,
 		WorkDir:    filepath.Join(dir, "ws"),
 		OutputDir:  filepath.Join(dir, "out"),
 	})
 
-	if res, err := store.Bootstrap(); err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
-		t.Fatalf("Bootstrap(missing) = (%+v, %v), want empty ready cfg", res, err)
+	if res, err := store.LoadOrInit(); err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
+		t.Fatalf("LoadOrInit(missing) = (%+v, %v), want empty ready cfg", res, err)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("Bootstrap(missing) must not touch disk, stat err = %v", err)
+		t.Fatalf("LoadOrInit(missing) must not touch disk, stat err = %v", err)
 	}
 
 	// 校验失败不写盘
@@ -430,26 +430,26 @@ func TestAgentMCPValidation(t *testing.T) {
 	}
 }
 
-func TestConfigStoreBootstrapScenarios(t *testing.T) {
+func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 	newStore := func(t *testing.T) (*ConfigStore, string, string) {
 		t.Helper()
 		dir := t.TempDir()
-		cfgDir := filepath.Join(dir, ".hyperbot")
-		cfgPath := filepath.Join(cfgDir, DefaultConfigFile)
+		homeDir := filepath.Join(dir, ".hyperbot")
+		cfgPath := filepath.Join(homeDir, DefaultConfigFile)
 		return NewConfigStore(StoreOptions{
 			ConfigPath: cfgPath,
-			ConfigDir:  cfgDir,
+			HomeDir:    homeDir,
 			WorkDir:    filepath.Join(dir, "ws"),
 			OutputDir:  filepath.Join(dir, "out"),
-		}), cfgDir, cfgPath
+		}), homeDir, cfgPath
 	}
 
 	// 1. 缺失 gateway.json：NeedsConfig=true 且不触盘建文件
 	t.Run("missing_file", func(t *testing.T) {
 		store, _, cfgPath := newStore(t)
-		res, err := store.Bootstrap()
+		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
-			t.Fatalf("Bootstrap(missing) = (%+v, %v)", res, err)
+			t.Fatalf("LoadOrInit(missing) = (%+v, %v)", res, err)
 		}
 		if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
 			t.Fatalf("missing gateway.json must not be created, stat err=%v", statErr)
@@ -458,23 +458,23 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 
 	// 2. 部分填写（如占位 apikey）：HasValidModels=false，不自动生成 main，且 ModelPresetFields 可预填已有字段（apikey 置空）
 	t.Run("partial_model_prefill", func(t *testing.T) {
-		store, cfgDir, cfgPath := newStore(t)
+		store, homeDir, cfgPath := newStore(t)
 		partial := DefaultGatewayConfig()
 		m := partial.Models[DefaultModelPreset]
 		m.Model = "my-partial-model"
 		m.BaseURL = "https://partial.example/v1"
 		partial.Models[DefaultModelPreset] = m
 		raw, _ := json.MarshalIndent(partial, "", "  ")
-		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		if err := os.MkdirAll(homeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		res, err := store.Bootstrap()
+		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Agents) != 0 {
-			t.Fatalf("Bootstrap(partial) = (%+v, %v)", res, err)
+			t.Fatalf("LoadOrInit(partial) = (%+v, %v)", res, err)
 		}
 		fields, ok := store.ModelPresetFields(DefaultModelPreset)
 		if !ok || fields["model"] != "my-partial-model" || fields["baseurl"] != "https://partial.example/v1" || fields["apikey"] != "" {
@@ -484,50 +484,50 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 
 	// 3. 模型完整但无任何 agent.json：自动创建默认 agents/main/agent.json 指向有效预设
 	t.Run("valid_without_agents_creates_default_main", func(t *testing.T) {
-		store, cfgDir, cfgPath := newStore(t)
+		store, homeDir, cfgPath := newStore(t)
 		cfg := DefaultGatewayConfig()
 		m := cfg.Models[DefaultModelPreset]
 		m.APIKey = "sk-boot"
 		cfg.Models[DefaultModelPreset] = m
 		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		if err := os.MkdirAll(homeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		res, err := store.Bootstrap()
+		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
-			t.Fatalf("Bootstrap(empty-agents) = (%+v, %v)", res, err)
+			t.Fatalf("LoadOrInit(empty-agents) = (%+v, %v)", res, err)
 		}
 		mainAg, ok := res.Config.Agents[DefaultAgentID]
 		if !ok || mainAg.Name != DefaultAgentName || mainAg.Model != DefaultModelPreset {
 			t.Fatalf("expected auto-created main agent, got %+v", res.Config.Agents)
 		}
-		if _, err := os.Stat(agentManifestPath(cfgDir, DefaultAgentID)); err != nil {
+		if _, err := os.Stat(agentManifestPath(homeDir, DefaultAgentID)); err != nil {
 			t.Fatalf("agents/main/agent.json must be auto-created on disk, stat err=%v", err)
 		}
 	})
 
 	// 4. 已有合法 agent 且含损坏兄弟目录：返回合法 Agent 与被忽略目录告警，不额外生成 main
 	t.Run("valid_with_existing_agents_and_warning", func(t *testing.T) {
-		store, cfgDir, cfgPath := newStore(t)
+		store, homeDir, cfgPath := newStore(t)
 		cfg := DefaultGatewayConfig()
 		m := cfg.Models[DefaultModelPreset]
 		m.APIKey = "sk-boot"
 		cfg.Models[DefaultModelPreset] = m
 		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		if err := os.MkdirAll(homeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}); err != nil {
+		if err := writeAgentManifestAtomic(homeDir, "ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}); err != nil {
 			t.Fatal(err)
 		}
-		badDir := agentDir(cfgDir, "badjson")
+		badDir := agentDataDir(homeDir, "badjson")
 		if err := os.MkdirAll(badDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -535,9 +535,9 @@ func TestConfigStoreBootstrapScenarios(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		res, err := store.Bootstrap()
+		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
-			t.Fatalf("Bootstrap(existing) = (%+v, %v)", res, err)
+			t.Fatalf("LoadOrInit(existing) = (%+v, %v)", res, err)
 		}
 		if _, ok := res.Config.Agents["ops"]; !ok || len(res.Config.Agents) != 1 {
 			t.Fatalf("expected only ops agent (no auto main), got %+v", res.Config.Agents)

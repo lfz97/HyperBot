@@ -41,7 +41,7 @@ func (r *resumeList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// busy 表示异步会话切换正在执行（sessionCheckedOutMsg 到达才结束）。
 	// 此窗口内忽略除退出外的所有按键：尤其 esc 不能关掉弹框，否则用户会
-	// 回到主输入框提交新一轮 run，与会话切换并发改写 SessionId/records。
+	// 回到主输入框提交新一轮 run，与会话切换并发改写 SessionID/records。
 	if r.busy {
 		return busyModalKey(t, input)
 	}

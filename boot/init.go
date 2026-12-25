@@ -52,20 +52,20 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		return err
 	}
 
-	configPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
-	adaptersCfgPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
+	gatewayConfigPath := filepath.Join(homeDir, gateway.DefaultConfigFile)
+	adaptersConfigPath := filepath.Join(homeDir, adapter.DefaultConfigFile)
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: configPath,
-		ConfigDir:  homeDir,
+		ConfigPath: gatewayConfigPath,
+		HomeDir:    homeDir,
 	})
-	res, err := store.Bootstrap()
+	res, err := store.LoadOrInit()
 	if err != nil {
-		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", configPath, err)
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", gatewayConfigPath, err)
 	}
 
 	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
-		ConfigPath: adaptersCfgPath,
+		ConfigPath: adaptersConfigPath,
 		HasAgent: func(agentID string) bool {
 			snap := store.Snapshot()
 			if snap == nil {
@@ -76,7 +76,7 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		},
 	})
 	if _, err := adapterStore.Load(); err != nil {
-		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", adaptersCfgPath, err)
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", adaptersConfigPath, err)
 	}
 
 	p := &initPrompter{
@@ -135,20 +135,20 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 	httpCfg, err := adapterStore.EnsureHTTPConfig()
 	if err != nil {
-		return fmt.Errorf("initialize %s: %w", adaptersCfgPath, err)
+		return fmt.Errorf("initialize %s: %w", adaptersConfigPath, err)
 	}
 
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Setup complete:")
 	fmt.Fprintf(out, "  Home:     %s\n", homeDir)
-	if _, statErr := os.Stat(configPath); statErr == nil {
-		fmt.Fprintf(out, "  Gateway:  %s\n", configPath)
+	if _, statErr := os.Stat(gatewayConfigPath); statErr == nil {
+		fmt.Fprintf(out, "  Gateway:  %s\n", gatewayConfigPath)
 	}
 	if cfg != nil && len(cfg.Agents) > 0 {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
 		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), filepath.Join(homeDir, api.DefaultAgentsFolder))
 	}
-	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersCfgPath, httpCfg.Addr)
+	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersConfigPath, httpCfg.Addr)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  1. Start the daemon:  HyperBot serve")
@@ -283,7 +283,7 @@ func runInitModelWizard(p *initPrompter, store *gateway.ConfigStore, cfg *gatewa
 			return nil, err
 		}
 
-		vals := map[string]string{
+		fields := map[string]string{
 			api.ModelFieldAPIType:         apiType,
 			api.ModelFieldModel:           modelName,
 			api.ModelFieldBaseURL:         baseURL,
@@ -292,7 +292,7 @@ func runInitModelWizard(p *initPrompter, store *gateway.ConfigStore, cfg *gatewa
 			api.ModelFieldReasoningEffort: reasoning,
 			api.ModelFieldVision:          strconv.FormatBool(vision),
 		}
-		saved, err := store.UpsertModelPreset(preset, vals)
+		saved, err := store.UpsertModelPreset(preset, fields)
 		if err != nil {
 			fmt.Fprintf(p.out, "  Failed to save model preset: %v\n", err)
 			retry, retryErr := p.promptYesNo("Re-enter model fields?", true)
@@ -395,7 +395,7 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 			return err
 		}
 
-		vals := map[string]string{
+		fields := map[string]string{
 			api.IMFieldType:    selectedSpec.Type,
 			api.IMFieldEnabled: "true",
 		}
@@ -439,10 +439,10 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 			if err != nil {
 				return err
 			}
-			vals[field.Key] = val
+			fields[field.Key] = val
 		}
 
-		_, savedName, _, err := adapterStore.SaveIMChannelDetail(targetAgent, chName, vals, true)
+		_, savedName, _, err := adapterStore.SaveIMChannelDetail(targetAgent, chName, fields, true)
 		if err != nil {
 			fmt.Fprintf(p.out, "  Failed to save IM channel: %v\n", err)
 			retry, retryErr := p.promptYesNo("Re-enter IM channel?", true)

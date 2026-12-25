@@ -78,7 +78,7 @@ func TestEventBusOutboundHandlerPrecedence(t *testing.T) {
 	bus.RegisterOutboundHandler(api.OutboundHandlerFunc{
 		DeliverFunc: func(_ context.Context, _ api.GatewayEvent) (api.OutboundResult, error) {
 			order = append(order, "second-claim")
-			return api.OutboundResult{Handled: true, Channel: "tg:1", MessageID: "msg-9"}, nil
+			return api.OutboundResult{Handled: true, ChannelID: "tg:1", MessageID: "msg-9"}, nil
 		},
 	})
 	bus.RegisterOutboundHandler(api.OutboundHandlerFunc{
@@ -95,7 +95,7 @@ func TestEventBusOutboundHandlerPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PublishOutbound: %v", err)
 	}
-	if !res.Handled || res.Channel != "tg:1" || res.MessageID != "msg-9" {
+	if !res.Handled || res.ChannelID != "tg:1" || res.MessageID != "msg-9" {
 		t.Fatalf("PublishOutbound result = %+v", res)
 	}
 	if len(order) != 2 || order[0] != "first-skip" || order[1] != "second-claim" {

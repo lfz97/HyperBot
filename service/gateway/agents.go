@@ -17,12 +17,12 @@ import (
 	"HyperBot/service/logx"
 )
 
-func agentDir(configDir, agentID string) string {
-	return filepath.Join(configDir, DefaultAgentsFolder, agentID)
+func agentDataDir(homeDir, agentID string) string {
+	return filepath.Join(homeDir, DefaultAgentsFolder, agentID)
 }
 
-func agentManifestPath(configDir, agentID string) string {
-	return filepath.Join(agentDir(configDir, agentID), DefaultAgentFile)
+func agentManifestPath(homeDir, agentID string) string {
+	return filepath.Join(agentDataDir(homeDir, agentID), DefaultAgentFile)
 }
 
 // NormalizeAgentConfig 规范化单个 Agent 的目录清单字段，去重 MCP ID 引用并补齐默认模型预设。
@@ -58,12 +58,12 @@ func ValidateAgentConfig(agentID string, ag AgentConfig, models map[string]confi
 	if err := api.ValidateAgentID(agentID); err != nil {
 		return fmt.Errorf("agent %q: %w", agentID, err)
 	}
-	modelPreset := ag.modelPreset()
-	preset, ok := models[modelPreset]
+	preset := ag.modelPreset()
+	modelCfg, ok := models[preset]
 	if !ok {
-		return fmt.Errorf("agent %q: unknown model preset %q", agentID, modelPreset)
+		return fmt.Errorf("agent %q: unknown model preset %q", agentID, preset)
 	}
-	if err := ValidateModel(preset); err != nil {
+	if err := ValidateModel(modelCfg); err != nil {
 		return fmt.Errorf("agent %q: %w", agentID, err)
 	}
 	for _, mcpID := range ag.MCPs {
@@ -90,7 +90,7 @@ func loadAgentManifest(path string) (AgentConfig, error) {
 	return ag, nil
 }
 
-func writeAgentManifestAtomic(configDir, agentID string, ag AgentConfig) error {
+func writeAgentManifestAtomic(homeDir, agentID string, ag AgentConfig) error {
 	cp := cloneAgentConfig(ag)
 	NormalizeAgentConfig(&cp)
 	data, err := json.MarshalIndent(cp, "", "  ")
@@ -98,7 +98,7 @@ func writeAgentManifestAtomic(configDir, agentID string, ag AgentConfig) error {
 		return fmt.Errorf("marshal %s: %w", DefaultAgentFile, err)
 	}
 	data = append(data, '\n')
-	return fsutil.WriteFileAtomic(agentManifestPath(configDir, agentID), data, 0o600)
+	return fsutil.WriteFileAtomic(agentManifestPath(homeDir, agentID), data, 0o600)
 }
 
 // writePersonaSeed 把模型给出的人设/规范/Worker 补充提示词落进新 Agent 的数据目录。
@@ -124,11 +124,11 @@ func writePersonaSeed(dataDir, soul, rules, worker string) error {
 	return nil
 }
 
-// scanAgentsDir 按「约定大于配置」扫描 <configDir>/agents/<agent-id>/agent.json。
+// scanAgentsDir 按「约定大于配置」扫描 <homeDir>/agents/<agent-id>/agent.json。
 // 缺少 agent.json 的普通文件夹静默跳过；格式非法、ID 不合法、模型或 MCP 引用无效的文件夹记录告警并忽略。
-func scanAgentsDir(configDir string, models map[string]config.Model, mcps map[string]config.MCPServer) (map[string]AgentConfig, []string) {
+func scanAgentsDir(homeDir string, models map[string]config.Model, mcps map[string]config.MCPServer) (map[string]AgentConfig, []string) {
 	agents := make(map[string]AgentConfig)
-	agentsRoot := filepath.Join(configDir, DefaultAgentsFolder)
+	agentsRoot := filepath.Join(homeDir, DefaultAgentsFolder)
 	entries, err := os.ReadDir(agentsRoot)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -141,53 +141,53 @@ func scanAgentsDir(configDir string, models map[string]config.Model, mcps map[st
 
 	var warnings []string
 	for _, entry := range entries {
-		name := entry.Name()
-		info, err := os.Stat(filepath.Join(agentsRoot, name))
+		agentID := entry.Name()
+		info, err := os.Stat(filepath.Join(agentsRoot, agentID))
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		manifestPath := filepath.Join(agentsRoot, name, DefaultAgentFile)
+		manifestPath := filepath.Join(agentsRoot, agentID, DefaultAgentFile)
 		if _, err := os.Stat(manifestPath); err != nil {
 			if os.IsNotExist(err) {
 				// 没有 agent.json 的子目录静默跳过，对齐 skills/ 目录约定
 				continue
 			}
-			msg := fmt.Sprintf("%s: stat %s: %v", name, DefaultAgentFile, err)
+			msg := fmt.Sprintf("%s: stat %s: %v", agentID, DefaultAgentFile, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
 			continue
 		}
-		if err := api.ValidateAgentID(name); err != nil {
-			msg := fmt.Sprintf("%s: %v", name, err)
+		if err := api.ValidateAgentID(agentID); err != nil {
+			msg := fmt.Sprintf("%s: %v", agentID, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
 			continue
 		}
 		ag, err := loadAgentManifest(manifestPath)
 		if err != nil {
-			msg := fmt.Sprintf("%s: %v", name, err)
+			msg := fmt.Sprintf("%s: %v", agentID, err)
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
 			continue
 		}
-		if err := ValidateAgentConfig(name, ag, models, mcps); err != nil {
+		if err := ValidateAgentConfig(agentID, ag, models, mcps); err != nil {
 			msg := err.Error()
 			warnLogf("scan agents: %s", msg)
 			warnings = append(warnings, msg)
 			continue
 		}
-		agents[name] = ag
+		agents[agentID] = ag
 	}
 	return agents, warnings
 }
 
-// hasAnyAgentManifest 检查 <configDir>/agents/ 下是否已存在任意 agent.json（含损坏或非法目录名），
+// hasAnyAgentManifest 检查 <homeDir>/agents/ 下是否已存在任意 agent.json（含损坏或非法目录名），
 // 用于确保自动初始化默认 main Agent 时绝不覆盖用户已有的目录或破损清单。
-func hasAnyAgentManifest(configDir string) bool {
-	if strings.TrimSpace(configDir) == "" {
+func hasAnyAgentManifest(homeDir string) bool {
+	if strings.TrimSpace(homeDir) == "" {
 		return false
 	}
-	entries, err := os.ReadDir(filepath.Join(configDir, DefaultAgentsFolder))
+	entries, err := os.ReadDir(filepath.Join(homeDir, DefaultAgentsFolder))
 	if err != nil {
 		return false
 	}
@@ -195,7 +195,7 @@ func hasAnyAgentManifest(configDir string) bool {
 		if !entry.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(configDir, DefaultAgentsFolder, entry.Name(), DefaultAgentFile)); err == nil || !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(homeDir, DefaultAgentsFolder, entry.Name(), DefaultAgentFile)); err == nil || !os.IsNotExist(err) {
 			return true
 		}
 	}

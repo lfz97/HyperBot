@@ -8,7 +8,7 @@ import "slices"
 type Config struct {
 	AgentID      string
 	AgentName    string
-	Workspace    string
+	WorkDir      string
 	DataDir      string
 	SkillDirs    []string
 	OutputDir    string

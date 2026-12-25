@@ -72,7 +72,18 @@ func TestDTOJSONRoundTripAndKeys(t *testing.T) {
 		ContextWindow: 200000,
 		Vision:        true,
 		Current:       true,
-	}, "preset", "model", "apitype", "contextWindow", "vision", "current")
+	}, "preset", "model", "apiType", "contextWindow", "vision", "current")
+	assertJSONKeysAndRoundTrip(t, OutboundResult{
+		Handled:   true,
+		ChannelID: "qq-main",
+		MessageID: "msg-1",
+	}, "handled", "channelId", "messageId")
+	if NoticeCleared != "cleared" {
+		t.Fatalf("NoticeCleared = %q, want %q", NoticeCleared, "cleared")
+	}
+	if NoticeParamAgentID != "agent_id" || NoticeParamSessionID != "session_id" {
+		t.Fatalf("NoticeParam constants = (%q, %q), want (%q, %q)", NoticeParamAgentID, NoticeParamSessionID, "agent_id", "session_id")
+	}
 	assertJSONKeysAndRoundTrip(t, SkillItem{Cmd: "/help", Desc: "show help"}, "cmd", "desc")
 	assertJSONKeysAndRoundTrip(t, TodoItem{
 		Content:    "write tests",

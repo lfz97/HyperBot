@@ -29,11 +29,19 @@ func defaultRunners() cliRunners {
 	}
 }
 
+func mustBindEnv(v *viper.Viper, key, envVar string) {
+	if err := v.BindEnv(key, envVar); err != nil {
+		panic(fmt.Sprintf("bind env %q -> %q: %v", key, envVar, err))
+	}
+}
+
 func newViper() *viper.Viper {
 	v := viper.New()
-	v.SetEnvPrefix("HYPERBOT")
-	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))
-	v.AutomaticEnv()
+	mustBindEnv(v, "home", boot.EnvHomeDir)
+	mustBindEnv(v, "log-level", boot.EnvLogLevel)
+	mustBindEnv(v, "addr", boot.EnvAddr)
+	mustBindEnv(v, "token", boot.EnvToken)
+	mustBindEnv(v, "workdir", boot.EnvWorkDir)
 	return v
 }
 
@@ -74,8 +82,8 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 	rootCmd.Version = api.CurrentBuildInfo().String()
 	rootCmd.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	rootCmd.CompletionOptions.HiddenDefaultCmd = true
-	rootCmd.PersistentFlags().String("home", "", "Override data/config root directory (env: HYPERBOT_HOME, default: ~/.hyperbot)")
-	rootCmd.PersistentFlags().String("log-level", "", "Override log level: debug, info, warn, error (env: HYPERBOT_LOG_LEVEL, default: debug)")
+	rootCmd.PersistentFlags().String("home", "", "Override data/config root directory (env: "+boot.EnvHomeDir+", default: ~/.hyperbot)")
+	rootCmd.PersistentFlags().String("log-level", "", "Override log level: debug, info, warn, error (env: "+boot.EnvLogLevel+", default: debug)")
 	mustBindFlag(v, "home", rootCmd.PersistentFlags().Lookup("home"))
 	mustBindFlag(v, "log-level", rootCmd.PersistentFlags().Lookup("log-level"))
 
@@ -102,9 +110,9 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 			})
 		},
 	}
-	serveCmd.Flags().String("addr", "", "Override HTTP/SSE listen address (env: HYPERBOT_ADDR, overrides adapters.json)")
-	serveCmd.Flags().String("token", "", "Override Bearer token (env: HYPERBOT_TOKEN, overrides adapters.json)")
-	serveCmd.Flags().String("workdir", "", "Override daemon working directory (env: HYPERBOT_WORKDIR, default: current directory)")
+	serveCmd.Flags().String("addr", "", "Override HTTP/SSE listen address (env: "+boot.EnvAddr+", overrides adapters.json)")
+	serveCmd.Flags().String("token", "", "Override Bearer token (env: "+boot.EnvToken+", overrides adapters.json)")
+	serveCmd.Flags().String("workdir", "", "Override daemon working directory (env: "+boot.EnvWorkDir+", default: current directory)")
 	mustBindFlag(v, "addr", serveCmd.Flags().Lookup("addr"))
 	mustBindFlag(v, "token", serveCmd.Flags().Lookup("token"))
 	mustBindFlag(v, "workdir", serveCmd.Flags().Lookup("workdir"))
@@ -127,9 +135,9 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 		},
 	}
 	installCmd.Flags().Bool("system", false, "Install as a system-wide service on Linux/macOS (requires sudo; Windows is always system-level)")
-	installCmd.Flags().String("addr", "", "Bake HTTP/SSE listen address override into the service (env: HYPERBOT_ADDR)")
-	installCmd.Flags().String("token", "", "Bake Bearer token override into the service (env: HYPERBOT_TOKEN; omit to use 0600 adapters.json)")
-	installCmd.Flags().String("workdir", "", "Bake daemon working directory into the service (env: HYPERBOT_WORKDIR, default: current directory)")
+	installCmd.Flags().String("addr", "", "Bake HTTP/SSE listen address override into the service (env: "+boot.EnvAddr+")")
+	installCmd.Flags().String("token", "", "Bake Bearer token override into the service (env: "+boot.EnvToken+"; omit to use 0600 adapters.json)")
+	installCmd.Flags().String("workdir", "", "Bake daemon working directory into the service (env: "+boot.EnvWorkDir+", default: current directory)")
 
 	addLifecycleSubcmd := func(use, short string, action sysservice.Action) *cobra.Command {
 		sub := &cobra.Command{

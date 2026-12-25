@@ -20,13 +20,13 @@ import (
 var modelPresetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // ValidateModelPresetName 校验新增模型预设别名的格式合法性。
-func ValidateModelPresetName(name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
+func ValidateModelPresetName(preset string) error {
+	preset = strings.TrimSpace(preset)
+	if preset == "" {
 		return fmt.Errorf("preset name is required")
 	}
-	if !modelPresetPattern.MatchString(name) {
-		return fmt.Errorf("invalid preset name %q (must match %s)", name, modelPresetPattern.String())
+	if !modelPresetPattern.MatchString(preset) {
+		return fmt.Errorf("invalid preset name %q (must match %s)", preset, modelPresetPattern.String())
 	}
 	return nil
 }
@@ -54,9 +54,9 @@ type GatewayConfig struct {
 	Observability config.Observability    `json:"observability"`
 	Models        map[string]config.Model `json:"models"`
 
-	// MCPs 由磁盘 <ConfigDir>/mcp.json 加载，不写入 gateway.json。
+	// MCPs 由磁盘 <HomeDir>/mcp.json 加载，不写入 gateway.json。
 	MCPs map[string]config.MCPServer `json:"-"`
-	// Agents 由磁盘 <ConfigDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
+	// Agents 由磁盘 <HomeDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
 	Agents map[string]AgentConfig `json:"-"`
 }
 
@@ -70,7 +70,7 @@ type AgentConfig struct {
 // StoreOptions 描述宿主向 ConfigStore 注入的路径基准。
 type StoreOptions struct {
 	ConfigPath string
-	ConfigDir  string
+	HomeDir    string
 	WorkDir    string
 	OutputDir  string
 }
@@ -100,7 +100,7 @@ func DefaultGatewayConfig() *GatewayConfig {
 				ReasoningEffort: "",
 				Vision:          false,
 				MaxViewImages:   &maxView,
-				HttpTimeout:     3600,
+				HTTPTimeout:     3600,
 			},
 		},
 	}
@@ -129,13 +129,13 @@ func loadDiskConfig(path string) (*GatewayConfig, []string, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("invalid gateway config: %w", err)
 	}
-	configDir := filepath.Dir(path)
-	mcps, err := loadMCPFile(configDir)
+	homeDir := filepath.Dir(path)
+	mcps, err := loadMCPFile(homeDir)
 	if err != nil {
 		return nil, nil, err
 	}
 	cfg.MCPs = mcps
-	agents, warnings := scanAgentsDir(configDir, cfg.Models, cfg.MCPs)
+	agents, warnings := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
 	cfg.Agents = agents
 	return cfg, warnings, nil
 }
@@ -202,9 +202,9 @@ func (c *GatewayConfig) Normalize() {
 	c.Observability.Public = strings.TrimSpace(c.Observability.Public)
 	c.Observability.Secret = strings.TrimSpace(c.Observability.Secret)
 
-	for name, m := range c.Models {
+	for preset, m := range c.Models {
 		NormalizeModel(&m)
-		c.Models[name] = m
+		c.Models[preset] = m
 	}
 
 	for id, srv := range c.MCPs {
@@ -223,12 +223,12 @@ func (c *GatewayConfig) Validate() error {
 	if c == nil {
 		return fmt.Errorf("gateway config is nil")
 	}
-	for _, name := range slices.Sorted(maps.Keys(c.Models)) {
-		if strings.TrimSpace(name) == "" {
+	for _, preset := range slices.Sorted(maps.Keys(c.Models)) {
+		if strings.TrimSpace(preset) == "" {
 			return fmt.Errorf("model preset key cannot be empty")
 		}
-		if err := ValidateModel(c.Models[name]); err != nil {
-			return fmt.Errorf("models[%q]: %w", name, err)
+		if err := ValidateModel(c.Models[preset]); err != nil {
+			return fmt.Errorf("models[%q]: %w", preset, err)
 		}
 	}
 
@@ -252,8 +252,8 @@ func (c *GatewayConfig) Clone() *GatewayConfig {
 	cp := *c
 	if c.Models != nil {
 		cp.Models = make(map[string]config.Model, len(c.Models))
-		for k, m := range c.Models {
-			cp.Models[k] = m.Clone()
+		for preset, m := range c.Models {
+			cp.Models[preset] = m.Clone()
 		}
 	}
 	cp.MCPs = config.CloneMCPServers(c.MCPs)
@@ -321,13 +321,13 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		return nil, fmt.Errorf("agent %q not found", agentID)
 	}
 
-	presetName := ag.modelPreset()
-	preset, ok := c.Models[presetName]
+	preset := ag.modelPreset()
+	modelCfg, ok := c.Models[preset]
 	if !ok {
-		return nil, fmt.Errorf("agent %q references unknown model preset %q", agentID, presetName)
+		return nil, fmt.Errorf("agent %q references unknown model preset %q", agentID, preset)
 	}
-	mdl := preset.Clone()
-	NormalizeModel(&mdl)
+	modelCfg = modelCfg.Clone()
+	NormalizeModel(&modelCfg)
 
 	name := c.AgentDisplayName(agentID)
 	p := resolveAgentPaths(agentID, opts)
@@ -343,13 +343,13 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	return &config.Config{
 		AgentID:      agentID,
 		AgentName:    name,
-		Workspace:    p.workspace,
+		WorkDir:      p.workDir,
 		DataDir:      p.dataDir,
 		SkillDirs:    p.skillDirs,
 		OutputDir:    strings.TrimSpace(opts.OutputDir),
 		AgentPrompt:  agentPrompt,
 		WorkerPrompt: workerPrompt,
-		Model:        mdl,
+		Model:        modelCfg,
 	}, nil
 }
 
@@ -390,9 +390,9 @@ func firstValidModelPreset(models map[string]config.Model) string {
 	if m, ok := models[DefaultModelPreset]; ok && IsCoreModelConfigured(m) {
 		return DefaultModelPreset
 	}
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		if IsCoreModelConfigured(models[name]) {
-			return name
+	for _, preset := range slices.Sorted(maps.Keys(models)) {
+		if IsCoreModelConfigured(models[preset]) {
+			return preset
 		}
 	}
 	return ""

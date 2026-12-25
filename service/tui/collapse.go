@@ -10,7 +10,7 @@ import (
 
 const tailThinkID = "tail:think"
 
-const argSummaryMaxRunes = 60 // 折叠工具行参数摘要的最大显示宽度上限
+const argSummaryMaxWidth = 60 // 折叠工具行参数摘要的最大显示宽度上限
 
 // viewBlock 表示视图重组产出的单个渲染块。
 type viewBlock struct {
@@ -103,15 +103,15 @@ func thinkingExpandedHeader() string {
 // toolBlock 根据展开态渲染工具块摘要行或完整详情。
 func (t *TUI) toolBlock(entry *wireToolCall, result string, id string, w int) string {
 	if !t.expand.expanded(id) {
-		return msgIndent.Render(t.toolRender.toolCollapsedView(entry.name, []byte(entry.args), w))
+		return msgIndent.Render(t.toolRenderer.toolCollapsedView(entry.name, []byte(entry.args), w))
 	}
-	return msgIndent.Render(t.toolRender.toolView(entry.name, []byte(entry.args), result, w))
+	return msgIndent.Render(t.toolRenderer.toolView(entry.name, []byte(entry.args), result, w))
 }
 
 // toolCollapsedView 渲染包含工具名与首个参数摘要的折叠单行。
 func (r *toolRenderer) toolCollapsedView(name string, args []byte, w int) string {
 	head := toolHeader(name, false, w-msgIndentW)
-	budget := min(argSummaryMaxRunes, w-msgIndentW-2-ansi.StringWidth(head))
+	budget := min(argSummaryMaxWidth, w-msgIndentW-2-ansi.StringWidth(head))
 	if s := r.toolArgSummary(name, args, budget); s != "" {
 		head += "  " + colorText(cFgMostSubtle, s)
 	}

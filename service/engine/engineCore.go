@@ -66,34 +66,34 @@ type runtimeState struct {
 	config            atomic.Pointer[config.Config]
 	agentID           string
 	agentName         string
-	workspace         string
+	workDir           string
 	dataDir           string
 	skillDirs         []string
 	outputDir         string
-	agentPrompt       string
+	mainExtraPrompt   string
 	workerExtraPrompt string
 	hostTools         []tool.Tool
 	toolFilter        tool.FilterFunc
 	toolGuard         ToolGuard
 	borrowedTools     toolsets.AgentTools
 
-	skillRepo       skill.Repository
-	builtinSkills   skill.Repository
-	agentRunner     runner.ManagedRunner
-	mainAgent       atomic.Pointer[llmagent.LLMAgent]
-	worker          atomic.Pointer[llmagent.LLMAgent]
-	sessionService  session.Service
-	memoryService   memory.Service
-	systemPrompt    string
-	workerPrompt    string
-	mcpToolsets     []tool.ToolSet
-	builtinTools    []tool.Tool
-	builtinToolsets []tool.ToolSet
-	workerToolsets  []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
-	tasks           *taskrun.Manager
-	sink            *sinkHolder
-	viewSteer       viewSteer
-	skillItems      []SkillItem
+	skillRepo          skill.Repository
+	builtinSkills      skill.Repository
+	agentRunner        runner.ManagedRunner
+	mainAgent          atomic.Pointer[llmagent.LLMAgent]
+	worker             atomic.Pointer[llmagent.LLMAgent]
+	sessionService     session.Service
+	memoryService      memory.Service
+	mainSystemPrompt   string
+	workerSystemPrompt string
+	mcpToolSets        []tool.ToolSet
+	builtinTools       []tool.Tool
+	mainToolSets       []tool.ToolSet
+	workerToolSets     []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
+	tasks              *taskrun.Manager
+	sink               *sinkHolder
+	viewSteer          viewSteer
+	skillItems         []SkillItem
 }
 
 // displayName 返回展示名（仅用于提示词自称与描述），与存储主键 agentID 解耦。
@@ -201,8 +201,8 @@ func (e *Engine) Start(ctx context.Context, cfg *config.Config) (RuntimeInfo, []
 	}
 	e.ready.Store(true)
 	info := e.runtime.runtimeInfo()
-	logx.Agent(e.runtime.agentID).Infof("engine started: model=%s workspace=%s mcp=%d skills=%d",
-		info.Model, info.CWD, info.MCP, info.Skills)
+	logx.Agent(e.runtime.agentID).Infof("engine started: model=%s workdir=%s mcp=%d skills=%d",
+		info.Model, info.WorkDir, info.MCP, info.Skills)
 	return info, notices, nil
 }
 
@@ -215,11 +215,11 @@ func (r *runtimeState) applyStartupConfig(cfg *config.Config) {
 		name = "HyperBot"
 	}
 	r.agentName = name
-	r.workspace = cfg.Workspace
+	r.workDir = cfg.WorkDir
 	r.dataDir = cfg.DataDir
 	r.outputDir = cfg.OutputDir
 	r.skillDirs = cfg.SkillDirs
-	r.agentPrompt = cfg.AgentPrompt
+	r.mainExtraPrompt = cfg.AgentPrompt
 	r.workerExtraPrompt = cfg.WorkerPrompt
 	r.config.Store(cfg)
 }
@@ -238,7 +238,7 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	}
 	r.buildBuiltinAssets()
 	r.loadSkills()
-	r.mcpToolsets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
+	r.mcpToolSets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
@@ -294,7 +294,7 @@ func (e *Engine) Shutdown() {
 		cancelled := e.runs.beginShutdownAndCancelAll()
 		if r := e.runtime.agentRunner; r != nil {
 			for _, ar := range cancelled {
-				r.Cancel(ar.reqID)
+				r.Cancel(ar.requestID)
 			}
 		}
 		if !e.runs.wait(turnShutdownTimeout) {
@@ -369,9 +369,9 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		Model:         modelCfg.Model,
 		ContextWindow: modelCfg.ContextWindow,
 		Endpoint:      host.Host,
-		CWD:           r.workspace,
-		Tools:         len(r.builtinTools) + len(r.builtinToolsets) + len(r.hostTools),
+		WorkDir:       r.workDir,
+		Tools:         len(r.builtinTools) + len(r.mainToolSets) + len(r.hostTools),
 		Skills:        skills,
-		MCP:           len(r.mcpToolsets),
+		MCP:           len(r.mcpToolSets),
 	}
 }

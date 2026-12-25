@@ -31,7 +31,7 @@ func newIdentityTestEngine(t *testing.T, agentName string, skillDirs []string, o
 	cfg := &config.Config{
 		AgentID:   "main",
 		AgentName: agentName,
-		Workspace: ws,
+		WorkDir:   ws,
 		DataDir:   dataDir,
 		SkillDirs: skillDirs,
 		OutputDir: filepath.Join(root, "output"),
@@ -82,8 +82,8 @@ func TestRenameAgentKeepsSessionHistory(t *testing.T) {
 	if err != nil || len(metas) != 1 || metas[0].ID != "chat-1" {
 		t.Fatalf("ListSessions before rename = (%+v, %v), want one chat-1", metas, err)
 	}
-	if metas[0].Workspace != e.runtime.workspace {
-		t.Fatalf("SessionMeta.Workspace = %q, want %q", metas[0].Workspace, e.runtime.workspace)
+	if metas[0].Workspace != e.runtime.workDir {
+		t.Fatalf("SessionMeta.Workspace = %q, want %q", metas[0].Workspace, e.runtime.workDir)
 	}
 
 	// 改展示名重载（重建新 Engine）：存储主键仍是 agentID，历史必须照常可见

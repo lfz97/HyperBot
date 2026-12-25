@@ -370,7 +370,7 @@ func TestManagerInstallIdempotentAndNotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh install failed: %v", err)
 	}
-	if !res.Installed || !res.Running || !res.Enabled || res.State != "running" {
+	if !res.Installed || !res.Running || !res.Enabled || res.State != "running" || res.Platform != "linux-systemd" {
 		t.Fatalf("unexpected install status: %+v", res.Status)
 	}
 	if res.ServiceName != DefaultLinuxUnitName {
@@ -706,7 +706,7 @@ func TestManagerOpenRCReinstallAndOrphanSupervisorRecovery(t *testing.T) {
 	if capturedCfg.EnvVars["HOME"] != "/root" {
 		t.Fatalf("OpenRC HOME = %q, want /root", capturedCfg.EnvVars["HOME"])
 	}
-	if !res.Installed || !res.Running || res.State != "running" {
+	if !res.Installed || !res.Running || res.State != "running" || res.Platform != "linux-openrc" {
 		t.Fatalf("unexpected OpenRC install status: %+v", res.Status)
 	}
 	if res.UnitPath != "/etc/init.d/hyperbot" {
@@ -727,7 +727,7 @@ func TestManagerOpenRCReinstallAndOrphanSupervisorRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenRC uninstall failed: %v", err)
 	}
-	if st.Installed || st.Running || st.UnitPath != "/etc/init.d/hyperbot" {
+	if st.Installed || st.Running || st.Platform != "linux-openrc" || st.UnitPath != "/etc/init.d/hyperbot" {
 		t.Fatalf("unexpected OpenRC uninstall status: %+v", st)
 	}
 	if len(cmdCalls) != 1 || cmdCalls[0] != wantCall {

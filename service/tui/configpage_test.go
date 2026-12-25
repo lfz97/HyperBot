@@ -10,8 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
-	tu := NewTui(&fakeView{})
+func TestModelPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
+	tu := NewTUI(&fakeView{})
 	tu.width = 100
 	tu.height = 32
 
@@ -24,15 +24,15 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 		"reasoning_effort": "max",
 		"vision":           "true",
 	}
-	tu.cfgPage.openEdit("default", prefill, false)
-	if !tu.cfgPage.isVisible() {
-		t.Fatal("configPage must be visible after openEdit")
+	tu.modelPage.openEdit("default", prefill, false)
+	if !tu.modelPage.isVisible() {
+		t.Fatal("modelPage must be visible after openEdit")
 	}
-	if len(tu.cfgPage.fields) != 7 {
-		t.Fatalf("fields count = %d, want 7", len(tu.cfgPage.fields))
+	if len(tu.modelPage.fields) != 7 {
+		t.Fatalf("fields count = %d, want 7", len(tu.modelPage.fields))
 	}
 
-	got := tu.cfgPage.values()
+	got := tu.modelPage.values()
 	for k, want := range prefill {
 		if got[k] != want {
 			t.Fatalf("values()[%q] = %q, want %q", k, got[k], want)
@@ -40,15 +40,15 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 	}
 
 	// 切换 apitype (index 3) 与 vision (index 6)
-	tu.cfgPage.focus = 3
+	tu.modelPage.focus = 3
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	tu.cfgPage.focus = 6
+	tu.modelPage.focus = 6
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 
 	// 清空 reasoning_effort (index 5)
-	tu.cfgPage.fields[5].input.SetValue("")
+	tu.modelPage.fields[5].input.SetValue("")
 
-	after := tu.cfgPage.values()
+	after := tu.modelPage.values()
 	if after["apitype"] != "openai" {
 		t.Fatalf("toggled apitype = %q, want openai", after["apitype"])
 	}
@@ -59,29 +59,29 @@ func TestConfigPageSevenFieldsPrefillToggleClearAndView(t *testing.T) {
 		t.Fatalf("cleared reasoning_effort = %q, want empty string", after["reasoning_effort"])
 	}
 
-	view := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
+	view := ansi.Strip(tu.modelPage.View(tu.width, tu.height))
 	for _, wantText := range []string{
 		"Edit Model · default",
-		configHintEditClose,
+		modelPageHintEditClose,
 		"Model", "Base URL", "API Key", "API Type", "Context Window", "Reasoning", "Vision",
-		configAdvancedHint,
+		modelPageAdvancedHint,
 	} {
 		if !strings.Contains(view, wantText) {
-			t.Fatalf("configPage View missing %q:\n%s", wantText, view)
+			t.Fatalf("modelPage View missing %q:\n%s", wantText, view)
 		}
 	}
 
 	// 所有浮层统一可取消：按 Esc 关闭表单而非退出程序
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if cmd != nil {
-		t.Fatal("Esc on configPage must dismiss overlay without quitting")
+		t.Fatal("Esc on modelPage must dismiss overlay without quitting")
 	}
-	if tu.cfgPage.isVisible() {
-		t.Fatal("Esc must close configPage")
+	if tu.modelPage.isVisible() {
+		t.Fatal("Esc must close modelPage")
 	}
 }
 
-func TestConfigPageDismissibleOverlayMode(t *testing.T) {
+func TestModelPageDismissibleOverlayMode(t *testing.T) {
 	fv := &fakeView{
 		models: []api.ModelPreset{
 			{Preset: "default", Model: "gpt-4o", APIType: "openai", ContextWindow: 128000, Vision: true, Current: true},
@@ -98,8 +98,8 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 			},
 		},
 	}
-	tu := NewTui(fv)
-	ta, _ := NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv)
+	ta, _ := newMainTextArea(90, 1, 0)
 	tu.ta = ta
 	tu.width = 100
 	tu.height = 32
@@ -118,19 +118,19 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	}
 
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit {
-		t.Fatalf("e on preset must open edit cfgPage, visible=%v mode=%v",
-			tu.cfgPage.isVisible(), tu.cfgPage.mode)
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeEdit {
+		t.Fatalf("e on preset must open edit modelPage, visible=%v mode=%v",
+			tu.modelPage.isVisible(), tu.modelPage.mode)
 	}
 	if tu.modelList.isVisible() {
 		t.Fatal("modelList must close when entering edit form")
 	}
 
-	pageView := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
-	if !strings.Contains(pageView, "Edit Model · default") || !strings.Contains(pageView, configHintEdit) {
-		t.Fatalf("edit configPage View missing title/hint:\n%s", pageView)
+	pageView := ansi.Strip(tu.modelPage.View(tu.width, tu.height))
+	if !strings.Contains(pageView, "Edit Model · default") || !strings.Contains(pageView, modelPageHintEdit) {
+		t.Fatalf("edit modelPage View missing title/hint:\n%s", pageView)
 	}
-	if got := tu.cfgPage.values(); got["model"] != "gpt-4o" || got["vision"] != "true" {
+	if got := tu.modelPage.values(); got["model"] != "gpt-4o" || got["vision"] != "true" {
 		t.Fatalf("edit prefill = %+v", got)
 	}
 
@@ -140,13 +140,13 @@ func TestConfigPageDismissibleOverlayMode(t *testing.T) {
 	}
 
 	// 从 /model 进入的表单按 Esc 退回 /model 浮层且不退出程序
-	tu.cfgPage.errText = "previous error"
+	tu.modelPage.errText = "previous error"
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if cmd != nil {
 		t.Fatal("Esc in edit mode must not quit")
 	}
-	if tu.cfgPage.isVisible() || tu.cfgPage.errText != "" {
-		t.Fatalf("Esc must dismiss cfgPage and clear errText, visible=%v err=%q", tu.cfgPage.isVisible(), tu.cfgPage.errText)
+	if tu.modelPage.isVisible() || tu.modelPage.errText != "" {
+		t.Fatalf("Esc must dismiss modelPage and clear errText, visible=%v err=%q", tu.modelPage.isVisible(), tu.modelPage.errText)
 	}
 	if !tu.modelList.isVisible() {
 		t.Fatal("Esc from edit form opened via /model must return to modelList")
@@ -161,8 +161,8 @@ func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 		models:       []api.ModelPreset{},
 		modelPresets: map[string]map[string]string{},
 	}
-	tu := NewTui(fv)
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv)
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
 	frame, ok := tu.pullOnce(100)
@@ -171,19 +171,19 @@ func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 	}
 	m, _ := tu.applyFrame(frame)
 	tu = m.(*TUI)
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd {
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeAdd {
 		t.Fatalf("fresh startup must open Add Model overlay, visible=%v mode=%v",
-			tu.cfgPage.isVisible(), tu.cfgPage.mode)
+			tu.modelPage.isVisible(), tu.modelPage.mode)
 	}
-	if got := tu.cfgPage.values()[api.ModelFieldPreset]; got != "default" {
+	if got := tu.modelPage.values()[api.ModelFieldPreset]; got != "default" {
 		t.Fatalf("fresh Add Model must prefill preset=default, got %q", got)
 	}
 
 	// 用户切到 Model 字段 (index 1) 并输入
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'X', Text: "X"})
-	focusBefore := tu.cfgPage.focus
-	valueBefore := tu.cfgPage.values()[api.ModelFieldModel]
+	focusBefore := tu.modelPage.focus
+	valueBefore := tu.modelPage.values()[api.ModelFieldModel]
 	if focusBefore != 1 || valueBefore != "X" {
 		t.Fatalf("setup: focus=%d model=%q, want focus 1 and model X", focusBefore, valueBefore)
 	}
@@ -196,18 +196,18 @@ func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 		}
 		m, _ := tu.applyFrame(next)
 		tu = m.(*TUI)
-		if got := tu.cfgPage.focus; got != focusBefore {
+		if got := tu.modelPage.focus; got != focusBefore {
 			t.Fatalf("frame %d reset focus to %d, want %d", i, got, focusBefore)
 		}
-		if got := tu.cfgPage.values()[api.ModelFieldModel]; got != valueBefore {
+		if got := tu.modelPage.values()[api.ModelFieldModel]; got != valueBefore {
 			t.Fatalf("frame %d reset model to %q, want %q", i, got, valueBefore)
 		}
 	}
 
 	// 按 Esc 关闭表单不退出程序，并写入 no_model_configured 提示；用户发消息时保留草稿并重开表单
 	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if cmd != nil || tu.cfgPage.isVisible() {
-		t.Fatalf("Esc on initial model prompt must dismiss without quitting, cmd=%v visible=%v", cmd, tu.cfgPage.isVisible())
+	if cmd != nil || tu.modelPage.isVisible() {
+		t.Fatalf("Esc on initial model prompt must dismiss without quitting, cmd=%v visible=%v", cmd, tu.modelPage.isVisible())
 	}
 	if ln := tu.localNotice.Load(); ln == nil || ln.Code != api.NoticeCodeNoModelConfigured {
 		t.Fatalf("Esc without models must warn %q, got %+v", api.NoticeCodeNoModelConfigured, ln)
@@ -215,7 +215,7 @@ func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 
 	tu.ta.SetValue("hello draft")
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !tu.cfgPage.isVisible() {
+	if !tu.modelPage.isVisible() {
 		t.Fatal("submitting chat without models must reopen model setup overlay")
 	}
 	if got := tu.ta.Value(); got != "hello draft" {
@@ -227,11 +227,11 @@ func TestFirstStartupModelPromptSurvivesPullFramesAndEscDismiss(t *testing.T) {
 type firstRunModelView struct {
 	fakeView
 	savedPreset string
-	savedVals   map[string]string
+	savedFields map[string]string
 }
 
 func (v *firstRunModelView) Bootstrap() api.BootstrapState {
-	if v.savedVals == nil {
+	if v.savedFields == nil {
 		return api.BootstrapState{Ready: true, HasModels: false, Agents: []api.AgentSummary{}}
 	}
 	return api.BootstrapState{
@@ -242,22 +242,22 @@ func (v *firstRunModelView) Bootstrap() api.BootstrapState {
 }
 
 func (v *firstRunModelView) Models(agentID string) []api.ModelPreset {
-	if v.savedVals == nil {
+	if v.savedFields == nil {
 		return nil
 	}
-	return []api.ModelPreset{{Preset: v.savedPreset, Model: v.savedVals[api.ModelFieldModel], Current: true}}
+	return []api.ModelPreset{{Preset: v.savedPreset, Model: v.savedFields[api.ModelFieldModel], Current: true}}
 }
 
 func (v *firstRunModelView) ModelPresetFields(preset string) (map[string]string, bool) {
-	if v.savedVals != nil && preset == v.savedPreset {
-		return maps.Clone(v.savedVals), true
+	if v.savedFields != nil && preset == v.savedPreset {
+		return maps.Clone(v.savedFields), true
 	}
 	return nil, false
 }
 
-func (v *firstRunModelView) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+func (v *firstRunModelView) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	v.savedPreset = preset
-	v.savedVals = maps.Clone(vals)
+	v.savedFields = maps.Clone(fields)
 	return nil
 }
 
@@ -265,10 +265,10 @@ func (v *firstRunModelView) SaveModelPreset(agentID, preset string, vals map[str
 func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
 	fv := &firstRunModelView{}
 	var persisted []string
-	tu := NewTui(fv, WithUserID("uid-new"), WithOnAgentChange(func(id string) {
+	tu := NewTUI(fv, WithUserID("uid-new"), WithOnAgentChange(func(id string) {
 		persisted = append(persisted, id)
 	}))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
 	pull := func() {
@@ -282,8 +282,8 @@ func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
 	}
 
 	pull()
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeAdd {
-		t.Fatalf("first run must open Add Model overlay, visible=%v mode=%v", tu.cfgPage.isVisible(), tu.cfgPage.mode)
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeAdd {
+		t.Fatalf("first run must open Add Model overlay, visible=%v mode=%v", tu.modelPage.isVisible(), tu.modelPage.mode)
 	}
 
 	// 依次填写 Model (1), Base URL (2), API Key (3)
@@ -301,7 +301,7 @@ func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
 
 	// 后续帧不丢失输入
 	pull()
-	if got := tu.cfgPage.values()[api.ModelFieldBaseURL]; got != "https://aigw.example/v1" {
+	if got := tu.modelPage.values()[api.ModelFieldBaseURL]; got != "https://aigw.example/v1" {
 		t.Fatalf("typed baseurl lost across frames: %q", got)
 	}
 
@@ -312,12 +312,12 @@ func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
 	}
 	m, _ := tu.Update(cmd())
 	tu = m.(*TUI)
-	if tu.cfgPage.isVisible() || tu.agentCreate.isVisible() || tu.agentList.isVisible() {
-		t.Fatalf("after first model save all modals must close, cfg=%v create=%v list=%v",
-			tu.cfgPage.isVisible(), tu.agentCreate.isVisible(), tu.agentList.isVisible())
+	if tu.modelPage.isVisible() || tu.agentCreate.isVisible() || tu.agentList.isVisible() {
+		t.Fatalf("after first model save all modals must close, modelPage=%v create=%v list=%v",
+			tu.modelPage.isVisible(), tu.agentCreate.isVisible(), tu.agentList.isVisible())
 	}
-	if fv.savedPreset != "default" || fv.savedVals[api.ModelFieldAPIKey] != "sk-real-key" {
-		t.Fatalf("saved model = (%q, %+v)", fv.savedPreset, fv.savedVals)
+	if fv.savedPreset != "default" || fv.savedFields[api.ModelFieldAPIKey] != "sk-real-key" {
+		t.Fatalf("saved model = (%q, %+v)", fv.savedPreset, fv.savedFields)
 	}
 
 	tgt := tu.currentTarget()
@@ -327,7 +327,7 @@ func TestFirstRunModelSaveEntersAutoMainDirectly(t *testing.T) {
 	if len(persisted) != 1 || persisted[0] != "main" {
 		t.Fatalf("onAgentChange calls = %v, want [main]", persisted)
 	}
-	if !tu.engine.SubmitInput(tu.currentTarget(), "hello") {
+	if !tu.client.SubmitInput(tu.currentTarget(), "hello") {
 		t.Fatal("SubmitInput after first run failed")
 	}
 	if fv.lastKey != tgt {
@@ -353,8 +353,8 @@ func TestFirstRunPartialPresetOpensEditOverlay(t *testing.T) {
 			},
 		},
 	}
-	tu := NewTui(fv, WithUserID("uid-partial"))
-	tu.ta, _ = NewPrettyTextArea(90, 1, 0)
+	tu := NewTUI(fv, WithUserID("uid-partial"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
 	tu.width, tu.height = 100, 32
 
 	frame, ok := tu.pullOnce(100)
@@ -363,47 +363,47 @@ func TestFirstRunPartialPresetOpensEditOverlay(t *testing.T) {
 	}
 	m, _ := tu.applyFrame(frame)
 	tu = m.(*TUI)
-	if !tu.cfgPage.isVisible() || tu.cfgPage.mode != configModeEdit || tu.cfgPage.preset != "default" {
+	if !tu.modelPage.isVisible() || tu.modelPage.mode != modelPageModeEdit || tu.modelPage.preset != "default" {
 		t.Fatalf("partial preset startup must open Edit Model · default, got visible=%v mode=%v preset=%q",
-			tu.cfgPage.isVisible(), tu.cfgPage.mode, tu.cfgPage.preset)
+			tu.modelPage.isVisible(), tu.modelPage.mode, tu.modelPage.preset)
 	}
-	if got := tu.cfgPage.values(); got[api.ModelFieldModel] != "gpt-4o" || got[api.ModelFieldAPIKey] != "" {
+	if got := tu.modelPage.values(); got[api.ModelFieldModel] != "gpt-4o" || got[api.ModelFieldAPIKey] != "" {
 		t.Fatalf("partial edit prefill = %+v", got)
 	}
 }
 
-func TestConfigPageLongInputScrollAndShortTerminalViewport(t *testing.T) {
-	tu := NewTui(&fakeView{})
+func TestModelPageLongInputScrollAndShortTerminalViewport(t *testing.T) {
+	tu := NewTUI(&fakeView{})
 	tu.width, tu.height = 70, 30
-	tu.cfgPage.openAddWithPreset("default", false)
+	tu.modelPage.openAddWithPreset("default", false)
 	// Focus Base URL (index 2) and enter a value much longer than valueW.
-	tu.cfgPage.moveFocus(1)
-	tu.cfgPage.moveFocus(1)
+	tu.modelPage.moveFocus(1)
+	tu.modelPage.moveFocus(1)
 	longTail := "TAIL_VISIBLE_END"
 	longURL := "https://very-long-proxy-endpoint.example.com/v1/projects/alpha/beta/" + longTail
 	for _, r := range longURL {
 		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	view := tu.cfgPage.View(tu.width, tu.height)
+	view := tu.modelPage.View(tu.width, tu.height)
 	plain := ansi.Strip(view)
 	if !strings.Contains(plain, longTail) {
 		t.Fatalf("focused long textinput must scroll to reveal tail %q:\n%s", longTail, plain)
 	}
 	for i, ln := range strings.Split(plain, "\n") {
-		if strings.Contains(ln, configAdvancedHint) {
+		if strings.Contains(ln, modelPageAdvancedHint) {
 			continue
 		}
 		if w := ansi.StringWidth(ln); w > tu.width {
-			t.Fatalf("configPage line %d overflows width %d (%d): %q", i, tu.width, w, ln)
+			t.Fatalf("modelPage line %d overflows width %d (%d): %q", i, tu.width, w, ln)
 		}
 	}
 
 	// Short terminal: moving focus to the last field ("Vision") must scroll it into view.
 	tu.width, tu.height = 70, 10
-	for tu.cfgPage.focus < len(tu.cfgPage.fields)-1 {
-		tu.cfgPage.moveFocus(1)
+	for tu.modelPage.focus < len(tu.modelPage.fields)-1 {
+		tu.modelPage.moveFocus(1)
 	}
-	shortPlain := ansi.Strip(tu.cfgPage.View(tu.width, tu.height))
+	shortPlain := ansi.Strip(tu.modelPage.View(tu.width, tu.height))
 	if !strings.Contains(shortPlain, "Vision") {
 		t.Fatalf("short terminal viewport must keep focused Vision field visible:\n%s", shortPlain)
 	}

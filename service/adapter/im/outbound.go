@@ -14,7 +14,7 @@ func (m *Manager) CanDeliver(key api.SessionKey) bool {
 	if m == nil {
 		return false
 	}
-	return m.routes.HasDelivery(key, func(conv ConversationKey) bool {
+	return m.replyBindings.HasDelivery(key, func(conv ConversationKey) bool {
 		bc := m.channels[conv.ChannelID]
 		return bc != nil && bc.supportsChatType(conv.ChatType)
 	})
@@ -58,7 +58,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 	key := ev.SessionKey.Normalize()
 	reqID := strings.TrimSpace(ev.RequestID)
 
-	route, ok := m.routes.LookupDelivery(key)
+	route, ok := m.replyBindings.LookupDelivery(key)
 	var bc *boundChannel
 	if ok {
 		bc = m.channels[route.Conversation.ChannelID]
@@ -114,7 +114,7 @@ func (m *Manager) Deliver(ctx context.Context, ev api.GatewayEvent) (api.Outboun
 
 	return api.OutboundResult{
 		Handled:   true,
-		Channel:   route.Conversation.ChannelID,
+		ChannelID: route.Conversation.ChannelID,
 		MessageID: res.MessageID,
 	}, nil
 }
@@ -125,7 +125,7 @@ func (m *Manager) onRecord(key api.SessionKey, reqID string, rec api.Record) {
 		return
 	}
 	key = key.Normalize()
-	if _, bound := m.routes.LookupDelivery(key); !bound {
+	if _, bound := m.replyBindings.LookupDelivery(key); !bound {
 		return
 	}
 	m.mu.Lock()
@@ -170,7 +170,7 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 	delete(m.turns, reqID)
 	m.mu.Unlock()
 
-	route, hasRoute := m.routes.LookupDelivery(key)
+	route, hasRoute := m.replyBindings.LookupDelivery(key)
 	var bc *boundChannel
 	if hasRoute {
 		bc = m.channels[route.Conversation.ChannelID]

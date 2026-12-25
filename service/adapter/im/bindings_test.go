@@ -124,8 +124,8 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	}
 
 	// 仅合法有效绑定被恢复，且 ReplyToMsgID 为空。
-	gotRestored, hasRestored := mgr2.routes.LookupDelivery(restoredKey)
-	_, hasDeleted := mgr2.routes.LookupDelivery(staleKey)
+	gotRestored, hasRestored := mgr2.replyBindings.LookupDelivery(restoredKey)
+	_, hasDeleted := mgr2.replyBindings.LookupDelivery(staleKey)
 	if !hasRestored || gotRestored.ReplyToMsgID != "" || gotRestored.Conversation.PeerID != "peer-u1" {
 		t.Fatalf("restored binding = (%+v, %v), want ReplyToMsgID empty", gotRestored, hasRestored)
 	}
@@ -149,7 +149,7 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 		RequestID:  "sched-req-1",
 		Outbound:   &api.OutboundMessage{Text: "morning reminder"},
 	})
-	if err != nil || !res.Handled || res.Channel != "qq:102000099" {
+	if err != nil || !res.Handled || res.ChannelID != "qq:102000099" {
 		t.Fatalf("proactive Deliver = (%+v, %v)", res, err)
 	}
 	out1 := waitMsg(t, ch2)

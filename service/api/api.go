@@ -38,7 +38,7 @@ const (
 	NoticeWarning         = "warning"
 	NoticeNewConversation = "new_conversation"
 	NoticeCancelled       = "cancelled"
-	NoticeClear           = "cleared"
+	NoticeCleared         = "cleared"
 )
 
 const (
@@ -111,7 +111,13 @@ const (
 	NoticeCodeCopied = "copied"
 )
 
-// 共享模型配置表单字段键，供 gateway/ConfigStore 与 tui/configPage 对齐。
+// 共享结构化通知参数键，供 gateway / adapter / tui 统一引用。
+const (
+	NoticeParamAgentID   = "agent_id"
+	NoticeParamSessionID = "session_id"
+)
+
+// 共享模型配置表单字段键，供 gateway/ConfigStore 与 tui/modelPage 对齐。
 const (
 	ModelFieldPreset          = "preset"
 	ModelFieldModel           = "model"
@@ -220,7 +226,7 @@ type BootstrapState struct {
 type ModelPreset struct {
 	Preset        string `json:"preset"`
 	Model         string `json:"model"`
-	APIType       string `json:"apitype"`
+	APIType       string `json:"apiType"`
 	ContextWindow int    `json:"contextWindow"`
 	Vision        bool   `json:"vision"`
 	Current       bool   `json:"current,omitempty"`
@@ -364,7 +370,7 @@ type OutboundMessage struct {
 // OutboundResult 描述出站适配器处理 EventOutbound 后的回执。
 type OutboundResult struct {
 	Handled   bool   `json:"handled"`
-	Channel   string `json:"channel,omitempty"`
+	ChannelID string `json:"channelId,omitempty"`
 	MessageID string `json:"messageId,omitempty"`
 }
 
@@ -459,7 +465,7 @@ type GatewayClient interface {
 	Models(agentID string) []ModelPreset
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error
-	SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error
+	SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error
 	Reload(agentID string) error
 	CreateAgent(name string) (string, error)
 }
@@ -471,7 +477,7 @@ type IMConfigClient interface {
 	IMChannelFields(name string) (map[string]string, bool)
 	BindIMChannel(agentID, name string) error
 	UnbindIMChannel(agentID string) error
-	SaveIMChannel(agentID, name string, vals map[string]string, isNew bool) error
+	SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error
 	DeleteIMChannel(name string) error
 }
 

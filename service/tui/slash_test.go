@@ -39,8 +39,8 @@ func (r *recordingView) StartGoal(key api.SessionKey, objective string) error {
 // newSlashTestTUI 构造用于按键与斜杠命令测试的最小 TUI。
 func newSlashTestTUI() (*TUI, *recordingView) {
 	e := &recordingView{}
-	ta, _ := NewPrettyTextArea(0, 1, 0)
-	tu := NewTui(e)
+	ta, _ := newMainTextArea(0, 1, 0)
+	tu := NewTUI(e)
 	tu.ta = ta
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	return tu, e
@@ -152,8 +152,8 @@ func TestResumeTabTogglesWorkspaceScopeAndEmptyHint(t *testing.T) {
 
 func TestDispatchSlashAgentSwitchAndPicker(t *testing.T) {
 	e := &recordingView{}
-	tt := NewTui(e, WithUserID("uid-test"))
-	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tt := NewTUI(e, WithUserID("uid-test"))
+	tt.ta, _ = newMainTextArea(0, 1, 0)
 	e.bootstrap = &api.BootstrapState{
 		Ready:     true,
 		HasModels: true,
@@ -331,7 +331,7 @@ func TestSubmitAddressesClientOwnedTriple(t *testing.T) {
 	tt, e := newSlashTestTUI()
 	tt.setTarget(api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"})
 
-	if !tt.engine.SubmitInput(tt.currentTarget(), "hello") {
+	if !tt.client.SubmitInput(tt.currentTarget(), "hello") {
 		t.Fatal("SubmitInput failed")
 	}
 	if e.lastKey != (api.SessionKey{AgentID: "ops", UserID: "user-B", SessionID: "chan-7"}) {
@@ -516,7 +516,7 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 	}
 
 	// 切换当前 Agent 为 ops 后再运行裸 /reload，应仅重载 ops
-	tt.switchAgentByID("ops")
+	tt.switchAgent("ops")
 	res = tt.dispatchSlash("/reload")
 	if !res.handled || res.keepInput || res.cmd == nil {
 		t.Fatalf("/reload on ops dispatch = %+v", res)
@@ -572,11 +572,20 @@ func TestDispatchSlashReloadAndStateSync(t *testing.T) {
 		t.Fatal("failed reload must not bump bannerGen or forceCompose")
 	}
 
+	if got := ansi.Strip(renderNotice(api.NoticeCleared, "", nil)); got != "history cleared" {
+		t.Fatalf("renderNotice(NoticeCleared) = %q", got)
+	}
 	if got := noticeText("config_reloaded", nil); got != "config reloaded" {
 		t.Fatalf("noticeText(config_reloaded) = %q", got)
 	}
-	if got := noticeText("agent_reloaded", map[string]string{"id": "ops"}); got != "agent ops reloaded" {
+	if got := noticeText("agent_reloaded", map[string]string{api.NoticeParamAgentID: "ops"}); got != "agent ops reloaded" {
 		t.Fatalf("noticeText(agent_reloaded) = %q", got)
+	}
+	if got := noticeText(api.NoticeCodeResumed, map[string]string{api.NoticeParamSessionID: "sess-123"}); got != "resumed session sess-123" {
+		t.Fatalf("noticeText(resumed) = %q", got)
+	}
+	if got := noticeText(api.NoticeCodeAgentStartFailed, map[string]string{api.NoticeParamAgentID: "ops", "err": "boom"}); got != "failed to start agent ops: boom" {
+		t.Fatalf("noticeText(agent_start_failed) = %q", got)
 	}
 	if got := noticeText("reload_usage", nil); got != "usage: /reload [all]" {
 		t.Fatalf("noticeText(reload_usage) = %q", got)
@@ -620,8 +629,8 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 			},
 		},
 	}
-	tt := NewTui(e, WithUserID("uid-test"))
-	tt.ta, _ = NewPrettyTextArea(0, 1, 0)
+	tt := NewTUI(e, WithUserID("uid-test"))
+	tt.ta, _ = newMainTextArea(0, 1, 0)
 	tt.width, tt.height = 100, 30
 	tt.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-test"})
 	tt.syncBootstrapMeta()
@@ -733,11 +742,11 @@ func TestAgentPickerAddAgentFlow(t *testing.T) {
 		t.Fatalf("after modal create expected ops-bot and closed modal, got visible=%v return=%v target=%+v",
 			tt.agentCreate.isVisible(), tt.agentCreate.returnToAgents, tt.currentTarget())
 	}
-	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params["id"] != "ops-bot" {
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "success" || ln.Code != "agent_created" || ln.Params[api.NoticeParamAgentID] != "ops-bot" {
 		t.Fatalf("local notice after modal create = %+v", ln)
 	}
 
-	if got := noticeText("agent_created", map[string]string{"id": "ops-bot"}); got != "created agent ops-bot" {
+	if got := noticeText("agent_created", map[string]string{api.NoticeParamAgentID: "ops-bot"}); got != "created agent ops-bot" {
 		t.Fatalf("noticeText(agent_created) = %q", got)
 	}
 	if got := noticeText("agent_create_failed", map[string]string{"err": "exists"}); got != "failed to create agent: exists" {

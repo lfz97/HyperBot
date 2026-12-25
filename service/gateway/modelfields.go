@@ -72,26 +72,26 @@ type parsedModelFields struct {
 	authHeader      string
 }
 
-func parseModelFieldMap(vals map[string]string) (parsedModelFields, error) {
+func parseModelFieldMap(fields map[string]string) (parsedModelFields, error) {
 	for _, k := range []string{api.ModelFieldModel, api.ModelFieldBaseURL, api.ModelFieldAPIKey, api.ModelFieldAPIType} {
-		if strings.TrimSpace(vals[k]) == "" {
+		if strings.TrimSpace(fields[k]) == "" {
 			return parsedModelFields{}, fmt.Errorf("model config field %q is required", k)
 		}
 	}
-	if strings.TrimSpace(vals[api.ModelFieldAPIKey]) == PlaceholderAPIKey {
+	if strings.TrimSpace(fields[api.ModelFieldAPIKey]) == PlaceholderAPIKey {
 		return parsedModelFields{}, fmt.Errorf("model config field %q must not use placeholder %q", api.ModelFieldAPIKey, PlaceholderAPIKey)
 	}
-	if err := ValidateAPIType(vals[api.ModelFieldAPIType]); err != nil {
+	if err := ValidateAPIType(fields[api.ModelFieldAPIType]); err != nil {
 		return parsedModelFields{}, err
 	}
 
 	out := parsedModelFields{
-		model:   vals[api.ModelFieldModel],
-		baseURL: vals[api.ModelFieldBaseURL],
-		apiKey:  vals[api.ModelFieldAPIKey],
-		apiType: vals[api.ModelFieldAPIType],
+		model:   fields[api.ModelFieldModel],
+		baseURL: fields[api.ModelFieldBaseURL],
+		apiKey:  fields[api.ModelFieldAPIKey],
+		apiType: fields[api.ModelFieldAPIType],
 	}
-	if raw, ok := vals[api.ModelFieldContextWindow]; ok {
+	if raw, ok := fields[api.ModelFieldContextWindow]; ok {
 		raw = strings.TrimSpace(raw)
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
@@ -99,11 +99,11 @@ func parseModelFieldMap(vals map[string]string) (parsedModelFields, error) {
 		}
 		out.ctxWindow = &n
 	}
-	if raw, ok := vals[api.ModelFieldReasoningEffort]; ok {
+	if raw, ok := fields[api.ModelFieldReasoningEffort]; ok {
 		out.hasReasoning = true
 		out.reasoningEffort = strings.TrimSpace(raw)
 	}
-	if raw, ok := vals[api.ModelFieldVision]; ok {
+	if raw, ok := fields[api.ModelFieldVision]; ok {
 		raw = strings.ToLower(strings.TrimSpace(raw))
 		switch raw {
 		case "":
@@ -114,10 +114,10 @@ func parseModelFieldMap(vals map[string]string) (parsedModelFields, error) {
 			v := false
 			out.vision = &v
 		default:
-			return parsedModelFields{}, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", vals[api.ModelFieldVision])
+			return parsedModelFields{}, fmt.Errorf("model.vision must be \"true\" or \"false\", got %q", fields[api.ModelFieldVision])
 		}
 	}
-	if raw, ok := vals[api.ModelFieldAuthHeader]; ok {
+	if raw, ok := fields[api.ModelFieldAuthHeader]; ok {
 		out.hasAuthHeader = true
 		out.authHeader = strings.TrimSpace(raw)
 	}

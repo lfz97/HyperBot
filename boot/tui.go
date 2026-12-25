@@ -48,7 +48,7 @@ func TUI(opts EnvOptions) error {
 	}
 	defer env.Close()
 
-	tuiCfg, err := tui.LoadOrCreateConfig(env.TUICfgPath)
+	tuiCfg, err := tui.LoadOrCreateConfig(env.TUIConfigPath)
 	if err != nil {
 		return err
 	}
@@ -66,13 +66,13 @@ func TUI(opts EnvOptions) error {
 	remote.Start(ctx)
 	defer remote.Close()
 
-	tui.NewTui(
+	tui.NewTUI(
 		remote,
 		tui.WithUserID(tuiCfg.UserID),
 		tui.WithLastAgent(tuiCfg.LastAgent),
 		tui.WithOnAgentChange(func(agentID string) {
 			tuiCfg.LastAgent = agentID
-			if err := tui.SaveConfig(env.TUICfgPath, tuiCfg); err != nil {
+			if err := tui.SaveConfig(env.TUIConfigPath, tuiCfg); err != nil {
 				logx.TUI().Warnf("persist last_agent (%s) failed: %v", agentID, err)
 			}
 		}),

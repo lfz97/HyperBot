@@ -28,8 +28,8 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 	r := e.runtime
 	r.agentID = "main"
 	r.agentName = "HyperBot"
-	r.systemPrompt = "MAIN PROMPT"
-	r.workerPrompt = "WORKER PROMPT"
+	r.mainSystemPrompt = "MAIN PROMPT"
+	r.workerSystemPrompt = "WORKER PROMPT"
 	r.config.Store(&config.Config{Model: m})
 	// 使用空临时目录构造 SkillRepo，避免 WithSkills 在 nil repo 时触发 panic
 	repo, err := skill.NewFSRepository(t.TempDir())
@@ -47,8 +47,8 @@ func newAgentTopologyEngine(t *testing.T) *Engine {
 		t.Fatalf("NewWithController: %v", err)
 	}
 	r.tasks = tasks
-	r.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
-	r.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
+	r.mainToolSets = []tool.ToolSet{localexec.LocalExec()}
+	r.workerToolSets = []tool.ToolSet{localexec.LocalExec()}
 	r.builtinTools = append(
 		[]tool.Tool{},
 		functions.GetFileOperationsTools()...,
@@ -139,10 +139,10 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	}
 	e.runtime.borrowedTools = leased
 	e.runtime.buildBuiltinAssets()
-	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
-		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))
+	if len(e.runtime.mainToolSets) != 1 || len(e.runtime.workerToolSets) != 1 {
+		t.Fatalf("toolsets main=%d worker=%d, want 1/1", len(e.runtime.mainToolSets), len(e.runtime.workerToolSets))
 	}
-	if e.runtime.builtinToolsets[0] == e.runtime.workerToolsets[0] {
+	if e.runtime.mainToolSets[0] == e.runtime.workerToolSets[0] {
 		t.Fatal("main and worker must not share a localexec toolset instance")
 	}
 
@@ -270,12 +270,12 @@ func TestViewToolIsCallableThroughFramework(t *testing.T) {
 func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	e.runtime.outputDir = "/tmp/hyperbot-test/output"
-	e.runtime.agentPrompt = "# Agent\nYou are HyperBot, an autonomous agent."
+	e.runtime.mainExtraPrompt = "# Agent\nYou are HyperBot, an autonomous agent."
 
 	e.runtime.buildSystemPrompt()
 	e.runtime.buildWorkerPrompt()
 
-	sysPrompt, wkPrompt := e.runtime.systemPrompt, e.runtime.workerPrompt
+	sysPrompt, wkPrompt := e.runtime.mainSystemPrompt, e.runtime.workerSystemPrompt
 	for name, prompt := range map[string]string{
 		"runtime_protocol.md": sysPrompt,
 		"workerprompt.md":     wkPrompt,
@@ -314,8 +314,8 @@ func TestHostToolsMountedOnMainAgentOnly(t *testing.T) {
 		t.Fatalf("skill repo: %v", err)
 	}
 	e.runtime.skillRepo = repo
-	e.runtime.builtinToolsets = []tool.ToolSet{localexec.LocalExec()}
-	e.runtime.workerToolsets = []tool.ToolSet{localexec.LocalExec()}
+	e.runtime.mainToolSets = []tool.ToolSet{localexec.LocalExec()}
+	e.runtime.workerToolSets = []tool.ToolSet{localexec.LocalExec()}
 
 	main, err := e.runtime.initMainAgentWith(e.runtime.config.Load().Model, newTokenCounter(e.runtime.config.Load().Model.Model))
 	if err != nil {

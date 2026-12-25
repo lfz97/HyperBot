@@ -25,17 +25,17 @@ func (g *Gateway) setModelPresetNotice(code, preset, modelName string) {
 }
 
 // agentsUsingPreset 返回目录中引用指定模型预设名的全部 AgentID（已排序）。
-func agentsUsingPreset(cfg *GatewayConfig, presetName string) []string {
+func agentsUsingPreset(cfg *GatewayConfig, preset string) []string {
 	if cfg == nil {
 		return nil
 	}
-	presetName = strings.TrimSpace(presetName)
-	if presetName == "" {
+	preset = strings.TrimSpace(preset)
+	if preset == "" {
 		return nil
 	}
 	var affected []string
 	for id, ag := range cfg.Agents {
-		if ag.modelPreset() == presetName {
+		if ag.modelPreset() == preset {
 			affected = append(affected, id)
 		}
 	}
@@ -75,11 +75,11 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
 			Code:   api.NoticeCodeAgentUnknown,
-			Params: map[string]string{"id": agentID},
+			Params: map[string]string{api.NoticeParamAgentID: agentID},
 		})
 		return fmt.Errorf("agent %q not found", agentID)
 	}
-	mdl, ok := cfg.Models[preset]
+	modelCfg, ok := cfg.Models[preset]
 	if !ok {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
@@ -93,7 +93,7 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeSuccess,
 			Code:   api.NoticeCodeModelSwitched,
-			Params: map[string]string{"preset": preset, "model": mdl.Model},
+			Params: map[string]string{"preset": preset, "model": modelCfg.Model},
 		})
 		return nil
 	}
@@ -134,7 +134,7 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 // isNew=true 时校验不重名、在单次目录扫描内写入 gateway.json 并绑定到 agentID，随后驱逐受影响轻壳；
 // isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.json 并驱逐受影响轻壳。
 // 池化 localexec 与未变 MCP 在后续重建时原样复用。
-func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string, isNew bool) error {
+func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)
 
@@ -168,7 +168,7 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 				return fmt.Errorf("agent %q not found", agentID)
 			}
 		}
-		finalCfg, bound, err := g.store.saveModelPresetAndBindAgent(preset, vals, agentID)
+		finalCfg, bound, err := g.store.saveModelPresetAndBindAgent(preset, fields, agentID)
 		if err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, vals map[string]string
 		return nil
 	}
 
-	cfg, err := g.store.saveModelPreset(preset, vals, presetSaveUpdate)
+	cfg, err := g.store.saveModelPreset(preset, fields, presetSaveUpdate)
 	if err != nil {
 		return err
 	}

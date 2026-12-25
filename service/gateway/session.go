@@ -31,7 +31,7 @@ func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	room.activeCancel = turnCancel
 	rec := engine.Record{Type: engine.RecUser, Text: prompt}
 	userRec := room.appendRecordLocked(rec)
-	dismissed := room.requestTodoDismissLocked()
+	dismissed := room.requestTodosDismissLocked()
 	return turnLaunch{
 		reqID:          reqID,
 		ctx:            turnCtx,
@@ -616,7 +616,7 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeWarning,
 			Code:   api.NoticeCodeAgentUnknown,
-			Params: map[string]string{"id": key.AgentID},
+			Params: map[string]string{api.NoticeParamAgentID: key.AgentID},
 		})
 		return fmt.Errorf("agent %q not found", key.AgentID)
 	}
@@ -630,7 +630,7 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 		n := engine.Notice{
 			Kind:   engine.NoticeSuccess,
 			Code:   api.NoticeCodeResumed,
-			Params: map[string]string{"id": shortID(key.SessionID)},
+			Params: map[string]string{api.NoticeParamSessionID: shortID(key.SessionID)},
 			SetAt:  time.Now(),
 		}
 		room.applyNoticeLocked(n)
@@ -681,7 +681,7 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 	n := engine.Notice{
 		Kind:   engine.NoticeSuccess,
 		Code:   api.NoticeCodeResumed,
-		Params: map[string]string{"id": shortID(key.SessionID)},
+		Params: map[string]string{api.NoticeParamSessionID: shortID(key.SessionID)},
 		SetAt:  time.Now(),
 	}
 	room.applyNoticeLocked(n)
@@ -710,7 +710,7 @@ func (g *Gateway) CheckoutSession(key api.SessionKey) error {
 func (g *Gateway) ClearRecords(key api.SessionKey) bool {
 	return g.resetSessionRoom(key, api.NoticeCodeBusyClear, func(room *sessionRoom) {
 		room.clearRecordsLocked()
-		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeClear, SetAt: time.Now()})
+		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeCleared, SetAt: time.Now()})
 	})
 }
 
@@ -767,10 +767,10 @@ func (g *Gateway) currentWorkDir(agentID string) string {
 		}
 	}
 	g.mu.Lock()
-	var cwd string
+	var workDir string
 	if slot := g.agents[agentID]; slot != nil {
-		cwd = strings.TrimSpace(slot.info.CWD)
+		workDir = strings.TrimSpace(slot.info.WorkDir)
 	}
 	g.mu.Unlock()
-	return cwd
+	return workDir
 }

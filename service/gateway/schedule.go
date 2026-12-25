@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"HyperBot/service/api"
 
@@ -26,11 +27,66 @@ type scheduleUpsertToolRequest struct {
 	CooldownSec *int    `json:"cooldown_sec,omitempty" jsonschema:"description=Optional minimum seconds between waking the conversation for the same schedule (default 0)."`
 }
 
+type scheduleTargetKeyView struct {
+	AgentID   string `json:"agent_id"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+}
+
+type scheduleJobView struct {
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	AgentID     string                `json:"agent_id"`
+	Enabled     bool                  `json:"enabled"`
+	Cron        string                `json:"cron,omitempty"`
+	Timezone    string                `json:"timezone,omitempty"`
+	RunAt       *time.Time            `json:"run_at,omitempty"`
+	Command     string                `json:"command,omitempty"`
+	Prompt      string                `json:"prompt,omitempty"`
+	TargetKey   scheduleTargetKeyView `json:"target_key"`
+	TimeoutSec  int                   `json:"timeout_sec,omitempty"`
+	CooldownSec int                   `json:"cooldown_sec,omitempty"`
+
+	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt           *time.Time `json:"next_run_at,omitempty"`
+	LastStatus          string     `json:"last_status,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
+	LastTriggeredAt     *time.Time `json:"last_triggered_at,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
+}
+
+func toScheduleJobView(job api.ScheduleJob) scheduleJobView {
+	return scheduleJobView{
+		ID:       job.ID,
+		Name:     job.Name,
+		AgentID:  job.AgentID,
+		Enabled:  job.Enabled,
+		Cron:     job.Cron,
+		Timezone: job.Timezone,
+		RunAt:    job.RunAt,
+		Command:  job.Command,
+		Prompt:   job.Prompt,
+		TargetKey: scheduleTargetKeyView{
+			AgentID:   job.TargetKey.AgentID,
+			UserID:    job.TargetKey.UserID,
+			SessionID: job.TargetKey.SessionID,
+		},
+		TimeoutSec:          job.TimeoutSec,
+		CooldownSec:         job.CooldownSec,
+		LastRunAt:           job.LastRunAt,
+		NextRunAt:           job.NextRunAt,
+		LastStatus:          job.LastStatus,
+		LastError:           job.LastError,
+		LastTriggeredAt:     job.LastTriggeredAt,
+		ConsecutiveFailures: job.ConsecutiveFailures,
+	}
+}
+
 type scheduleListToolRequest struct{}
 
 type scheduleListToolResult struct {
 	AgentID string            `json:"agent_id"`
-	Jobs    []api.ScheduleJob `json:"jobs"`
+	Jobs    []scheduleJobView `json:"jobs"`
 }
 
 type scheduleDeleteToolRequest struct {
@@ -57,7 +113,7 @@ func (g *Gateway) scheduleTools(agentID string) []tool.Tool {
 	}
 	return []tool.Tool{
 		function.NewFunctionTool(
-			func(ctx context.Context, req scheduleUpsertToolRequest) (api.ScheduleJob, error) {
+			func(ctx context.Context, req scheduleUpsertToolRequest) (scheduleJobView, error) {
 				return g.handleScheduleUpsert(ctx, agentID, req)
 			},
 			function.WithName(api.ScheduleUpsertToolName),
@@ -70,9 +126,14 @@ func (g *Gateway) scheduleTools(agentID string) []tool.Tool {
 				if svc == nil {
 					return scheduleListToolResult{}, fmt.Errorf("scheduler service is not configured")
 				}
+				rawJobs := svc.List(agentID)
+				jobs := make([]scheduleJobView, 0, len(rawJobs))
+				for _, job := range rawJobs {
+					jobs = append(jobs, toScheduleJobView(job))
+				}
 				return scheduleListToolResult{
 					AgentID: agentID,
-					Jobs:    svc.List(agentID),
+					Jobs:    jobs,
 				}, nil
 			},
 			function.WithName(api.ScheduleListToolName),
@@ -101,17 +162,17 @@ func (g *Gateway) scheduleTools(agentID string) []tool.Tool {
 	}
 }
 
-func (g *Gateway) handleScheduleUpsert(ctx context.Context, agentID string, req scheduleUpsertToolRequest) (api.ScheduleJob, error) {
+func (g *Gateway) handleScheduleUpsert(ctx context.Context, agentID string, req scheduleUpsertToolRequest) (scheduleJobView, error) {
 	svc := g.scheduleService()
 	if svc == nil {
-		return api.ScheduleJob{}, fmt.Errorf("scheduler service is not configured")
+		return scheduleJobView{}, fmt.Errorf("scheduler service is not configured")
 	}
 
 	var target api.SessionKey
 	if strings.TrimSpace(req.ID) == "" {
 		inv, ok := agent.InvocationFromContext(ctx)
 		if !ok || inv == nil || inv.Session == nil {
-			return api.ScheduleJob{}, fmt.Errorf("no active session invocation context")
+			return scheduleJobView{}, fmt.Errorf("no active session invocation context")
 		}
 		target = (api.SessionKey{
 			AgentID:   agentID,
@@ -120,7 +181,7 @@ func (g *Gateway) handleScheduleUpsert(ctx context.Context, agentID string, req 
 		}).Normalize()
 	}
 
-	return svc.Upsert(api.SchedulePatch{
+	job, err := svc.Upsert(api.SchedulePatch{
 		ID:          req.ID,
 		AgentID:     agentID,
 		TargetKey:   target,
@@ -135,4 +196,8 @@ func (g *Gateway) handleScheduleUpsert(ctx context.Context, agentID string, req 
 		TimeoutSec:  req.TimeoutSec,
 		CooldownSec: req.CooldownSec,
 	})
+	if err != nil {
+		return scheduleJobView{}, err
+	}
+	return toScheduleJobView(job), nil
 }

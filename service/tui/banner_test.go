@@ -90,7 +90,7 @@ func TestPullOnceRecomposesBannerOnResize(t *testing.T) {
 		fakeView: &fakeView{},
 		info:     sampleBannerInfo(),
 	}
-	tu := NewTui(eng)
+	tu := NewTUI(eng)
 	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "9f31c0a2-0000"})
 
 	narrow, ok := tu.pullOnce(40)

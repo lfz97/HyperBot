@@ -82,7 +82,7 @@ func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 	cfg := &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
-		Workspace: cwd,
+		WorkDir:   cwd,
 		DataDir:   dataDir,
 		SkillDirs: []string{skillsDir},
 		OutputDir: outDir,
@@ -102,7 +102,7 @@ func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 	}
 	t.Cleanup(func() { e.Shutdown() })
 
-	if got := namesOf(e.runtime.mcpToolsets); !equalStrings(got, []string{"http1", "stdio1"}) {
+	if got := namesOf(e.runtime.mcpToolSets); !equalStrings(got, []string{"http1", "stdio1"}) {
 		t.Fatalf("Start 应挂载 2 个启用的借用 MCP（禁用跳过），实际 %v", got)
 	}
 	if info := e.StartupInfo(); info.MCP != 2 {
@@ -117,11 +117,11 @@ func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 		}
 		return false
 	}
-	if len(e.runtime.builtinToolsets) != 1 || len(e.runtime.workerToolsets) != 1 {
-		t.Fatalf("expected 1 main and 1 worker borrowed localexec, got %d/%d", len(e.runtime.builtinToolsets), len(e.runtime.workerToolsets))
+	if len(e.runtime.mainToolSets) != 1 || len(e.runtime.workerToolSets) != 1 {
+		t.Fatalf("expected 1 main and 1 worker borrowed localexec, got %d/%d", len(e.runtime.mainToolSets), len(e.runtime.workerToolSets))
 	}
-	if !hasTool(e.runtime.builtinToolsets[0].Tools(context.Background()), "command_run") ||
-		!hasTool(e.runtime.workerToolsets[0].Tools(context.Background()), "command_run") {
+	if !hasTool(e.runtime.mainToolSets[0].Tools(context.Background()), "command_run") ||
+		!hasTool(e.runtime.workerToolSets[0].Tools(context.Background()), "command_run") {
 		t.Fatal("main and worker must both mount borrowed localexec command_run")
 	}
 }

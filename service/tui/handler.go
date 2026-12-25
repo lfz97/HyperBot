@@ -31,7 +31,7 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 		if res.handled {
 			// 命令附带待提交 prompt（如 /goal）提交失败时保留该 prompt 以便重试。
 			if res.prompt != "" {
-				if !t.engine.SubmitInput(t.currentTarget(), res.prompt) {
+				if !t.client.SubmitInput(t.currentTarget(), res.prompt) {
 					t.ta.SetValue(res.prompt)
 				} else {
 					t.ta.Reset()
@@ -43,12 +43,12 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 			t.recalcComponentSize()
 			return t, res.cmd
 		}
-		if !t.currentTarget().Valid() && !t.engine.Bootstrap().HasModels {
+		if !t.currentTarget().Valid() && !t.client.Bootstrap().HasModels {
 			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeNoModelConfigured, nil)
 			t.openInitialModelSetup()
 			return t, nil
 		}
-		if t.engine.SubmitInput(t.currentTarget(), text) {
+		if t.client.SubmitInput(t.currentTarget(), text) {
 			t.ta.Reset()
 		}
 		t.vp.GotoBottom()
@@ -61,24 +61,24 @@ func (t *TUI) mainKeyHandler(m tea.KeyPressMsg, input string) (tea.Model, tea.Cm
 			return t, nil
 		}
 		if t.running {
-			if recalled, _ := t.engine.InterruptAndDrainQueued(t.currentTarget()); len(recalled) > 0 {
+			if recalled, _ := t.client.InterruptAndDrainQueued(t.currentTarget()); len(recalled) > 0 {
 				t.restoreToInput(recalled...)
 			}
-		} else if recalled := t.engine.DrainQueued(t.currentTarget()); len(recalled) > 0 {
+		} else if recalled := t.client.DrainQueued(t.currentTarget()); len(recalled) > 0 {
 			t.restoreToInput(recalled...)
 		}
 		return t, nil
 
 	case "up":
 		if strings.TrimSpace(t.ta.Value()) == "" {
-			if text, ok := t.engine.PopLastQueued(t.currentTarget()); ok {
+			if text, ok := t.client.PopLastQueued(t.currentTarget()); ok {
 				t.restoreToInput(text)
 				return t, nil
 			}
 		}
 
 	case "alt+up":
-		if text, ok := t.engine.PopLastQueued(t.currentTarget()); ok {
+		if text, ok := t.client.PopLastQueued(t.currentTarget()); ok {
 			t.restoreToInput(text)
 		}
 		return t, nil

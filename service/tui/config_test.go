@@ -75,13 +75,13 @@ func TestLoadOrCreateConfigLifecycle(t *testing.T) {
 	}
 }
 
-func TestNewTuiUserIDOptionAndDefault(t *testing.T) {
+func TestNewTUIUserIDOptionAndDefault(t *testing.T) {
 	fv := &fakeView{}
-	def := NewTui(fv)
+	def := NewTUI(fv)
 	if strings.TrimSpace(def.userID) == "" {
-		t.Fatal("NewTui without WithUserID must generate a fallback userID")
+		t.Fatal("NewTUI without WithUserID must generate a fallback userID")
 	}
-	explicit := NewTui(fv, WithUserID("  uid-from-tui-json  "))
+	explicit := NewTUI(fv, WithUserID("  uid-from-tui-json  "))
 	if explicit.userID != "uid-from-tui-json" {
 		t.Fatalf("explicit userID = %q, want trimmed uid-from-tui-json", explicit.userID)
 	}

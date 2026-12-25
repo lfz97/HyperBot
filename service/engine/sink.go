@@ -74,7 +74,7 @@ type RuntimeInfo struct {
 	Model         string
 	ContextWindow int
 	Endpoint      string
-	CWD           string
+	WorkDir       string
 	Tools         int
 	Skills        int
 	MCP           int

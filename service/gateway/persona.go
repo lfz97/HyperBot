@@ -23,23 +23,23 @@ const (
 
 // agentPaths 是单个 Agent 按约定解析后的目录基准，供配置解析与人设拼装共用。
 type agentPaths struct {
-	configDir string
-	workspace string
+	homeDir   string
+	workDir   string
 	dataDir   string
 	skillDirs []string
 }
 
-// resolveAgentPaths 按约定解析配置目录、共享工作目录、Agent 私有数据目录与叠加技能目录。
+// resolveAgentPaths 按约定解析根目录、共享工作目录、Agent 私有数据目录与叠加技能目录。
 func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
-	configDir := strings.TrimSpace(opts.ConfigDir)
-	if configDir == "" && opts.ConfigPath != "" {
-		configDir = filepath.Dir(opts.ConfigPath)
+	homeDir := strings.TrimSpace(opts.HomeDir)
+	if homeDir == "" && opts.ConfigPath != "" {
+		homeDir = filepath.Dir(opts.ConfigPath)
 	}
 
-	workspace := strings.TrimSpace(opts.WorkDir)
+	workDir := strings.TrimSpace(opts.WorkDir)
 	var dataDir string
-	if configDir != "" {
-		dataDir = agentDir(configDir, agentID)
+	if homeDir != "" {
+		dataDir = agentDataDir(homeDir, agentID)
 	}
 
 	// 私有技能目录优先于全局共享技能目录
@@ -47,11 +47,11 @@ func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	if dataDir != "" {
 		skillDirs = appendUniquePath(skillDirs, filepath.Join(dataDir, DefaultSkillsFolder))
 	}
-	if configDir != "" {
-		skillDirs = appendUniquePath(skillDirs, filepath.Join(configDir, DefaultSkillsFolder))
+	if homeDir != "" {
+		skillDirs = appendUniquePath(skillDirs, filepath.Join(homeDir, DefaultSkillsFolder))
 	}
 
-	return agentPaths{configDir: configDir, workspace: workspace, dataDir: dataDir, skillDirs: skillDirs}
+	return agentPaths{homeDir: homeDir, workDir: workDir, dataDir: dataDir, skillDirs: skillDirs}
 }
 
 // defaultPersona 是未提供 SOUL.md 时的兜底人设。
@@ -95,8 +95,8 @@ func assembleAgentPrompt(agentID, name string, p agentPaths) (string, error) {
 			return "", fmt.Errorf("agent %q read private %s: %w", agentID, PersonaUserFile, err)
 		}
 	}
-	if user == "" && p.configDir != "" {
-		user, err = readPersonaFile(filepath.Join(p.configDir, PersonaUserFile))
+	if user == "" && p.homeDir != "" {
+		user, err = readPersonaFile(filepath.Join(p.homeDir, PersonaUserFile))
 		if err != nil {
 			return "", fmt.Errorf("read global %s: %w", PersonaUserFile, err)
 		}
@@ -175,8 +175,8 @@ func personaBootstrapSignal(p agentPaths, missingUser bool) string {
 	sb.WriteString("- Once they describe what they want, save persona/tone to `" + soulPath + "` and rules/boundaries to `" + rulesPath + "`")
 	if missingUser {
 		privateUser := filepath.Join(p.dataDir, PersonaUserFile)
-		if p.configDir != "" {
-			sb.WriteString(" (and optional user preferences to `" + privateUser + "` or shared `" + filepath.Join(p.configDir, PersonaUserFile) + "`)")
+		if p.homeDir != "" {
+			sb.WriteString(" (and optional user preferences to `" + privateUser + "` or shared `" + filepath.Join(p.homeDir, PersonaUserFile) + "`)")
 		} else {
 			sb.WriteString(" (and optional user preferences to `" + privateUser + "`)")
 		}
@@ -198,14 +198,14 @@ func hostContext(agentID, name string, p agentPaths) string {
 	} else if agentID != "" {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
-	if p.configDir != "" {
-		sb.WriteString("- Config directory: `" + p.configDir + "` (`" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
+	if p.homeDir != "" {
+		sb.WriteString("- Config directory: `" + p.homeDir + "` (`" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `" + DefaultAdaptersFile + "`, `" + DefaultTUIFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`).\n")
 	} else {
-		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `adapters.json`, `tui.json`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
+		sb.WriteString("- Host files: `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, `" + DefaultAdaptersFile + "`, `" + DefaultTUIFile + "`, shared `" + DefaultSkillsFolder + "/`, global `" + PersonaUserFile + "`, `" + DefaultStateFolder + "/`, `" + DefaultCacheFolder + "/`, `" + DefaultLogsFolder + "/` (`daemon.log`, `adapter.log`, `tui.log`, `agents/<agent-id>.log`), `" + DefaultAgentsFolder + "/<agent-id>/" + DefaultAgentFile + "`.\n")
 	}
 	if p.dataDir != "" {
 		sb.WriteString("- Your data directory: `" + p.dataDir + "` (`" + DefaultAgentFile + "`, `" + PersonaSoulFile + "`, `" + PersonaAgentsFile + "`, `" + PersonaUserFile + "`, `" + PersonaWorkerFile + "`, private `" + DefaultSkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, or `adapters.json` directly with file or shell tools. Use the provided host tools for adding/updating agents and managing MCP servers, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong in your private `" + DefaultSkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + DefaultConfigFile + "`, `" + DefaultMCPFile + "`, or `" + DefaultAdaptersFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents and managing MCP servers, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
 	return sb.String()
 }

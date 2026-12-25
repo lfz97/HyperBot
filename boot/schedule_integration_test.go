@@ -301,13 +301,13 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatalf("reminder outbound = %q", remOut.Text)
 	}
 
-	waitCondition(t, 2*time.Second, "one-off reminder disabled after run", func() bool {
+	waitCondition(t, 2*time.Second, "one-off reminder auto-removed after run", func() bool {
 		for _, j := range schedMgr.List("main") {
-			if j.ID == reminderJobID && !j.Enabled && j.NextRunAt == nil && j.LastStatus == scheduler.ScheduleStatusSubmitted {
-				return true
+			if j.ID == reminderJobID {
+				return false
 			}
 		}
-		return false
+		return true
 	})
 
 	// Verify silent job never woke the LLM (only 3 total turns: init + alert + reminder).
@@ -322,7 +322,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatalf("adapter.RunAll shutdown error: %v", err)
 	}
 
-	// Verify schedules.json persisted with 0600 permissions and all 3 jobs intact.
+	// Verify schedules.json persisted with 0600 permissions, retaining only the 2 cron jobs.
 	info, err := os.Stat(schedPath)
 	if err != nil {
 		t.Fatalf("stat schedules.json: %v", err)
@@ -339,8 +339,22 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatalf("reload scheduler.NewManager: %v", err)
 	}
 	jobs := reloaded.List("main")
-	if len(jobs) != 3 {
-		t.Fatalf("reloaded jobs count = %d, want 3 (ids: %s, %s, %s)", len(jobs), silentJobID, alertJobID, reminderJobID)
+	if len(jobs) != 2 {
+		t.Fatalf("reloaded jobs count = %d, want 2 (cron ids: %s, %s; removed one-off: %s)", len(jobs), silentJobID, alertJobID, reminderJobID)
+	}
+	foundSilent, foundAlert := false, false
+	for _, j := range jobs {
+		switch j.ID {
+		case silentJobID:
+			foundSilent = true
+		case alertJobID:
+			foundAlert = true
+		case reminderJobID:
+			t.Fatalf("completed one-off reminder %s must not remain in schedules.json", reminderJobID)
+		}
+	}
+	if !foundSilent || !foundAlert {
+		t.Fatalf("reloaded cron jobs missing: silent=%t alert=%t jobs=%+v", foundSilent, foundAlert, jobs)
 	}
 }
 

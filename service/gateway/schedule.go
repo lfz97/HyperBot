@@ -117,7 +117,7 @@ func (g *Gateway) scheduleTools(agentID string) []tool.Tool {
 				return g.handleScheduleUpsert(ctx, agentID, req)
 			},
 			function.WithName(api.ScheduleUpsertToolName),
-			function.WithDescription("Create, update, pause, or resume a scheduled task bound to the current conversation. Target user and session are captured automatically from the active invocation context. Use run_after (e.g. '30m') or run_at for one-off reminders, or cron for recurring schedules. For high-frequency monitoring, supply a shell command that prints nothing and exits 0 when healthy (0 token cost) and prints text or exits non-zero only when attention is needed."),
+			function.WithDescription("Create, update, pause, or resume a scheduled task bound to the current conversation. Target user and session are captured automatically from the active invocation context. Use run_after (e.g. '30m') or run_at for one-off reminders, or cron for recurring schedules. For high-frequency monitoring, supply a shell command that prints nothing and exits 0 when healthy (0 token cost) and prints text or exits non-zero only when attention is needed. Completed one-off tasks are auto-removed, while failed or expired one-off tasks are retained for 7 days for inspection."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(

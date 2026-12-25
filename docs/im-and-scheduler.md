@@ -134,3 +134,9 @@ HyperBot 内置独立平权适配器 `service/adapter/scheduler`，由常驻 Dae
 | `run_after` | `"30m"`、`"2h"` | 一次性相对延迟时间 |
 | `command` | `"./scripts/check.sh"` | 可选预检命令；`exit 0` 且空 stdout 时 0 Token 跳过 |
 | `cooldown_sec` | `1800` | 同一任务连续唤醒主 Agent 的最小冷却间隔（秒），防高频重复触发 |
+
+### 生命周期与自动清理
+
+- 一次性任务（`run_at` / `run_after`）正常完成（`submitted` / `silent`）后自动删除；
+- 异常或过期终态的一次性任务（`error` / `expired` / `cancelled` / `skipped_cooldown`）默认保留 **7 天**以便排查，到期后在启动对齐、定时扫描及新建任务时自动清理；
+- 周期性 `cron` 任务（含暂停态）及未到期的暂停一次性任务永不自动删除，`/new` 会话切换时也会跳过已进入终态的一次性任务。

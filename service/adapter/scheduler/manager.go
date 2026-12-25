@@ -23,6 +23,7 @@ const (
 
 	defaultTickInterval      = 5 * time.Second
 	defaultOneOffGraceWindow = 24 * time.Hour
+	defaultOneOffRetention   = 7 * 24 * time.Hour
 	defaultSubmitRetryBase   = 3 * time.Second
 	maxSubmitAttempts        = 3
 	promptTimeLayout         = "2006-01-02 15:04:05"
@@ -35,9 +36,11 @@ type Options struct {
 	WorkDir           string
 	TickInterval      time.Duration
 	OneOffGraceWindow time.Duration
-	MinCronInterval   time.Duration
-	SubmitRetryBase   time.Duration
-	Now               func() time.Time
+	// OneOffRetention 指定异常/过期等终态一次性任务的保留时长；<= 0 时默认保留 7 天。
+	OneOffRetention time.Duration
+	MinCronInterval time.Duration
+	SubmitRetryBase time.Duration
+	Now             func() time.Time
 }
 
 // Manager 是平权定时调度适配器：实现 adapter.Adapter（经 adapter.RunAll 常驻运行）与 api.ScheduleService。
@@ -48,6 +51,7 @@ type Manager struct {
 	workDir           string
 	tickInterval      time.Duration
 	oneOffGraceWindow time.Duration
+	oneOffRetention   time.Duration
 	minCronInterval   time.Duration
 	submitRetryBase   time.Duration
 
@@ -76,6 +80,10 @@ func NewManager(opts Options) (*Manager, error) {
 	if graceWindow <= 0 {
 		graceWindow = defaultOneOffGraceWindow
 	}
+	retention := opts.OneOffRetention
+	if retention <= 0 {
+		retention = defaultOneOffRetention
+	}
 	minCron := opts.MinCronInterval
 	if minCron == 0 {
 		minCron = defaultMinCronInterval
@@ -95,6 +103,7 @@ func NewManager(opts Options) (*Manager, error) {
 		workDir:           strings.TrimSpace(opts.WorkDir),
 		tickInterval:      tickInterval,
 		oneOffGraceWindow: graceWindow,
+		oneOffRetention:   retention,
 		minCronInterval:   minCron,
 		submitRetryBase:   retryBase,
 		now:               nowFn,
@@ -145,9 +154,64 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 }
 
+func isCleanOneOffCompletion(status string) bool {
+	return status == ScheduleStatusSubmitted || status == ScheduleStatusSilent
+}
+
+// oneOffTerminalAtLocked 判断任务是否已进入不可再自动触发的一次性终态，并返回淘汰计时的锚点时间。
+// 调用方必须持有 m.mu。暂停但仍处于未来的 one_off、cron 任务及在途运行任务均返回 false。
+func (m *Manager) oneOffTerminalAtLocked(j *api.ScheduleJob, now time.Time) (time.Time, bool) {
+	if j == nil || j.Cron != "" || j.Enabled || m.running[j.ID] {
+		return time.Time{}, false
+	}
+	if j.RunAt != nil && j.RunAt.After(now) {
+		return time.Time{}, false
+	}
+	var anchor time.Time
+	if j.LastRunAt != nil {
+		anchor = *j.LastRunAt
+	}
+	if j.RunAt != nil && (anchor.IsZero() || j.RunAt.After(anchor)) {
+		anchor = *j.RunAt
+	}
+	if anchor.IsZero() {
+		return time.Time{}, false
+	}
+	return anchor, true
+}
+
+func (m *Manager) isExpiredOneOffLocked(j *api.ScheduleJob, now time.Time) bool {
+	if m.oneOffRetention <= 0 {
+		return false
+	}
+	anchor, terminal := m.oneOffTerminalAtLocked(j, now)
+	return terminal && now.Sub(anchor) >= m.oneOffRetention
+}
+
+func (m *Manager) hasExpiredOneOffLocked(now time.Time) bool {
+	for _, j := range m.jobs {
+		if m.isExpiredOneOffLocked(j, now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) pruneExpiredOneOffLocked(now time.Time) []api.ScheduleJob {
+	var pruned []api.ScheduleJob
+	for id, j := range m.jobs {
+		if !m.isExpiredOneOffLocked(j, now) {
+			continue
+		}
+		pruned = append(pruned, cloneJob(*j))
+		delete(m.jobs, id)
+	}
+	return pruned
+}
+
 // reconcileOnStart 在 Daemon 启动时对齐全部任务的下一次触发时间：
 // - cron：按当前时间重新计算 NextRunAt（不补跑停机期间积压的历史拍次）；
-// - one_off：若在离线期间过期但在 graceWindow 内保留待立刻补发一次，超出则标 expired。
+// - one_off：若在离线期间过期但在 graceWindow 内保留待立刻补发一次，超出则标 expired，超过 retention 则清理。
 func (m *Manager) reconcileOnStart() {
 	now := m.nowTime()
 	changed := false
@@ -192,7 +256,14 @@ func (m *Manager) reconcileOnStart() {
 			changed = true
 		}
 	}
+	pruned := m.pruneExpiredOneOffLocked(now)
+	if len(pruned) > 0 {
+		changed = true
+	}
 	m.mu.Unlock()
+	if len(pruned) > 0 {
+		logx.Adapter().Infof("scheduler pruned %d expired one-off job(s) on start", len(pruned))
+	}
 	if changed {
 		if err := m.persistLocked(); err != nil {
 			logx.Adapter().Warnf("scheduler reconcile persist failed: %v", err)
@@ -212,13 +283,17 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			candidateAgents[j.AgentID] = struct{}{}
 		}
 	}
+	needPrune := m.hasExpiredOneOffLocked(now)
 	m.mu.Unlock()
-	if len(candidateAgents) == 0 {
+	if len(candidateAgents) == 0 && !needPrune {
 		return
 	}
-	readyAgents := make(map[string]bool, len(candidateAgents))
-	for agentID := range candidateAgents {
-		readyAgents[agentID] = m.port.HasAgent(agentID)
+	var readyAgents map[string]bool
+	if len(candidateAgents) > 0 {
+		readyAgents = make(map[string]bool, len(candidateAgents))
+		for agentID := range candidateAgents {
+			readyAgents[agentID] = m.port.HasAgent(agentID)
+		}
 	}
 
 	var due []api.ScheduleJob
@@ -226,6 +301,10 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 	m.persistMu.Lock()
 	m.mu.Lock()
 	changed := false
+	pruned := m.pruneExpiredOneOffLocked(now)
+	if len(pruned) > 0 {
+		changed = true
+	}
 	for _, j := range m.jobs {
 		if !j.Enabled || m.running[j.ID] || j.NextRunAt == nil || j.NextRunAt.After(now) {
 			continue
@@ -255,6 +334,9 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 		due = append(due, cloneJob(*j))
 	}
 	m.mu.Unlock()
+	if len(pruned) > 0 {
+		logx.Adapter().Infof("scheduler pruned %d expired one-off job(s)", len(pruned))
+	}
 	if changed {
 		if err := m.persistLocked(); err != nil {
 			logx.Adapter().Warnf("scheduler pre-dispatch persist failed: %v", err)
@@ -356,27 +438,46 @@ func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText 
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 
+	dirty := false
+	autoRemoved := false
+	removedAgent := ""
+	removedName := ""
+
 	m.mu.Lock()
 	delete(m.running, id)
 	if j, ok := m.jobs[id]; ok {
-		t := executedAt
-		j.LastRunAt = &t
-		j.LastStatus = status
-		j.LastError = errText
-		if triggered {
-			trig := executedAt
-			j.LastTriggeredAt = &trig
-		}
-		if status == ScheduleStatusError {
-			j.ConsecutiveFailures++
+		dirty = true
+		if _, terminal := m.oneOffTerminalAtLocked(j, executedAt); terminal && isCleanOneOffCompletion(status) {
+			removedAgent = j.AgentID
+			removedName = j.Name
+			autoRemoved = true
+			delete(m.jobs, id)
 		} else {
-			j.ConsecutiveFailures = 0
+			t := executedAt
+			j.LastRunAt = &t
+			j.LastStatus = status
+			j.LastError = errText
+			if triggered {
+				trig := executedAt
+				j.LastTriggeredAt = &trig
+			}
+			if status == ScheduleStatusError {
+				j.ConsecutiveFailures++
+			} else {
+				j.ConsecutiveFailures = 0
+			}
 		}
 	}
 	m.mu.Unlock()
 
-	if err := m.persistLocked(); err != nil {
-		logx.Adapter().Warnf("scheduler finish persist failed (id=%s): %v", id, err)
+	if autoRemoved {
+		logx.Adapter().Infof("scheduler auto-removed completed one-off job: id=%s agent=%s name=%q status=%s",
+			id, removedAgent, removedName, status)
+	}
+	if dirty {
+		if err := m.persistLocked(); err != nil {
+			logx.Adapter().Warnf("scheduler finish persist failed (id=%s): %v", id, err)
+		}
 	}
 }
 

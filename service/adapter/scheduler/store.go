@@ -280,7 +280,7 @@ func (m *Manager) Upsert(patch api.SchedulePatch) (api.ScheduleJob, error) {
 	} else {
 		count := 0
 		for _, j := range m.jobs {
-			if j.AgentID == agentID {
+			if j.AgentID == agentID && !m.isExpiredOneOffLocked(j, now) {
 				count++
 			}
 		}
@@ -403,11 +403,16 @@ func (m *Manager) Upsert(patch api.SchedulePatch) (api.ScheduleJob, error) {
 
 	saved := cloneJob(job)
 	m.mu.Lock()
+	pruned := m.pruneExpiredOneOffLocked(now)
 	m.jobs[saved.ID] = &saved
 	m.mu.Unlock()
 
 	if err := m.persistLocked(); err != nil {
 		m.mu.Lock()
+		for _, p := range pruned {
+			restored := cloneJob(p)
+			m.jobs[restored.ID] = &restored
+		}
 		if existed {
 			restored := cloneJob(prevJob)
 			m.jobs[restored.ID] = &restored
@@ -418,6 +423,9 @@ func (m *Manager) Upsert(patch api.SchedulePatch) (api.ScheduleJob, error) {
 		return api.ScheduleJob{}, err
 	}
 
+	if len(pruned) > 0 {
+		logx.Adapter().Infof("scheduler pruned %d expired one-off job(s) during upsert", len(pruned))
+	}
 	logx.Adapter().Infof("scheduler upsert: id=%s agent=%s name=%q enabled=%t cron=%q run_at=%v next=%v",
 		saved.ID, saved.AgentID, saved.Name, saved.Enabled, saved.Cron, saved.RunAt, saved.NextRunAt)
 	return cloneJob(saved), nil
@@ -460,7 +468,7 @@ func (m *Manager) Delete(agentID, id string) error {
 	return nil
 }
 
-// RebindSession 将归属于 oldKey 的全部定时任务（含暂停项）原子改绑到 newKey 并落盘。
+// RebindSession 将归属于 oldKey 的活跃与暂停定时任务原子改绑到 newKey 并落盘，跳过已进入终态的一次性任务。
 func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
 	oldKey = oldKey.Normalize()
 	newKey = newKey.Normalize()
@@ -474,16 +482,22 @@ func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
 		return 0, nil
 	}
 
+	now := m.nowTime()
+
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 
 	var migratedIDs []string
 	m.mu.Lock()
 	for id, j := range m.jobs {
-		if j.TargetKey == oldKey {
-			j.TargetKey = newKey
-			migratedIDs = append(migratedIDs, id)
+		if j.TargetKey != oldKey {
+			continue
 		}
+		if _, terminal := m.oneOffTerminalAtLocked(j, now); terminal {
+			continue
+		}
+		j.TargetKey = newKey
+		migratedIDs = append(migratedIDs, id)
 	}
 	m.mu.Unlock()
 	if len(migratedIDs) == 0 {

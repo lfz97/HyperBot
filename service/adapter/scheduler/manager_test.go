@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -244,41 +245,38 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 
 	target := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s1"}
 
-	// Job 1: 命令退出 0 且无 stdout → 0 Token 静默跳过
-	silentJob, err := mgr.Upsert(api.SchedulePatch{
+	// Job 1: 命令退出 0 且无 stdout → 0 Token 静默跳过，完成后自动删除
+	if _, err := mgr.Upsert(api.SchedulePatch{
 		AgentID:   "main",
 		TargetKey: target,
 		Name:      strPtr("健康巡检"),
 		RunAfter:  strPtr("10ms"),
 		Command:   strPtr("true"),
 		Prompt:    strPtr("若异常请处理"),
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("upsert silent job: %v", err)
 	}
 
-	// Job 2: 命令退出 0 但自然输出文本 → 唤醒主会话并携带输出
-	outputJob, err := mgr.Upsert(api.SchedulePatch{
+	// Job 2: 命令退出 0 但自然输出文本 → 唤醒主会话并携带输出，完成后自动删除
+	if _, err := mgr.Upsert(api.SchedulePatch{
 		AgentID:   "main",
 		TargetKey: target,
 		Name:      strPtr("磁盘巡检"),
 		RunAfter:  strPtr("10ms"),
 		Command:   strPtr("printf 'disk / at 95%%'"),
 		Prompt:    strPtr("立刻清理日志并汇报"),
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("upsert output job: %v", err)
 	}
 
-	// Job 3: 命令退出非 0 → 携带退出码与 stderr 唤醒主会话
-	errJob, err := mgr.Upsert(api.SchedulePatch{
+	// Job 3: 命令退出非 0 → 携带退出码与 stderr 唤醒主会话，完成后自动删除
+	if _, err := mgr.Upsert(api.SchedulePatch{
 		AgentID:   "main",
 		TargetKey: target,
 		Name:      strPtr("服务探活"),
 		RunAfter:  strPtr("10ms"),
 		Command:   strPtr("echo 'conn refused' >&2; exit 2"),
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("upsert err job: %v", err)
 	}
 
@@ -301,18 +299,9 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 		}
 	}
 
-	// 等待 silentJob 的状态落盘完成
+	// 等待 3 个一次性任务完成并被自动清理
 	waitUntil := time.Now().Add(2 * time.Second)
-	for time.Now().Before(waitUntil) {
-		var sStatus string
-		for _, j := range mgr.List("main") {
-			if j.ID == silentJob.ID {
-				sStatus = j.LastStatus
-			}
-		}
-		if sStatus == ScheduleStatusSilent {
-			break
-		}
+	for time.Now().Before(waitUntil) && len(mgr.List("main")) > 0 {
 		time.Sleep(15 * time.Millisecond)
 	}
 
@@ -341,15 +330,19 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 		t.Fatalf("unexpected submitted prompts: %+v", got)
 	}
 
-	statusByID := make(map[string]api.ScheduleJob)
-	for _, j := range mgr.List("main") {
-		statusByID[j.ID] = j
+	if gotJobs := mgr.List("main"); len(gotJobs) != 0 {
+		t.Fatalf("expected completed one-off jobs to be auto-removed, got %+v", gotJobs)
 	}
-	if statusByID[silentJob.ID].LastStatus != ScheduleStatusSilent || statusByID[silentJob.ID].Enabled {
-		t.Fatalf("silentJob final = %+v", statusByID[silentJob.ID])
+	reloaded, err := NewManager(Options{
+		Port:      port,
+		StorePath: storePath,
+		Now:       getNow,
+	})
+	if err != nil {
+		t.Fatalf("reload NewManager: %v", err)
 	}
-	if statusByID[outputJob.ID].LastStatus != ScheduleStatusSubmitted || statusByID[errJob.ID].LastStatus != ScheduleStatusSubmitted {
-		t.Fatalf("output/err final = %+v / %+v", statusByID[outputJob.ID], statusByID[errJob.ID])
+	if gotJobs := reloaded.List("main"); len(gotJobs) != 0 {
+		t.Fatalf("expected 0 jobs on disk after completion, got %+v", gotJobs)
 	}
 
 	// 验证冷却期：直接执行带 CooldownSec 的任务且 LastTriggeredAt 在冷却窗口内应记 skipped_cooldown
@@ -435,8 +428,21 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 		t.Fatal("timed out waiting for missed one_off catch-up")
 	}
 
-	// 等待状态落盘
-	time.Sleep(40 * time.Millisecond)
+	// 等待补发完成后自动移除
+	waitUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitUntil) {
+		foundRecent := false
+		for _, j := range mgr.List("main") {
+			if j.ID == "recent" {
+				foundRecent = true
+				break
+			}
+		}
+		if !foundRecent {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Run: %v", err)
@@ -452,6 +458,9 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	byID := make(map[string]api.ScheduleJob)
 	for _, j := range mgr.List("main") {
 		byID[j.ID] = j
+	}
+	if _, exists := byID["recent"]; exists {
+		t.Fatalf("recent catch-up one-off must be auto-removed after completion, got %+v", byID["recent"])
 	}
 	if byID["old"].Enabled || byID["old"].LastStatus != ScheduleStatusExpired {
 		t.Fatalf("old job = %+v, want disabled expired", byID["old"])
@@ -595,4 +604,444 @@ func TestRebindSessionAndLiveTarget(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for in-flight job delivery")
 	}
+}
+
+func TestOneOffEvictionLifecycle(t *testing.T) {
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+	setNow := func(next time.Time) {
+		nowMu.Lock()
+		curNow = next
+		nowMu.Unlock()
+	}
+
+	waitForCond := func(t *testing.T, desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for condition: %s", desc)
+	}
+
+	jobsByID := func(m *Manager) map[string]api.ScheduleJob {
+		out := make(map[string]api.ScheduleJob)
+		for _, j := range m.List("") {
+			out[j.ID] = j
+		}
+		return out
+	}
+
+	const (
+		graceWindow = 30 * time.Minute
+		retention   = 2 * time.Hour
+	)
+	target := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-old"}
+	newTarget := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-new"}
+
+	// 1. cron 正常执行与暂停态永不自动淘汰；one_off 完成即删（submitted 与 silent）；异常终态保留至超过 retention 后定时清理。
+	t.Run("runtime eviction and cron preservation", func(t *testing.T) {
+		setNow(time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC))
+		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		port := newFakePort("main")
+		var failSubmits atomic.Bool
+		port.submitFn = func(key api.SessionKey, prompt string) (string, bool, bool) {
+			if failSubmits.Load() || strings.Contains(prompt, "fail-me") {
+				return "", false, false
+			}
+			return "req-ok", false, true
+		}
+
+		mgr, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			TickInterval:      15 * time.Millisecond,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			MinCronInterval:   time.Minute,
+			SubmitRetryBase:   5 * time.Millisecond,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		cronSilent, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("cron-silent"),
+			Cron: strPtr("* * * * *"), Timezone: strPtr("UTC"), Command: strPtr("true"), Prompt: strPtr("noop"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert cronSilent: %v", err)
+		}
+		cronActive, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("cron-active"),
+			Cron: strPtr("* * * * *"), Timezone: strPtr("UTC"), Prompt: strPtr("cron-ping"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert cronActive: %v", err)
+		}
+		cronPaused, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("cron-paused"),
+			Cron: strPtr("0 9 * * *"), Timezone: strPtr("UTC"), Prompt: strPtr("paused"), Enabled: boolPtr(false),
+		})
+		if err != nil {
+			t.Fatalf("Upsert cronPaused: %v", err)
+		}
+		oneOffOK, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("oneoff-ok"),
+			RunAfter: strPtr("1m"), Prompt: strPtr("ok-once"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert oneOffOK: %v", err)
+		}
+		oneOffSilent, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("oneoff-silent"),
+			RunAfter: strPtr("1m"), Command: strPtr("true"), Prompt: strPtr("silent-once"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert oneOffSilent: %v", err)
+		}
+		oneOffErr, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("oneoff-err"),
+			RunAfter: strPtr("1m"), Prompt: strPtr("fail-me"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert oneOffErr: %v", err)
+		}
+		cancelledJob, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("oneoff-cancel"),
+			RunAfter: strPtr("1m"), Command: strPtr("sleep 5"), Prompt: strPtr("cancel-me"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert cancelledJob: %v", err)
+		}
+
+		// 模拟 cancelledJob 已进入执行态并因 ctx 取消而结束。
+		cancelTime := getNow().Add(time.Minute)
+		cancelledPast := cancelTime
+		mgr.mu.Lock()
+		mgr.jobs[cancelledJob.ID].Enabled = false
+		mgr.jobs[cancelledJob.ID].NextRunAt = nil
+		mgr.jobs[cancelledJob.ID].RunAt = &cancelledPast
+		mgr.running[cancelledJob.ID] = true
+		cancelledSnap := cloneJob(*mgr.jobs[cancelledJob.ID])
+		mgr.mu.Unlock()
+		setNow(cancelTime)
+		cancelledCtx, stopCancel := context.WithCancel(context.Background())
+		stopCancel()
+		mgr.executeJob(cancelledCtx, cancelledSnap)
+
+		runCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Run(runCtx) }()
+
+		// 先等 reconcileOnStart 与首轮 one_off 派发完成（此时 cron 的 NextRunAt 已被对齐到下一分钟）。
+		waitForCond(t, "initial one-off dispatch completed", func() bool {
+			byID := jobsByID(mgr)
+			_, hasOK := byID[oneOffOK.ID]
+			_, hasSilent := byID[oneOffSilent.ID]
+			return !hasOK && !hasSilent &&
+				byID[oneOffErr.ID].LastStatus == ScheduleStatusError &&
+				byID[cancelledJob.ID].LastStatus == ScheduleStatusCancelled
+		})
+
+		// 推进 1 分钟触发 cron（仍远小于 retention），确认 cron 正常运行且异常终态 one_off 仍保留。
+		setNow(cancelTime.Add(time.Minute))
+		waitForCond(t, "cron jobs dispatched", func() bool {
+			byID := jobsByID(mgr)
+			return byID[cronSilent.ID].LastStatus == ScheduleStatusSilent &&
+				byID[cronActive.ID].LastStatus == ScheduleStatusSubmitted
+		})
+
+		byID := jobsByID(mgr)
+		if byID[oneOffErr.ID].LastError == "" {
+			t.Fatalf("expected oneOffErr to retain LastError, got %+v", byID[oneOffErr.ID])
+		}
+		if byID[cancelledJob.ID].LastStatus != ScheduleStatusCancelled {
+			t.Fatalf("expected cancelledJob retained within retention window, got %+v", byID[cancelledJob.ID])
+		}
+		if _, ok := byID[cronPaused.ID]; !ok {
+			t.Fatal("paused cron must be retained")
+		}
+
+		// 推进时钟越过 retention：暂停 cron 与正常 cron 仍保留，失败与取消的 one_off 被定时清理并落盘。
+		setNow(cancelTime.Add(retention + time.Minute))
+		waitForCond(t, "expired abnormal one-offs pruned on tick", func() bool {
+			byID := jobsByID(mgr)
+			_, hasErr := byID[oneOffErr.ID]
+			_, hasCancel := byID[cancelledJob.ID]
+			return !hasErr && !hasCancel
+		})
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+
+		reloaded, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("reload NewManager: %v", err)
+		}
+		diskByID := jobsByID(reloaded)
+		for _, keepID := range []string{cronSilent.ID, cronActive.ID, cronPaused.ID} {
+			if _, ok := diskByID[keepID]; !ok {
+				t.Fatalf("cron job %s missing on disk after retention window", keepID)
+			}
+		}
+		for _, dropID := range []string{oneOffOK.ID, oneOffSilent.ID, oneOffErr.ID, cancelledJob.ID} {
+			if _, ok := diskByID[dropID]; ok {
+				t.Fatalf("one-off job %s should have been evicted from disk, got %+v", dropID, diskByID[dropID])
+			}
+		}
+	})
+
+	// 2. 在途执行期间被改期到未来或转为 cron 的 one_off，完成后不得被误删。
+	t.Run("in-flight reschedule or convert to cron is preserved", func(t *testing.T) {
+		baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
+		setNow(baseNow)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		port := newFakePort("main")
+		mgr, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		rescheduled, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("rescheduled"),
+			RunAfter: strPtr("1m"), Prompt: strPtr("later"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert rescheduled: %v", err)
+		}
+		converted, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("converted"),
+			RunAfter: strPtr("1m"), Prompt: strPtr("repeat"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert converted: %v", err)
+		}
+
+		mgr.mu.Lock()
+		mgr.jobs[rescheduled.ID].Enabled = false
+		mgr.jobs[rescheduled.ID].NextRunAt = nil
+		mgr.running[rescheduled.ID] = true
+		mgr.jobs[converted.ID].Enabled = false
+		mgr.jobs[converted.ID].NextRunAt = nil
+		mgr.running[converted.ID] = true
+		mgr.mu.Unlock()
+
+		// 模拟执行中改期到未来（仍保持禁用）或切换为 cron。
+		if _, err := mgr.Upsert(api.SchedulePatch{
+			ID: rescheduled.ID, AgentID: "main", RunAfter: strPtr("30m"), Enabled: boolPtr(false),
+		}); err != nil {
+			t.Fatalf("reschedule in-flight: %v", err)
+		}
+		if _, err := mgr.Upsert(api.SchedulePatch{
+			ID: converted.ID, AgentID: "main", Cron: strPtr("0 * * * *"), Enabled: boolPtr(true),
+		}); err != nil {
+			t.Fatalf("convert in-flight: %v", err)
+		}
+
+		mgr.finishJobRun(rescheduled.ID, baseNow.Add(time.Minute), ScheduleStatusSubmitted, "", true)
+		mgr.finishJobRun(converted.ID, baseNow.Add(time.Minute), ScheduleStatusSilent, "", false)
+
+		byID := jobsByID(mgr)
+		if _, ok := byID[rescheduled.ID]; !ok {
+			t.Fatal("in-flight rescheduled one-off must not be auto-removed")
+		}
+		if _, ok := byID[converted.ID]; !ok {
+			t.Fatal("in-flight job converted to cron must not be auto-removed")
+		}
+	})
+
+	// 3. reconcileOnStart 清理已超期终态与新标记过期且超出 retention 的任务，保留 grace<age<retention 的刚过期任务与暂停未来任务。
+	t.Run("reconcileOnStart pruning", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		setNow(now)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		port := newFakePort("main")
+		mgr, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		oldTerminalAt := now.Add(-3 * time.Hour)
+		freshExpiredAt := now.Add(-45 * time.Minute)
+		veryOldRunAt := now.Add(-4 * time.Hour)
+		futureRunAt := now.Add(2 * time.Hour)
+
+		mgr.mu.Lock()
+		mgr.jobs["aged-err"] = &api.ScheduleJob{
+			ID: "aged-err", Name: "aged-err", AgentID: "main", Enabled: false,
+			RunAt: &oldTerminalAt, LastRunAt: &oldTerminalAt, LastStatus: ScheduleStatusError, TargetKey: target,
+		}
+		mgr.jobs["very-old-missed"] = &api.ScheduleJob{
+			ID: "very-old-missed", Name: "very-old-missed", AgentID: "main", Enabled: true,
+			RunAt: &veryOldRunAt, Prompt: "too old", TargetKey: target,
+		}
+		mgr.jobs["fresh-expired"] = &api.ScheduleJob{
+			ID: "fresh-expired", Name: "fresh-expired", AgentID: "main", Enabled: true,
+			RunAt: &freshExpiredAt, Prompt: "keep for inspection", TargetKey: target,
+		}
+		mgr.jobs["paused-future"] = &api.ScheduleJob{
+			ID: "paused-future", Name: "paused-future", AgentID: "main", Enabled: false,
+			RunAt: &futureRunAt, Prompt: "future", TargetKey: target,
+		}
+		mgr.mu.Unlock()
+
+		mgr.reconcileOnStart()
+
+		byID := jobsByID(mgr)
+		if _, ok := byID["aged-err"]; ok {
+			t.Fatal("aged-err should be pruned on start")
+		}
+		if _, ok := byID["very-old-missed"]; ok {
+			t.Fatal("very-old-missed should be expired and immediately pruned on start")
+		}
+		if j, ok := byID["fresh-expired"]; !ok || j.Enabled || j.LastStatus != ScheduleStatusExpired {
+			t.Fatalf("fresh-expired = (%+v, %t), want disabled expired", j, ok)
+		}
+		if _, ok := byID["paused-future"]; !ok {
+			t.Fatal("paused-future must be retained on start")
+		}
+	})
+
+	// 4. 达到 maxJobsPerAgent (200) 个已超期终态一次性任务时，Upsert 仍可成功创建并顺手清理。
+	t.Run("upsert ignores and prunes expired one-offs at quota", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		setNow(now)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		port := newFakePort("main")
+		mgr, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		expiredAt := now.Add(-retention - time.Minute)
+		mgr.mu.Lock()
+		for i := range maxJobsPerAgent {
+			id := fmt.Sprintf("exp-%03d", i)
+			tCopy := expiredAt
+			mgr.jobs[id] = &api.ScheduleJob{
+				ID: id, Name: id, AgentID: "main", Enabled: false,
+				RunAt: &tCopy, LastRunAt: &tCopy, LastStatus: ScheduleStatusError, TargetKey: target,
+			}
+		}
+		mgr.mu.Unlock()
+
+		created, err := mgr.Upsert(api.SchedulePatch{
+			AgentID: "main", TargetKey: target, Name: strPtr("fresh-job"),
+			RunAfter: strPtr("10m"), Prompt: strPtr("still works"),
+		})
+		if err != nil {
+			t.Fatalf("Upsert with 200 expired jobs failed: %v", err)
+		}
+		jobs := mgr.List("main")
+		if len(jobs) != 1 || jobs[0].ID != created.ID {
+			t.Fatalf("expected only newly created job after pruning 200 expired ones, got %d jobs", len(jobs))
+		}
+	})
+
+	// 5. RebindSession 跳过终态 one_off，但迁移活跃/暂停 cron、暂停未来 one_off 以及在途 one_off。
+	t.Run("RebindSession skips terminal one-offs", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		setNow(now)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		port := newFakePort("main")
+		mgr, err := NewManager(Options{
+			Port:              port,
+			StorePath:         storePath,
+			OneOffGraceWindow: graceWindow,
+			OneOffRetention:   retention,
+			Now:               getNow,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		past := now.Add(-30 * time.Minute)
+		future := now.Add(2 * time.Hour)
+		mgr.mu.Lock()
+		mgr.jobs["term-err"] = &api.ScheduleJob{
+			ID: "term-err", Name: "term-err", AgentID: "main", Enabled: false,
+			RunAt: &past, LastRunAt: &past, LastStatus: ScheduleStatusError, TargetKey: target,
+		}
+		mgr.jobs["term-exp"] = &api.ScheduleJob{
+			ID: "term-exp", Name: "term-exp", AgentID: "main", Enabled: false,
+			RunAt: &past, LastStatus: ScheduleStatusExpired, TargetKey: target,
+		}
+		mgr.jobs["term-paused-past"] = &api.ScheduleJob{
+			ID: "term-paused-past", Name: "term-paused-past", AgentID: "main", Enabled: false,
+			RunAt: &past, TargetKey: target,
+		}
+		mgr.jobs["cron-on"] = &api.ScheduleJob{
+			ID: "cron-on", Name: "cron-on", AgentID: "main", Enabled: true,
+			Cron: "0 9 * * *", Timezone: "UTC", TargetKey: target,
+		}
+		mgr.jobs["cron-off"] = &api.ScheduleJob{
+			ID: "cron-off", Name: "cron-off", AgentID: "main", Enabled: false,
+			Cron: "0 10 * * *", Timezone: "UTC", TargetKey: target,
+		}
+		mgr.jobs["paused-future"] = &api.ScheduleJob{
+			ID: "paused-future", Name: "paused-future", AgentID: "main", Enabled: false,
+			RunAt: &future, TargetKey: target,
+		}
+		mgr.jobs["inflight-oneoff"] = &api.ScheduleJob{
+			ID: "inflight-oneoff", Name: "inflight-oneoff", AgentID: "main", Enabled: false,
+			RunAt: &past, TargetKey: target,
+		}
+		mgr.running["inflight-oneoff"] = true
+		mgr.mu.Unlock()
+
+		count, err := mgr.RebindSession(target, newTarget)
+		if err != nil {
+			t.Fatalf("RebindSession: %v", err)
+		}
+		if count != 4 {
+			t.Fatalf("RebindSession count = %d, want 4", count)
+		}
+		byID := jobsByID(mgr)
+		for _, stay := range []string{"term-err", "term-exp", "term-paused-past"} {
+			if byID[stay].TargetKey != target {
+				t.Fatalf("terminal job %s migrated to %+v, want unchanged %+v", stay, byID[stay].TargetKey, target)
+			}
+		}
+		for _, move := range []string{"cron-on", "cron-off", "paused-future", "inflight-oneoff"} {
+			if byID[move].TargetKey != newTarget {
+				t.Fatalf("job %s TargetKey = %+v, want %+v", move, byID[move].TargetKey, newTarget)
+			}
+		}
+	})
 }

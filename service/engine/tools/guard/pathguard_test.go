@@ -374,3 +374,111 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 func quote(s string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
 }
+
+func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	agentsDir := filepath.Join(homeDir, "agents")
+	mainDir := filepath.Join(agentsDir, "main")
+	opsDir := filepath.Join(agentsDir, "ops")
+	mainCfg := filepath.Join(mainDir, "agent.json")
+	mainSoul := filepath.Join(mainDir, "SOUL.md")
+	opsSoul := filepath.Join(opsDir, "SOUL.md")
+	for _, dir := range []string{mainDir, opsDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{mainCfg, mainSoul, opsSoul} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	parentRule := PathRule{Path: agentsDir, Except: []string{mainDir}, Deny: OpMutate, Reason: "agents isolated"}
+	childRule := PathRule{Path: mainCfg, Deny: OpMutate, Reason: "agent.json protected"}
+
+	// Both rule orders must behave identically.
+	for _, tc := range []struct {
+		name  string
+		rules []PathRule
+	}{
+		{"parent-then-child", []PathRule{parentRule, childRule}},
+		{"child-then-parent", []PathRule{childRule, parentRule}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewPathGuard(tc.rules...)
+			// Editable file inside Except allowed for write/delete.
+			for _, op := range []PathOp{OpWrite, OpDelete, OpRead} {
+				if reason, blocked := g.Check(root, mainSoul, op); blocked {
+					t.Errorf("op %d on %s blocked unexpectedly: %s", op, mainSoul, reason)
+				}
+			}
+			// Child deny rule inside Except still blocks write/delete, allows read.
+			for _, op := range []PathOp{OpWrite, OpDelete} {
+				if reason, blocked := g.Check(root, mainCfg, op); !blocked || !strings.Contains(reason, "agent.json protected") {
+					t.Errorf("op %d on %s = (%q, %v), want child deny", op, mainCfg, reason, blocked)
+				}
+			}
+			if reason, blocked := g.Check(root, mainCfg, OpRead); blocked {
+				t.Errorf("read on %s blocked unexpectedly: %s", mainCfg, reason)
+			}
+			// Sibling agent dir remains protected by parent rule for write/delete, readable.
+			for _, target := range []string{opsSoul, filepath.Join(agentsDir, "new-agent", "agent.json")} {
+				for _, op := range []PathOp{OpWrite, OpDelete} {
+					if reason, blocked := g.Check(root, target, op); !blocked || !strings.Contains(reason, "agents isolated") {
+						t.Errorf("op %d on %s = (%q, %v), want parent deny", op, target, reason, blocked)
+					}
+				}
+				if reason, blocked := g.Check(root, target, OpRead); blocked {
+					t.Errorf("read on %s blocked unexpectedly: %s", target, reason)
+				}
+			}
+			// Writing directly to agents/ root hits parent deny; reading stays allowed.
+			if reason, blocked := g.Check(root, agentsDir, OpWrite); !blocked || !strings.Contains(reason, "agents isolated") {
+				t.Errorf("write on %s = (%q, %v), want parent deny", agentsDir, reason, blocked)
+			}
+			if reason, blocked := g.Check(root, agentsDir, OpRead); blocked {
+				t.Errorf("read on %s blocked unexpectedly: %s", agentsDir, reason)
+			}
+			// Deleting homeDir, agents/, or mainDir (contains agent.json) must be blocked (whichever rule fires first).
+			for _, ancestor := range []string{homeDir, agentsDir, mainDir} {
+				if _, blocked := g.Check(root, ancestor, OpDelete); !blocked {
+					t.Errorf("delete ancestor %s must be blocked", ancestor)
+				}
+			}
+		})
+	}
+
+	// Symlink escape from inside Except to sibling protected dir (direct file & nested non-existent path).
+	g := NewPathGuard(parentRule, childRule)
+	fileLink := filepath.Join(mainDir, "escape.md")
+	dirLink := filepath.Join(mainDir, "ops-link")
+	if err := os.Symlink(opsSoul, fileLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Symlink(opsDir, dirLink); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	for _, escaped := range []string{fileLink, filepath.Join(dirLink, "sub", "new.md")} {
+		for _, op := range []PathOp{OpWrite, OpDelete} {
+			if reason, blocked := g.Check(root, escaped, op); !blocked || !strings.Contains(reason, "agents isolated") {
+				t.Errorf("symlink escape op %d on %s = (%q, %v), want blocked", op, escaped, reason, blocked)
+			}
+		}
+	}
+
+	// Root alias symlink: logical and real paths inside Except stay allowed; sibling stays blocked.
+	aliasHome := filepath.Join(root, "home-alias")
+	if err := os.Symlink(homeDir, aliasHome); err != nil {
+		t.Fatalf("symlink aliasHome: %v", err)
+	}
+	aliasMainSoul := filepath.Join(aliasHome, "agents", "main", "SOUL.md")
+	aliasOpsSoul := filepath.Join(aliasHome, "agents", "ops", "SOUL.md")
+	if reason, blocked := g.Check(root, aliasMainSoul, OpWrite); blocked {
+		t.Errorf("write via root alias inside Except %s blocked unexpectedly: %s", aliasMainSoul, reason)
+	}
+	if _, blocked := g.Check(root, aliasOpsSoul, OpWrite); !blocked {
+		t.Errorf("write via root alias to sibling %s must be blocked", aliasOpsSoul)
+	}
+}

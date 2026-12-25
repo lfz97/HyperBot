@@ -12,6 +12,7 @@ import (
 type protectedPathSpec struct {
 	Label    string
 	Resolve  func(h layout.Home, a layout.Agent) []string
+	Except   func(h layout.Home, a layout.Agent) []string
 	Deny     guard.PathOp
 	Owner    string
 	Guidance string
@@ -68,6 +69,14 @@ var defaultProtectedPaths = []protectedPathSpec{
 		Guidance: fmt.Sprintf("use %s or %s for scheduled tasks", api.ScheduleUpsertToolName, api.ScheduleDeleteToolName),
 	},
 	{
+		Label:    layout.AgentsFolder + "/",
+		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.AgentsDir()) },
+		Except:   func(_ layout.Home, a layout.Agent) []string { return nonEmpty(a.Dir()) },
+		Deny:     guard.OpMutate,
+		Owner:    "isolated per agent (other agent directories are protected)",
+		Guidance: fmt.Sprintf("use %s or %s to manage agents, or only edit files inside your own agent directory", GatewayAddAgentToolName, GatewayUpdateAgentToolName),
+	},
+	{
 		Label:    layout.AgentConfigFile,
 		Resolve:  func(_ layout.Home, a layout.Agent) []string { return nonEmpty(a.Config()) },
 		Deny:     guard.OpMutate,
@@ -108,10 +117,15 @@ func buildAgentPathGuard(p agentPaths) *guard.PathGuard {
 		if len(paths) == 0 {
 			continue
 		}
+		var except []string
+		if spec.Except != nil {
+			except = spec.Except(p.home, p.agent)
+		}
 		reason := spec.reason()
 		for _, target := range paths {
 			rules = append(rules, guard.PathRule{
 				Path:   target,
+				Except: except,
 				Deny:   spec.Deny,
 				Reason: reason,
 			})

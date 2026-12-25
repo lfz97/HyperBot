@@ -28,6 +28,7 @@ const (
 // PathRule 描述一条受保护路径及其禁止的操作类型。
 type PathRule struct {
 	Path   string
+	Except []string // 可选：落入这些子树内的目标不命中当前这条规则（其他规则仍独立生效）
 	Deny   PathOp
 	Reason string
 }
@@ -35,6 +36,7 @@ type PathRule struct {
 type compiledRule struct {
 	displayPath string
 	absPath     string
+	exceptAbs   []string
 	deny        PathOp
 	reason      string
 }
@@ -47,6 +49,14 @@ type PathGuard struct {
 
 const bypassWarningSuffix = " Do not attempt to bypass this restriction via shell commands."
 
+func normalizeAbs(raw string) string {
+	absPath, err := filepath.Abs(raw)
+	if err != nil {
+		return filepath.Clean(raw)
+	}
+	return filepath.Clean(absPath)
+}
+
 // NewPathGuard 编译路径保护规则；忽略空路径或零操作位规则，无有效规则时返回 nil。
 func NewPathGuard(rules ...PathRule) *PathGuard {
 	compiled := make([]compiledRule, 0, len(rules))
@@ -55,15 +65,18 @@ func NewPathGuard(rules ...PathRule) *PathGuard {
 		if raw == "" || r.Deny == 0 {
 			continue
 		}
-		absPath, err := filepath.Abs(raw)
-		if err != nil {
-			absPath = filepath.Clean(raw)
-		} else {
-			absPath = filepath.Clean(absPath)
+		var exceptAbs []string
+		for _, ex := range r.Except {
+			ex = strings.TrimSpace(ex)
+			if ex == "" {
+				continue
+			}
+			exceptAbs = append(exceptAbs, normalizeAbs(ex))
 		}
 		compiled = append(compiled, compiledRule{
 			displayPath: raw,
-			absPath:     absPath,
+			absPath:     normalizeAbs(raw),
+			exceptAbs:   exceptAbs,
 			deny:        r.Deny,
 			reason:      strings.TrimSpace(r.Reason),
 		})
@@ -140,18 +153,58 @@ func (g *PathGuard) Check(workDir, rawPath string, op PathOp) (string, bool) {
 			continue
 		}
 		ruleCandidates := pathCandidates(rule.absPath)
-		for _, rp := range ruleCandidates {
-			for _, tp := range targetCandidates {
+		var (
+			exceptLoaded     bool
+			exceptCandidates []string
+		)
+		isExempt := func(tp string) bool {
+			if len(rule.exceptAbs) == 0 {
+				return false
+			}
+			if !exceptLoaded {
+				exceptCandidates = rule.exceptCandidates()
+				exceptLoaded = true
+			}
+			return anyContains(exceptCandidates, tp)
+		}
+		for _, tp := range targetCandidates {
+			for _, rp := range ruleCandidates {
 				if pathContains(rp, tp) {
+					if isExempt(tp) {
+						break
+					}
 					return formatDenial(rule, false), true
 				}
 				if op&OpDelete != 0 && rule.deny&OpDelete != 0 && pathContains(tp, rp) {
+					if isExempt(tp) {
+						break
+					}
 					return formatDenial(rule, true), true
 				}
 			}
 		}
 	}
 	return "", false
+}
+
+func (r compiledRule) exceptCandidates() []string {
+	if len(r.exceptAbs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.exceptAbs))
+	for _, ex := range r.exceptAbs {
+		out = append(out, pathCandidates(ex)...)
+	}
+	return out
+}
+
+func anyContains(bases []string, target string) bool {
+	for _, b := range bases {
+		if pathContains(b, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatDenial(rule compiledRule, ancestor bool) string {
@@ -171,12 +224,7 @@ func formatDenial(rule compiledRule, ancestor bool) string {
 }
 
 func pathCandidates(p string) []string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		abs = filepath.Clean(p)
-	} else {
-		abs = filepath.Clean(abs)
-	}
+	abs := normalizeAbs(p)
 	cleaned := cleanPath(abs)
 	if cleaned != abs {
 		return []string{abs, cleaned}
@@ -189,13 +237,25 @@ func cleanPath(p string) string {
 	if err != nil {
 		return filepath.Clean(p)
 	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(real)
+	abs = filepath.Clean(abs)
+	var suffix []string
+	cur := abs
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(suffix)+1)
+			parts = append(parts, real)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
 	}
-	if realDir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
-		return filepath.Clean(filepath.Join(realDir, filepath.Base(abs)))
-	}
-	return filepath.Clean(abs)
 }
 
 func pathContains(base, target string) bool {

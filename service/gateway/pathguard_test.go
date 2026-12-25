@@ -26,6 +26,8 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 
 	home := layout.NewHome(homeDir)
 	ag := home.Agent("main")
+	ops := home.Agent("ops")
+	newAg := home.Agent("new-agent")
 	blockedWrites := []string{
 		home.GatewayConfig(),
 		home.MCPConfig(),
@@ -40,6 +42,11 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		ag.MemoryDB(),
 		ag.MemoryDBWAL(),
 		ag.MemoryDBSHM(),
+		ops.Config(),
+		ops.Soul(),
+		filepath.Join(ops.SkillsDir(), "demo", "SKILL.md"),
+		ops.SessionDB(),
+		newAg.Config(),
 	}
 	for _, target := range blockedWrites {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
@@ -66,8 +73,17 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		}
 	}
 
+	// Creating a new sibling agent directory via make_dir must be blocked.
+	makeDirArgs := []byte(`{"Path":"` + strings.ReplaceAll(newAg.Dir(), `\`, `\\`) + `"}`)
+	if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
+		ToolName:  functions.MakeDirToolName,
+		Arguments: makeDirArgs,
+	}); !blocked || reason == "" {
+		t.Errorf("make_dir on %s = (%q, %v), want blocked", newAg.Dir(), reason, blocked)
+	}
+
 	// Deleting ancestor directories containing protected files must be blocked.
-	for _, ancestor := range []string{homeDir, ag.Dir()} {
+	for _, ancestor := range []string{homeDir, home.AgentsDir(), ag.Dir()} {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(ancestor, `\`, `\\`) + `"}`)
 		if _, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
 			ToolName:  functions.DeleteFileToolName,
@@ -82,6 +98,7 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		ag.Soul(),
 		ag.AgentsRules(),
 		ag.UserProfile(),
+		ag.WorkerRules(),
 		filepath.Join(ag.SkillsDir(), "demo", "SKILL.md"),
 	}
 	for _, target := range allowedWrites {

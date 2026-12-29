@@ -56,7 +56,7 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	}
 
 	// User Steer
-	steerMeta := formatIMCap(len(st.Queued), st.QueuedMax)
+	steerMeta := fmt.Sprintf("%d queued", len(st.Queued))
 	if st.QueuedPaused {
 		steerMeta += " PAUSED"
 	}
@@ -86,7 +86,7 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	}
 
 	// Worker Done buffer
-	wDoneMeta := formatIMCap(len(st.WorkerEvents), st.WorkerMax)
+	wDoneMeta := fmt.Sprintf("%d pending", len(st.WorkerEvents))
 	if len(st.InflightWorker) > 0 {
 		wDoneMeta += fmt.Sprintf(" inf:%d", len(st.InflightWorker))
 	}
@@ -107,7 +107,7 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	}
 
 	// Scheduled (deferred FIFO)
-	fmt.Fprintf(&b, "Scheduled: %s\n", formatIMCap(len(st.Deferred), st.DeferredMax))
+	fmt.Fprintf(&b, "Scheduled: %d queued\n", len(st.Deferred))
 	for _, item := range imPreviewSlice(st.Deferred, 5) {
 		fmt.Fprintf(&b, "  · %s\n", compactIMLine(item, 60))
 	}
@@ -116,13 +116,6 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	}
 
 	return strings.TrimRight(b.String(), "\n")
-}
-
-func formatIMCap(n, max int) string {
-	if max > 0 {
-		return fmt.Sprintf("%d/%d", n, max)
-	}
-	return fmt.Sprintf("%d", n)
 }
 
 func imPreviewSlice(items []string, limit int) []string {

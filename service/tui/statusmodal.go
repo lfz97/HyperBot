@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"time"
 
 	"HyperBot/service/api"
 	"charm.land/bubbles/v2/viewport"
@@ -13,17 +14,19 @@ import (
 )
 
 const (
-	statusModalMaxW   = 68
-	statusModalMaxH   = 22
-	statusLabelColW   = 14
+	statusModalMaxW       = 68
+	statusModalMaxH       = 22
+	statusLabelColW       = 14
+	statusRefreshInterval = time.Second
 )
 
 // statusModal 展示 /status 拉取的当前会话运行态、任务摘要、在途 Worker 及缓冲区状态。
 type statusModal struct {
-	visible bool
-	busy    bool
-	status  api.RoomBufferStatus
-	vp      viewport.Model
+	visible     bool
+	busy        bool
+	lastRefresh time.Time
+	status      api.RoomBufferStatus
+	vp          viewport.Model
 }
 
 func newStatusModal() *statusModal {
@@ -42,12 +45,6 @@ func (m *statusModal) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	case "esc", "q", "enter":
 		m.visible = false
 		return t, nil
-	case "r":
-		if m.busy {
-			return t, nil
-		}
-		m.busy = true
-		return t, t.loadRoomStatusCmd(t.currentTarget())
 	case "up", "k":
 		m.vp.ScrollUp(1)
 		return t, nil
@@ -71,11 +68,7 @@ func (m *statusModal) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 func (m *statusModal) View(termWidth, termHeight int) string {
 	textW, textH := modalTextBounds(statusModalMaxW, statusModalMaxH, 32, termWidth, termHeight)
 	title := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render("Room Status")
-	hintStr := "r refresh · ↑↓ scroll · esc close"
-	if m.busy {
-		hintStr = "refreshing..."
-	}
-	hint := colorText(cFgMuted, hintStr)
+	hint := colorText(cFgMuted, "↑↓ scroll · esc close")
 	// title + blank line + body viewport + blank line + hint
 	bodyH := max(1, textH-4)
 
@@ -107,7 +100,7 @@ func renderRoomStatus(st api.RoomBufferStatus, textW int) string {
 	}
 
 	// 1. User Steer
-	steerSummary := colorText(cFgSubtle, formatCap(len(st.Queued), st.QueuedMax))
+	steerSummary := colorText(cFgSubtle, fmt.Sprintf("%d queued", len(st.Queued)))
 	if st.QueuedPaused {
 		steerSummary += colorText(cFgMostSubtle, " · ") + boldText(cWarning, "PAUSED")
 	}
@@ -129,7 +122,7 @@ func renderRoomStatus(st api.RoomBufferStatus, textW int) string {
 	addRow("Worker Pool", cInfo, colorText(cFgSubtle, fmt.Sprintf("%d running", len(st.RunningWorkers))), runningItems)
 
 	// 3. Worker Done
-	wDoneSummary := colorText(cFgSubtle, formatCap(len(st.WorkerEvents), st.WorkerMax))
+	wDoneSummary := colorText(cFgSubtle, fmt.Sprintf("%d pending", len(st.WorkerEvents)))
 	if len(st.InflightWorker) > 0 {
 		wDoneSummary += colorText(cFgMuted, fmt.Sprintf(" · inflight %d", len(st.InflightWorker)))
 	}
@@ -143,10 +136,7 @@ func renderRoomStatus(st api.RoomBufferStatus, textW int) string {
 	addRow("Worker Done", cInfo, wDoneSummary, wDoneItems)
 
 	// 4. Scheduled
-	schedSummary := colorText(cFgSubtle, formatCap(len(st.Deferred), st.DeferredMax))
-	if len(st.Deferred) > 0 {
-		schedSummary += colorText(cFgMostSubtle, " · FIFO")
-	}
+	schedSummary := colorText(cFgSubtle, fmt.Sprintf("%d queued", len(st.Deferred)))
 	addRow("Scheduled", cFgMuted, schedSummary, st.Deferred)
 
 	return strings.Join(lines, "\n")
@@ -246,13 +236,6 @@ func renderStatusHeader(st api.RoomBufferStatus, textW int) string {
 		lines = append(lines, colorText(cFgMuted, ansi.Truncate(todoLine, textW, "…")))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func formatCap(n, max int) string {
-	if max > 0 {
-		return fmt.Sprintf("%d/%d", n, max)
-	}
-	return fmt.Sprintf("%d", n)
 }
 
 func shortSessionLabel(id string) string {

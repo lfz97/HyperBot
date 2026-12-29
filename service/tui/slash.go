@@ -94,7 +94,7 @@ var slashRegistry = []slashCmd{
 	}},
 	{"/status", "show current session & worker status", false, func(t *TUI, _ string) slashResult {
 		t.statusModal.busy = true
-		return slashResult{handled: true, cmd: t.loadRoomStatusCmd(t.currentTarget())}
+		return slashResult{handled: true, cmd: t.loadRoomStatusCmd(t.currentTarget(), false)}
 	}},
 	{"/exit", "exit HyperBot", false, func(t *TUI, _ string) slashResult {
 		return slashResult{cmd: tea.Quit, handled: true}

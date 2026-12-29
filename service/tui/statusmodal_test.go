@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
@@ -50,26 +51,32 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 		"task [user]: fix race condition in gateway",
 		"goal: keep tests green",
 		"todo [2/4]: running go test",
-		"User Steer", "follow up message",
-		"Worker Pool", "wrk-1111", "scan gateway locks",
-		"Worker Done", "wrk-3333",
+		"User Steer", "1 queued", "follow up message",
+		"Worker Pool", "1 running", "wrk-1111", "scan gateway locks",
+		"Worker Done", "1 pending", "wrk-3333",
+		"↑↓ scroll · esc close",
 	} {
 		if !strings.Contains(widePlain, want) {
 			t.Fatalf("status modal missing %q:\n%s", want, widePlain)
 		}
 	}
-	for _, forbidden := range []string{"flow:", "──►", "╭"} {
+	for _, forbidden := range []string{"flow:", "──►", "╭", "r refresh", "/3", "/16"} {
 		if strings.Contains(widePlain, forbidden) {
-			t.Fatalf("simplified status modal must not contain flowchart artifact %q:\n%s", forbidden, widePlain)
+			t.Fatalf("simplified status modal must not contain %q:\n%s", forbidden, widePlain)
 		}
 	}
 
 	// 向下翻页确认底部条目（如 Scheduled）同样完整可见。
 	tt.statusModal.handleKey(tt, specialKey(tea.KeyPgDown))
 	scrolledPlain := ansi.Strip(tt.statusModal.View(100, 30))
-	for _, want := range []string{"Scheduled", "nightly check"} {
+	for _, want := range []string{"Scheduled", "1 queued", "nightly check"} {
 		if !strings.Contains(scrolledPlain, want) {
 			t.Fatalf("scrolled status modal missing %q:\n%s", want, scrolledPlain)
+		}
+	}
+	for _, forbidden := range []string{"/3", "/16", "FIFO"} {
+		if strings.Contains(scrolledPlain, forbidden) {
+			t.Fatalf("scrolled status modal must not contain %q:\n%s", forbidden, scrolledPlain)
 		}
 	}
 
@@ -88,14 +95,81 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 		}
 	}
 
-	// 按 r 刷新返回异步命令，按 esc 关闭。
+	// 自动刷新已接管，按 r 不再触发手动刷新，按 esc 关闭。
 	_, refreshCmd := tt.statusModal.handleKey(tt, tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if refreshCmd == nil || !tt.statusModal.busy {
-		t.Fatal("pressing r should trigger refresh command")
+	if refreshCmd != nil || tt.statusModal.busy {
+		t.Fatalf("pressing r must not trigger manual refresh: cmd=%v busy=%v", refreshCmd, tt.statusModal.busy)
 	}
 	tt.statusModal.handleKey(tt, specialKey(tea.KeyEsc))
 	if tt.statusModal.isVisible() {
 		t.Fatal("pressing esc should close statusModal")
+	}
+}
+
+func TestStatusModalAutoRefreshOnFrameTick(t *testing.T) {
+	tt, e := newSlashTestTUI()
+	tgt := tt.currentTarget()
+	e.roomStatus = &api.RoomBufferStatus{
+		SessionKey:    tgt,
+		Running:       true,
+		ActivePhase:   api.TurnPhaseThinking,
+		ActiveElapsed: "10s",
+	}
+
+	// 1. 弹窗关闭时 applyFrame 不触发刷新。
+	tt.applyFrame(frameMsg{})
+	if tt.statusModal.busy {
+		t.Fatal("closed statusModal must not trigger auto-refresh")
+	}
+
+	// 2. 打开弹窗后 1s 内不重复触发。
+	res := tt.dispatchSlash("/status")
+	m, _ := tt.Update(res.cmd())
+	tt = m.(*TUI)
+	if !tt.statusModal.isVisible() || tt.statusModal.busy {
+		t.Fatalf("expected modal visible and idle after load: visible=%v busy=%v", tt.statusModal.isVisible(), tt.statusModal.busy)
+	}
+	tt.applyFrame(frameMsg{})
+	if tt.statusModal.busy {
+		t.Fatal("statusModal must throttle auto-refresh within 1s")
+	}
+
+	// 3. 超过 1s 后 applyFrame 触发静默刷新并更新状态。
+	tt.statusModal.lastRefresh = time.Now().Add(-2 * time.Second)
+	e.roomStatus = &api.RoomBufferStatus{
+		SessionKey:    tgt,
+		Running:       true,
+		ActivePhase:   api.TurnPhaseResponding,
+		ActiveElapsed: "25s",
+	}
+	_, cmd := tt.applyFrame(frameMsg{})
+	if !tt.statusModal.busy || cmd == nil {
+		t.Fatalf("expected auto-refresh dispatched after 1s: busy=%v cmdNil=%v", tt.statusModal.busy, cmd == nil)
+	}
+	m, _ = tt.Update(roomStatusLoadedMsg{status: *e.roomStatus, target: tgt, auto: true})
+	tt = m.(*TUI)
+	if tt.statusModal.busy || !tt.statusModal.isVisible() ||
+		tt.statusModal.status.ActivePhase != api.TurnPhaseResponding ||
+		tt.statusModal.status.ActiveElapsed != "25s" {
+		t.Fatalf("unexpected state after auto-refresh load: busy=%v visible=%v status=%+v",
+			tt.statusModal.busy, tt.statusModal.isVisible(), tt.statusModal.status)
+	}
+
+	// 4. 在途自动刷新期间关闭弹窗，迟到响应不得重新顶开弹窗。
+	tt.statusModal.lastRefresh = time.Now().Add(-2 * time.Second)
+	tt.applyFrame(frameMsg{})
+	if !tt.statusModal.busy {
+		t.Fatal("expected second auto-refresh in flight")
+	}
+	tt.statusModal.handleKey(tt, specialKey(tea.KeyEsc))
+	if tt.statusModal.isVisible() {
+		t.Fatal("esc should close statusModal")
+	}
+	m, _ = tt.Update(roomStatusLoadedMsg{status: *e.roomStatus, target: tgt, auto: true})
+	tt = m.(*TUI)
+	if tt.statusModal.busy || tt.statusModal.isVisible() {
+		t.Fatalf("late auto-refresh must clear busy without reopening modal: busy=%v visible=%v",
+			tt.statusModal.busy, tt.statusModal.isVisible())
 	}
 }
 

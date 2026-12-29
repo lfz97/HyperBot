@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"time"
 
 	"HyperBot/service/api"
 	tea "charm.land/bubbletea/v2"
@@ -57,6 +58,13 @@ func (t *TUI) applyFrame(m frameMsg) (tea.Model, tea.Cmd) {
 	if m.bootPromptModel {
 		t.sel.clear()
 		t.openInitialModelSetup()
+	}
+	if t.statusModal.isVisible() && !t.statusModal.busy &&
+		time.Since(t.statusModal.lastRefresh) >= statusRefreshInterval {
+		if tgt := t.currentTarget(); tgt.Valid() {
+			t.statusModal.busy = true
+			cmds = append(cmds, t.loadRoomStatusCmd(tgt, true))
+		}
 	}
 
 	return t, tea.Batch(cmds...)

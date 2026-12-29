@@ -70,6 +70,7 @@ type imListActionMsg struct {
 type roomStatusLoadedMsg struct {
 	status api.RoomBufferStatus
 	target api.SessionKey
+	auto   bool
 }
 
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。

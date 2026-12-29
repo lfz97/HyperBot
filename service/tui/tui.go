@@ -307,10 +307,14 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case roomStatusLoadedMsg:
 		t.statusModal.busy = false
 		if m.target == t.currentTarget() {
+			if m.auto && !t.statusModal.visible {
+				return t, nil
+			}
 			if !t.statusModal.visible {
 				t.statusModal.vp.GotoTop()
 			}
 			t.statusModal.status = m.status
+			t.statusModal.lastRefresh = time.Now()
 			t.statusModal.visible = true
 		}
 		t.recalcComponentSize()

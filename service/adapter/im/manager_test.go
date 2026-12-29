@@ -598,14 +598,14 @@ func TestIMStatusCommandReturnsMobileGraph(t *testing.T) {
 		"task [user]: fix CI data race",
 		"goal: green pipeline",
 		"todo [2/4]: run race tests",
-		"User Steer: 1/3", "Worker Pool: 1 running", "inspect gateway locks",
-		"Worker Done: 1/16", "Scheduled: 1/16", "user ping", "wrk-1111", "wrk-3333", "nightly",
+		"User Steer: 1 queued", "Worker Pool: 1 running", "inspect gateway locks",
+		"Worker Done: 1 pending", "Scheduled: 1 queued", "user ping", "wrk-1111", "wrk-3333", "nightly",
 	} {
 		if !strings.Contains(reply.Text, want) {
 			t.Fatalf("IM /status reply missing %q:\n%s", want, reply.Text)
 		}
 	}
-	for _, forbidden := range []string{"Flow:", "├──", "└──", "│"} {
+	for _, forbidden := range []string{"Flow:", "├──", "└──", "│", "/3", "/16"} {
 		if strings.Contains(reply.Text, forbidden) {
 			t.Fatalf("IM /status reply must not contain %q:\n%s", forbidden, reply.Text)
 		}

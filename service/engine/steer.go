@@ -39,7 +39,8 @@ func (p *steerPullPlugin) Register(r *plugin.Registry) {
 	})
 }
 
-// pullAndEnqueueSteer 在工具批次完成边界同步拉取主会话排队用户输入并注入当前 run 的 steer 队列。
+// pullAndEnqueueSteer 在工具批次完成边界同步拉取主会话待注入的 Worker 终态事件与排队用户输入，
+// 按方案 A 合并为单条 user 消息注入当前 run 的 steer 队列。
 func (r *runtimeState) pullAndEnqueueSteer(ctx context.Context, inv *agent.Invocation) {
 	if inv == nil || inv.AgentName != r.agentID || inv.RunOptions.RequestID == "" || r.agentRunner == nil {
 		return
@@ -49,25 +50,40 @@ func (r *runtimeState) pullAndEnqueueSteer(ctx context.Context, inv *agent.Invoc
 	}
 
 	scope := scopeFromInv(inv)
-	items := r.sink.drainSteer(scope)
-	if len(items) == 0 {
+	userItems := r.sink.drainSteer(scope)
+	workerEvents := r.sink.drainWorkerEvents(scope)
+	if len(userItems) == 0 && len(workerEvents) == 0 {
 		return
 	}
 
-	parts := make([]string, 0, len(items))
-	for _, s := range items {
+	userParts := make([]string, 0, len(userItems))
+	for _, s := range userItems {
 		if strings.TrimSpace(s) != "" {
-			parts = append(parts, s)
+			userParts = append(userParts, s)
 		}
 	}
-	if len(parts) == 0 {
+	if len(userParts) == 0 && len(workerEvents) == 0 {
 		r.sink.emitSteerConsumed(scope)
 		return
 	}
 
-	merged := strings.Join(parts, "\n\n")
+	merged := ComposeSteerPrompt(workerEvents, userParts)
+	if merged == "" {
+		if len(userItems) > 0 {
+			r.sink.emitSteerConsumed(scope)
+		}
+		if len(workerEvents) > 0 {
+			r.sink.emitWorkerEventsConsumed(scope)
+		}
+		return
+	}
 	if err := runner.EnqueueUserMessage(r.agentRunner, inv.RunOptions.RequestID, model.NewUserMessage(merged)); err != nil {
 		log.WarnfContext(ctx, "pullAndEnqueueSteer failed (req_id=%s): %v", inv.RunOptions.RequestID, err)
-		r.sink.restoreSteer(scope)
+		if len(userItems) > 0 {
+			r.sink.restoreSteer(scope)
+		}
+		if len(workerEvents) > 0 {
+			r.sink.restoreWorkerEvents(scope)
+		}
 	}
 }

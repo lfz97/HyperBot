@@ -138,11 +138,16 @@ func (r *runtimeState) enqueueViewImage(ctx context.Context, message model.Messa
 	return nil
 }
 
-// ViewMarkerPrefix 标识引擎通过 steer 队列插入的图片用户消息前缀。
+// ViewMarkerPrefix 标识引擎通过 steer 队列插入的旧版图片用户消息前缀（保留以兼容历史记录）。
 const ViewMarkerPrefix = "[view] attached "
 
 func IsViewMarker(content string) bool {
-	return strings.HasPrefix(strings.TrimSpace(content), ViewMarkerPrefix)
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, ViewMarkerPrefix) {
+		return true
+	}
+	kind, _, after, ok := peelLeadingEvent(trimmed)
+	return ok && kind == EventKindView && strings.TrimSpace(after) == ""
 }
 
 // viewSteerAfterTool 构造将 view_image 压缩图通过 steer 队列注入当前 run 的 AfterTool 回调。
@@ -160,7 +165,7 @@ func viewSteerAfterTool(enqueue func(context.Context, model.Message) error) tool
 		if err != nil {
 			return &tool.AfterToolResult{CustomResult: functions.ViewImageUndelivered(err)}, nil
 		}
-		msg := model.NewUserMessage(ViewMarkerPrefix + "1 image")
+		msg := model.NewUserMessage(FormatSystemEvent(EventKindView, "attached 1 image"))
 		msg.AddImageData(data, "auto", img.Format)
 		if err := enqueue(ctx, msg); err != nil {
 			return &tool.AfterToolResult{CustomResult: functions.ViewImageUndelivered(err)}, nil

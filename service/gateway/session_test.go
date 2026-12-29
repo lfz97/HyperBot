@@ -445,19 +445,20 @@ func TestGatewayDiscardDeltasAndScopedNoticeCleanup(t *testing.T) {
 		t.Fatalf("trailing deltas must be discarded cleanly, got %+v", recs)
 	}
 
-	// taskrun_guard 设置并按 Source 清除
-	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeWarning, Source: engine.NoticeSourceTaskRun, Code: "taskrun_waiting"})
-	if n := readNotice(t, v); n.Code != "taskrun_waiting" {
-		t.Fatalf("waiting notice = %+v", n)
+	// 按 Source 定向设置与清除
+	const testSource = "test_source"
+	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeWarning, Source: testSource, Code: "scoped_warning"})
+	if n := readNotice(t, v); n.Code != "scoped_warning" {
+		t.Fatalf("scoped notice = %+v", n)
 	}
-	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeNone, Source: engine.NoticeSourceTaskRun})
+	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeNone, Source: testSource})
 	if n := readNotice(t, v); n.Kind != engine.NoticeNone {
 		t.Fatalf("notice after scoped clear = %+v, want none", n)
 	}
 
 	// 不同 Source 的通知不被误清
 	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeWarning, Code: "other_warning"})
-	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeNone, Source: engine.NoticeSourceTaskRun})
+	sink.OnNotice(scope, engine.Notice{Kind: engine.NoticeNone, Source: testSource})
 	if n := readNotice(t, v); n.Kind != engine.NoticeWarning || n.Code != "other_warning" {
 		t.Fatalf("other source notice was clobbered: %+v", n)
 	}
@@ -990,7 +991,7 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	prompts = nil
 	mu.Unlock()
 
-	// 3. 验证取消收尾窗口内紧跟新 Submit 可无缝续跑（不丢失新提交）
+	// 3. 验证取消收尾窗口内紧跟新 Submit 不会丢失，但 TurnOutcomeCancelled 不自动续跑用户排队输入
 	cancelBlockGate := make(chan struct{})
 	inCancelHandler := make(chan struct{})
 	slowStarted := make(chan struct{})
@@ -1024,11 +1025,17 @@ func TestGatewayQueuedInputCapRecallAndInterrupt(t *testing.T) {
 	close(cancelBlockGate)
 	waitRoomIdle(t, gw, v.key.SessionID)
 	mu.Lock()
-	if len(prompts) != 2 || prompts[0] != "slow-cancel" || prompts[1] != "after-cancel" {
-		t.Fatalf("cancel tail window continuation prompts = %v, want [slow-cancel after-cancel]", prompts)
+	if len(prompts) != 1 || prompts[0] != "slow-cancel" {
+		t.Fatalf("cancelled turn must not auto-continue queued user input: prompts=%v", prompts)
 	}
 	prompts = nil
 	mu.Unlock()
+	if got := v.Queued(); len(got) != 1 || got[0] != "after-cancel" {
+		t.Fatalf("Queued after cancel tail window = %v, want [after-cancel]", got)
+	}
+	if drained := v.DrainQueued(); len(drained) != 1 || drained[0] != "after-cancel" {
+		t.Fatalf("DrainQueued after cancel tail window = %v, want [after-cancel]", drained)
+	}
 
 	// 4. TurnOutcomeFailed 不得自动续跑队列，并保留队列供 DrainQueued 抽回；NewSession 与 CheckoutSession 清空队列
 	failEntered := make(chan struct{})
@@ -1453,13 +1460,24 @@ func TestSubmitDeferredIsolatedFromUserSteerAndRecall(t *testing.T) {
 	mu.Lock()
 	gotExec := append([]string(nil), executed...)
 	mu.Unlock()
-	wantExec := []string{"main-work", "user-follow", "[Schedule] job-1", "[Schedule] job-2"}
+	wantExec := []string{
+		"main-work",
+		"user-follow",
+		engine.WrapSystemEvent(engine.EventKindSchedule, "[Schedule] job-1"),
+		engine.WrapSystemEvent(engine.EventKindSchedule, "[Schedule] job-2"),
+	}
 	if len(gotExec) != len(wantExec) {
 		t.Fatalf("executed turns = %v, want %v", gotExec, wantExec)
 	}
 	for i := range wantExec {
 		if gotExec[i] != wantExec[i] {
 			t.Fatalf("executed[%d] = %q, want %q (all=%v)", i, gotExec[i], wantExec[i], gotExec)
+		}
+	}
+	// 隐藏的 schedule 信封不得在 room.records 中留下 RecUser 气泡。
+	for _, rec := range gw.Records(key) {
+		if rec.Type == api.RecUser && strings.Contains(rec.Text, "[Schedule] job-") {
+			t.Fatalf("hidden schedule event leaked as RecUser: %+v", rec)
 		}
 	}
 	if got := gw.DeferredCount(key); got != 0 {
@@ -1498,5 +1516,212 @@ func TestSubmitDeferredIsolatedFromUserSteerAndRecall(t *testing.T) {
 	// 用户残留草稿必须原封不动留在 Queued 里等待用户撤回，不能被 SubmitDeferred 合并执行。
 	if leftover := gw.Queued(key); len(leftover) != 1 || leftover[0] != "keep-user-draft" {
 		t.Fatalf("SubmitDeferred swallowed leftover user queue: %v", leftover)
+	}
+}
+
+func TestWorkerEventIdleWakeupDismissAndPlanAMerge(t *testing.T) {
+	fe := newFakeEngine()
+	var mu sync.Mutex
+	var executed []string
+	enteredMain := make(chan struct{})
+	releaseMain := make(chan struct{})
+
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		mu.Lock()
+		executed = append(executed, req.Prompt)
+		mu.Unlock()
+		if req.Prompt == "main-busy" {
+			close(enteredMain)
+			<-releaseMain
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-worker"}
+	if _, _, ok := gw.Submit(key, "init-warm"); !ok {
+		t.Fatal("init submit failed")
+	}
+	waitKeyIdle(t, gw, key)
+
+	sink := fe.currentSink().(engine.TaskRunSink)
+	scope := engine.EventScope{UserID: key.UserID, SessionID: key.SessionID}
+
+	// 1. 空闲态 Worker 完成：立即主动唤醒并写入 RecSystem（而非 RecUser）。
+	sink.OnTaskRunCompleted(scope, engine.TaskRunEvent{
+		RunID:     "run-idle-1",
+		AgentName: "Worker",
+		Status:    "completed",
+		Elapsed:   "12s",
+	})
+	waitKeyIdle(t, gw, key)
+	foundSys := false
+	for _, rec := range gw.Records(key) {
+		if rec.Type == api.RecSystem && strings.Contains(rec.Text, "run-idle-1") {
+			foundSys = true
+		}
+		if rec.Type == api.RecUser && strings.Contains(rec.Text, "run-idle-1") {
+			t.Fatalf("worker event must not project as RecUser: %+v", rec)
+		}
+	}
+	if !foundSys {
+		t.Fatalf("expected RecSystem record for run-idle-1, got %+v", gw.Records(key))
+	}
+
+	// 2. 忙碌态入队 -> Dismiss 撤回一条 -> 与用户 steer 按方案 A 合并成单轮且优先于 deferred。
+	if _, _, ok := gw.Submit(key, "main-busy"); !ok {
+		t.Fatal("main-busy submit failed")
+	}
+	<-enteredMain
+	sink.OnTaskRunCompleted(scope, engine.TaskRunEvent{RunID: "run-keep", AgentName: "Worker", Status: "completed", Elapsed: "5s"})
+	sink.OnTaskRunCompleted(scope, engine.TaskRunEvent{RunID: "run-dismiss", AgentName: "Worker", Status: "completed", Elapsed: "6s"})
+	sink.DismissTaskRunEvent(scope, "run-dismiss")
+	if _, q, ok := gw.Submit(key, "user-add"); !ok || !q {
+		t.Fatal("user-add should queue")
+	}
+	if _, d, ok := gw.SubmitDeferred(key, "[Schedule] after-all"); !ok || !d {
+		t.Fatal("schedule should defer")
+	}
+
+	fe.mu.Lock()
+	fe.activeRuns = []engine.TaskRunActive{{RunID: "run-still-live", AgentName: "Worker", Status: "running", Elapsed: "9s"}}
+	fe.mu.Unlock()
+
+	st := gw.RoomStatus(key)
+	if !st.Running || len(st.Queued) != 1 || len(st.WorkerEvents) != 1 || st.WorkerEvents[0].RunID != "run-keep" || len(st.Deferred) != 1 || len(st.RunningWorkers) != 1 {
+		t.Fatalf("unexpected RoomStatus: %+v", st)
+	}
+
+	mu.Lock()
+	executed = nil
+	mu.Unlock()
+	close(releaseMain)
+	waitKeyIdle(t, gw, key)
+
+	mu.Lock()
+	gotExec := append([]string(nil), executed...)
+	mu.Unlock()
+	if len(gotExec) != 2 {
+		t.Fatalf("executed turns = %d (%v), want 2 (merged worker+user, schedule)", len(gotExec), gotExec)
+	}
+	merged := gotExec[0]
+	if !strings.Contains(merged, `<hyperbot-event kind="taskrun">`) || !strings.Contains(merged, "run-keep") || strings.Contains(merged, "run-dismiss") || !strings.Contains(merged, "user-add") {
+		t.Fatalf("unexpected Plan A merged prompt: %q", merged)
+	}
+	if strings.Index(merged, "run-keep") > strings.Index(merged, "user-add") {
+		t.Fatalf("worker event must precede user steer in Plan A merge: %q", merged)
+	}
+	if !strings.Contains(gotExec[1], `<hyperbot-event kind="schedule">`) {
+		t.Fatalf("expected wrapped schedule turn last, got %q", gotExec[1])
+	}
+}
+
+func TestCancelHoldsWorkerEventsAndQueuedWhileRunningDeferred(t *testing.T) {
+	fe := newFakeEngine()
+	entered := make(chan struct{}, 2)
+	var mu sync.Mutex
+	var executed []string
+	fe.runHandler = func(ctx context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		mu.Lock()
+		executed = append(executed, req.Prompt)
+		mu.Unlock()
+		if req.Prompt == "cancel-only" || req.Prompt == "cancel-me" {
+			entered <- struct{}{}
+			<-ctx.Done()
+			return engine.TurnOutcomeCancelled
+		}
+		return engine.TurnOutcomeCompleted
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-cancel"}
+
+	// 1. 无 deferred 任务时 ESC 取消：workerEvents 必须暂缓保留，直至下一轮正常对话被消费。
+	if reqID, _, ok := gw.Submit(key, "cancel-only"); !ok || reqID == "" {
+		t.Fatal("submit cancel-only failed")
+	}
+	<-entered
+	sink := fe.currentSink().(engine.TaskRunSink)
+	scope := engine.EventScope{UserID: key.UserID, SessionID: key.SessionID}
+	sink.OnTaskRunCompleted(scope, engine.TaskRunEvent{RunID: "run-hold-1", AgentName: "Worker", Status: "completed", Elapsed: "4s"})
+	gw.InterruptAndDrainQueued(key)
+	waitKeyIdle(t, gw, key)
+
+	if st := gw.RoomStatus(key); len(st.WorkerEvents) != 1 || st.WorkerEvents[0].RunID != "run-hold-1" {
+		t.Fatalf("expected run-hold-1 to stay buffered after ESC cancel without deferred, got %+v", st.WorkerEvents)
+	}
+	if _, _, ok := gw.Submit(key, "next-normal"); !ok {
+		t.Fatal("next-normal failed")
+	}
+	waitKeyIdle(t, gw, key)
+	if st := gw.RoomStatus(key); len(st.WorkerEvents) != 0 {
+		t.Fatalf("expected run-hold-1 consumed after next normal turn, got %+v", st.WorkerEvents)
+	}
+
+	// 2. 有 deferred 任务时 ESC 取消：schedule 必须先于暂缓的 workerEvents 执行（不得被 workerEvents 抢占）。
+	mu.Lock()
+	executed = nil
+	mu.Unlock()
+	if reqID, _, ok := gw.Submit(key, "cancel-me"); !ok || reqID == "" {
+		t.Fatal("submit cancel-me failed")
+	}
+	<-entered
+	sink.OnTaskRunCompleted(scope, engine.TaskRunEvent{RunID: "run-hold-2", AgentName: "Worker", Status: "completed", Elapsed: "4s"})
+	if _, d, ok := gw.SubmitDeferred(key, "[Schedule] keep-running"); !ok || !d {
+		t.Fatal("schedule should defer")
+	}
+	gw.InterruptAndDrainQueued(key)
+	waitKeyIdle(t, gw, key)
+
+	mu.Lock()
+	gotExec := append([]string(nil), executed...)
+	mu.Unlock()
+	if len(gotExec) != 3 || gotExec[0] != "cancel-me" || !strings.Contains(gotExec[1], "[Schedule] keep-running") || !strings.Contains(gotExec[2], "run-hold-2") {
+		t.Fatalf("after cancel with deferred executed = %v, want [cancel-me, schedule, run-hold-2]", gotExec)
+	}
+	if st := gw.RoomStatus(key); len(st.WorkerEvents) != 0 {
+		t.Fatalf("expected run-hold-2 drained after deferred completed normally, got %+v", st.WorkerEvents)
+	}
+}
+
+func TestFailedTurnKeepsWorkerEventsBuffered(t *testing.T) {
+	fe := newFakeEngine()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fe.runHandler = func(_ context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		if req.Prompt == "boom" {
+			close(entered)
+			<-release
+			return engine.TurnOutcomeFailed
+		}
+		return engine.TurnOutcomeCompleted
+	}
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-fail-worker"}
+	if _, _, ok := gw.Submit(key, "boom"); !ok {
+		t.Fatal("boom submit failed")
+	}
+	<-entered
+	sink := fe.currentSink().(engine.TaskRunSink)
+	sink.OnTaskRunCompleted(engine.EventScope{UserID: key.UserID, SessionID: key.SessionID}, engine.TaskRunEvent{
+		RunID:     "run-after-fail",
+		AgentName: "Worker",
+		Status:    "completed",
+	})
+	close(release)
+	waitKeyIdle(t, gw, key)
+
+	st := gw.RoomStatus(key)
+	if len(st.WorkerEvents) != 1 || st.WorkerEvents[0].RunID != "run-after-fail" {
+		t.Fatalf("failed turn must keep workerEvents buffered, got %+v", st.WorkerEvents)
 	}
 }

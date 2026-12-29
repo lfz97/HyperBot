@@ -90,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	v1.POST("/reload", s.handleReload)
 	v1.POST("/agents", s.handleCreateAgent)
 	v1.POST("/session/snapshot", s.handleSessionSnapshot)
+	v1.POST("/session/status", s.handleSessionStatus)
 	v1.POST("/session/submit", s.handleSessionSubmit)
 	v1.POST("/session/queue/pop", s.handleQueuePop)
 	v1.POST("/session/queue/drain", s.handleQueueDrain)
@@ -458,6 +459,14 @@ func (s *Server) handleSessionSnapshot(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, s.backend.SessionSnapshot(req.Key))
+}
+
+func (s *Server) handleSessionStatus(c *gin.Context) {
+	var req keyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	c.JSON(http.StatusOK, s.backend.RoomStatus(req.Key))
 }
 
 func (s *Server) handleSessionSubmit(c *gin.Context) {

@@ -146,8 +146,6 @@ func noticeText(code string, params map[string]string) string {
 		return "skills folder not found, created default"
 	case api.NoticeCodeBootLogUnwritable:
 		return "log file not writable, framework logs discarded"
-	case api.NoticeCodeTaskRunWaiting:
-		return "background Worker running; waiting for completion..."
 	case api.NoticeCodeCopied:
 		if n := p("chars"); n != "" {
 			return "copied " + n + " chars"

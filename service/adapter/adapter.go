@@ -21,6 +21,7 @@ type Port interface {
 	SubmitDeferred(key api.SessionKey, prompt string) (reqID string, deferred bool, ok bool)
 	StartGoal(key api.SessionKey, objective string) error
 	RunState(key api.SessionKey) api.RunState
+	RoomStatus(key api.SessionKey) api.RoomBufferStatus
 	InterruptAndDrainQueued(key api.SessionKey) (recalled []string, interrupted bool)
 	Reload(agentID string) error
 	SubscribeEvents(handler func(context.Context, api.GatewayEvent)) func()

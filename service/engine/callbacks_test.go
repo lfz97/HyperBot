@@ -104,7 +104,7 @@ func TestViewSteerAfterToolEnqueuesImageAndCleansTemp(t *testing.T) {
 		t.Fatalf("enqueued %d messages, want 1", len(delivered))
 	}
 	msg := delivered[0]
-	if msg.Role != model.RoleUser || msg.Content != ViewMarkerPrefix+"1 image" {
+	if msg.Role != model.RoleUser || msg.Content != FormatSystemEvent(EventKindView, "attached 1 image") || !IsViewMarker(msg.Content) {
 		t.Fatalf("queued message = role %q content %q", msg.Role, msg.Content)
 	}
 	parts := imageParts(msg)

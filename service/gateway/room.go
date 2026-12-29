@@ -14,6 +14,7 @@ import (
 
 const (
 	maxQueuedInputs   = 3
+	maxWorkerEvents   = 16
 	maxDeferredInputs = 16
 )
 
@@ -45,10 +46,12 @@ type sessionRoom struct {
 	todos          []todo.Item
 	todosDismissed bool
 
-	queued        []string // 用户交互插队（支持轮中 steer、TUI QueuedBar 展示及 ↑/ESC 撤回）
-	queuedPaused  bool     // 轮次失败后保留的用户草稿暂停自动续跑/steer，直至用户再次提交或清空
-	inflightSteer []string
-	deferred      []string // 后台定时/系统触发队列（不触发轮中 steer、不被 ↑/ESC 撤回，按 FIFO 轮间顺延执行）
+	queued         []string              // 用户交互插队（支持轮中 steer、TUI QueuedBar 展示及 ↑/ESC 撤回）
+	queuedPaused   bool                  // 轮次失败后保留的用户草稿暂停自动续跑/steer，直至用户再次提交或清空
+	inflightSteer  []string              // 在途用户 steer 备份
+	workerEvents   []engine.TaskRunEvent // 异步 Worker 终态事件缓冲（独立于 queued/deferred，支持按 runID 撤回）
+	inflightWorker []engine.TaskRunEvent // 在途 Worker 终态事件备份
+	deferred       []string              // 后台定时/系统触发队列（不触发轮中 steer、不被 ↑/ESC 撤回，按 FIFO 轮间顺延执行）
 
 	activeReqID  string
 	activeCancel context.CancelFunc
@@ -112,6 +115,7 @@ func (r *sessionRoom) hydrateLocked(records []engine.Record, todos []todo.Item) 
 	r.records = cp
 	r.storeTodosLocked(todos)
 	r.clearQueuedLocked()
+	r.clearWorkerEventsLocked()
 	r.lastActive = time.Now()
 }
 
@@ -256,6 +260,114 @@ func (r *sessionRoom) clearQueuedLocked() {
 	r.queued = nil
 	r.queuedPaused = false
 	r.inflightSteer = nil
+}
+
+// enqueueWorkerEventLocked 在不超过上限且未重复的前提下追加异步 Worker 终态事件（须持有 r.mu）。
+func (r *sessionRoom) enqueueWorkerEventLocked(ev engine.TaskRunEvent) bool {
+	id := strings.TrimSpace(ev.RunID)
+	if id == "" {
+		return false
+	}
+	ev.RunID = id
+	for _, existing := range r.workerEvents {
+		if existing.RunID == id {
+			return false
+		}
+	}
+	for _, existing := range r.inflightWorker {
+		if existing.RunID == id {
+			return false
+		}
+	}
+	if len(r.workerEvents) >= maxWorkerEvents {
+		return false
+	}
+	r.workerEvents = append(r.workerEvents, ev)
+	r.lastActive = time.Now()
+	return true
+}
+
+// dismissWorkerEventLocked 按 runID 从尚未消费的 workerEvents 中移除指定项（须持有 r.mu）。
+func (r *sessionRoom) dismissWorkerEventLocked(runID string) bool {
+	id := strings.TrimSpace(runID)
+	if id == "" || len(r.workerEvents) == 0 {
+		return false
+	}
+	idx := -1
+	for i, ev := range r.workerEvents {
+		if ev.RunID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	r.workerEvents = slices.Delete(r.workerEvents, idx, idx+1)
+	if len(r.workerEvents) == 0 {
+		r.workerEvents = nil
+	}
+	r.lastActive = time.Now()
+	return true
+}
+
+// drainWorkerEventsToInflightLocked 取出待注入 Worker 终态事件并记入 inflightWorker 备份（须持有 r.mu）。
+func (r *sessionRoom) drainWorkerEventsToInflightLocked() []engine.TaskRunEvent {
+	if len(r.workerEvents) == 0 {
+		return nil
+	}
+	out := slices.Clone(r.workerEvents)
+	r.inflightWorker = append(r.inflightWorker, out...)
+	r.workerEvents = nil
+	r.lastActive = time.Now()
+	return out
+}
+
+// clearInflightWorkerLocked 清除已确认消费或无需保留的 inflightWorker（须持有 r.mu）。
+func (r *sessionRoom) clearInflightWorkerLocked() {
+	r.inflightWorker = nil
+}
+
+// restoreInflightWorkerLocked 将未确认消费的 inflightWorker 按 RunID 去重放回队头（须持有 r.mu）。
+func (r *sessionRoom) restoreInflightWorkerLocked() bool {
+	if len(r.inflightWorker) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(r.inflightWorker)+len(r.workerEvents))
+	restored := make([]engine.TaskRunEvent, 0, len(r.inflightWorker)+len(r.workerEvents))
+	for _, ev := range r.inflightWorker {
+		if !seen[ev.RunID] {
+			seen[ev.RunID] = true
+			restored = append(restored, ev)
+		}
+	}
+	for _, ev := range r.workerEvents {
+		if !seen[ev.RunID] {
+			seen[ev.RunID] = true
+			restored = append(restored, ev)
+		}
+	}
+	r.workerEvents = restored
+	r.inflightWorker = nil
+	r.lastActive = time.Now()
+	return true
+}
+
+// drainWorkerEventsLocked 取出并清空全部待注入 Worker 终态事件（须持有 r.mu）。
+func (r *sessionRoom) drainWorkerEventsLocked() []engine.TaskRunEvent {
+	if len(r.workerEvents) == 0 {
+		return nil
+	}
+	out := slices.Clone(r.workerEvents)
+	r.workerEvents = nil
+	r.lastActive = time.Now()
+	return out
+}
+
+// clearWorkerEventsLocked 清空待注入 Worker 终态事件与在途备份（须持有 r.mu）。
+func (r *sessionRoom) clearWorkerEventsLocked() {
+	r.workerEvents = nil
+	r.inflightWorker = nil
 }
 
 // enqueueDeferredLocked 在不超过上限时追加一条后台顺延触发消息（须持有 r.mu）。

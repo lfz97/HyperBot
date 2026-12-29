@@ -110,7 +110,10 @@ func (*stubContractEngine) LoadSession(context.Context, string, string) (*engine
 	return nil, nil
 }
 func (*stubContractEngine) SkillItems() []engine.SkillItem { return nil }
-func (*stubContractEngine) Shutdown()                      {}
+func (*stubContractEngine) ActiveTaskRuns(context.Context, string, string) []engine.TaskRunActive {
+	return nil
+}
+func (*stubContractEngine) Shutdown() {}
 
 func gatewayHostTools(t *testing.T) []tool.Tool {
 	t.Helper()

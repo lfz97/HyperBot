@@ -166,3 +166,13 @@ func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
 		return imListActionMsg{err: t.client.DeleteIMChannel(name)}
 	}
 }
+
+// loadRoomStatusCmd 异步拉取目标会话房间的实时缓冲区与在途 Worker 快照。
+func (t *TUI) loadRoomStatusCmd(tgt api.SessionKey) tea.Cmd {
+	return func() tea.Msg {
+		return roomStatusLoadedMsg{
+			status: t.client.RoomStatus(tgt),
+			target: tgt,
+		}
+	}
+}

@@ -37,8 +37,9 @@ type agentSinkAdapter struct {
 }
 
 var (
-	_ engine.EngineSink = (*agentSinkAdapter)(nil)
-	_ engine.SteerSink  = (*agentSinkAdapter)(nil)
+	_ engine.EngineSink  = (*agentSinkAdapter)(nil)
+	_ engine.SteerSink   = (*agentSinkAdapter)(nil)
+	_ engine.TaskRunSink = (*agentSinkAdapter)(nil)
 )
 
 func (a *agentSinkAdapter) scopeToKey(scope engine.EventScope) api.SessionKey {
@@ -199,6 +200,127 @@ func (a *agentSinkAdapter) RestoreSteer(scope engine.EventScope) {
 	room.mu.Lock()
 	var dispatch func()
 	if room.restoreInflightSteerLocked() {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+			RoomState:  room.roomStateLocked(false),
+		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
+}
+
+func (a *agentSinkAdapter) OnTaskRunCompleted(scope engine.EventScope, ev engine.TaskRunEvent) {
+	if a.hub.isInactive() {
+		return
+	}
+	key := a.scopeToKey(scope)
+	if key.UserID == "" || key.SessionID == "" {
+		return
+	}
+	a.hub.g.submitWorkerEvent(key, ev)
+}
+
+func (a *agentSinkAdapter) DismissTaskRunEvent(scope engine.EventScope, runID string) {
+	if a.hub.isInactive() {
+		return
+	}
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" || runID == "" {
+		return
+	}
+	room := a.hub.g.room(key)
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	var dispatch func()
+	if room.dismissWorkerEventLocked(runID) {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RoomState:  room.roomStateLocked(false),
+		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
+}
+
+func (a *agentSinkAdapter) DrainWorkerEvents(scope engine.EventScope) []engine.TaskRunEvent {
+	if a.hub.isInactive() {
+		return nil
+	}
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return nil
+	}
+	room := a.hub.g.room(key)
+	if room == nil {
+		return nil
+	}
+	room.mu.Lock()
+	items := room.drainWorkerEventsToInflightLocked()
+	var dispatch func()
+	if len(items) > 0 {
+		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRoomState,
+			SessionKey: key,
+			RequestID:  scope.RequestID,
+			RoomState:  room.roomStateLocked(false),
+		})
+	}
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
+	return items
+}
+
+func (a *agentSinkAdapter) OnWorkerEventsConsumed(scope engine.EventScope) {
+	if a.hub.isInactive() {
+		return
+	}
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(key)
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	room.clearInflightWorkerLocked()
+	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
+		Type:       api.EventSteerConsumed,
+		SessionKey: key,
+		RequestID:  scope.RequestID,
+	})
+	room.mu.Unlock()
+	if dispatch != nil {
+		dispatch()
+	}
+}
+
+func (a *agentSinkAdapter) RestoreWorkerEvents(scope engine.EventScope) {
+	if a.hub.isInactive() {
+		return
+	}
+	key := a.scopeToKey(scope)
+	if key.SessionID == "" {
+		return
+	}
+	room := a.hub.g.room(key)
+	if room == nil {
+		return
+	}
+	room.mu.Lock()
+	var dispatch func()
+	if room.restoreInflightWorkerLocked() {
 		dispatch = a.hub.g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventRoomState,
 			SessionKey: key,

@@ -35,6 +35,7 @@ type fakeEngine struct {
 	goals        map[string]string
 	runHandler   func(ctx context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome
 	cancelledIDs []string
+	activeRuns   []engine.TaskRunActive
 	shutdowns    int
 }
 
@@ -122,6 +123,12 @@ func (f *fakeEngine) ListSessions(_ context.Context, _ string) ([]engine.Session
 		return nil, f.listErr
 	}
 	return append([]engine.SessionMeta(nil), f.sessions...), nil
+}
+
+func (f *fakeEngine) ActiveTaskRuns(_ context.Context, _, _ string) []engine.TaskRunActive {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]engine.TaskRunActive(nil), f.activeRuns...)
 }
 
 func (f *fakeEngine) LoadSession(ctx context.Context, userID, id string) (*engine.SessionSnapshot, error) {

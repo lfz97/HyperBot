@@ -62,6 +62,7 @@ type TUI struct {
 	imList      *imList
 	imPage      *imPage
 	modelPage   *modelPage
+	statusModal *statusModal
 	modals      []modalOverlay
 
 	// target 是 TUI 持有的视图三元组：事件循环整体替换指针，pull goroutine 每帧原子读一次快照。
@@ -118,12 +119,13 @@ func NewTUI(client api.Client, opts ...Option) *TUI {
 		imList:         newIMList(),
 		imPage:         newIMPage(),
 		modelPage:      newModelPage(),
+		statusModal:    newStatusModal(),
 		pull:           newPullState(),
 		expand:         newExpandState(),
 		toolRenderer:   newToolRenderer(paramMappers),
 		clipboardWrite: writeLocalClipboard,
 	}
-	t.modals = []modalOverlay{t.modelPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.slashPopup, t.resume}
+	t.modals = []modalOverlay{t.modelPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.statusModal, t.slashPopup, t.resume}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -300,6 +302,18 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.enterAgent(m.agentID)
 		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentCreated, map[string]string{api.NoticeParamAgentID: m.agentID})
 		t.refreshAfterMutation(false)
+		return t, nil
+
+	case roomStatusLoadedMsg:
+		t.statusModal.busy = false
+		if m.target == t.currentTarget() {
+			if !t.statusModal.visible {
+				t.statusModal.vp.GotoTop()
+			}
+			t.statusModal.status = m.status
+			t.statusModal.visible = true
+		}
+		t.recalcComponentSize()
 		return t, nil
 
 	case pullSkipMsg: // 坏帧保活，仅续拉取链

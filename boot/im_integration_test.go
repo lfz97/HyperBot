@@ -106,6 +106,10 @@ func (f *stubGatewayEngine) LoadSession(_ context.Context, _, id string) (*engin
 
 func (f *stubGatewayEngine) SkillItems() []engine.SkillItem { return nil }
 
+func (f *stubGatewayEngine) ActiveTaskRuns(context.Context, string, string) []engine.TaskRunActive {
+	return nil
+}
+
 func (f *stubGatewayEngine) Shutdown() {
 	f.mu.Lock()
 	f.shutdowns++

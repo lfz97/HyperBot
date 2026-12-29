@@ -98,10 +98,11 @@ func firstUserTextRaw(s *session.Session) string {
 				text = ch.Delta.Content
 			}
 			text = strings.TrimSpace(text)
-			if text == "" {
+			title := ParseUserMessage(text).TitleText
+			if title == "" {
 				continue
 			}
-			return strings.ReplaceAll(text, "\n", " ")
+			return strings.ReplaceAll(title, "\n", " ")
 		}
 	}
 	return ""
@@ -118,13 +119,10 @@ func replayEventToRecords(ev *event.Event) []Record {
 			if msg.Content == "" {
 				msg.Content = ch.Delta.Content
 			}
-			// 过滤引擎注入的内部标记消息，避免重放时多出虚假用户记录
-			if isHiddenUserRecord(msg) {
-				return nil
+			if strings.TrimSpace(msg.Content) == "" {
+				continue
 			}
-			if strings.TrimSpace(msg.Content) != "" {
-				return []Record{{Type: RecUser, Text: msg.Content}}
-			}
+			return ParseUserMessage(msg.Content).Records
 		}
 		return nil
 	}

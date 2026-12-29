@@ -84,6 +84,42 @@ func (m *Manager) listSessionRuns(ctx context.Context) ([]taskrun.Run, error) {
 	return m.controller.List(ctx, filter)
 }
 
+// ActiveRuns 返回指定会话当前仍在后台执行的非终态 Worker 列表（按创建时间正序）。
+func (m *Manager) ActiveRuns(ctx context.Context, userID, sessionID string) []ActiveRunInfo {
+	if m == nil || m.controller == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runs, err := m.controller.List(ctx, taskrun.ListFilter{
+		OwnerUserID:     strings.TrimSpace(userID),
+		ParentSessionID: strings.TrimSpace(sessionID),
+	})
+	if err != nil || len(runs) == 0 {
+		return nil
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].CreatedAt.Before(runs[j].CreatedAt) })
+	now := time.Now()
+	var out []ActiveRunInfo
+	for _, run := range runs {
+		if run.Status.IsTerminal() {
+			continue
+		}
+		agentLabel := strings.TrimSpace(run.AgentName)
+		if agentLabel == "" {
+			agentLabel = "Worker"
+		}
+		out = append(out, ActiveRunInfo{
+			RunID:     strings.TrimSpace(run.ID),
+			AgentName: agentLabel,
+			Status:    string(run.Status),
+			Elapsed:   flightElapsed(now, run.StartedAt, run.CreatedAt),
+		})
+	}
+	return out
+}
+
 func flightHead(items []string, max int) []string {
 	if len(items) <= max {
 		return items

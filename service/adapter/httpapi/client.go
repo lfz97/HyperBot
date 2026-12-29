@@ -227,6 +227,32 @@ func (c *RemoteClient) DeferredCount(key api.SessionKey) int {
 	return 0
 }
 
+func (c *RemoteClient) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
+	key = key.Normalize()
+	var status api.RoomBufferStatus
+	if err := c.doJSON(http.MethodPost, "/v1/session/status", keyRequest{Key: key}, &status); err == nil {
+		if !status.SessionKey.Valid() {
+			status.SessionKey = key
+		}
+		return status
+	}
+	// 传输异常时优雅退回本地镜像缓存快照，避免 /status 弹窗空白。
+	status.SessionKey = key
+	c.mu.Lock()
+	if r := c.rooms[key]; r != nil {
+		status.Running = r.running
+		status.Queued = slices.Clone(r.queued)
+		if r.deferred > 0 {
+			status.Deferred = make([]string, r.deferred)
+			for i := range status.Deferred {
+				status.Deferred[i] = "(cached pending)"
+			}
+		}
+	}
+	c.mu.Unlock()
+	return status
+}
+
 func (c *RemoteClient) StartupInfo(agentID, sessionID string) (api.StartupInfo, bool) {
 	q := url.Values{}
 	q.Set("agentId", agentID)

@@ -391,3 +391,128 @@ func TestAgentRunOnceDoesNotRechargeRetryOnSteerConsumedEvent(t *testing.T) {
 		t.Fatalf("retry streak = %d, want 1 (steer consumed event must not recharge retry)", streak)
 	}
 }
+
+type planASink struct {
+	steerRecordingSink
+	workerMu       sync.Mutex
+	workerQueued   []TaskRunEvent
+	workerInflight []TaskRunEvent
+	workerConsumes int
+	workerRestores int
+}
+
+func (s *planASink) OnTaskRunCompleted(EventScope, TaskRunEvent) {}
+func (s *planASink) DismissTaskRunEvent(EventScope, string)      {}
+
+func (s *planASink) DrainWorkerEvents(EventScope) []TaskRunEvent {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	if len(s.workerQueued) == 0 {
+		return nil
+	}
+	out := append([]TaskRunEvent(nil), s.workerQueued...)
+	s.workerInflight = append(s.workerInflight, out...)
+	s.workerQueued = nil
+	return out
+}
+
+func (s *planASink) OnWorkerEventsConsumed(EventScope) {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	s.workerConsumes++
+	s.workerInflight = nil
+}
+
+func (s *planASink) RestoreWorkerEvents(EventScope) {
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	s.workerRestores++
+	if len(s.workerInflight) == 0 {
+		return
+	}
+	s.workerQueued = append(append([]TaskRunEvent(nil), s.workerInflight...), s.workerQueued...)
+	s.workerInflight = nil
+}
+
+func TestPullAndEnqueueSteerPlanAMergeAndRollback(t *testing.T) {
+	sink := &planASink{}
+	sink.setQueued("user follow-up")
+	sink.workerQueued = []TaskRunEvent{{RunID: "wrk-1", AgentName: "Worker", Status: "completed", Elapsed: "7s"}}
+
+	fake := &fakeSteerRunner{err: errors.New("runner busy")}
+	e := newViewTestEngine(fake)
+	e.runtime.agentID = "main"
+	e.SetSink(sink)
+
+	inv := &agent.Invocation{
+		AgentName:  "main",
+		RunOptions: agent.RunOptions{RequestID: "req-1"},
+	}
+	e.runtime.pullAndEnqueueSteer(context.Background(), inv)
+
+	if len(sink.queued) != 1 || sink.restoreCalls != 1 {
+		t.Fatalf("user steer should roll back on enqueue error: q=%v restores=%d", sink.queued, sink.restoreCalls)
+	}
+	if len(sink.workerQueued) != 1 || sink.workerRestores != 1 {
+		t.Fatalf("worker event should roll back on enqueue error: w=%v restores=%d", sink.workerQueued, sink.workerRestores)
+	}
+
+	fake.mu.Lock()
+	fake.err = nil
+	fake.mu.Unlock()
+	e.runtime.pullAndEnqueueSteer(context.Background(), inv)
+	_, enq := fake.snapshot()
+	if len(enq) != 1 {
+		t.Fatalf("expected single merged EnqueueUserMessage, got %d (%+v)", len(enq), enq)
+	}
+	content := enq[0].Content
+	if !strings.Contains(content, `<hyperbot-event kind="taskrun">`) || !strings.Contains(content, "wrk-1") || !strings.Contains(content, "user follow-up") {
+		t.Fatalf("unexpected merged content: %q", content)
+	}
+}
+
+func TestAgentRunOnceAcksUserAndWorkerSeparately(t *testing.T) {
+	sink := &planASink{}
+	sink.setQueued("u1")
+	sink.workerQueued = []TaskRunEvent{{RunID: "w1", AgentName: "Worker", Status: "completed", Elapsed: "3s"}}
+	_ = sink.DrainSteer(EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-ack"})
+	_ = sink.DrainWorkerEvents(EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-ack"})
+
+	merged := ComposeSteerPrompt([]TaskRunEvent{{RunID: "w1", AgentName: "Worker", Status: "completed", Elapsed: "3s"}}, []string{"u1"})
+	steerEv := event.NewResponseEvent(
+		"inv-1",
+		"user",
+		&model.Response{Choices: []model.Choice{{Message: model.NewUserMessage(merged)}}},
+		event.WithExtension(steerQueuedUserMessageExtKey, map[string]string{"status": "consumed"}),
+	)
+	doneEv := event.NewResponseEvent(
+		"inv-1",
+		"main",
+		&model.Response{Done: true, Object: model.ObjectTypeRunnerCompletion},
+	)
+
+	r := newFakeManagedRunner()
+	e := New()
+	e.SetSink(sink)
+	e.runtime.agentRunner = r
+	ar := newActiveRun(context.Background(), "req-ack")
+	streak := 0
+	go func() {
+		reqID := <-r.runCalled
+		r.mu.Lock()
+		ch := r.channels[reqID]
+		r.mu.Unlock()
+		ch <- steerEv
+		ch <- doneEv
+		close(ch)
+	}()
+
+	status, _, _ := e.agentRunOnce(ar, EventScope{UserID: "u1", SessionID: "s1", RequestID: "req-ack"}, "hi", &streak, nil)
+	if status != runOnceCompleted {
+		t.Fatalf("status = %v, want runOnceCompleted", status)
+	}
+	if sink.consumeCalls != 1 || sink.workerConsumes != 1 {
+		t.Fatalf("expected both acks called once, got user=%d worker=%d", sink.consumeCalls, sink.workerConsumes)
+	}
+}
+

@@ -271,6 +271,69 @@ func (g *Gateway) DeferredCount(key api.SessionKey) int {
 	return room.deferredCount()
 }
 
+func toAPIRoomWorkerEvents(events []engine.TaskRunEvent) []api.RoomWorkerEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]api.RoomWorkerEvent, len(events))
+	for i, ev := range events {
+		out[i] = api.RoomWorkerEvent{
+			RunID:     ev.RunID,
+			AgentName: ev.AgentName,
+			Status:    ev.Status,
+			Elapsed:   ev.Elapsed,
+			Error:     ev.Error,
+		}
+	}
+	return out
+}
+
+// RoomStatus 返回目标会话的运行态、在途 Worker 及三类缓冲区的实时快照，供 /status 状态图展示。
+func (g *Gateway) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
+	key = key.Normalize()
+	status := api.RoomBufferStatus{
+		SessionKey:  key,
+		QueuedMax:   maxQueuedInputs,
+		WorkerMax:   maxWorkerEvents,
+		DeferredMax: maxDeferredInputs,
+	}
+	if room := g.room(key); room != nil {
+		room.mu.Lock()
+		status.Running = room.activeReqID != ""
+		status.ActiveReqID = room.activeReqID
+		status.SessionOp = room.sessionOp
+		status.Queued = slices.Clone(room.queued)
+		status.QueuedPaused = room.queuedPaused
+		status.InflightSteer = slices.Clone(room.inflightSteer)
+		status.WorkerEvents = toAPIRoomWorkerEvents(room.workerEvents)
+		status.InflightWorker = toAPIRoomWorkerEvents(room.inflightWorker)
+		if len(room.deferred) > 0 {
+			status.Deferred = make([]string, len(room.deferred))
+			for i, raw := range room.deferred {
+				status.Deferred[i] = engine.ExtractSystemEventPreview(raw)
+			}
+		}
+		room.mu.Unlock()
+	}
+	if key.AgentID != "" && key.UserID != "" && key.SessionID != "" {
+		if eng := g.engineFor(key.AgentID); eng != nil {
+			active := eng.ActiveTaskRuns(context.Background(), key.UserID, key.SessionID)
+			if len(active) > 0 {
+				status.RunningWorkers = make([]api.RoomRunningWorker, len(active))
+				for i, run := range active {
+					status.RunningWorkers[i] = api.RoomRunningWorker{
+						RunID:     run.RunID,
+						AgentName: run.AgentName,
+						Status:    run.Status,
+						Elapsed:   run.Elapsed,
+					}
+				}
+			}
+		}
+	}
+	return status
+}
+
 // SkillItems 返回指定 Agent 的技能帮助项列表。
 func (g *Gateway) SkillItems(agentID string) []api.SkillItem {
 	eng := g.engineFor(strings.TrimSpace(agentID))

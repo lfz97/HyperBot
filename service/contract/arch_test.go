@@ -232,7 +232,27 @@ func TestEngineAPINoticeCodeParity(t *testing.T) {
 	}{
 		{"SessionDBDirFailed", engine.NoticeCodeSessionDBDirFailed, api.NoticeCodeSessionDBDirFailed},
 		{"SessionServiceFailed", engine.NoticeCodeSessionServiceFailed, api.NoticeCodeSessionServiceFailed},
-		{"TaskRunWaiting", engine.NoticeCodeTaskRunWaiting, api.NoticeCodeTaskRunWaiting},
+	}
+	for _, tc := range cases {
+		if tc.engine != tc.api {
+			t.Errorf("%s mismatch: engine=%q api=%q", tc.name, tc.engine, tc.api)
+		}
+	}
+}
+
+func TestEngineAPIRecordTypeParity(t *testing.T) {
+	cases := []struct {
+		name   string
+		engine string
+		api    string
+	}{
+		{"Delta", engine.RecDelta, api.RecDelta},
+		{"Message", engine.RecMessage, api.RecMessage},
+		{"User", engine.RecUser, api.RecUser},
+		{"System", engine.RecSystem, api.RecSystem},
+		{"Warn", engine.RecWarn, api.RecWarn},
+		{"Error", engine.RecError, api.RecError},
+		{"Summary", engine.RecSummary, api.RecSummary},
 	}
 	for _, tc := range cases {
 		if tc.engine != tc.api {

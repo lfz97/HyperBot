@@ -242,6 +242,15 @@ func (m *Manager) handleSlashCommand(
 		}
 		return true, ""
 
+	case "/status":
+		if len(fields) != 1 {
+			m.sendText(ctx, bc, route, "用法: /status")
+			return true, ""
+		}
+		st := m.port.RoomStatus(key)
+		m.sendText(ctx, bc, route, formatIMRoomStatusGraph(st))
+		return true, ""
+
 	case "/reload":
 		if len(fields) != 1 {
 			m.sendText(ctx, bc, route, "用法: /reload（IM 端仅支持重载当前 Agent 配置）")

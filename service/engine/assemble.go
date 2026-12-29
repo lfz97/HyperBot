@@ -226,7 +226,32 @@ func (r *runtimeState) newRunner() error {
 
 	// 必须在 runner 初始化之后创建，Manager 内部持有该 runner；
 	// 注入 agentID 上下文以便后台 Worker 的框架日志自动分流至对应 Agent 日志文件。
-	tasks, err := taskrun.NewWithContext(r.agentContext(context.Background()), Runner, workerAgentName, r.sessionService)
+	tasks, err := taskrun.NewWithContext(
+		r.agentContext(context.Background()),
+		Runner,
+		workerAgentName,
+		r.sessionService,
+		taskrun.WithCallbacks(taskrun.Callbacks{
+			OnCompleted: func(ev taskrun.CompletionEvent) {
+				r.sink.emitTaskRunCompleted(EventScope{
+					UserID:    ev.UserID,
+					SessionID: ev.SessionID,
+				}, TaskRunEvent{
+					RunID:     ev.RunID,
+					AgentName: ev.AgentName,
+					Status:    ev.Status,
+					Elapsed:   ev.Elapsed,
+					Error:     ev.Error,
+				})
+			},
+			OnDismiss: func(userID, sessionID, runID string) {
+				r.sink.dismissTaskRunEvent(EventScope{
+					UserID:    userID,
+					SessionID: sessionID,
+				}, runID)
+			},
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("failed to initialize task run manager: %w", err)
 	}

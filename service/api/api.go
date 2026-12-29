@@ -10,6 +10,7 @@ const (
 	RecDelta   = "delta"
 	RecMessage = "message"
 	RecUser    = "user"
+	RecSystem  = "system"
 	RecWarn    = "warn"
 	RecError   = "error"
 	RecSummary = "summary"
@@ -105,8 +106,6 @@ const (
 	NoticeCodeBootConfigFolderCreated = "boot_config_folder_created"
 	NoticeCodeBootSkillsFolderCreated = "boot_skills_folder_created"
 	NoticeCodeBootLogUnwritable       = "boot_log_unwritable"
-
-	NoticeCodeTaskRunWaiting = "taskrun_waiting"
 
 	NoticeCodeCopied = "copied"
 )
@@ -442,6 +441,41 @@ type GatewayEvent struct {
 	RoomState  *RoomState       `json:"roomState,omitempty"`
 }
 
+// RoomWorkerEvent 描述待注入主会话的异步 Worker 终态事件摘要。
+type RoomWorkerEvent struct {
+	RunID     string `json:"runId"`
+	AgentName string `json:"agentName,omitempty"`
+	Status    string `json:"status"`
+	Elapsed   string `json:"elapsed,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// RoomRunningWorker 描述当前仍在后台执行的 Worker 任务摘要。
+type RoomRunningWorker struct {
+	RunID     string `json:"runId"`
+	AgentName string `json:"agentName,omitempty"`
+	Status    string `json:"status"`
+	Elapsed   string `json:"elapsed,omitempty"`
+}
+
+// RoomBufferStatus 描述单个会话房间的运行态、在途 Worker 及三类缓冲区实时快照，供 /status 状态图展示。
+type RoomBufferStatus struct {
+	SessionKey     SessionKey          `json:"sessionKey"`
+	Running        bool                `json:"running"`
+	ActiveReqID    string              `json:"activeReqId,omitempty"`
+	SessionOp      bool                `json:"sessionOp,omitempty"`
+	Queued         []string            `json:"queued,omitempty"`
+	QueuedMax      int                 `json:"queuedMax"`
+	QueuedPaused   bool                `json:"queuedPaused,omitempty"`
+	InflightSteer  []string            `json:"inflightSteer,omitempty"`
+	RunningWorkers []RoomRunningWorker `json:"runningWorkers,omitempty"`
+	WorkerEvents   []RoomWorkerEvent   `json:"workerEvents,omitempty"`
+	WorkerMax      int                 `json:"workerMax"`
+	InflightWorker []RoomWorkerEvent   `json:"inflightWorker,omitempty"`
+	Deferred       []string            `json:"deferred,omitempty"`
+	DeferredMax    int                 `json:"deferredMax"`
+}
+
 // GatewayClient 定义核心多 Agent 网关暴露给客户端的状态查询与会话/模型/Agent 操作契约。
 type GatewayClient interface {
 	Bootstrap() BootstrapState
@@ -452,6 +486,7 @@ type GatewayClient interface {
 	Todo(key SessionKey) []TodoItem
 	Queued(key SessionKey) []string
 	DeferredCount(key SessionKey) int
+	RoomStatus(key SessionKey) RoomBufferStatus
 	SkillItems(agentID string) []SkillItem
 	SubmitInput(key SessionKey, line string) bool
 	PopLastQueued(key SessionKey) (string, bool)

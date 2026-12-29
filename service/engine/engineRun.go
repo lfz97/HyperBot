@@ -104,6 +104,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) TurnOutcome {
 				lastErr = errDetail
 			}
 			e.runtime.sink.restoreSteer(scope)
+			e.runtime.sink.restoreWorkerEvents(scope)
 		}
 
 		streak++
@@ -225,8 +226,14 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 			}
 			for _, choice := range event.Response.Choices {
 				e.emitChoice(scope, choice, event.Response.IsPartial)
-				if steerEvt && !event.Response.IsPartial && choice.Message.Role == model.RoleUser && !isHiddenUserRecord(choice.Message) {
-					e.runtime.sink.emitSteerConsumed(scope)
+				if steerEvt && !event.Response.IsPartial && choice.Message.Role == model.RoleUser {
+					ack := ParseUserMessage(choice.Message.Content).Ack
+					if ack&SteerAckUser != 0 {
+						e.runtime.sink.emitSteerConsumed(scope)
+					}
+					if ack&SteerAckWorker != 0 {
+						e.runtime.sink.emitWorkerEventsConsumed(scope)
+					}
 				}
 			}
 		}

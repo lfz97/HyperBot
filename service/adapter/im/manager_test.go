@@ -150,6 +150,7 @@ type fakePort struct {
 	mu            sync.Mutex
 	submittedKeys []api.SessionKey
 	runningFn     func(api.SessionKey) bool
+	roomStatusFn  func(api.SessionKey) api.RoomBufferStatus
 }
 
 func (p *fakePort) HasAgent(agentID string) bool {
@@ -174,6 +175,12 @@ func (p *fakePort) RunState(key api.SessionKey) api.RunState {
 		return api.RunState{Running: p.runningFn(key)}
 	}
 	return api.RunState{}
+}
+func (p *fakePort) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
+	if p.roomStatusFn != nil {
+		return p.roomStatusFn(key)
+	}
+	return api.RoomBufferStatus{SessionKey: key, QueuedMax: 3, WorkerMax: 16, DeferredMax: 16}
 }
 func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool) {
 	return nil, false
@@ -525,3 +532,69 @@ func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
 		t.Fatalf("Manager.Run exit error: %v", err)
 	}
 }
+
+func TestIMStatusCommandReturnsMobileGraph(t *testing.T) {
+	found := false
+	for _, cmd := range builtinCommands {
+		if cmd.Command == "/status" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("/status must be registered in IM builtinCommands")
+	}
+
+	ch := newFakeChannel("qq:bot-1", "qq")
+	port := &fakePort{
+		submitted: make(chan string, 4),
+		roomStatusFn: func(key api.SessionKey) api.RoomBufferStatus {
+			return api.RoomBufferStatus{
+				SessionKey:     key,
+				Running:        true,
+				ActiveReqID:    "req-12345678",
+				Queued:         []string{"user ping"},
+				QueuedMax:      3,
+				RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-11112222", AgentName: "Worker", Status: "running", Elapsed: "6s"}},
+				WorkerEvents:   []api.RoomWorkerEvent{{RunID: "wrk-33334444", AgentName: "Worker", Status: "completed", Elapsed: "4s"}},
+				WorkerMax:      16,
+				Deferred:       []string{"[Schedule] nightly"},
+				DeferredMax:    16,
+			}
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		Port:     port,
+		Bindings: []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
+		InboxDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- mgr.Run(ctx) }()
+
+	ch.push(InboundMessage{
+		ChannelID: "qq:bot-1",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "u-1",
+		SenderID:  "u-1",
+		MessageID: "m-status",
+		Text:      "/status",
+	})
+	reply := waitMsg(t, ch)
+	for _, want := range []string{"Room Status", "RUNNING", "User Steer  1/3", "Worker Pool 1 running", "Worker Done 1/16", "Scheduled   1/16", "user ping", "wrk-1111", "wrk-3333", "nightly", "Flow:"} {
+		if !strings.Contains(reply.Text, want) {
+			t.Fatalf("IM /status reply missing %q:\n%s", want, reply.Text)
+		}
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Manager.Run exit error: %v", err)
+	}
+}
+

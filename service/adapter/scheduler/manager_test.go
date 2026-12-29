@@ -81,6 +81,7 @@ func (p *fakePort) count() int {
 
 func (p *fakePort) StartGoal(api.SessionKey, string) error                         { return nil }
 func (p *fakePort) RunState(api.SessionKey) api.RunState                           { return api.RunState{} }
+func (p *fakePort) RoomStatus(api.SessionKey) api.RoomBufferStatus                 { return api.RoomBufferStatus{} }
 func (p *fakePort) InterruptAndDrainQueued(api.SessionKey) ([]string, bool)        { return nil, false }
 func (p *fakePort) Reload(string) error                                            { return nil }
 func (p *fakePort) SubscribeEvents(func(context.Context, api.GatewayEvent)) func() { return func() {} }

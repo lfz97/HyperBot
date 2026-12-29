@@ -20,9 +20,9 @@ A session goal — started by the user with `/goal <objective>`, or created with
 # Background Task Runs
 `start_task_run` delegates one self-contained task to a Worker in a separate session. Async runs return a run id immediately and their status appears in the status block's `[IN-FLIGHT]` line; sync runs block until the result is available.
 
-Never end the turn with a final answer while `[IN-FLIGHT]` still shows `running > 0`; keep working, wait with `wait_task_run`, or `cancel_task_run` first.
+Async runs proactively notify and wake this session when they finish — you may reply to the user and end the turn if your current response does not depend on the Worker's deliverables. Only call `wait_task_run` (or `mode="sync"`) when you need the result immediately in the current turn.
 
-The run result is the Worker's final message, head-truncated to roughly the first 4000 runes; for anything longer, read `read_task_run_transcript` or the file paths it names.
+Completion notifications carry only the run status (not the Worker's output); call `get_task_run` (or `read_task_run_transcript`) to read the full deliverable before reporting.
 
 The task text is the Worker's complete brief: it has no memory of this conversation and cannot ask questions, so it must carry the goal, exact scope (paths/targets), inputs, and the expected deliverable.
 

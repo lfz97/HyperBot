@@ -124,13 +124,13 @@ func buildMemoryQueries(messages []model.Message) (string, string) {
 			if content == "" {
 				continue
 			}
-			// 跳过引擎注入的图片标记消息，避免以其作为记忆召回查询
-			if IsViewMarker(content) {
+			query := ParseUserMessage(content).MemoryQuery
+			if query == "" {
 				continue
 			}
 			slices.Reverse(reasoningParts)
 			reasoning := strings.Join(reasoningParts, " ")
-			return content, tailSentences(reasoning, memoryQuerySentences)
+			return query, tailSentences(reasoning, memoryQuerySentences)
 		case model.RoleAssistant:
 			if reasoning := strings.TrimSpace(msg.ReasoningContent); reasoning != "" {
 				reasoningParts = append(reasoningParts, reasoning)

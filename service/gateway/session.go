@@ -19,37 +19,47 @@ type turnLaunch struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	prompt         string
-	userRec        api.Record
+	records        []api.Record
 	todosDismissed bool
 }
 
-// startTurnLocked 在持有 g.mu 与 room.mu 的情况下登记新一轮运行、追加用户消息并隐藏已完成清单。
+// startTurnLocked 在持有 g.mu 与 room.mu 的情况下登记新一轮运行、按统一信封策略投影记录并隐藏已完成清单。
 func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	reqID := uuid.NewString()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
 	room.activeReqID = reqID
 	room.activeCancel = turnCancel
-	rec := engine.Record{Type: engine.RecUser, Text: prompt}
-	userRec := room.appendRecordLocked(rec)
+	projected := engine.ProjectUserRecords(prompt)
+	var apiRecs []api.Record
+	if len(projected) > 0 {
+		apiRecs = make([]api.Record, 0, len(projected))
+		for _, rec := range projected {
+			apiRecs = append(apiRecs, room.appendRecordLocked(rec))
+		}
+	} else {
+		room.touchLocked(time.Now())
+	}
 	dismissed := room.requestTodosDismissLocked()
 	return turnLaunch{
 		reqID:          reqID,
 		ctx:            turnCtx,
 		cancel:         turnCancel,
 		prompt:         prompt,
-		userRec:        userRec,
+		records:        apiRecs,
 		todosDismissed: dismissed,
 	}
 }
 
 func (g *Gateway) enqueueTurnLaunchLocked(batch *eventBatch, key api.SessionKey, room *sessionRoom, launch turnLaunch) {
-	rec := launch.userRec
-	batch.add(g.enqueueEventLocked(api.GatewayEvent{
-		Type:       api.EventRecord,
-		SessionKey: key,
-		RequestID:  launch.reqID,
-		Record:     &rec,
-	}))
+	for i := range launch.records {
+		rec := launch.records[i]
+		batch.add(g.enqueueEventLocked(api.GatewayEvent{
+			Type:       api.EventRecord,
+			SessionKey: key,
+			RequestID:  launch.reqID,
+			Record:     &rec,
+		}))
+	}
 	if launch.todosDismissed {
 		batch.add(g.enqueueEventLocked(api.GatewayEvent{
 			Type:       api.EventTodo,
@@ -155,11 +165,12 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 	return launch.reqID, false, true
 }
 
-// SubmitDeferred 向指定会话投递后台/定时触发任务：
+// SubmitDeferred 向指定会话投递后台/定时触发任务（统一封装为隐藏的 schedule 信封）：
 //   - 会话空闲时直接启动独立一轮（不消费残留的用户 queued 队列）；
 //   - 会话运行中时排入独立 deferred 队列（上限 maxDeferredInputs），不触发轮中 steer、不占用用户 3 条排队额度、不被 TUI ↑/ESC 撤回，待当前轮结束后按 FIFO 接力执行。
 func (g *Gateway) SubmitDeferred(key api.SessionKey, line string) (reqID string, deferred bool, ok bool) {
-	if strings.TrimSpace(line) == "" {
+	wrapped := engine.WrapSystemEvent(engine.EventKindSchedule, line)
+	if wrapped == "" {
 		return "", false, false
 	}
 
@@ -184,7 +195,7 @@ func (g *Gateway) SubmitDeferred(key api.SessionKey, line string) (reqID string,
 		return "", false, false
 	}
 	if room.activeReqID != "" {
-		if !room.enqueueDeferredLocked(line) {
+		if !room.enqueueDeferredLocked(wrapped) {
 			room.mu.Unlock()
 			g.mu.Unlock()
 			return "", false, false
@@ -204,12 +215,86 @@ func (g *Gateway) SubmitDeferred(key api.SessionKey, line string) (reqID string,
 		return reqID, true, true
 	}
 
-	prompt := line
+	prompt := wrapped
 	if prev, hasPrev := room.popFirstDeferredLocked(); hasPrev {
-		_ = room.enqueueDeferredLocked(line)
+		_ = room.enqueueDeferredLocked(wrapped)
 		prompt = prev
 	}
 	room.clearInflightSteerLocked()
+	launch := g.startTurnLocked(room, prompt)
+	var batch eventBatch
+	g.enqueueTurnLaunchLocked(&batch, key, room, launch)
+	g.wg.Add(1)
+	room.mu.Unlock()
+	g.mu.Unlock()
+
+	batch.dispatch()
+	go g.runSessionLoop(key, room, launch)
+
+	return launch.reqID, false, true
+}
+
+// submitWorkerEvent 接收异步 Worker 终态状态信号：
+//   - 会话空闲且未处于 sessionOp 时，合并既有待发 workerEvents 立即主动唤醒一轮汇报（不吞并用户 queued）；
+//   - 会话运行中或处于 sessionOp 时，排入独立 workerEvents 缓冲等待轮中 steer 或正常轮末接力。
+func (g *Gateway) submitWorkerEvent(key api.SessionKey, ev engine.TaskRunEvent) (reqID string, queued bool, ok bool) {
+	if strings.TrimSpace(ev.RunID) == "" {
+		return "", false, false
+	}
+
+	key = key.Normalize()
+	g.mu.Lock()
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || g.closing {
+		g.mu.Unlock()
+		return "", false, false
+	}
+	if !g.hasConfiguredAgentLocked(key.AgentID) || !g.agentModelReadyLocked(key.AgentID) {
+		g.mu.Unlock()
+		return "", false, false
+	}
+	room := g.rooms[key]
+	if room == nil {
+		room = g.newRoomLocked(key)
+	}
+	room.mu.Lock()
+	if room.activeReqID != "" || room.sessionOp {
+		enqueued := room.enqueueWorkerEventLocked(ev)
+		reqID = room.activeReqID
+		var dispatch func()
+		if enqueued {
+			dispatch = g.enqueueEventLocked(api.GatewayEvent{
+				Type:       api.EventRoomState,
+				SessionKey: key,
+				RequestID:  reqID,
+				RoomState:  room.roomStateLocked(false),
+			})
+		}
+		room.mu.Unlock()
+		g.mu.Unlock()
+		if dispatch != nil {
+			dispatch()
+		}
+		return reqID, enqueued, enqueued
+	}
+
+	events := room.drainWorkerEventsLocked()
+	alreadySeen := false
+	for _, existing := range events {
+		if existing.RunID == ev.RunID {
+			alreadySeen = true
+			break
+		}
+	}
+	if !alreadySeen {
+		events = append(events, ev)
+	}
+	prompt := engine.ComposeSteerPrompt(events, nil)
+	if prompt == "" {
+		room.mu.Unlock()
+		g.mu.Unlock()
+		return "", false, false
+	}
+	room.clearInflightWorkerLocked()
 	launch := g.startTurnLocked(room, prompt)
 	var batch eventBatch
 	g.enqueueTurnLaunchLocked(&batch, key, room, launch)
@@ -279,10 +364,11 @@ func (g *Gateway) finishTurnStep(
 	g.mu.Lock()
 	room.mu.Lock()
 	room.clearInflightSteerLocked()
+	room.clearInflightWorkerLocked()
 	matchedReq := room.activeReqID == reqID
 	if matchedReq {
 		if tryContinue {
-			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID)
+			next, continuing = g.tryStartQueuedTurnLocked(room, key.AgentID, cancelled)
 		} else if len(room.queued) > 0 {
 			room.queuedPaused = true
 		}
@@ -339,14 +425,23 @@ func (g *Gateway) finishTurnStep(
 }
 
 // tryStartQueuedTurnLocked 在持有 g.mu 与 room.mu 的情况下检查并弹出下一轮待执行输入：
-// 用户交互排队（room.queued，未因失败暂停时）优先于后台顺延队列（room.deferred，FIFO 逐条独立执行）。
-func (g *Gateway) tryStartQueuedTurnLocked(room *sessionRoom, agentID string) (turnLaunch, bool) {
+//   - 正常结束（!cancelled）：(workerEvents + queued[未暂停]) 按方案 A 合并优先续跑；无则 FIFO 弹出一条 deferred；
+//   - 主动取消（cancelled）：跳过 queued 与 workerEvents（留待下次对话带入），仅允许 deferred 定时任务正常接力。
+func (g *Gateway) tryStartQueuedTurnLocked(room *sessionRoom, agentID string, cancelled bool) (turnLaunch, bool) {
 	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
 		return turnLaunch{}, false
 	}
-	if !room.queuedPaused {
-		if nextItems := room.drainQueuedLocked(); len(nextItems) > 0 {
-			return g.startTurnLocked(room, strings.Join(nextItems, "\n\n")), true
+	if !cancelled {
+		var userItems []string
+		if !room.queuedPaused {
+			userItems = room.drainQueuedLocked()
+		}
+		workerEvents := room.drainWorkerEventsLocked()
+		if len(userItems) > 0 || len(workerEvents) > 0 {
+			prompt := engine.ComposeSteerPrompt(workerEvents, userItems)
+			if prompt != "" {
+				return g.startTurnLocked(room, prompt), true
+			}
 		}
 	}
 	if nextDeferred, ok := room.popFirstDeferredLocked(); ok {
@@ -572,6 +667,7 @@ func (g *Gateway) NewSession(key api.SessionKey) bool {
 	return g.resetSessionRoom(key, api.NoticeCodeBusyNew, func(room *sessionRoom) {
 		room.clearRecordsLocked()
 		room.clearQueuedLocked()
+		room.clearWorkerEventsLocked()
 		room.clearDeferredLocked()
 		room.appendRecordLocked(engine.Record{Type: api.RecSlash, Cmd: "new"})
 		room.applyNoticeLocked(engine.Notice{Kind: api.NoticeNewConversation, SetAt: time.Now()})

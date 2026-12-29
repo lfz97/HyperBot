@@ -23,6 +23,7 @@ type fakeView struct {
 	todos               []api.TodoItem
 	queued              []string
 	deferred            int
+	roomStatus          *api.RoomBufferStatus
 	popCalls            int
 	drainCalls          int
 	interruptCalls      int
@@ -104,6 +105,19 @@ func (f *fakeView) Queued(key api.SessionKey) []string {
 func (f *fakeView) DeferredCount(key api.SessionKey) int {
 	f.key(key)
 	return f.deferred
+}
+func (f *fakeView) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
+	f.key(key)
+	if f.roomStatus != nil {
+		return *f.roomStatus
+	}
+	return api.RoomBufferStatus{
+		SessionKey:  key,
+		Queued:      append([]string(nil), f.queued...),
+		QueuedMax:   3,
+		WorkerMax:   16,
+		DeferredMax: 16,
+	}
 }
 func (f *fakeView) SkillItems(agentID string) []api.SkillItem { return nil }
 func (f *fakeView) SubmitInput(key api.SessionKey, line string) bool {

@@ -60,6 +60,27 @@ func (e *Engine) StartupInfo() RuntimeInfo {
 	return e.runtime.runtimeInfo()
 }
 
+// ActiveTaskRuns 返回指定会话当前仍在后台运行的非终态 Worker 摘要列表。
+func (e *Engine) ActiveTaskRuns(ctx context.Context, userID, sessionID string) []TaskRunActive {
+	if !e.ready.Load() || e.runtime.tasks == nil {
+		return nil
+	}
+	infos := e.runtime.tasks.ActiveRuns(ctx, userID, sessionID)
+	if len(infos) == 0 {
+		return nil
+	}
+	out := make([]TaskRunActive, len(infos))
+	for i, info := range infos {
+		out[i] = TaskRunActive{
+			RunID:     info.RunID,
+			AgentName: info.AgentName,
+			Status:    info.Status,
+			Elapsed:   info.Elapsed,
+		}
+	}
+	return out
+}
+
 // runtimeState 拥有启动期一次性装配的只读配置快照与运行资产；
 // 若通过 WithBorrowedTools 注入外部 ToolPool 句柄，则仅借用不关闭。
 type runtimeState struct {

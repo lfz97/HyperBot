@@ -66,5 +66,11 @@ type imListActionMsg struct {
 	err error
 }
 
+// roomStatusLoadedMsg 携带异步拉取的 /status 会话缓冲区快照。
+type roomStatusLoadedMsg struct {
+	status api.RoomBufferStatus
+	target api.SessionKey
+}
+
 // pullSkipMsg 用于拉取解析失败时保活 tick 链，防止返回 nil 断链。
 type pullSkipMsg struct{}

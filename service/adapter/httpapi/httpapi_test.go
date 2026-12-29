@@ -122,11 +122,12 @@ type fakeBackend struct {
 }
 
 type fakeRoom struct {
-	records []api.Record
-	running bool
-	notice  api.Notice
-	todos   []api.TodoItem
-	queued  []string
+	records  []api.Record
+	running  bool
+	notice   api.Notice
+	todos    []api.TodoItem
+	queued   []string
+	deferred int
 }
 
 func newFakeBackend() *fakeBackend {
@@ -268,6 +269,28 @@ func (b *fakeBackend) Queued(key api.SessionKey) []string {
 
 func (b *fakeBackend) DeferredCount(key api.SessionKey) int {
 	return b.SessionSnapshot(key).Deferred
+}
+
+func (b *fakeBackend) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
+	key = key.Normalize()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.roomLocked(key)
+	st := api.RoomBufferStatus{
+		SessionKey:  key,
+		Running:     r.running,
+		Queued:      append([]string(nil), r.queued...),
+		QueuedMax:   3,
+		WorkerMax:   16,
+		DeferredMax: 16,
+	}
+	if r.deferred > 0 {
+		st.Deferred = make([]string, r.deferred)
+		for i := range st.Deferred {
+			st.Deferred[i] = "sched-job"
+		}
+	}
+	return st
 }
 
 func (b *fakeBackend) SubmitInput(key api.SessionKey, line string) bool {
@@ -1348,6 +1371,26 @@ func TestSaveEndpointsUseFieldsJSONKey(t *testing.T) {
 	}
 	if got, ok := c.IMChannelFields("qq-new"); !ok || got[api.IMFieldAppID] != "1002" {
 		t.Fatalf("IMChannelFields(qq-new) = (%+v, %v)", got, ok)
+	}
+}
+
+func TestSessionStatusEndpointAndRemoteClient(t *testing.T) {
+	backend := newFakeBackend()
+	key := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "sess-stat"}
+	backend.mu.Lock()
+	r := backend.roomLocked(key)
+	r.running = true
+	r.queued = []string{"steer-1"}
+	r.deferred = 2
+	backend.mu.Unlock()
+
+	srv := NewServer(backend, "tok")
+	hc := &http.Client{Transport: &handlerRoundTripper{handler: srv.Handler()}}
+	client := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(hc))
+
+	st := client.RoomStatus(key)
+	if !st.Running || len(st.Queued) != 1 || st.Queued[0] != "steer-1" || len(st.Deferred) != 2 || st.QueuedMax != 3 {
+		t.Fatalf("unexpected RoomStatus from RemoteClient: %+v", st)
 	}
 }
 

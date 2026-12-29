@@ -48,6 +48,12 @@ func WrapTools(raw []tool.Tool, ctrl taskrun.Controller, sess session.Service) (
 			return nil, fmt.Errorf("taskrun: tool %T at index %d has nil or unnamed declaration", tl, i)
 		}
 		switch decl.Name {
+		case StartTaskRunToolName:
+			callable, ok := tl.(tool.CallableTool)
+			if !ok {
+				return nil, fmt.Errorf("taskrun: %s (%T) does not implement tool.CallableTool", decl.Name, tl)
+			}
+			wrapped = append(wrapped, &spawnTaskRunTool{inner: callable})
 		case WaitTaskRunToolName:
 			callable, ok := tl.(tool.CallableTool)
 			if !ok {
@@ -65,6 +71,27 @@ func WrapTools(raw []tool.Tool, ctrl taskrun.Controller, sess session.Service) (
 		}
 	}
 	return wrapped, nil
+}
+
+// spawnTaskRunTool 仅负责识别 mode="sync" 并在 ctx 中打标，供 trackingController 跳过主动唤醒清单。
+type spawnTaskRunTool struct {
+	inner tool.CallableTool
+}
+
+func (t *spawnTaskRunTool) Declaration() *tool.Declaration {
+	return cloneDeclaration(t.inner.Declaration())
+}
+
+func (t *spawnTaskRunTool) ToolMetadata() tool.ToolMetadata { return tool.MetadataOf(t.inner) }
+
+func (t *spawnTaskRunTool) Call(ctx context.Context, args []byte) (any, error) {
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal(args, &in); err == nil && strings.EqualFold(strings.TrimSpace(in.Mode), "sync") {
+		ctx = withSyncSpawn(ctx)
+	}
+	return t.inner.Call(ctx, args)
 }
 
 // waitTaskRunTool 拦截 wait_task_run 的等待窗口超时，将其改写为正常的 running 状态返回。

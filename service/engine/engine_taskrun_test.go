@@ -120,7 +120,7 @@ func (s *stubTaskRunController) Wait(ctx context.Context, runID string) (*taskru
 	}
 }
 
-func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
+func TestMainCallbacksAllowFinalResponseWhileWorkerRunning(t *testing.T) {
 	e := New()
 	sink := &recordingSink{}
 	e.SetSink(sink)
@@ -156,71 +156,47 @@ func TestMainCallbacksGuardWaitNudgeAndDeltaCleanup(t *testing.T) {
 		Response: &model.Response{
 			Done: true,
 			Choices: []model.Choice{{
-				Message: model.NewAssistantMessage("giving up now"),
+				Message: model.NewAssistantMessage("delegated to background worker"),
 			}},
 		},
 	})
 	if err != nil {
 		t.Fatalf("RunAfterModel: %v", err)
 	}
-	if afterRes == nil || afterRes.CustomResponse == nil {
-		t.Fatal("AfterModel must intercept premature final response while Worker is running")
+	if afterRes != nil && afterRes.CustomResponse != nil {
+		t.Fatalf("AfterModel must not block final response after guard removal, got %+v", afterRes.CustomResponse)
 	}
-	if afterRes.CustomResponse.Done || len(afterRes.CustomResponse.Choices) != 0 {
-		t.Fatalf("blocked response=%+v, want Done=false and empty Choices", afterRes.CustomResponse)
-	}
-
-	discards := sink.snapshotDiscards()
-	if len(discards) != 1 || discards[0].SessionID != "s1" || discards[0].UserID != "u1" {
-		t.Fatalf("discards = %+v, want [{u1 s1}]", discards)
-	}
-	notices := sink.snapshotNotices()
-	if len(notices) != 1 || notices[0].scope.SessionID != "s1" || notices[0].scope.UserID != "u1" {
-		t.Fatalf("notices = %+v, want 1 notice for (u1, s1)", notices)
-	}
-	if n := notices[0].notice; n.Kind != NoticeWarning || n.Source != NoticeSourceTaskRun || n.Code != "taskrun_waiting" {
-		t.Fatalf("notice=%+v, want warning source=%q code=taskrun_waiting", n, NoticeSourceTaskRun)
-	}
-
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		ctrl.finishRun("run-worker-1", taskrun.StatusCompleted, "found flag{ok}")
-	}()
 
 	req := &model.Request{Messages: []model.Message{model.NewUserMessage("solve challenge")}}
 	start := time.Now()
 	if _, err := cbs.RunBeforeModel(ctx, &model.BeforeModelArgs{Request: req}); err != nil {
 		t.Fatalf("RunBeforeModel: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
-		t.Fatalf("BeforeModel returned too early (%v), did not wait for Worker", elapsed)
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("BeforeModel blocked unexpectedly (%v)", elapsed)
 	}
-
-	notices = sink.snapshotNotices()
-	if len(notices) != 2 || notices[1].scope.SessionID != "s1" || notices[1].scope.UserID != "u1" {
-		t.Fatalf("notices after BeforeModelWait = %+v, want 2 notices", notices)
+	if len(req.Messages) != 2 {
+		t.Fatalf("request messages=%d, want 2 (user + status system)", len(req.Messages))
 	}
-	if clr := notices[1].notice; clr.Kind != NoticeNone || clr.Source != NoticeSourceTaskRun {
-		t.Fatalf("clear notice = %+v, want Kind=none Source=%q", clr, NoticeSourceTaskRun)
+	if req.Messages[1].Role != model.RoleSystem || !strings.Contains(req.Messages[1].Content, "running=1") || !strings.Contains(req.Messages[1].Content, "run-worker-1") {
+		t.Fatalf("status message=%+v, want [IN-FLIGHT] running=1 with full run id", req.Messages[1])
 	}
-
-	if len(req.Messages) != 3 {
-		t.Fatalf("request messages=%d, want 3 (user + status system + nudge)", len(req.Messages))
-	}
-	if req.Messages[1].Role != model.RoleSystem || !strings.Contains(req.Messages[1].Content, "finished=1") || !strings.Contains(req.Messages[1].Content, "run-worker-1") {
-		t.Fatalf("status message=%+v, want refreshed [IN-FLIGHT] finished=1 with full run id", req.Messages[1])
-	}
-	if req.Messages[2].Role != model.RoleUser || !strings.Contains(req.Messages[2].Content, "[TASKRUN]") || !strings.Contains(req.Messages[2].Content, "run-worker-1") || !strings.Contains(req.Messages[2].Content, "found flag{ok}") {
-		t.Fatalf("nudge message=%+v, want [TASKRUN] completion summary with full run id", req.Messages[2])
+	if len(sink.snapshotDiscards()) != 0 || len(sink.snapshotNotices()) != 0 {
+		t.Fatalf("unexpected discards/notices: discards=%+v notices=%+v", sink.snapshotDiscards(), sink.snapshotNotices())
 	}
 }
 
-func TestMainPromptGuidesWaitOnActiveFlight(t *testing.T) {
+func TestMainPromptGuidesProactiveWakeupAndGetTaskRun(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	e.runtime.outputDir = "/tmp/hyperbot-test/output"
 	e.runtime.buildSystemPrompt()
 	sysPrompt := e.runtime.mainSystemPrompt
-	if !strings.Contains(sysPrompt, "[IN-FLIGHT]") || !strings.Contains(sysPrompt, "wait_task_run") {
-		t.Fatal("runtime_protocol.md must guide waiting on active [IN-FLIGHT] runs")
+	for _, want := range []string{"[IN-FLIGHT]", "proactively notify", "get_task_run", "wait_task_run"} {
+		if !strings.Contains(sysPrompt, want) {
+			t.Fatalf("runtime_protocol.md missing %q", want)
+		}
+	}
+	if strings.Contains(sysPrompt, "Never end the turn with a final answer") {
+		t.Fatal("runtime_protocol.md must not instruct blocking until workers finish")
 	}
 }

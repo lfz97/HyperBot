@@ -16,6 +16,7 @@ const (
 	RecDelta   = "delta"
 	RecMessage = "message"
 	RecUser    = "user"
+	RecSystem  = "system"
 	RecWarn    = "warn"
 	RecError   = "error"
 	RecSummary = "summary"
@@ -26,11 +27,8 @@ const (
 	NoticeSuccess = "success"
 	NoticeWarning = "warning"
 
-	NoticeSourceTaskRun = "taskrun_guard"
-
 	NoticeCodeSessionDBDirFailed   = "session_db_dir_failed"
 	NoticeCodeSessionServiceFailed = "session_service_failed"
-	NoticeCodeTaskRunWaiting       = "taskrun_waiting"
 )
 
 // ErrEngineNotReady 表示引擎尚未完成初始化或运行时服务未就绪。
@@ -127,6 +125,15 @@ type SteerSink interface {
 	RestoreSteer(scope EventScope)
 }
 
+// TaskRunSink 是 EngineSink 的可选扩展接口，供上层（Gateway）管理异步 Worker 终态事件缓冲与主动唤醒。
+type TaskRunSink interface {
+	OnTaskRunCompleted(scope EventScope, ev TaskRunEvent)
+	DismissTaskRunEvent(scope EventScope, runID string)
+	DrainWorkerEvents(scope EventScope) []TaskRunEvent
+	OnWorkerEventsConsumed(scope EventScope)
+	RestoreWorkerEvents(scope EventScope)
+}
+
 type sinkHolder struct {
 	ptr atomic.Pointer[EngineSink]
 }
@@ -219,17 +226,56 @@ func (h *sinkHolder) restoreSteer(scope EventScope) {
 	ss.RestoreSteer(scope)
 }
 
-// emitChoice 将模型响应 choice 清洗（过滤内部标记消息）后按流式或定稿形式推送至 sink。
+func (h *sinkHolder) emitTaskRunCompleted(scope EventScope, ev TaskRunEvent) {
+	ts, ok := h.load().(TaskRunSink)
+	if !ok {
+		return
+	}
+	ts.OnTaskRunCompleted(scope, ev)
+}
+
+func (h *sinkHolder) dismissTaskRunEvent(scope EventScope, runID string) {
+	ts, ok := h.load().(TaskRunSink)
+	if !ok {
+		return
+	}
+	ts.DismissTaskRunEvent(scope, runID)
+}
+
+func (h *sinkHolder) drainWorkerEvents(scope EventScope) []TaskRunEvent {
+	ts, ok := h.load().(TaskRunSink)
+	if !ok {
+		return nil
+	}
+	return ts.DrainWorkerEvents(scope)
+}
+
+func (h *sinkHolder) emitWorkerEventsConsumed(scope EventScope) {
+	ts, ok := h.load().(TaskRunSink)
+	if !ok {
+		return
+	}
+	ts.OnWorkerEventsConsumed(scope)
+}
+
+func (h *sinkHolder) restoreWorkerEvents(scope EventScope) {
+	ts, ok := h.load().(TaskRunSink)
+	if !ok {
+		return
+	}
+	ts.RestoreWorkerEvents(scope)
+}
+
+// emitChoice 将模型响应 choice 清洗（统一解析内部信封标记）后按流式或定稿形式推送至 sink。
 func (h *sinkHolder) emitChoice(scope EventScope, choice model.Choice, isPartial, stream bool) {
 	if h.load() == nil {
 		return
 	}
-	if isHiddenUserRecord(choice.Message) {
-		return
-	}
-	if !isPartial && choice.Message.Role == model.RoleUser {
-		if strings.TrimSpace(choice.Message.Content) != "" {
-			h.emitTyped(scope, RecUser, choice.Message.Content)
+	if choice.Message.Role == model.RoleUser {
+		if !isPartial {
+			for _, rec := range ParseUserMessage(choice.Message.Content).Records {
+				h.emitRecord(scope, rec)
+			}
 		}
 		return
 	}
@@ -272,7 +318,7 @@ func cloneMessage(m model.Message) model.Message {
 	return out
 }
 
-// isHiddenUserRecord 判断 user 消息是否为内部注入的图片标记，应向外部隐藏。
+// isHiddenUserRecord 判断 user 消息是否为纯隐藏的内部注入标记（无任何展示记录）。
 func isHiddenUserRecord(msg model.Message) bool {
-	return msg.Role == model.RoleUser && IsViewMarker(msg.Content)
+	return msg.Role == model.RoleUser && len(ParseUserMessage(msg.Content).Records) == 0
 }

@@ -75,6 +75,8 @@ var msgIndent = lipgloss.NewStyle().PaddingLeft(2)
 
 var userBar = leftBorderStyle(cPrimary)
 
+var systemBar = leftBorderStyle(cInfo)
+
 // thinkingQuote 生成指定宽度的思考块引用样式。
 func thinkingQuote(w int) lipgloss.Style {
 	return leftBorderStyle(cFgMostSubtle).

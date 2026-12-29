@@ -88,9 +88,18 @@ func errView(text string, w int) string { return msgIndent.Render(errText(text, 
 
 func summaryView(text string, w int) string { return msgIndent.Render(summaryText(text, w-msgIndentW)) }
 
+func systemView(text string, w int) string {
+	gw := w - userBarFrameW
+	if gw < 10 {
+		gw = 10
+	}
+	return systemBar.Render(colorLines(cFgSubtle, wrapStatusText(text, gw)))
+}
+
 // boundaryViews 映射边界记录类型到对应的单块渲染函数。
 var boundaryViews = map[string]func(text string, w int) string{
 	api.RecUser:    userBlock,
+	api.RecSystem:  systemView,
 	api.RecWarn:    warnView,
 	api.RecError:   errView,
 	api.RecSummary: summaryView,

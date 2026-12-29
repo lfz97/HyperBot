@@ -76,9 +76,38 @@ func (e *Engine) ActiveTaskRuns(ctx context.Context, userID, sessionID string) [
 			AgentName: info.AgentName,
 			Status:    info.Status,
 			Elapsed:   info.Elapsed,
+			Task:      info.Task,
 		}
 	}
 	return out
+}
+
+// ActiveGoal 返回指定会话当前处于 active 状态的目标摘要；会话不存在或无活动目标时返回空串。
+func (e *Engine) ActiveGoal(ctx context.Context, userID, sessionID string) string {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, userID, err := e.prepareSessionCall(ctx, userID)
+	if err != nil {
+		return ""
+	}
+	sess, err := e.runtime.sessionService.GetSession(ctx, session.Key{
+		AppName:   e.runtime.agentID,
+		UserID:    userID,
+		SessionID: sessionID,
+	})
+	if err != nil || sess == nil {
+		return ""
+	}
+	g, ok, err := goalext.GetGoal(sess)
+	if err != nil || !ok || g == nil || g.Status != goalext.GoalStatusActive {
+		return ""
+	}
+	return strings.TrimSpace(g.Objective)
 }
 
 // runtimeState 拥有启动期一次性装配的只读配置快照与运行资产；

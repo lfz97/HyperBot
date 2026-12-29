@@ -87,3 +87,78 @@ func TestEnvelopeCodecAndParsePolicies(t *testing.T) {
 		}
 	})
 }
+
+func TestDescribeTurnPrompt(t *testing.T) {
+	cases := []struct {
+		name       string
+		prompt     string
+		wantSource string
+		wantHas    string
+		wantNot    string
+	}{
+		{
+			name:       "plain multiline user prompt",
+			prompt:     "  修复 CI 中的数据竞争\n第二行细节",
+			wantSource: "user",
+			wantHas:    "修复 CI 中的数据竞争",
+			wantNot:    "第二行细节",
+		},
+		{
+			name:       "worker only",
+			prompt:     ComposeSteerPrompt([]TaskRunEvent{{RunID: "wrk-1", AgentName: "Worker", Status: "completed", Elapsed: "7s"}}, nil),
+			wantSource: "worker",
+			wantHas:    "Worker(wrk-1) completed (7s)",
+			wantNot:    "get_task_run",
+		},
+		{
+			name:       "schedule only",
+			prompt:     WrapSystemEvent(EventKindSchedule, "[Schedule 2026-12-28 09:00:00] 巡检\n第二行输出"),
+			wantSource: "schedule",
+			wantHas:    "巡检",
+			wantNot:    "第二行输出",
+		},
+		{
+			name: "mixed worker and user",
+			prompt: ComposeSteerPrompt(
+				[]TaskRunEvent{{RunID: "wrk-2", AgentName: "Worker", Status: "failed", Elapsed: "3s", Error: "oom"}},
+				[]string{"继续检查日志"},
+			),
+			wantSource: "mixed",
+			wantHas:    "继续检查日志 · Worker(wrk-2) failed (3s): oom",
+		},
+		{
+			name:       "view marker ignored",
+			prompt:     FormatSystemEvent(EventKindView, "attached 1 image"),
+			wantSource: "user",
+		},
+		{
+			name:       "legacy view marker ignored",
+			prompt:     ViewMarkerPrefix + "1 image",
+			wantSource: "user",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src, sum := DescribeTurnPrompt(tc.prompt)
+			if src != tc.wantSource {
+				t.Fatalf("source = %q, want %q (summary=%q)", src, tc.wantSource, sum)
+			}
+			if tc.wantHas != "" && !strings.Contains(sum, tc.wantHas) {
+				t.Fatalf("summary = %q, want substring %q", sum, tc.wantHas)
+			}
+			if tc.wantNot != "" && strings.Contains(sum, tc.wantNot) {
+				t.Fatalf("summary = %q, must not contain %q", sum, tc.wantNot)
+			}
+			if tc.wantHas == "" && sum != "" {
+				t.Fatalf("summary = %q, want empty", sum)
+			}
+		})
+	}
+
+	// 验证超长文本按 rune 截断到 120 + "…"
+	long := strings.Repeat("测", 150)
+	src, sum := DescribeTurnPrompt(long)
+	if src != "user" || len([]rune(sum)) != 121 || !strings.HasSuffix(sum, "…") {
+		t.Fatalf("truncation failed: source=%q runeLen=%d sum=%q", src, len([]rune(sum)), sum)
+	}
+}

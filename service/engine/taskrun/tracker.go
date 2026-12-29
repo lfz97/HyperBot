@@ -31,6 +31,7 @@ type ActiveRunInfo struct {
 	AgentName string
 	Status    string
 	Elapsed   string
+	Task      string
 }
 
 // Callbacks 封装 runTracker 向上层发射的终态完成与撤回回调（均在锁外调用）。

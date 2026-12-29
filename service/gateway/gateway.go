@@ -393,6 +393,7 @@ func (g *Gateway) Close() {
 			eng := g.activeEngineLocked(key.AgentID)
 			room.mu.Lock()
 			if room.activeReqID != "" {
+				room.markCancellingLocked()
 				targets = append(targets, cancelTarget{
 					eng:    eng,
 					reqID:  room.activeReqID,

@@ -110,6 +110,12 @@ func (f *stubGatewayEngine) ActiveTaskRuns(context.Context, string, string) []en
 	return nil
 }
 
+func (f *stubGatewayEngine) ActiveGoal(_ context.Context, userID, sessionID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.goals[userID+"|"+sessionID]
+}
+
 func (f *stubGatewayEngine) Shutdown() {
 	f.mu.Lock()
 	f.shutdowns++

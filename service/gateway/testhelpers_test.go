@@ -116,6 +116,12 @@ func (f *fakeEngine) StartGoal(_ context.Context, userID, sessionID, objective s
 	return nil
 }
 
+func (f *fakeEngine) ActiveGoal(_ context.Context, userID, sessionID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.goals[userID+"|"+sessionID]
+}
+
 func (f *fakeEngine) ListSessions(_ context.Context, _ string) ([]engine.SessionMeta, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

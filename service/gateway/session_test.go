@@ -1725,3 +1725,134 @@ func TestFailedTurnKeepsWorkerEventsBuffered(t *testing.T) {
 		t.Fatalf("failed turn must keep workerEvents buffered, got %+v", st.WorkerEvents)
 	}
 }
+
+func TestRoomStatusTracksActiveTaskPhaseToolsTodoAndGoal(t *testing.T) {
+	fe := newFakeEngine()
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	fe.runHandler = func(ctx context.Context, req engine.TurnRequest, _ engine.EngineSink) engine.TurnOutcome {
+		entered <- req.RequestID
+		select {
+		case <-release:
+			return engine.TurnOutcomeCompleted
+		case <-ctx.Done():
+			return engine.TurnOutcomeCancelled
+		}
+	}
+
+	gw, _ := newSingleFakeGateway(t, fe, true)
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+	key := api.SessionKey{AgentID: testAgentID, UserID: "uid-test", SessionID: "s-status-live"}
+
+	if idle := gw.RoomStatus(key); idle.ActivePhase != api.TurnPhaseIdle || idle.Running {
+		t.Fatalf("idle RoomStatus = %+v, want idle", idle)
+	}
+
+	fe.mu.Lock()
+	fe.goals[key.UserID+"|"+key.SessionID] = "stabilize room status"
+	fe.activeRuns = []engine.TaskRunActive{{
+		RunID:     "wrk-live-1",
+		AgentName: "Worker",
+		Status:    "running",
+		Elapsed:   "5s",
+		Task:      "inspect lock order",
+	}}
+	fe.mu.Unlock()
+
+	reqID, _, ok := gw.Submit(key, "fix gateway status\nwith extra line")
+	if !ok || reqID == "" {
+		t.Fatal("submit failed")
+	}
+	gotReq := <-entered
+	scope := engine.EventScope{UserID: key.UserID, SessionID: key.SessionID, RequestID: gotReq}
+	sink := fe.currentSink()
+
+	st := gw.RoomStatus(key)
+	if !st.Running || st.ActiveSource != api.TurnSourceUser || st.ActiveTask != "fix gateway status" ||
+		st.ActiveElapsed == "" || st.ActivePhase != api.TurnPhaseWaitingModel ||
+		st.ActiveGoal != "stabilize room status" || len(st.RunningWorkers) != 1 ||
+		st.RunningWorkers[0].Task != "inspect lock order" {
+		t.Fatalf("initial running RoomStatus = %+v", st)
+	}
+
+	// thinking -> responding
+	sink.OnRecord(scope, engine.Record{
+		Type: engine.RecDelta,
+		Msg:  &model.Message{Role: model.RoleAssistant, ReasoningContent: "hmm"},
+	})
+	if got := gw.RoomStatus(key).ActivePhase; got != api.TurnPhaseThinking {
+		t.Fatalf("phase after reasoning delta = %q, want %q", got, api.TurnPhaseThinking)
+	}
+	sink.OnRecord(scope, engine.Record{
+		Type: engine.RecDelta,
+		Msg:  &model.Message{Role: model.RoleAssistant, Content: "working on it"},
+	})
+	if got := gw.RoomStatus(key).ActivePhase; got != api.TurnPhaseResponding {
+		t.Fatalf("phase after content delta = %q, want %q", got, api.TurnPhaseResponding)
+	}
+
+	// tool_running with two concurrent tool calls -> partial done -> all done
+	sink.OnRecord(scope, engine.Record{
+		Type: engine.RecMessage,
+		Msg: &model.Message{
+			Role: model.RoleAssistant,
+			ToolCalls: []model.ToolCall{
+				{ID: "call-1", Function: model.FunctionDefinitionParam{Name: "exec"}},
+				{ID: "call-2", Function: model.FunctionDefinitionParam{Name: "read_file"}},
+			},
+		},
+	})
+	st = gw.RoomStatus(key)
+	if st.ActivePhase != api.TurnPhaseToolRunning || len(st.ActiveTools) != 2 || st.ActiveTools[0] != "exec" || st.ActiveTools[1] != "read_file" {
+		t.Fatalf("phase/tools after ToolCalls = %q %v", st.ActivePhase, st.ActiveTools)
+	}
+	sink.OnRecord(scope, engine.Record{
+		Type: engine.RecMessage,
+		Msg:  &model.Message{Role: model.RoleTool, ToolID: "call-1", Content: "ok"},
+	})
+	st = gw.RoomStatus(key)
+	if st.ActivePhase != api.TurnPhaseToolRunning || len(st.ActiveTools) != 1 || st.ActiveTools[0] != "read_file" {
+		t.Fatalf("phase/tools after call-1 finished = %q %v", st.ActivePhase, st.ActiveTools)
+	}
+	sink.OnRecord(scope, engine.Record{
+		Type: engine.RecMessage,
+		Msg:  &model.Message{Role: model.RoleTool, ToolID: "call-2", Content: "ok"},
+	})
+	st = gw.RoomStatus(key)
+	if st.ActivePhase != api.TurnPhaseWaitingModel || len(st.ActiveTools) != 0 {
+		t.Fatalf("phase/tools after all tools finished = %q %v", st.ActivePhase, st.ActiveTools)
+	}
+
+	// Todo progress
+	sink.OnTodoSnapshot(scope, []todo.Item{
+		{Content: "design", Status: todo.StatusCompleted},
+		{Content: "test", ActiveForm: "running tests", Status: todo.StatusInProgress},
+		{Content: "push", Status: todo.StatusPending},
+	})
+	st = gw.RoomStatus(key)
+	if st.TodoProgress == nil || st.TodoProgress.Total != 3 || st.TodoProgress.Completed != 1 || st.TodoProgress.InProgress != "running tests" {
+		t.Fatalf("unexpected TodoProgress = %+v", st.TodoProgress)
+	}
+
+	// retrying
+	sink.OnRecord(scope, engine.Record{Type: engine.RecWarn, Text: "retrying in 1s (attempt 1/3)..."})
+	if got := gw.RoomStatus(key).ActivePhase; got != api.TurnPhaseRetrying {
+		t.Fatalf("phase after retry warn = %q, want %q", got, api.TurnPhaseRetrying)
+	}
+
+	// cancelling
+	gw.InterruptAndDrainQueued(key)
+	if got := gw.RoomStatus(key).ActivePhase; got != api.TurnPhaseCancelling {
+		t.Fatalf("phase after Interrupt = %q, want %q", got, api.TurnPhaseCancelling)
+	}
+
+	close(release)
+	waitKeyIdle(t, gw, key)
+	after := gw.RoomStatus(key)
+	if after.Running || after.ActivePhase != api.TurnPhaseIdle || after.ActiveSource != "" ||
+		after.ActiveTask != "" || after.ActiveElapsed != "" || len(after.ActiveTools) != 0 {
+		t.Fatalf("after turn finished RoomStatus = %+v", after)
+	}
+}

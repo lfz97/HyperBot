@@ -115,6 +115,7 @@ func (m *Manager) ActiveRuns(ctx context.Context, userID, sessionID string) []Ac
 			AgentName: agentLabel,
 			Status:    string(run.Status),
 			Elapsed:   flightElapsed(now, run.StartedAt, run.CreatedAt),
+			Task:      truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(run.Task)), " "), 120),
 		})
 	}
 	return out

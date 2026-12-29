@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -293,15 +294,31 @@ func (g *Gateway) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
 	key = key.Normalize()
 	status := api.RoomBufferStatus{
 		SessionKey:  key,
+		ActivePhase: api.TurnPhaseIdle,
 		QueuedMax:   maxQueuedInputs,
 		WorkerMax:   maxWorkerEvents,
 		DeferredMax: maxDeferredInputs,
 	}
+	now := time.Now()
 	if room := g.room(key); room != nil {
 		room.mu.Lock()
 		status.Running = room.activeReqID != ""
 		status.ActiveReqID = room.activeReqID
 		status.SessionOp = room.sessionOp
+		if status.Running {
+			status.ActiveSource = room.activeSource
+			status.ActiveTask = room.activeTask
+			status.ActiveElapsed = formatTurnElapsed(now, room.activeStartedAt)
+			if room.activePhase != "" {
+				status.ActivePhase = room.activePhase
+			} else {
+				status.ActivePhase = api.TurnPhaseWaitingModel
+			}
+			status.ActiveTools = room.activeToolNamesSnapshotLocked()
+		} else if room.sessionOp {
+			status.ActivePhase = api.TurnPhaseSessionOp
+		}
+		status.TodoProgress = room.todoProgressSnapshotLocked()
 		status.Queued = slices.Clone(room.queued)
 		status.QueuedPaused = room.queuedPaused
 		status.InflightSteer = slices.Clone(room.inflightSteer)
@@ -326,12 +343,32 @@ func (g *Gateway) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
 						AgentName: run.AgentName,
 						Status:    run.Status,
 						Elapsed:   run.Elapsed,
+						Task:      run.Task,
 					}
 				}
 			}
+			status.ActiveGoal = compactStatusRunes(eng.ActiveGoal(context.Background(), key.UserID, key.SessionID), 120)
 		}
 	}
 	return status
+}
+
+func formatTurnElapsed(now, startedAt time.Time) string {
+	if startedAt.IsZero() {
+		return ""
+	}
+	d := now.Sub(startedAt)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
 }
 
 // SkillItems 返回指定 Agent 的技能帮助项列表。

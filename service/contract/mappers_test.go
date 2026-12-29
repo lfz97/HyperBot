@@ -113,7 +113,8 @@ func (*stubContractEngine) SkillItems() []engine.SkillItem { return nil }
 func (*stubContractEngine) ActiveTaskRuns(context.Context, string, string) []engine.TaskRunActive {
 	return nil
 }
-func (*stubContractEngine) Shutdown() {}
+func (*stubContractEngine) ActiveGoal(context.Context, string, string) string { return "" }
+func (*stubContractEngine) Shutdown()                                         {}
 
 func gatewayHostTools(t *testing.T) []tool.Tool {
 	t.Helper()

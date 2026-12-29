@@ -238,9 +238,13 @@ func (c *RemoteClient) RoomStatus(key api.SessionKey) api.RoomBufferStatus {
 	}
 	// 传输异常时优雅退回本地镜像缓存快照，避免 /status 弹窗空白。
 	status.SessionKey = key
+	status.ActivePhase = api.TurnPhaseIdle
 	c.mu.Lock()
 	if r := c.rooms[key]; r != nil {
 		status.Running = r.running
+		if r.running {
+			status.ActivePhase = api.TurnPhaseWaitingModel
+		}
 		status.Queued = slices.Clone(r.queued)
 		if r.deferred > 0 {
 			status.Deferred = make([]string, r.deferred)

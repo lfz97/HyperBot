@@ -107,6 +107,43 @@ func renderStatusGraph(st api.RoomBufferStatus, textW int) string {
 	return strings.Join(parts, "\n")
 }
 
+func formatTurnPhaseLabel(phase string, tools []string) string {
+	switch phase {
+	case api.TurnPhaseToolRunning:
+		if len(tools) > 0 {
+			return "tool(" + strings.Join(tools, ", ") + ")"
+		}
+		return "tool"
+	case api.TurnPhaseWaitingModel:
+		return "waiting"
+	case api.TurnPhaseThinking:
+		return "thinking"
+	case api.TurnPhaseResponding:
+		return "responding"
+	case api.TurnPhaseRetrying:
+		return "retrying"
+	case api.TurnPhaseCancelling:
+		return "cancelling"
+	case api.TurnPhaseSessionOp:
+		return "session op"
+	default:
+		return "idle"
+	}
+}
+
+func phaseColor(phase string) color.Color {
+	switch phase {
+	case api.TurnPhaseRetrying, api.TurnPhaseCancelling, api.TurnPhaseSessionOp:
+		return cWarning
+	case api.TurnPhaseToolRunning:
+		return cInfo
+	case api.TurnPhaseWaitingModel, api.TurnPhaseThinking, api.TurnPhaseResponding:
+		return cSuccess
+	default:
+		return cFgMuted
+	}
+}
+
 func renderStatusHeader(st api.RoomBufferStatus, textW int) string {
 	agent := strings.TrimSpace(st.SessionKey.AgentID)
 	if agent == "" {
@@ -114,26 +151,56 @@ func renderStatusHeader(st api.RoomBufferStatus, textW int) string {
 	}
 	sess := shortSessionLabel(st.SessionKey.SessionID)
 	var badge string
-	if st.Running {
-		req := shortSessionLabel(st.ActiveReqID)
+	switch {
+	case st.Running:
 		label := "● RUNNING"
-		if req != "-" {
-			label += " (" + req + ")"
+		hasDetail := false
+		if st.ActivePhase != "" && st.ActivePhase != api.TurnPhaseIdle {
+			label += " · " + formatTurnPhaseLabel(st.ActivePhase, st.ActiveTools)
+			hasDetail = true
 		}
-		badge = boldText(cSuccess, label)
-	} else {
+		if elapsed := strings.TrimSpace(st.ActiveElapsed); elapsed != "" {
+			label += " · " + elapsed
+			hasDetail = true
+		}
+		if !hasDetail {
+			if req := shortSessionLabel(st.ActiveReqID); req != "-" {
+				label += " (" + req + ")"
+			}
+		}
+		badge = boldText(phaseColor(st.ActivePhase), label)
+	case st.SessionOp:
+		badge = boldText(cWarning, "● SESSION OP")
+	default:
 		badge = colorText(cFgMuted, "○ IDLE")
-	}
-	if st.SessionOp {
-		badge += "  " + boldText(cWarning, "SESSION OP")
 	}
 	meta := colorText(cFgSubtle, agent) + colorText(cFgMostSubtle, " / ") + colorText(cFgMuted, sess)
 	plain := agent + " / " + sess + "  " + ansi.Strip(badge)
+	var lines []string
 	if ansi.StringWidth(plain) > textW {
-		return meta + "\n" + badge
+		lines = append(lines, meta, ansi.Truncate(badge, textW, "…"))
+	} else {
+		gap := max(2, textW-ansi.StringWidth(meta)-ansi.StringWidth(badge))
+		lines = append(lines, meta+strings.Repeat(" ", gap)+badge)
 	}
-	gap := max(2, textW-ansi.StringWidth(meta)-ansi.StringWidth(badge))
-	return meta + strings.Repeat(" ", gap) + badge
+	if st.Running && strings.TrimSpace(st.ActiveTask) != "" {
+		prefix := "task: "
+		if src := strings.TrimSpace(st.ActiveSource); src != "" {
+			prefix = "task [" + src + "]: "
+		}
+		lines = append(lines, colorText(cFgSubtle, ansi.Truncate(prefix+compactLine(st.ActiveTask), textW, "…")))
+	}
+	if goal := strings.TrimSpace(st.ActiveGoal); goal != "" {
+		lines = append(lines, colorText(cInfo, ansi.Truncate("goal: "+compactLine(goal), textW, "…")))
+	}
+	if st.TodoProgress != nil && st.TodoProgress.Total > 0 {
+		todoLine := fmt.Sprintf("todo [%d/%d]", st.TodoProgress.Completed, st.TodoProgress.Total)
+		if cur := strings.TrimSpace(st.TodoProgress.InProgress); cur != "" {
+			todoLine += ": " + compactLine(cur)
+		}
+		lines = append(lines, colorText(cFgMuted, ansi.Truncate(todoLine, textW, "…")))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatCap(n, max int) string {
@@ -191,10 +258,22 @@ func renderStatusWideDiagram(st api.RoomBufferStatus, textW int) string {
 	turnCol := cFgMuted
 	turnTitle := colorText(cFgSubtle, "Active Turn")
 	turnSub := colorText(cFgMuted, "idle")
-	if st.Running {
-		turnCol = cSuccess
-		turnTitle = boldText(cSuccess, "Active Turn")
-		turnSub = colorText(cFgBase, "running "+shortSessionLabel(st.ActiveReqID))
+	switch {
+	case st.Running:
+		turnCol = phaseColor(st.ActivePhase)
+		turnTitle = boldText(turnCol, "Active Turn")
+		subText := "running " + shortSessionLabel(st.ActiveReqID)
+		if st.ActivePhase != "" && st.ActivePhase != api.TurnPhaseIdle {
+			subText = formatTurnPhaseLabel(st.ActivePhase, st.ActiveTools)
+			if elapsed := strings.TrimSpace(st.ActiveElapsed); elapsed != "" {
+				subText += " " + elapsed
+			}
+		}
+		turnSub = colorText(cFgBase, ansi.Truncate(subText, max(1, centerW-4), "…"))
+	case st.SessionOp:
+		turnCol = cWarning
+		turnTitle = boldText(cWarning, "Active Turn")
+		turnSub = colorText(cWarning, "session op")
 	}
 	turnBox := strings.Split(renderStatusBox(turnCol, centerW, turnTitle, turnSub), "\n")
 
@@ -304,6 +383,9 @@ func formatRunningWorkerLine(w api.RoomRunningWorker) string {
 	s := fmt.Sprintf("%s(%s) %s", name, shortSessionLabel(w.RunID), w.Status)
 	if strings.TrimSpace(w.Elapsed) != "" {
 		s += " " + w.Elapsed
+	}
+	if task := strings.TrimSpace(w.Task); task != "" {
+		s += " · " + compactLine(task)
 	}
 	return s
 }

@@ -40,6 +40,7 @@ type TaskRunActive struct {
 	AgentName string
 	Status    string
 	Elapsed   string
+	Task      string
 }
 
 // ParsedUserMessage 描述 role="user" 消息经统一信封解析后的投影、检索、标题与确认信息。
@@ -220,6 +221,75 @@ func ExtractSystemEventPreview(content string) string {
 	for _, line := range strings.Split(trimmed, "\n") {
 		if compacted := compactOneLine(line); compacted != "" {
 			return truncatePreviewRunes(compacted, 120)
+		}
+	}
+	return ""
+}
+
+// DescribeTurnPrompt 从提交给主 Agent 的 prompt 提取规范化触发来源（user/worker/schedule/mixed）与紧凑首行摘要（≤120 rune）。
+func DescribeTurnPrompt(content string) (source, summary string) {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" || strings.HasPrefix(trimmed, ViewMarkerPrefix) {
+		return "user", ""
+	}
+	var (
+		hasView         bool
+		hasWorker       bool
+		hasSchedule     bool
+		workerParts     []string
+		scheduleSummary string
+	)
+	rest := trimmed
+	for strings.HasPrefix(rest, eventTagOpenPrefix) {
+		kind, body, after, ok := peelLeadingEvent(rest)
+		if !ok {
+			break
+		}
+		switch kind {
+		case EventKindView:
+			// 隐藏图片标记不计入触发来源或摘要
+			hasView = true
+		case EventKindTaskRun:
+			hasWorker = true
+			if text := compactTaskRunDisplay(body); text != "" {
+				workerParts = append(workerParts, text)
+			}
+		case EventKindSchedule:
+			hasSchedule = true
+			if scheduleSummary == "" {
+				scheduleSummary = firstCompactLine(body)
+			}
+		default:
+			// 未知类型交由兜底逻辑提取首行预览
+		}
+		rest = strings.TrimSpace(after)
+	}
+	userText := firstCompactLine(rest)
+	workerSummary := strings.Join(workerParts, " · ")
+
+	switch {
+	case userText != "" && hasWorker:
+		if workerSummary != "" {
+			return "mixed", truncatePreviewRunes(userText+" · "+workerSummary, 120)
+		}
+		return "mixed", truncatePreviewRunes(userText, 120)
+	case userText != "":
+		return "user", truncatePreviewRunes(userText, 120)
+	case hasWorker:
+		return "worker", truncatePreviewRunes(workerSummary, 120)
+	case hasSchedule:
+		return "schedule", truncatePreviewRunes(scheduleSummary, 120)
+	case hasView:
+		return "user", ""
+	default:
+		return "user", ExtractSystemEventPreview(content)
+	}
+}
+
+func firstCompactLine(s string) string {
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		if compacted := compactOneLine(line); compacted != "" {
+			return compacted
 		}
 	}
 	return ""

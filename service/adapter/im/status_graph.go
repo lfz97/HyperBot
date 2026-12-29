@@ -20,6 +20,12 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	turnState := "IDLE"
 	if st.Running {
 		turnState = "RUNNING"
+		if st.ActivePhase != "" && st.ActivePhase != api.TurnPhaseIdle {
+			turnState += " · " + formatIMTurnPhase(st.ActivePhase, st.ActiveTools)
+		}
+		if elapsed := strings.TrimSpace(st.ActiveElapsed); elapsed != "" {
+			turnState += " · " + elapsed
+		}
 		if req := shortID(st.ActiveReqID); req != "" {
 			turnState += " (" + req + ")"
 		}
@@ -31,6 +37,23 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Room Status · %s / %s\n", agent, sess)
 	fmt.Fprintf(&b, "Active Turn: %s\n", turnState)
+	if st.Running && strings.TrimSpace(st.ActiveTask) != "" {
+		prefix := "  task: "
+		if src := strings.TrimSpace(st.ActiveSource); src != "" {
+			prefix = "  task [" + src + "]: "
+		}
+		fmt.Fprintf(&b, "%s%s\n", prefix, compactIMLine(st.ActiveTask, 64))
+	}
+	if goal := strings.TrimSpace(st.ActiveGoal); goal != "" {
+		fmt.Fprintf(&b, "  goal: %s\n", compactIMLine(goal, 64))
+	}
+	if st.TodoProgress != nil && st.TodoProgress.Total > 0 {
+		if cur := strings.TrimSpace(st.TodoProgress.InProgress); cur != "" {
+			fmt.Fprintf(&b, "  todo [%d/%d]: %s\n", st.TodoProgress.Completed, st.TodoProgress.Total, compactIMLine(cur, 56))
+		} else {
+			fmt.Fprintf(&b, "  todo [%d/%d]\n", st.TodoProgress.Completed, st.TodoProgress.Total)
+		}
+	}
 
 	// User Steer
 	steerMeta := formatIMCap(len(st.Queued), st.QueuedMax)
@@ -56,7 +79,10 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 		if strings.TrimSpace(w.Elapsed) != "" {
 			line += " " + w.Elapsed
 		}
-		fmt.Fprintf(&b, "│   · %s\n", compactIMLine(line, 60))
+		if task := strings.TrimSpace(w.Task); task != "" {
+			line += " · " + task
+		}
+		fmt.Fprintf(&b, "│   · %s\n", compactIMLine(line, 68))
 	}
 
 	// Worker Done buffer
@@ -114,4 +140,19 @@ func compactIMLine(s string, maxRunes int) string {
 		return s
 	}
 	return string(rs[:maxRunes]) + "…"
+}
+
+func formatIMTurnPhase(phase string, tools []string) string {
+	switch phase {
+	case api.TurnPhaseToolRunning:
+		if len(tools) > 0 {
+			return "tool_running (" + strings.Join(tools, ", ") + ")"
+		}
+		return "tool_running"
+	case api.TurnPhaseWaitingModel, api.TurnPhaseThinking, api.TurnPhaseResponding,
+		api.TurnPhaseRetrying, api.TurnPhaseCancelling, api.TurnPhaseSessionOp:
+		return phase
+	default:
+		return api.TurnPhaseIdle
+	}
 }

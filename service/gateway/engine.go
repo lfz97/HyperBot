@@ -22,6 +22,7 @@ type Engine interface {
 	LoadSession(ctx context.Context, userID, sessionID string) (*engine.SessionSnapshot, error)
 	SkillItems() []engine.SkillItem
 	ActiveTaskRuns(ctx context.Context, userID, sessionID string) []engine.TaskRunActive
+	ActiveGoal(ctx context.Context, userID, sessionID string) string
 	Shutdown()
 }
 

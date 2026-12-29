@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/tool/todo"
 )
 
@@ -53,10 +55,16 @@ type sessionRoom struct {
 	inflightWorker []engine.TaskRunEvent // 在途 Worker 终态事件备份
 	deferred       []string              // 后台定时/系统触发队列（不触发轮中 steer、不被 ↑/ESC 撤回，按 FIFO 轮间顺延执行）
 
-	activeReqID  string
-	activeCancel context.CancelFunc
-	sessionOp    bool
-	lastActive   time.Time
+	activeReqID     string
+	activeCancel    context.CancelFunc
+	activeSource    string
+	activeTask      string
+	activeStartedAt time.Time
+	activePhase     string
+	activeToolOrder []string
+	activeToolNames map[string]string
+	sessionOp       bool
+	lastActive      time.Time
 }
 
 func newSessionRoom() *sessionRoom {
@@ -182,6 +190,159 @@ func (r *sessionRoom) isRunning() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.activeReqID != ""
+}
+
+func (r *sessionRoom) beginActiveTurnLocked(reqID string, cancel context.CancelFunc, source, task string, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	r.activeReqID = reqID
+	r.activeCancel = cancel
+	r.activeSource = source
+	r.activeTask = task
+	r.activeStartedAt = now
+	r.activePhase = api.TurnPhaseWaitingModel
+	r.activeToolOrder = nil
+	r.activeToolNames = nil
+}
+
+func (r *sessionRoom) clearActiveTurnLocked() {
+	r.activeReqID = ""
+	r.activeCancel = nil
+	r.activeSource = ""
+	r.activeTask = ""
+	r.activeStartedAt = time.Time{}
+	r.activePhase = ""
+	r.activeToolOrder = nil
+	r.activeToolNames = nil
+}
+
+func (r *sessionRoom) markCancellingLocked() {
+	if r.activeReqID != "" {
+		r.activePhase = api.TurnPhaseCancelling
+	}
+}
+
+func (r *sessionRoom) observeTurnRecordLocked(reqID string, rec engine.Record) {
+	if r.activeReqID == "" || (reqID != "" && reqID != r.activeReqID) || r.activePhase == api.TurnPhaseCancelling {
+		return
+	}
+	switch rec.Type {
+	case engine.RecDelta:
+		if rec.Msg == nil || rec.Msg.Role != model.RoleAssistant || len(r.activeToolOrder) > 0 {
+			return
+		}
+		if rec.Msg.Content != "" {
+			r.activePhase = api.TurnPhaseResponding
+		} else if rec.Msg.ReasoningContent != "" {
+			r.activePhase = api.TurnPhaseThinking
+		}
+	case engine.RecMessage:
+		if rec.Msg == nil {
+			return
+		}
+		switch rec.Msg.Role {
+		case model.RoleAssistant:
+			if len(rec.Msg.ToolCalls) > 0 {
+				if r.activeToolNames == nil {
+					r.activeToolNames = make(map[string]string, len(rec.Msg.ToolCalls))
+				}
+				for i, call := range rec.Msg.ToolCalls {
+					id := strings.TrimSpace(call.ID)
+					if id == "" {
+						id = fmt.Sprintf("call-%d", i+1)
+					}
+					name := strings.TrimSpace(call.Function.Name)
+					if name == "" {
+						name = "tool"
+					}
+					if _, exists := r.activeToolNames[id]; !exists {
+						r.activeToolOrder = append(r.activeToolOrder, id)
+					}
+					r.activeToolNames[id] = name
+				}
+				r.activePhase = api.TurnPhaseToolRunning
+				return
+			}
+			if len(r.activeToolOrder) == 0 {
+				if strings.TrimSpace(rec.Msg.Content) != "" {
+					r.activePhase = api.TurnPhaseResponding
+				} else if strings.TrimSpace(rec.Msg.ReasoningContent) != "" {
+					r.activePhase = api.TurnPhaseThinking
+				}
+			}
+		case model.RoleTool:
+			id := strings.TrimSpace(rec.Msg.ToolID)
+			if id != "" && r.activeToolNames != nil {
+				delete(r.activeToolNames, id)
+				r.activeToolOrder = slices.DeleteFunc(r.activeToolOrder, func(existing string) bool {
+					return existing == id
+				})
+			}
+			if len(r.activeToolOrder) == 0 {
+				r.activePhase = api.TurnPhaseWaitingModel
+			} else {
+				r.activePhase = api.TurnPhaseToolRunning
+			}
+		}
+	case engine.RecWarn:
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rec.Text)), "retrying in ") {
+			r.activeToolOrder = nil
+			r.activeToolNames = nil
+			r.activePhase = api.TurnPhaseRetrying
+		}
+	}
+}
+
+func (r *sessionRoom) activeToolNamesSnapshotLocked() []string {
+	if len(r.activeToolOrder) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.activeToolOrder))
+	for _, id := range r.activeToolOrder {
+		if name := r.activeToolNames[id]; name != "" {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (r *sessionRoom) todoProgressSnapshotLocked() *api.RoomTodoProgress {
+	items := r.todosSnapshotLocked()
+	if len(items) == 0 {
+		return nil
+	}
+	prog := &api.RoomTodoProgress{Total: len(items)}
+	for _, it := range items {
+		switch it.Status {
+		case api.TodoCompleted:
+			prog.Completed++
+		case api.TodoInProgress:
+			if prog.InProgress == "" {
+				label := strings.TrimSpace(it.ActiveForm)
+				if label == "" {
+					label = strings.TrimSpace(it.Content)
+				}
+				prog.InProgress = compactStatusRunes(label, 100)
+			}
+		}
+	}
+	return prog
+}
+
+func compactStatusRunes(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if maxRunes <= 0 || s == "" {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return string(rs[:maxRunes]) + "…"
 }
 
 // enqueueQueuedLocked 在不超过上限时追加一条待发输入（须持有 r.mu）。

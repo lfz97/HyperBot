@@ -553,9 +553,16 @@ func TestIMStatusCommandReturnsMobileGraph(t *testing.T) {
 				SessionKey:     key,
 				Running:        true,
 				ActiveReqID:    "req-12345678",
+				ActiveSource:   api.TurnSourceUser,
+				ActiveTask:     "fix CI data race",
+				ActiveElapsed:  "18s",
+				ActivePhase:    api.TurnPhaseToolRunning,
+				ActiveTools:    []string{"exec"},
+				ActiveGoal:     "green pipeline",
+				TodoProgress:   &api.RoomTodoProgress{Total: 4, Completed: 2, InProgress: "run race tests"},
 				Queued:         []string{"user ping"},
 				QueuedMax:      3,
-				RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-11112222", AgentName: "Worker", Status: "running", Elapsed: "6s"}},
+				RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-11112222", AgentName: "Worker", Status: "running", Elapsed: "6s", Task: "inspect gateway locks"}},
 				WorkerEvents:   []api.RoomWorkerEvent{{RunID: "wrk-33334444", AgentName: "Worker", Status: "completed", Elapsed: "4s"}},
 				WorkerMax:      16,
 				Deferred:       []string{"[Schedule] nightly"},
@@ -586,7 +593,14 @@ func TestIMStatusCommandReturnsMobileGraph(t *testing.T) {
 		Text:      "/status",
 	})
 	reply := waitMsg(t, ch)
-	for _, want := range []string{"Room Status", "RUNNING", "User Steer  1/3", "Worker Pool 1 running", "Worker Done 1/16", "Scheduled   1/16", "user ping", "wrk-1111", "wrk-3333", "nightly", "Flow:"} {
+	for _, want := range []string{
+		"Room Status", "RUNNING", "tool_running (exec)", "18s",
+		"task [user]: fix CI data race",
+		"goal: green pipeline",
+		"todo [2/4]: run race tests",
+		"User Steer  1/3", "Worker Pool 1 running", "inspect gateway locks",
+		"Worker Done 1/16", "Scheduled   1/16", "user ping", "wrk-1111", "wrk-3333", "nightly", "Flow:",
+	} {
 		if !strings.Contains(reply.Text, want) {
 			t.Fatalf("IM /status reply missing %q:\n%s", want, reply.Text)
 		}

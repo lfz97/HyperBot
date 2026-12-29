@@ -61,6 +61,7 @@ func (a *agentSinkAdapter) OnRecord(scope engine.EventScope, rec engine.Record) 
 	room := a.hub.g.getOrCreateRoom(key)
 	room.mu.Lock()
 	apiRec := room.appendRecordLocked(rec)
+	room.observeTurnRecordLocked(scope.RequestID, rec)
 	dispatch := a.hub.g.enqueueEventLocked(api.GatewayEvent{
 		Type:       api.EventRecord,
 		SessionKey: key,

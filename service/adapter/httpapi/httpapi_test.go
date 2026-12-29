@@ -1384,14 +1384,48 @@ func TestSessionStatusEndpointAndRemoteClient(t *testing.T) {
 	r.deferred = 2
 	backend.mu.Unlock()
 
-	srv := NewServer(backend, "tok")
+	expected := api.RoomBufferStatus{
+		SessionKey:     key,
+		Running:        true,
+		ActiveReqID:    "req-1",
+		ActiveSource:   api.TurnSourceUser,
+		ActiveTask:     "fix race condition",
+		ActiveElapsed:  "12s",
+		ActivePhase:    api.TurnPhaseToolRunning,
+		ActiveTools:    []string{"exec", "read_file"},
+		ActiveGoal:     "zero test flakes",
+		TodoProgress:   &api.RoomTodoProgress{Total: 4, Completed: 2, InProgress: "running tests"},
+		Queued:         []string{"steer-1"},
+		QueuedMax:      3,
+		RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-1", AgentName: "Worker", Status: "running", Elapsed: "5s", Task: "scan logs"}},
+		WorkerMax:      16,
+		Deferred:       []string{"sched-job", "sched-job"},
+		DeferredMax:    16,
+	}
+	srv := NewServer(statusOverrideBackend{fakeBackend: backend, status: expected}, "tok")
 	hc := &http.Client{Transport: &handlerRoundTripper{handler: srv.Handler()}}
 	client := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(hc))
 
 	st := client.RoomStatus(key)
 	if !st.Running || len(st.Queued) != 1 || st.Queued[0] != "steer-1" || len(st.Deferred) != 2 || st.QueuedMax != 3 {
-		t.Fatalf("unexpected RoomStatus from RemoteClient: %+v", st)
+		t.Fatalf("unexpected base RoomStatus from RemoteClient: %+v", st)
 	}
+	if st.ActiveSource != api.TurnSourceUser || st.ActiveTask != "fix race condition" || st.ActiveElapsed != "12s" ||
+		st.ActivePhase != api.TurnPhaseToolRunning || len(st.ActiveTools) != 2 || st.ActiveTools[0] != "exec" ||
+		st.ActiveGoal != "zero test flakes" || st.TodoProgress == nil || st.TodoProgress.Completed != 2 ||
+		st.TodoProgress.Total != 4 || st.TodoProgress.InProgress != "running tests" ||
+		len(st.RunningWorkers) != 1 || st.RunningWorkers[0].Task != "scan logs" {
+		t.Fatalf("unexpected extended RoomStatus round-trip: %+v", st)
+	}
+}
+
+type statusOverrideBackend struct {
+	*fakeBackend
+	status api.RoomBufferStatus
+}
+
+func (b statusOverrideBackend) RoomStatus(api.SessionKey) api.RoomBufferStatus {
+	return b.status
 }
 
 func waitCond(t *testing.T, desc string, cond func() bool) {

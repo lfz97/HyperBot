@@ -184,9 +184,9 @@ func TestTrackerAsyncCompletionIsStatusOnlyAndDeduplicated(t *testing.T) {
 	}
 	run := raw.(taskrun.Run)
 
-	// 确认 ActiveRuns 含在途任务
-	if active := mgr.ActiveRuns(ctx, "u1", "s1"); len(active) != 1 || active[0].RunID != run.ID {
-		t.Fatalf("ActiveRuns = %+v, want [%s]", active, run.ID)
+	// 确认 ActiveRuns 含在途任务与描述
+	if active := mgr.ActiveRuns(ctx, "u1", "s1"); len(active) != 1 || active[0].RunID != run.ID || active[0].Task != "do work" {
+		t.Fatalf("ActiveRuns = %+v, want [%s / %q]", active, run.ID, "do work")
 	}
 
 	ctrl.finish(run.ID, taskrun.StatusCompleted, "HUGE SECRET RESULT", "")

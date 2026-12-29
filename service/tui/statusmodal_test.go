@@ -16,11 +16,18 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 		SessionKey:     api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-12345678"},
 		Running:        true,
 		ActiveReqID:    "req-abcdef12",
+		ActiveSource:   api.TurnSourceUser,
+		ActiveTask:     "fix race condition in gateway",
+		ActiveElapsed:  "18s",
+		ActivePhase:    api.TurnPhaseToolRunning,
+		ActiveTools:    []string{"exec"},
+		ActiveGoal:     "keep tests green",
+		TodoProgress:   &api.RoomTodoProgress{Total: 4, Completed: 2, InProgress: "running go test"},
 		Queued:         []string{"follow up message"},
 		QueuedMax:      3,
 		QueuedPaused:   false,
 		InflightSteer:  []string{"inflight-u"},
-		RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-11112222", AgentName: "Worker", Status: "running", Elapsed: "8s"}},
+		RunningWorkers: []api.RoomRunningWorker{{RunID: "wrk-11112222", AgentName: "Worker", Status: "running", Elapsed: "8s", Task: "scan gateway locks"}},
 		WorkerEvents:   []api.RoomWorkerEvent{{RunID: "wrk-33334444", AgentName: "Worker", Status: "completed", Elapsed: "4s"}},
 		WorkerMax:      16,
 		Deferred:       []string{"[Schedule] nightly check"},
@@ -38,7 +45,13 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 	}
 
 	widePlain := ansi.Strip(tt.statusModal.View(100, 30))
-	for _, want := range []string{"Room Buffer Status", "RUNNING", "User Steer", "Worker Done", "Scheduled", "run:1 · inf:0", "follow up message"} {
+	for _, want := range []string{
+		"Room Buffer Status", "RUNNING", "tool(exec)", "18s",
+		"task [user]: fix race condition in gateway",
+		"goal: keep tests green",
+		"todo [2/4]: running go test",
+		"User Steer", "Worker Done", "Scheduled", "run:1 · inf:0",
+	} {
 		if !strings.Contains(widePlain, want) {
 			t.Fatalf("wide status modal missing %q:\n%s", want, widePlain)
 		}
@@ -46,7 +59,7 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 
 	tt.statusModal.handleKey(tt, specialKey(tea.KeyPgDown))
 	scrolledPlain := ansi.Strip(tt.statusModal.View(100, 30))
-	for _, want := range []string{"wrk-1111", "wrk-3333", "nightly check"} {
+	for _, want := range []string{"wrk-1111", "scan gateway locks", "wrk-3333", "nightly check"} {
 		if !strings.Contains(scrolledPlain, want) {
 			t.Fatalf("scrolled wide status modal missing %q:\n%s", want, scrolledPlain)
 		}

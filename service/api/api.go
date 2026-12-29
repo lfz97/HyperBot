@@ -450,12 +450,40 @@ type RoomWorkerEvent struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// TurnSource* 标识当前主 Agent 执行轮次的触发来源。
+const (
+	TurnSourceUser     = "user"
+	TurnSourceWorker   = "worker"
+	TurnSourceSchedule = "schedule"
+	TurnSourceMixed    = "mixed"
+)
+
+// TurnPhase* 标识当前会话房间的主 Agent 运行阶段。
+const (
+	TurnPhaseIdle         = "idle"
+	TurnPhaseSessionOp    = "session_op"
+	TurnPhaseWaitingModel = "waiting_model"
+	TurnPhaseThinking     = "thinking"
+	TurnPhaseResponding   = "responding"
+	TurnPhaseToolRunning  = "tool_running"
+	TurnPhaseRetrying     = "retrying"
+	TurnPhaseCancelling   = "cancelling"
+)
+
 // RoomRunningWorker 描述当前仍在后台执行的 Worker 任务摘要。
 type RoomRunningWorker struct {
 	RunID     string `json:"runId"`
 	AgentName string `json:"agentName,omitempty"`
 	Status    string `json:"status"`
 	Elapsed   string `json:"elapsed,omitempty"`
+	Task      string `json:"task,omitempty"`
+}
+
+// RoomTodoProgress 描述当前会话待办清单的紧凑进度摘要。
+type RoomTodoProgress struct {
+	Total      int    `json:"total"`
+	Completed  int    `json:"completed"`
+	InProgress string `json:"inProgress,omitempty"`
 }
 
 // RoomBufferStatus 描述单个会话房间的运行态、在途 Worker 及三类缓冲区实时快照，供 /status 状态图展示。
@@ -463,6 +491,13 @@ type RoomBufferStatus struct {
 	SessionKey     SessionKey          `json:"sessionKey"`
 	Running        bool                `json:"running"`
 	ActiveReqID    string              `json:"activeReqId,omitempty"`
+	ActiveSource   string              `json:"activeSource,omitempty"`
+	ActiveTask     string              `json:"activeTask,omitempty"`
+	ActiveElapsed  string              `json:"activeElapsed,omitempty"`
+	ActivePhase    string              `json:"activePhase,omitempty"`
+	ActiveTools    []string            `json:"activeTools,omitempty"`
+	ActiveGoal     string              `json:"activeGoal,omitempty"`
+	TodoProgress   *RoomTodoProgress   `json:"todoProgress,omitempty"`
 	SessionOp      bool                `json:"sessionOp,omitempty"`
 	Queued         []string            `json:"queued,omitempty"`
 	QueuedMax      int                 `json:"queuedMax"`

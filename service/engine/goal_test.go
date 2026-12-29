@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -125,5 +126,42 @@ func TestStartGoalRequiresSessionService(t *testing.T) {
 
 	if err := e.StartGoal(context.Background(), "user", "session", "investigate"); !errors.Is(err, ErrEngineNotReady) {
 		t.Fatalf("nil session service err = %v, want ErrEngineNotReady", err)
+	}
+}
+
+func TestActiveGoalReturnsActiveOnly(t *testing.T) {
+	e := newGoalTestEngine(t)
+	ctx := context.Background()
+
+	if got := e.ActiveGoal(ctx, "user", "missing"); got != "" {
+		t.Fatalf("missing session ActiveGoal = %q, want empty", got)
+	}
+	if err := e.StartGoal(ctx, "user", "sess-1", "  fix flaky test  "); err != nil {
+		t.Fatalf("StartGoal: %v", err)
+	}
+	if got := e.ActiveGoal(ctx, "user", "sess-1"); got != "fix flaky test" {
+		t.Fatalf("active ActiveGoal = %q, want %q", got, "fix flaky test")
+	}
+
+	// 将目标标记为完成后不再作为活动目标返回
+	g, ok := readGoal(t, e, "user", "sess-1")
+	if !ok {
+		t.Fatal("expected goal to exist")
+	}
+	g.Status = goalext.GoalStatusComplete
+	raw, err := json.Marshal(g)
+	if err != nil {
+		t.Fatalf("marshal goal: %v", err)
+	}
+	key := session.Key{
+		AppName:   e.runtime.agentID,
+		UserID:    "user",
+		SessionID: "sess-1",
+	}
+	if err := e.runtime.sessionService.UpdateSessionState(ctx, key, session.StateMap{goalext.DefaultStateKey: raw}); err != nil {
+		t.Fatalf("UpdateSessionState: %v", err)
+	}
+	if got := e.ActiveGoal(ctx, "user", "sess-1"); got != "" {
+		t.Fatalf("completed ActiveGoal = %q, want empty", got)
 	}
 }

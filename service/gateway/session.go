@@ -27,8 +27,8 @@ type turnLaunch struct {
 func (g *Gateway) startTurnLocked(room *sessionRoom, prompt string) turnLaunch {
 	reqID := uuid.NewString()
 	turnCtx, turnCancel := context.WithCancel(context.Background())
-	room.activeReqID = reqID
-	room.activeCancel = turnCancel
+	source, summary := engine.DescribeTurnPrompt(prompt)
+	room.beginActiveTurnLocked(reqID, turnCancel, source, summary, time.Now())
 	projected := engine.ProjectUserRecords(prompt)
 	var apiRecs []api.Record
 	if len(projected) > 0 {
@@ -373,8 +373,7 @@ func (g *Gateway) finishTurnStep(
 			room.queuedPaused = true
 		}
 		if !continuing {
-			room.activeReqID = ""
-			room.activeCancel = nil
+			room.clearActiveTurnLocked()
 			room.touchLocked(time.Now())
 			if cancelled {
 				room.applyNoticeLocked(engine.Notice{
@@ -466,6 +465,9 @@ func (g *Gateway) InterruptAndDrainQueued(key api.SessionKey) ([]string, bool) {
 	room.mu.Lock()
 	reqID := room.activeReqID
 	cancel := room.activeCancel
+	if reqID != "" {
+		room.markCancellingLocked()
+	}
 	recalled := room.drainQueuedLocked()
 	var dispatch func()
 	if len(recalled) > 0 {

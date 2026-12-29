@@ -92,7 +92,7 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true, cmd: t.reloadCmd(agentID)}
 	}},
-	{"/status", "show room buffers & worker status graph", false, func(t *TUI, _ string) slashResult {
+	{"/status", "show current session & worker status", false, func(t *TUI, _ string) slashResult {
 		t.statusModal.busy = true
 		return slashResult{handled: true, cmd: t.loadRoomStatusCmd(t.currentTarget())}
 	}},

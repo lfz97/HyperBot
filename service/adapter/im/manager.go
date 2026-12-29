@@ -33,7 +33,7 @@ const (
 var builtinCommands = []Command{
 	{Command: "/new", Description: "开启新会话（保留长期记忆）"},
 	{Command: "/goal", Description: "启动目标任务（/goal <目标>）"},
-	{Command: "/status", Description: "查看当前会话缓冲区与后台任务状态图"},
+	{Command: "/status", Description: "查看当前会话与后台任务状态"},
 	{Command: "/stop", Description: "中断当前运行并清空排队"},
 	{Command: "/reload", Description: "重载当前 Agent 配置"},
 	{Command: "/help", Description: "查看可用指令"},

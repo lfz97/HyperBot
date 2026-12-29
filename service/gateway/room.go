@@ -229,7 +229,7 @@ func (r *sessionRoom) observeTurnRecordLocked(reqID string, rec engine.Record) {
 	}
 	switch rec.Type {
 	case engine.RecDelta:
-		if rec.Msg == nil || rec.Msg.Role != model.RoleAssistant || len(r.activeToolOrder) > 0 {
+		if rec.Msg == nil || (rec.Msg.Role != "" && rec.Msg.Role != model.RoleAssistant) || len(r.activeToolOrder) > 0 {
 			return
 		}
 		if rec.Msg.Content != "" {

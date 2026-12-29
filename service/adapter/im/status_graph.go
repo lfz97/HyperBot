@@ -63,13 +63,13 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	if len(st.InflightSteer) > 0 {
 		steerMeta += fmt.Sprintf(" inf:%d", len(st.InflightSteer))
 	}
-	fmt.Fprintf(&b, "├── User Steer  %s\n", steerMeta)
+	fmt.Fprintf(&b, "User Steer: %s\n", steerMeta)
 	for _, item := range imPreviewSlice(st.Queued, 3) {
-		fmt.Fprintf(&b, "│   · %s\n", compactIMLine(item, 60))
+		fmt.Fprintf(&b, "  · %s\n", compactIMLine(item, 60))
 	}
 
 	// Worker Pool (running)
-	fmt.Fprintf(&b, "├── Worker Pool %d running\n", len(st.RunningWorkers))
+	fmt.Fprintf(&b, "Worker Pool: %d running\n", len(st.RunningWorkers))
 	for _, w := range st.RunningWorkers {
 		name := strings.TrimSpace(w.AgentName)
 		if name == "" {
@@ -82,7 +82,7 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 		if task := strings.TrimSpace(w.Task); task != "" {
 			line += " · " + task
 		}
-		fmt.Fprintf(&b, "│   · %s\n", compactIMLine(line, 68))
+		fmt.Fprintf(&b, "  · %s\n", compactIMLine(line, 68))
 	}
 
 	// Worker Done buffer
@@ -90,7 +90,7 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 	if len(st.InflightWorker) > 0 {
 		wDoneMeta += fmt.Sprintf(" inf:%d", len(st.InflightWorker))
 	}
-	fmt.Fprintf(&b, "├── Worker Done %s\n", wDoneMeta)
+	fmt.Fprintf(&b, "Worker Done: %s\n", wDoneMeta)
 	for _, ev := range st.WorkerEvents {
 		name := strings.TrimSpace(ev.AgentName)
 		if name == "" {
@@ -103,20 +103,19 @@ func formatIMRoomStatusGraph(st api.RoomBufferStatus) string {
 		if strings.TrimSpace(ev.Error) != "" {
 			line += ": " + ev.Error
 		}
-		fmt.Fprintf(&b, "│   · %s\n", compactIMLine(line, 60))
+		fmt.Fprintf(&b, "  · %s\n", compactIMLine(line, 60))
 	}
 
 	// Scheduled (deferred FIFO)
-	fmt.Fprintf(&b, "└── Scheduled   %s (FIFO)\n", formatIMCap(len(st.Deferred), st.DeferredMax))
+	fmt.Fprintf(&b, "Scheduled: %s\n", formatIMCap(len(st.Deferred), st.DeferredMax))
 	for _, item := range imPreviewSlice(st.Deferred, 5) {
-		fmt.Fprintf(&b, "    · %s\n", compactIMLine(item, 60))
+		fmt.Fprintf(&b, "  · %s\n", compactIMLine(item, 60))
 	}
 	if len(st.Deferred) > 5 {
-		fmt.Fprintf(&b, "    · ... +%d more\n", len(st.Deferred)-5)
+		fmt.Fprintf(&b, "  · ... +%d more\n", len(st.Deferred)-5)
 	}
 
-	b.WriteString("\nFlow: (Steer + WorkerDone) ─轮中/轮末─▶ Active Turn ─轮末─▶ Scheduled")
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func formatIMCap(n, max int) string {

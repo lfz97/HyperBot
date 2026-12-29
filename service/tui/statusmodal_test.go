@@ -46,26 +46,34 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 
 	widePlain := ansi.Strip(tt.statusModal.View(100, 30))
 	for _, want := range []string{
-		"Room Buffer Status", "RUNNING", "tool(exec)", "18s",
+		"Room Status", "RUNNING", "tool(exec)", "18s",
 		"task [user]: fix race condition in gateway",
 		"goal: keep tests green",
 		"todo [2/4]: running go test",
-		"User Steer", "Worker Done", "Scheduled", "run:1 · inf:0",
+		"User Steer", "follow up message",
+		"Worker Pool", "wrk-1111", "scan gateway locks",
+		"Worker Done", "wrk-3333",
 	} {
 		if !strings.Contains(widePlain, want) {
-			t.Fatalf("wide status modal missing %q:\n%s", want, widePlain)
+			t.Fatalf("status modal missing %q:\n%s", want, widePlain)
+		}
+	}
+	for _, forbidden := range []string{"flow:", "──►", "╭"} {
+		if strings.Contains(widePlain, forbidden) {
+			t.Fatalf("simplified status modal must not contain flowchart artifact %q:\n%s", forbidden, widePlain)
 		}
 	}
 
+	// 向下翻页确认底部条目（如 Scheduled）同样完整可见。
 	tt.statusModal.handleKey(tt, specialKey(tea.KeyPgDown))
 	scrolledPlain := ansi.Strip(tt.statusModal.View(100, 30))
-	for _, want := range []string{"wrk-1111", "scan gateway locks", "wrk-3333", "nightly check"} {
+	for _, want := range []string{"Scheduled", "nightly check"} {
 		if !strings.Contains(scrolledPlain, want) {
-			t.Fatalf("scrolled wide status modal missing %q:\n%s", want, scrolledPlain)
+			t.Fatalf("scrolled status modal missing %q:\n%s", want, scrolledPlain)
 		}
 	}
 
-	// 关闭后重新打开 /status 应回到顶部，窄屏视图从头展示树状结构。
+	// 关闭后重新打开 /status 应回到顶部，窄屏视图同样正常渲染。
 	tt.statusModal.handleKey(tt, specialKey(tea.KeyEsc))
 	if tt.statusModal.isVisible() {
 		t.Fatal("pressing esc should close statusModal")
@@ -73,14 +81,14 @@ func TestDispatchSlashStatusOpensModalEvenWhenRunning(t *testing.T) {
 	res = tt.dispatchSlash("/status")
 	m, _ = tt.Update(res.cmd())
 	tt = m.(*TUI)
-	narrowPlain := ansi.Strip(tt.statusModal.View(50, 24))
-	for _, want := range []string{"├── User Steer", "├── Worker Pool", "├── Worker Done", "└── Scheduled"} {
+	narrowPlain := ansi.Strip(tt.statusModal.View(48, 20))
+	for _, want := range []string{"Room Status", "User Steer", "Worker Pool"} {
 		if !strings.Contains(narrowPlain, want) {
 			t.Fatalf("narrow status modal missing %q:\n%s", want, narrowPlain)
 		}
 	}
 
-	// 按 r 刷新返回异步命令，按 esc 关闭
+	// 按 r 刷新返回异步命令，按 esc 关闭。
 	_, refreshCmd := tt.statusModal.handleKey(tt, tea.KeyPressMsg{Code: 'r', Text: "r"})
 	if refreshCmd == nil || !tt.statusModal.busy {
 		t.Fatal("pressing r should trigger refresh command")

@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	statusModalMaxW   = 86
-	statusModalMaxH   = 24
-	statusModalWideAt = 68
+	statusModalMaxW   = 68
+	statusModalMaxH   = 22
+	statusLabelColW   = 14
 )
 
-// statusModal 展示 /status 拉取的会话房间运行态、在途 Worker 及三类缓冲区流向图。
+// statusModal 展示 /status 拉取的当前会话运行态、任务摘要、在途 Worker 及缓冲区状态。
 type statusModal struct {
 	visible bool
 	busy    bool
@@ -70,7 +70,7 @@ func (m *statusModal) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 
 func (m *statusModal) View(termWidth, termHeight int) string {
 	textW, textH := modalTextBounds(statusModalMaxW, statusModalMaxH, 32, termWidth, termHeight)
-	title := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render("Room Buffer Status")
+	title := lipgloss.NewStyle().Foreground(cFgBase).Bold(true).Render("Room Status")
 	hintStr := "r refresh · ↑↓ scroll · esc close"
 	if m.busy {
 		hintStr = "refreshing..."
@@ -79,32 +79,77 @@ func (m *statusModal) View(termWidth, termHeight int) string {
 	// title + blank line + body viewport + blank line + hint
 	bodyH := max(1, textH-4)
 
-	graph := renderStatusGraph(m.status, textW)
-	contentH := lipgloss.Height(graph)
+	body := renderRoomStatus(m.status, textW)
+	contentH := lipgloss.Height(body)
 	m.vp.SetWidth(textW)
 	m.vp.SetHeight(min(contentH, bodyH))
-	m.vp.SetContent(graph)
+	m.vp.SetContent(body)
 
 	return title + "\n\n" + m.vp.View() + "\n\n" + hint
 }
 
-func renderStatusGraph(st api.RoomBufferStatus, textW int) string {
+func renderRoomStatus(st api.RoomBufferStatus, textW int) string {
 	if textW < 24 {
 		textW = 24
 	}
-	header := renderStatusHeader(st, textW)
-	var body string
-	if textW >= statusModalWideAt {
-		body = renderStatusWideDiagram(st, textW)
-	} else {
-		body = renderStatusNarrowTree(st, textW)
+	lines := []string{renderStatusHeader(st, textW), ""}
+
+	addRow := func(label string, labelCol color.Color, summary string, items []string) {
+		head := padRightW(boldText(labelCol, label), statusLabelColW) + summary
+		if ansi.StringWidth(head) > textW {
+			head = ansi.Truncate(ansi.Strip(head), textW, "…")
+		}
+		lines = append(lines, head)
+		for _, item := range items {
+			row := "  · " + compactLine(item)
+			lines = append(lines, colorText(cFgSubtle, ansi.Truncate(row, textW, "…")))
+		}
 	}
-	details := renderStatusDetails(st, textW)
-	parts := []string{header, "", body}
-	if details != "" {
-		parts = append(parts, "", details)
+
+	// 1. User Steer
+	steerSummary := colorText(cFgSubtle, formatCap(len(st.Queued), st.QueuedMax))
+	if st.QueuedPaused {
+		steerSummary += colorText(cFgMostSubtle, " · ") + boldText(cWarning, "PAUSED")
 	}
-	return strings.Join(parts, "\n")
+	if len(st.InflightSteer) > 0 {
+		steerSummary += colorText(cFgMuted, fmt.Sprintf(" · inflight %d", len(st.InflightSteer)))
+	}
+	steerItems := make([]string, 0, len(st.Queued)+len(st.InflightSteer))
+	steerItems = append(steerItems, st.Queued...)
+	for _, item := range st.InflightSteer {
+		steerItems = append(steerItems, "[in-flight] "+item)
+	}
+	addRow("User Steer", cPrimary, steerSummary, steerItems)
+
+	// 2. Worker Pool
+	runningItems := make([]string, len(st.RunningWorkers))
+	for i, w := range st.RunningWorkers {
+		runningItems[i] = formatRunningWorkerLine(w)
+	}
+	addRow("Worker Pool", cInfo, colorText(cFgSubtle, fmt.Sprintf("%d running", len(st.RunningWorkers))), runningItems)
+
+	// 3. Worker Done
+	wDoneSummary := colorText(cFgSubtle, formatCap(len(st.WorkerEvents), st.WorkerMax))
+	if len(st.InflightWorker) > 0 {
+		wDoneSummary += colorText(cFgMuted, fmt.Sprintf(" · inflight %d", len(st.InflightWorker)))
+	}
+	wDoneItems := make([]string, 0, len(st.WorkerEvents)+len(st.InflightWorker))
+	for _, ev := range st.WorkerEvents {
+		wDoneItems = append(wDoneItems, formatWorkerEventLine(ev))
+	}
+	for _, ev := range st.InflightWorker {
+		wDoneItems = append(wDoneItems, "[in-flight] "+formatWorkerEventLine(ev))
+	}
+	addRow("Worker Done", cInfo, wDoneSummary, wDoneItems)
+
+	// 4. Scheduled
+	schedSummary := colorText(cFgSubtle, formatCap(len(st.Deferred), st.DeferredMax))
+	if len(st.Deferred) > 0 {
+		schedSummary += colorText(cFgMostSubtle, " · FIFO")
+	}
+	addRow("Scheduled", cFgMuted, schedSummary, st.Deferred)
+
+	return strings.Join(lines, "\n")
 }
 
 func formatTurnPhaseLabel(phase string, tools []string) string {
@@ -219,160 +264,6 @@ func shortSessionLabel(id string) string {
 		return id[:8]
 	}
 	return id
-}
-
-func renderStatusBox(borderCol color.Color, width int, titleLine, subLine string) string {
-	innerW := max(1, width-4) // "│ " + inner + " │"
-	top := colorText(borderCol, "╭"+strings.Repeat("─", innerW+2)+"╮")
-	bot := colorText(borderCol, "╰"+strings.Repeat("─", innerW+2)+"╯")
-	l1 := colorText(borderCol, "│ ") + padRightW(titleLine, innerW) + colorText(borderCol, " │")
-	l2 := colorText(borderCol, "│ ") + padRightW(subLine, innerW) + colorText(borderCol, " │")
-	return strings.Join([]string{top, l1, l2, bot}, "\n")
-}
-
-func renderStatusWideDiagram(st api.RoomBufferStatus, textW int) string {
-	// 3 columns: Left(22..24) + arrow(5) + Center(18..20) + arrow(5) + Right(18..20)
-	arrow := " ──► "
-	arrowW := ansi.StringWidth(arrow)
-	leftW := 24
-	centerW := 18
-	rightW := 18
-	avail := textW - arrowW*2
-	if avail < leftW+centerW+rightW {
-		leftW = max(18, avail-34)
-		centerW = max(16, (avail-leftW)/2)
-		rightW = max(16, avail-leftW-centerW)
-	}
-
-	steerTitle := boldText(cPrimary, "User Steer ") + colorText(cFgSubtle, formatCap(len(st.Queued), st.QueuedMax))
-	steerSub := colorText(cFgMuted, "inflight: "+fmt.Sprintf("%d", len(st.InflightSteer)))
-	if st.QueuedPaused {
-		steerSub = boldText(cWarning, "PAUSED") + colorText(cFgMuted, fmt.Sprintf(" · inf:%d", len(st.InflightSteer)))
-	}
-	steerBox := strings.Split(renderStatusBox(cPrimary, leftW, steerTitle, steerSub), "\n")
-
-	wDoneTitle := boldText(cInfo, "Worker Done ") + colorText(cFgSubtle, formatCap(len(st.WorkerEvents), st.WorkerMax))
-	wDoneSub := colorText(cFgMuted, fmt.Sprintf("run:%d · inf:%d", len(st.RunningWorkers), len(st.InflightWorker)))
-	wDoneBox := strings.Split(renderStatusBox(cInfo, leftW, wDoneTitle, wDoneSub), "\n")
-
-	turnCol := cFgMuted
-	turnTitle := colorText(cFgSubtle, "Active Turn")
-	turnSub := colorText(cFgMuted, "idle")
-	switch {
-	case st.Running:
-		turnCol = phaseColor(st.ActivePhase)
-		turnTitle = boldText(turnCol, "Active Turn")
-		subText := "running " + shortSessionLabel(st.ActiveReqID)
-		if st.ActivePhase != "" && st.ActivePhase != api.TurnPhaseIdle {
-			subText = formatTurnPhaseLabel(st.ActivePhase, st.ActiveTools)
-			if elapsed := strings.TrimSpace(st.ActiveElapsed); elapsed != "" {
-				subText += " " + elapsed
-			}
-		}
-		turnSub = colorText(cFgBase, ansi.Truncate(subText, max(1, centerW-4), "…"))
-	case st.SessionOp:
-		turnCol = cWarning
-		turnTitle = boldText(cWarning, "Active Turn")
-		turnSub = colorText(cWarning, "session op")
-	}
-	turnBox := strings.Split(renderStatusBox(turnCol, centerW, turnTitle, turnSub), "\n")
-
-	schedTitle := boldText(cFgSubtle, "Scheduled ") + colorText(cFgMuted, formatCap(len(st.Deferred), st.DeferredMax))
-	schedSub := colorText(cFgMostSubtle, "FIFO · turn-end")
-	schedBox := strings.Split(renderStatusBox(cFgMostSubtle, rightW, schedTitle, schedSub), "\n")
-
-	blankCenter := strings.Repeat(" ", centerW)
-	blankRight := strings.Repeat(" ", rightW)
-	blankArrow := strings.Repeat(" ", arrowW)
-
-	// Top row: User Steer
-	var rows []string
-	rows = append(rows,
-		steerBox[0]+blankArrow+blankCenter+blankArrow+blankRight,
-		steerBox[1]+colorText(cFgMostSubtle, " ─┐  ")+blankCenter+blankArrow+blankRight,
-		steerBox[2]+colorText(cFgMostSubtle, "  │  ")+turnBox[0]+blankArrow+schedBox[0],
-		steerBox[3]+colorText(cFgMostSubtle, "  ├─►")+turnBox[1]+colorText(cFgMostSubtle, " ──► ")+schedBox[1],
-		strings.Repeat(" ", leftW)+colorText(cFgMostSubtle, "  │  ")+turnBox[2]+blankArrow+schedBox[2],
-		wDoneBox[0]+colorText(cFgMostSubtle, "  │  ")+turnBox[3]+blankArrow+schedBox[3],
-		wDoneBox[1]+colorText(cFgMostSubtle, " ─┘  ")+blankCenter+blankArrow+blankRight,
-		wDoneBox[2]+blankArrow+blankCenter+blankArrow+blankRight,
-		wDoneBox[3]+blankArrow+blankCenter+blankArrow+blankRight,
-	)
-	legend := colorText(cFgMostSubtle, "flow: (Steer + WorkerDone) mid/end ─► Turn ─► Scheduled (ESC skips steer/worker)")
-	if ansi.StringWidth(ansi.Strip(legend)) > textW {
-		legend = colorText(cFgMostSubtle, ansi.Truncate(ansi.Strip(legend), textW, "…"))
-	}
-	rows = append(rows, legend)
-	return strings.Join(rows, "\n")
-}
-
-func renderStatusNarrowTree(st api.RoomBufferStatus, textW int) string {
-	lines := []string{
-		colorText(cPrimary, "├── User Steer  ") + colorText(cFgSubtle, formatCap(len(st.Queued), st.QueuedMax)) + pausedInfSuffix(st.QueuedPaused, len(st.InflightSteer)),
-		colorText(cInfo, "├── Worker Pool ") + colorText(cFgSubtle, fmt.Sprintf("%d running", len(st.RunningWorkers))),
-		colorText(cInfo, "├── Worker Done ") + colorText(cFgSubtle, formatCap(len(st.WorkerEvents), st.WorkerMax)) + colorText(cFgMuted, fmt.Sprintf(" (inf:%d)", len(st.InflightWorker))),
-		colorText(cFgMuted, "└── Scheduled   ") + colorText(cFgSubtle, formatCap(len(st.Deferred), st.DeferredMax)) + colorText(cFgMostSubtle, " (FIFO)"),
-		colorText(cFgMostSubtle, "flow: (Steer+WorkerDone)→Turn→Scheduled"),
-	}
-	for i, ln := range lines {
-		if ansi.StringWidth(ln) > textW {
-			lines[i] = ansi.Truncate(ansi.Strip(ln), textW, "…")
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-func pausedInfSuffix(paused bool, inflight int) string {
-	if paused {
-		return " " + boldText(cWarning, "PAUSED") + colorText(cFgMuted, fmt.Sprintf(" (inf:%d)", inflight))
-	}
-	return colorText(cFgMuted, fmt.Sprintf(" (inf:%d)", inflight))
-}
-
-func renderStatusDetails(st api.RoomBufferStatus, textW int) string {
-	var lines []string
-	addSection := func(title string, c color.Color, items []string) {
-		if len(items) == 0 {
-			return
-		}
-		lines = append(lines, boldText(c, title))
-		for _, item := range items {
-			body := "  · " + compactLine(item)
-			lines = append(lines, colorText(cFgSubtle, ansi.Truncate(body, textW, "…")))
-		}
-	}
-
-	addSection("User Steer Queue", cPrimary, st.Queued)
-	if len(st.InflightSteer) > 0 {
-		addSection("User Steer (in-flight)", cPrimary, st.InflightSteer)
-	}
-	if len(st.RunningWorkers) > 0 {
-		items := make([]string, len(st.RunningWorkers))
-		for i, w := range st.RunningWorkers {
-			items[i] = formatRunningWorkerLine(w)
-		}
-		addSection("Running Workers", cInfo, items)
-	}
-	if len(st.WorkerEvents) > 0 {
-		items := make([]string, len(st.WorkerEvents))
-		for i, ev := range st.WorkerEvents {
-			items[i] = formatWorkerEventLine(ev)
-		}
-		addSection("Worker Done Buffer", cInfo, items)
-	}
-	if len(st.InflightWorker) > 0 {
-		items := make([]string, len(st.InflightWorker))
-		for i, ev := range st.InflightWorker {
-			items[i] = formatWorkerEventLine(ev)
-		}
-		addSection("Worker Done (in-flight)", cInfo, items)
-	}
-	addSection("Scheduled Queue (FIFO)", cFgMuted, st.Deferred)
-
-	if len(lines) == 0 {
-		return colorText(cFgMostSubtle, "all buffers empty")
-	}
-	return strings.Join(lines, "\n")
 }
 
 func formatRunningWorkerLine(w api.RoomRunningWorker) string {

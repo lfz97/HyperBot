@@ -1787,7 +1787,7 @@ func TestRoomStatusTracksActiveTaskPhaseToolsTodoAndGoal(t *testing.T) {
 	}
 	sink.OnRecord(scope, engine.Record{
 		Type: engine.RecDelta,
-		Msg:  &model.Message{Role: model.RoleAssistant, Content: "working on it"},
+		Msg:  &model.Message{Content: "working on it"},
 	})
 	if got := gw.RoomStatus(key).ActivePhase; got != api.TurnPhaseResponding {
 		t.Fatalf("phase after content delta = %q, want %q", got, api.TurnPhaseResponding)

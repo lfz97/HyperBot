@@ -2,13 +2,16 @@ package im
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/layout"
 )
@@ -614,6 +617,112 @@ func TestIMStatusCommandReturnsMobileGraph(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("Manager.Run exit error: %v", err)
+	}
+}
+
+type flakyChannel struct {
+	id        string
+	attempts  atomic.Int32
+	recovered chan struct{}
+}
+
+func (f *flakyChannel) ID() string       { return f.id }
+func (f *flakyChannel) Platform() string { return "qq" }
+
+func (f *flakyChannel) SendC2C(context.Context, OutboundMessage) (SendResult, error) {
+	return SendResult{MessageID: "ok"}, nil
+}
+
+func (f *flakyChannel) Start(ctx context.Context, _ func(context.Context, InboundMessage)) error {
+	switch f.attempts.Add(1) {
+	case 1:
+		return errors.New("simulated 401/disconnect failure")
+	case 2:
+		panic("simulated channel panic")
+	default:
+		close(f.recovered)
+		<-ctx.Done()
+		return nil
+	}
+}
+
+type blockingAdapter struct{}
+
+func (blockingAdapter) Name() string { return "healthy" }
+func (blockingAdapter) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func TestManagerIsolatesChannelFailureAndAutoRecovers(t *testing.T) {
+	bad := &flakyChannel{id: "qq:bad", recovered: make(chan struct{})}
+	healthy := newFakeChannel("qq:healthy", "qq")
+	port := &fakePort{submitted: make(chan string, 4)}
+
+	mgr, err := NewManager(ManagerOptions{
+		Port: port,
+		Bindings: []Binding{
+			{Channel: bad, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: healthy, AgentID: "main", AllowUsers: []string{"*"}},
+		},
+		InboxDir:                t.TempDir(),
+		ChannelRestartInitDelay: 5 * time.Millisecond,
+		ChannelRestartMaxDelay:  20 * time.Millisecond,
+		ChannelStableRunMin:     1 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- adapter.RunAll(ctx, mgr, blockingAdapter{})
+	}()
+
+	// 故障渠道在错误和 panic 后必须自动重启恢复，不得取消共享 ctx 或杀掉 RunAll。
+	select {
+	case <-bad.recovered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("bad channel did not recover; attempts=%d", bad.attempts.Load())
+	}
+	if bad.attempts.Load() != 3 {
+		t.Fatalf("bad channel attempts = %d, want 3", bad.attempts.Load())
+	}
+
+	// 健康渠道在整个故障恢复期间必须持续正常接收并分发入站消息。
+	healthy.push(InboundMessage{
+		ChannelID: "qq:healthy",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "u-1",
+		SenderID:  "u-1",
+		MessageID: "m-ok",
+		Text:      "still alive",
+	})
+	select {
+	case got := <-port.submitted:
+		if !strings.Contains(got, "still alive") {
+			t.Fatalf("unexpected submitted prompt: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("healthy channel did not deliver message while bad channel failed and recovered")
+	}
+
+	select {
+	case err := <-runDone:
+		t.Fatalf("RunAll exited prematurely with err=%v", err)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("RunAll exit error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunAll did not shut down cleanly after cancel")
 	}
 }
 

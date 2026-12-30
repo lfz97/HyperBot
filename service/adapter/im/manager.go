@@ -18,16 +18,18 @@ import (
 	"HyperBot/service/logx"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
-	maxMessageDedupeEntries = 2048
-	sendTimeout             = 30 * time.Second
-	mediaSendTimeout        = 10 * time.Minute
-	typingTimeout           = 5 * time.Second
-	typingDuration          = 60 * time.Second
-	promptTimeLayout        = "2006-01-02 15:04:05"
+	maxMessageDedupeEntries        = 2048
+	sendTimeout                    = 30 * time.Second
+	mediaSendTimeout               = 10 * time.Minute
+	typingTimeout                  = 5 * time.Second
+	typingDuration                 = 60 * time.Second
+	defaultChannelRestartInitDelay = 1 * time.Second
+	defaultChannelRestartMaxDelay  = 60 * time.Second
+	defaultChannelStableRunMin     = 30 * time.Second
+	promptTimeLayout               = "2006-01-02 15:04:05"
 )
 
 var builtinCommands = []Command{
@@ -109,9 +111,12 @@ type Manager struct {
 	replyBindings   *replyBindingStore
 	configPath      string
 	inboxDir        string
-	httpClient      *http.Client
-	retryBase       time.Duration
-	onSessionRotate func(oldKey, newKey api.SessionKey) (int, error)
+	httpClient       *http.Client
+	retryBase        time.Duration
+	restartInitDelay time.Duration
+	restartMaxDelay  time.Duration
+	stableRunMin     time.Duration
+	onSessionRotate  func(oldKey, newKey api.SessionKey) (int, error)
 
 	allowRefreshMu sync.Mutex
 	hasConfigStat  bool
@@ -204,6 +209,21 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if retryBase <= 0 {
 		retryBase = attachmentRetryBase
 	}
+	restartInitDelay := opts.ChannelRestartInitDelay
+	if restartInitDelay <= 0 {
+		restartInitDelay = defaultChannelRestartInitDelay
+	}
+	restartMaxDelay := opts.ChannelRestartMaxDelay
+	if restartMaxDelay <= 0 {
+		restartMaxDelay = defaultChannelRestartMaxDelay
+	}
+	if restartMaxDelay < restartInitDelay {
+		restartMaxDelay = restartInitDelay
+	}
+	stableRunMin := opts.ChannelStableRunMin
+	if stableRunMin <= 0 {
+		stableRunMin = defaultChannelStableRunMin
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -227,9 +247,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		replyBindings:   replyBindings,
 		configPath:      configPath,
 		inboxDir:        inboxDir,
-		httpClient:      httpClient,
-		retryBase:       retryBase,
-		onSessionRotate: opts.OnSessionRotate,
+		httpClient:       httpClient,
+		retryBase:        retryBase,
+		restartInitDelay: restartInitDelay,
+		restartMaxDelay:  restartMaxDelay,
+		stableRunMin:     stableRunMin,
+		onSessionRotate:  opts.OnSessionRotate,
 		now:             nowFn,
 		hasConfigStat:   hasConfigStat,
 		lastConfigMod:   lastConfigMod,
@@ -296,7 +319,8 @@ func (m *Manager) nowTime() time.Time {
 	return time.Now()
 }
 
-// Run 挂载事件监听与出站处理器并启动全部已挂载渠道的长连接循环，阻塞至 ctx 取消或任一渠道返回致命错误。
+// Run 挂载事件监听与出站处理器并独立监管全部已挂载渠道的长连接循环，阻塞至 ctx 取消。
+// 单个渠道异常退出或 panic 仅在渠道内做指数退避重连，绝不级联取消其他渠道或整个 Daemon。
 func (m *Manager) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -304,36 +328,70 @@ func (m *Manager) Run(ctx context.Context) error {
 	detach := m.Attach()
 	defer detach()
 
-	g, runCtx := errgroup.WithContext(ctx)
+	var wg sync.WaitGroup
 	ids := slices.Sorted(maps.Keys(m.channels))
 	for _, id := range ids {
 		bc := m.channels[id]
 		channelID := id
 		ch := bc.ch
-		g.Go(func() error {
-			err := ch.Start(runCtx, func(msgCtx context.Context, msg InboundMessage) {
-				if strings.TrimSpace(msg.ChannelID) == "" {
-					msg.ChannelID = channelID
-				}
-				m.handleInbound(msgCtx, msg)
-			})
-			if err != nil && runCtx.Err() == nil {
-				return fmt.Errorf("channel %q: %w", channelID, err)
-			}
-			return nil
-		})
+		wg.Add(1)
+		go m.runChannelSupervised(ctx, &wg, channelID, ch)
 		if reg, ok := bc.ch.(CommandRegistrar); ok {
-			g.Go(func() error {
-				syncCtx, syncCancel := context.WithTimeout(runCtx, sendTimeout)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				syncCtx, syncCancel := context.WithTimeout(ctx, sendTimeout)
 				defer syncCancel()
-				if err := reg.SyncCommands(syncCtx, slices.Clone(builtinCommands)); err != nil && runCtx.Err() == nil {
+				if err := reg.SyncCommands(syncCtx, slices.Clone(builtinCommands)); err != nil && ctx.Err() == nil {
 					logx.Adapter().Warnf("im command sync failed: channel=%s err=%v", channelID, err)
 				}
-				return nil
-			})
+			}()
 		}
 	}
-	return g.Wait()
+	wg.Wait()
+	return nil
+}
+
+func (m *Manager) runChannelSupervised(ctx context.Context, wg *sync.WaitGroup, channelID string, ch Channel) {
+	defer wg.Done()
+	delay := m.restartInitDelay
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := m.runChannelOnceSafe(ctx, channelID, ch)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) >= m.stableRunMin {
+			delay = m.restartInitDelay
+		}
+		if err != nil {
+			logx.Adapter().Errorf("im channel exited with error (restarting in %s): channel=%s err=%v", delay, channelID, err)
+		} else {
+			logx.Adapter().Warnf("im channel exited unexpectedly (restarting in %s): channel=%s", delay, channelID)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, m.restartMaxDelay)
+	}
+}
+
+func (m *Manager) runChannelOnceSafe(ctx context.Context, channelID string, ch Channel) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return ch.Start(ctx, func(msgCtx context.Context, msg InboundMessage) {
+		if strings.TrimSpace(msg.ChannelID) == "" {
+			msg.ChannelID = channelID
+		}
+		m.handleInbound(msgCtx, msg)
+	})
 }
 
 func (m *Manager) markSeenLocked(dedupeKey string) bool {

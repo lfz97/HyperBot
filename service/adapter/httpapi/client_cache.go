@@ -3,15 +3,20 @@ package httpapi
 import (
 	"net/http"
 	"slices"
+	"time"
 
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
 )
 
-const maxHydrateAttempts = 3
+const (
+	maxHydrateAttempts   = 3
+	hydrateRetryCooldown = time.Second
+)
 
 type cachedRoom struct {
 	hydrated   bool
+	retryAfter time.Time
 	seq        uint64 // 已完整反映到本房间所有字段的最新事件/快照序列号
 	maxSeenSeq uint64 // SSE 上针对本房间观察到的最大 Seq（含未水合窗口），用于检测快照落后
 	records    []api.Record
@@ -25,10 +30,12 @@ type cachedRoom struct {
 func (c *RemoteClient) markAllUnhydratedLocked() {
 	for _, r := range c.rooms {
 		r.hydrated = false
+		r.retryAfter = time.Time{}
 		r.seq = 0
 		r.maxSeenSeq = 0
 	}
 	c.globalHydrated = false
+	c.globalRetryAfter = time.Time{}
 	c.globalSeq = 0
 	c.bootstrapValid = false
 }
@@ -192,11 +199,12 @@ func (c *RemoteClient) ensureRoom(key api.SessionKey) *cachedRoom {
 	if !key.Valid() {
 		return nil
 	}
+	now := time.Now()
 	c.mu.Lock()
 	r := c.rooms[key]
-	hydrated := r != nil && r.hydrated
+	skip := r != nil && (r.hydrated || now.Before(r.retryAfter))
 	c.mu.Unlock()
-	if hydrated {
+	if skip {
 		return r
 	}
 	return c.refreshRoomSnapshot(key)
@@ -210,8 +218,13 @@ func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 	var lastRoom *cachedRoom
 	for attempt := 0; attempt < maxHydrateAttempts; attempt++ {
 		var snap api.SessionSnapshot
-		if err := c.doJSON(http.MethodPost, "/v1/session/snapshot", keyRequest{Key: key}, &snap); err != nil {
-			return lastRoom
+		if err := c.doJSONLimit(http.MethodPost, "/v1/session/snapshot", keyRequest{Key: key}, &snap, 0); err != nil {
+			c.mu.Lock()
+			r := c.getOrCreateRoomLocked(key)
+			r.retryAfter = time.Now().Add(hydrateRetryCooldown)
+			c.mu.Unlock()
+			logx.TUI().Warnf("snapshot hydrate failed (retry in %s): session=%s err=%v", hydrateRetryCooldown, key.SessionID, err)
+			return r
 		}
 
 		c.mu.Lock()
@@ -223,12 +236,14 @@ func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 		}
 		if snap.Seq >= c.resyncSeq {
 			c.globalHydrated = true
+			c.globalRetryAfter = time.Time{}
 		}
 
 		r := c.getOrCreateRoomLocked(key)
 		lastRoom = r
 		// 已水合且本地已应用相同或更新 Seq 的 SSE 状态时，丢弃旧快照以防覆盖最新的 running/queued/todos。
 		if r.hydrated && snap.Seq > 0 && snap.Seq <= r.seq {
+			r.retryAfter = time.Time{}
 			c.mu.Unlock()
 			return r
 		}
@@ -249,9 +264,15 @@ func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 		}
 		if !missedNewerSSE {
 			r.hydrated = true
+			r.retryAfter = time.Time{}
 			c.mu.Unlock()
 			return r
 		}
+		c.mu.Unlock()
+	}
+	if lastRoom != nil {
+		c.mu.Lock()
+		lastRoom.retryAfter = time.Now().Add(hydrateRetryCooldown)
 		c.mu.Unlock()
 	}
 	return lastRoom
@@ -259,7 +280,11 @@ func (c *RemoteClient) refreshRoomSnapshot(key api.SessionKey) *cachedRoom {
 
 func (c *RemoteClient) refreshGlobalNotice() {
 	var snap api.SessionSnapshot
-	if err := c.doJSON(http.MethodPost, "/v1/session/snapshot", keyRequest{}, &snap); err != nil {
+	if err := c.doJSONLimit(http.MethodPost, "/v1/session/snapshot", keyRequest{}, &snap, 0); err != nil {
+		c.mu.Lock()
+		c.globalRetryAfter = time.Now().Add(hydrateRetryCooldown)
+		c.mu.Unlock()
+		logx.TUI().Warnf("global snapshot refresh failed (retry in %s): err=%v", hydrateRetryCooldown, err)
 		return
 	}
 	c.mu.Lock()
@@ -271,15 +296,19 @@ func (c *RemoteClient) refreshGlobalNotice() {
 	}
 	if snap.Seq >= c.resyncSeq {
 		c.globalHydrated = true
+		c.globalRetryAfter = time.Time{}
+	} else {
+		c.globalRetryAfter = time.Now().Add(hydrateRetryCooldown)
 	}
 	c.mu.Unlock()
 }
 
 func (c *RemoteClient) ensureGlobalNotice() {
+	now := time.Now()
 	c.mu.Lock()
-	hydrated := c.globalHydrated
+	skip := c.globalHydrated || now.Before(c.globalRetryAfter)
 	c.mu.Unlock()
-	if !hydrated {
+	if !skip {
 		c.refreshGlobalNotice()
 	}
 }

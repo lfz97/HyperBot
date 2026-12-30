@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	defaultRequestTimeout = 15 * time.Second
-	bootstrapCacheTTL     = 250 * time.Millisecond
+	defaultRequestTimeout   = 15 * time.Second
+	bootstrapCacheTTL       = 250 * time.Millisecond
+	defaultMaxResponseBytes = 8 << 20
 )
 
 // ClientOption 配置 RemoteClient。
@@ -64,12 +65,13 @@ type RemoteClient struct {
 	httpClient         *http.Client
 	streamClient       *http.Client
 
-	mu             sync.Mutex
-	rooms          map[api.SessionKey]*cachedRoom
-	globalNotice   api.Notice
-	globalSeq      uint64
-	globalHydrated bool
-	resyncSeq      uint64
+	mu               sync.Mutex
+	rooms            map[api.SessionKey]*cachedRoom
+	globalNotice     api.Notice
+	globalSeq        uint64
+	globalHydrated   bool
+	globalRetryAfter time.Time
+	resyncSeq        uint64
 	bootstrap      api.BootstrapState
 	bootstrapAt    time.Time
 	bootstrapValid bool
@@ -501,6 +503,10 @@ func (c *RemoteClient) CreateAgent(name string) (string, error) {
 }
 
 func (c *RemoteClient) doJSON(method, path string, reqBody, respBody any) error {
+	return c.doJSONLimit(method, path, reqBody, respBody, defaultMaxResponseBytes)
+}
+
+func (c *RemoteClient) doJSONLimit(method, path string, reqBody, respBody any, maxBytes int64) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
@@ -526,7 +532,15 @@ func (c *RemoteClient) doJSON(method, path string, reqBody, respBody any) error 
 	}
 	defer resp.Body.Close()
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	var rawResp []byte
+	if maxBytes > 0 {
+		rawResp, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		if err == nil && int64(len(rawResp)) > maxBytes {
+			return fmt.Errorf("response body exceeded %d-byte limit for %s", maxBytes, path)
+		}
+	} else {
+		rawResp, err = io.ReadAll(resp.Body)
+	}
 	if err != nil {
 		return err
 	}

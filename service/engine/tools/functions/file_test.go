@@ -427,3 +427,114 @@ func TestWriteAndEditFileAtomicPreservePerm(t *testing.T) {
 	}
 }
 
+func TestEditAndDiffTruncatesOversizedDiffToBudget(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. 常规小编辑只返回 Diff，不附加 Truncated/Note
+	smallPath := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(smallPath, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	smallRes, err := editFileInDir(context.Background(), "", editFileRequest{
+		Path: smallPath,
+		Old:  "hello",
+		New:  "hi",
+	})
+	if err != nil {
+		t.Fatalf("small editFileInDir: %v", err)
+	}
+	if _, hasTrunc := smallRes["Truncated"]; hasTrunc {
+		t.Fatalf("small edit should not set Truncated: %#v", smallRes)
+	}
+	if _, hasNote := smallRes["Note"]; hasNote {
+		t.Fatalf("small edit should not set Note: %#v", smallRes)
+	}
+
+	// 2. 超过 64KB 预算的大 edit_file：仍原子写入磁盘完整内容，并返回截断后的 Diff 与 Note
+	editTarget := filepath.Join(dir, "edit_huge.txt")
+	if err := os.WriteFile(editTarget, []byte(strings.Repeat("MARKER\n", 5000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newToken := "REPLACED_" + strings.Repeat("z", 20)
+	editRes, err := editFileInDir(context.Background(), "", editFileRequest{
+		Path:       editTarget,
+		Old:        "MARKER",
+		New:        newToken,
+		ReplaceAll: true,
+	})
+	if err != nil {
+		t.Fatalf("editFileInDir huge diff: %v", err)
+	}
+	if size := inlineJSONSize(t, editRes); size > modeltext.MaxInlineBytes {
+		t.Fatalf("edit diff JSON exceeded 64KB budget: %d", size)
+	}
+	if modeltext.Size(editRes["Diff"]) > modeltext.MaxInlineBytes {
+		t.Fatalf("edit Diff exceeded 64KB budget: %d", modeltext.Size(editRes["Diff"]))
+	}
+	if editRes["Truncated"] != "true" || editRes["Note"] == "" {
+		t.Fatalf("expected Truncated=true and Note for huge edit diff, got %#v", editRes)
+	}
+	written, err := os.ReadFile(editTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != strings.Repeat(newToken+"\n", 5000) {
+		t.Fatalf("full edit must be persisted to disk even when diff is truncated")
+	}
+
+	// 3. 超过 64KB 预算的 diff_files 也应安全截断到预算内
+	var oldSB, newSB strings.Builder
+	for i := 0; i < 1500; i++ {
+		fmt.Fprintf(&oldSB, "old-line-%04d %s\n", i, strings.Repeat("a", 60))
+		fmt.Fprintf(&newSB, "new-line-%04d %s\n", i, strings.Repeat("b", 60))
+	}
+	pathA := filepath.Join(dir, "a.txt")
+	pathB := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(pathA, []byte(oldSB.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathB, []byte(newSB.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diffRes, err := diffFilesInDir(context.Background(), "", diffFilesRequest{PathA: pathA, PathB: pathB})
+	if err != nil {
+		t.Fatalf("diffFilesInDir: %v", err)
+	}
+	if size := inlineJSONSize(t, diffRes); size > modeltext.MaxInlineBytes {
+		t.Fatalf("diff result exceeded 64KB budget: %d", size)
+	}
+	if modeltext.Size(diffRes["Diff"]) > modeltext.MaxInlineBytes {
+		t.Fatalf("diff Diff exceeded 64KB budget: %d", modeltext.Size(diffRes["Diff"]))
+	}
+	if diffRes["Truncated"] != "true" || diffRes["Note"] == "" {
+		t.Fatalf("expected Truncated=true and Note for huge diff, got %#v", diffRes)
+	}
+}
+
+func TestListDirTruncatesToBudget(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 1200; i++ {
+		name := fmt.Sprintf("entry-%04d-%s.txt", i, strings.Repeat("x", 32))
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := listDirInDir(context.Background(), dir, listDirRequest{Path: "."})
+	if err != nil {
+		t.Fatalf("listDirInDir: %v", err)
+	}
+	if size := inlineJSONSize(t, res); size > modeltext.MaxInlineBytes {
+		t.Fatalf("listDir result exceeded 64KB budget: %d", size)
+	}
+	if res["Truncated"] != "true" || res["TotalEntries"] != "1200" || res["Note"] == "" {
+		t.Fatalf("unexpected truncation metadata: Truncated=%q TotalEntries=%q Note=%q", res["Truncated"], res["TotalEntries"], res["Note"])
+	}
+	var infos []fileInfo
+	if err := json.Unmarshal([]byte(res["Files"]), &infos); err != nil {
+		t.Fatalf("unmarshal Files: %v", err)
+	}
+	if len(infos) == 0 || len(infos) >= 1200 {
+		t.Fatalf("expected partial entries between 1 and 1199, got %d", len(infos))
+	}
+}
+

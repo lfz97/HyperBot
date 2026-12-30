@@ -3,17 +3,38 @@ package functions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"HyperBot/service/engine/tools/modeltext"
 	"HyperBot/service/fsutil"
 
 	"github.com/pmezard/go-difflib/difflib"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
+
+func boundedDiffResult(text string) map[string]string {
+	budget := modeltext.MaxInlineBytes - modeltext.OverheadReserve
+	if modeltext.Size(text) <= budget {
+		return map[string]string{"Diff": text}
+	}
+	trimmed := modeltext.ShrinkToBudget("", []byte(text), budget)
+	if idx := strings.LastIndexByte(trimmed, '\n'); idx > 0 {
+		trimmed = trimmed[:idx]
+	}
+	return map[string]string{
+		"Diff":      trimmed,
+		"Truncated": "true",
+		"Note": fmt.Sprintf(
+			"Diff truncated at the %d-byte inline budget (original %d bytes).",
+			modeltext.MaxInlineBytes, len(text),
+		),
+	}
+}
 
 type writeFileRequest struct {
 	Path    string `json:"Path" jsonschema:"description=Path of the file to write."`
@@ -108,9 +129,7 @@ func editFileInDir(_ context.Context, workDir string, req editFileRequest) (map[
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"Diff": text,
-	}, nil
+	return boundedDiffResult(text), nil
 }
 
 type deleteFileRequest struct {
@@ -181,9 +200,7 @@ func diffFilesInDir(_ context.Context, workDir string, req diffFilesRequest) (ma
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"Diff": text,
-	}, nil
+	return boundedDiffResult(text), nil
 }
 
 const (

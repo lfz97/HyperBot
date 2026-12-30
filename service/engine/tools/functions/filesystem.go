@@ -68,21 +68,56 @@ func listDirInDir(_ context.Context, workDir string, req listDirRequest) (map[st
 	if err != nil {
 		return nil, err
 	}
-	fileInfos := make([]fileInfo, 0, len(files))
+	budget := modeltext.MaxInlineBytes - modeltext.OverheadReserve
+	usedBytes := 2 // "[]"
+	fileInfos := make([]fileInfo, 0, min(len(files), 256))
+	truncated := false
 	for _, file := range files {
 		info, err := file.Info()
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return nil, err
 		}
-		fileInfos = append(fileInfos, newFileInfo(info))
+		fi := newFileInfo(info)
+		entryBytes, err := json.Marshal(fi)
+		if err != nil {
+			return nil, err
+		}
+		// 计入外层 map[string]string 再次 JSON 编码时的转义开销及逗号分隔符
+		cost := modeltext.Size(string(entryBytes)) - 2 + 1
+		if len(fileInfos) > 0 && usedBytes+cost > budget {
+			truncated = true
+			break
+		}
+		fileInfos = append(fileInfos, fi)
+		usedBytes += cost
 	}
 	jsonBytes, err := json.Marshal(fileInfos)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
+	for modeltext.Size(string(jsonBytes)) > budget && len(fileInfos) > 0 {
+		truncated = true
+		fileInfos = fileInfos[:len(fileInfos)-1]
+		jsonBytes, err = json.Marshal(fileInfos)
+		if err != nil {
+			return nil, err
+		}
+	}
+	res := map[string]string{
 		"Files": string(jsonBytes),
-	}, nil
+	}
+	if truncated {
+		res["Truncated"] = "true"
+		res["TotalEntries"] = strconv.Itoa(len(files))
+		res["Note"] = fmt.Sprintf(
+			"Result truncated at the %d-byte inline budget (%d of %d entries shown). Use glob with a narrower regex to filter entries.",
+			modeltext.MaxInlineBytes, len(fileInfos), len(files),
+		)
+	}
+	return res, nil
 }
 
 type makeDirRequest struct {

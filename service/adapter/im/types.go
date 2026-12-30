@@ -178,16 +178,19 @@ type Binding struct {
 
 // ManagerOptions 描述构造 IM 运行时适配器 Manager 所需的依赖与配置。
 type ManagerOptions struct {
-	Port            adapter.Port
-	Bindings        []Binding
-	Routes          []RouteRule
-	ConfigPath      string
-	InboxDir        string
-	BindingsPath    string
-	HTTPClient      *http.Client
-	RetryBase       time.Duration
-	Now             func() time.Time
-	OnSessionRotate func(oldKey, newKey api.SessionKey) (int, error)
+	Port                    adapter.Port
+	Bindings                []Binding
+	Routes                  []RouteRule
+	ConfigPath              string
+	InboxDir                string
+	BindingsPath            string
+	HTTPClient              *http.Client
+	RetryBase               time.Duration
+	ChannelRestartInitDelay time.Duration
+	ChannelRestartMaxDelay  time.Duration
+	ChannelStableRunMin     time.Duration
+	Now                     func() time.Time
+	OnSessionRotate         func(oldKey, newKey api.SessionKey) (int, error)
 }
 
 // ParseAllowUsers 将配置中的 allow_users 列表归一化为集合及全量放行标记（"*"）。

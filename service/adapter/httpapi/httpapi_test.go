@@ -1066,6 +1066,99 @@ func TestRemoteClientSeqSyncResyncAndRaceGuards(t *testing.T) {
 	}
 }
 
+func TestRemoteClientSnapshotAllowsLargePayloadAndCoolsDown(t *testing.T) {
+	// 1. > 8 MiB 快照（约 9 MiB JSON）必须完整解码水合，不得在 8 MiB 处静默截断。
+	keyLarge := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-large"}
+	bigText := strings.Repeat("x", 9<<20)
+	largeSnap := api.SessionSnapshot{
+		Seq:     1,
+		Records: []api.Record{{Type: api.RecUser, Text: bigText}},
+	}
+	largeRaw, err := json.Marshal(largeSnap)
+	if err != nil {
+		t.Fatalf("marshal large snapshot: %v", err)
+	}
+	if len(largeRaw) <= defaultMaxResponseBytes {
+		t.Fatalf("fixture size %d must exceed default 8 MiB limit", len(largeRaw))
+	}
+	largeHC := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(largeRaw)),
+			Request:    r,
+		}, nil
+	}}}
+	largeClient := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(largeHC))
+	recs := largeClient.Records(keyLarge)
+	if len(recs) != 1 || len(recs[0].Text) != len(bigText) {
+		t.Fatalf("large snapshot hydration failed: got %d records", len(recs))
+	}
+
+	// 2. 快照解码失败后进入冷却期，避免 30ms × 6 方法狂刷服务端。
+	keyFail := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-fail"}
+	var failCalls int
+	failHC := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		failCalls++
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"seq":1,"records":[`)),
+			Request:    r,
+		}, nil
+	}}}
+	failClient := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(failHC))
+	_ = failClient.RunState(keyFail)
+	_ = failClient.Records(keyFail)
+	_ = failClient.Notice(keyFail)
+	_ = failClient.Todo(keyFail)
+	_ = failClient.Queued(keyFail)
+	_ = failClient.DeferredCount(keyFail)
+	if failCalls != 1 {
+		t.Fatalf("expected cooldown to suppress duplicate snapshot calls after failure, got %d calls", failCalls)
+	}
+
+	// 3. 持续高速流式导致每次快照仍落后于 maxSeenSeq：完成 maxHydrateAttempts 次重试后仍应展示最新快照内容，且冷却期内不再刷接口。
+	keyStream := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-stream"}
+	var streamCalls int
+	var streamClient *RemoteClient
+	streamHC := &http.Client{Transport: &roundTripFuncAdapter{fn: func(r *http.Request) (*http.Response, error) {
+		streamCalls++
+		snap := api.SessionSnapshot{
+			Seq:     uint64(100 + streamCalls - 1),
+			Records: []api.Record{{Type: api.RecUser, Text: "snap-" + time.Duration(streamCalls).String()}},
+		}
+		rec := api.Record{Type: api.RecUser, Text: "ahead"}
+		streamClient.applyEvent(api.GatewayEvent{
+			Seq:        snap.Seq + 1,
+			Type:       api.EventRecord,
+			SessionKey: keyStream,
+			Record:     &rec,
+		})
+		raw, _ := json.Marshal(snap)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(raw)),
+			Request:    r,
+		}, nil
+	}}}
+	streamClient = NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(streamHC))
+	streamRecs := streamClient.Records(keyStream)
+	if streamCalls != maxHydrateAttempts {
+		t.Fatalf("expected %d attempts under continuous streaming, got %d", maxHydrateAttempts, streamCalls)
+	}
+	if len(streamRecs) != 1 || streamRecs[0].Text != "snap-3ns" {
+		t.Fatalf("expected latest snapshot record after retries, got %+v", streamRecs)
+	}
+	_ = streamClient.RunState(keyStream)
+	_ = streamClient.Records(keyStream)
+	_ = streamClient.Notice(keyStream)
+	if streamCalls != maxHydrateAttempts {
+		t.Fatalf("expected cooldown to suppress extra snapshot calls during active streaming, got %d", streamCalls)
+	}
+}
+
 func TestDaemonSSEUserIDFilteringIsolation(t *testing.T) {
 	backend := newFakeBackend()
 	const token = "filter-token"

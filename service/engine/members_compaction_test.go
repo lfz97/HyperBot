@@ -17,6 +17,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
+	"trpc.group/trpc-go/trpc-agent-go/session/summary"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
@@ -260,5 +261,208 @@ func TestContextCompactionOptionsBehavioral1M(t *testing.T) {
 	}
 	if !sawHugeTruncated {
 		t.Fatal("expected Turn 3's 28K tool output to be head+tail truncated by Pass 2")
+	}
+}
+
+type countingSummaryModel struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *countingSummaryModel) Info() model.Info {
+	return model.Info{Name: "deepseek-v4.1-flash", ContextWindow: 32000}
+}
+
+func (m *countingSummaryModel) GenerateContent(_ context.Context, _ *model.Request) (<-chan *model.Response, error) {
+	m.mu.Lock()
+	m.calls++
+	n := m.calls
+	m.mu.Unlock()
+
+	ch := make(chan *model.Response, 1)
+	ch <- &model.Response{
+		ID:   fmt.Sprintf("sum-%d", n),
+		Done: true,
+		Choices: []model.Choice{{
+			Index:   0,
+			Message: model.NewAssistantMessage(fmt.Sprintf("compact summary #%d", n)),
+		}},
+	}
+	close(ch)
+	return ch, nil
+}
+
+type singleTurnLoopModel struct {
+	contextWindow int
+	mu            sync.Mutex
+	step          int
+	totalToolStep int
+}
+
+func (m *singleTurnLoopModel) Info() model.Info {
+	return model.Info{Name: "deepseek-v4.1-flash", ContextWindow: m.contextWindow}
+}
+
+func (m *singleTurnLoopModel) GenerateContent(_ context.Context, _ *model.Request) (<-chan *model.Response, error) {
+	m.mu.Lock()
+	step := m.step
+	m.step++
+	m.mu.Unlock()
+
+	ch := make(chan *model.Response, 1)
+	if step < m.totalToolStep {
+		ch <- &model.Response{
+			ID:   fmt.Sprintf("loop-%d", step),
+			Done: true,
+			Choices: []model.Choice{{
+				Index: 0,
+				Message: model.Message{
+					Role: model.RoleAssistant,
+					ToolCalls: []model.ToolCall{{
+						Type: "function",
+						ID:   fmt.Sprintf("call-%d", step),
+						Function: model.FunctionDefinitionParam{
+							Name:      "big_step",
+							Arguments: []byte(`{}`),
+						},
+					}},
+				},
+			}},
+		}
+	} else {
+		ch <- &model.Response{
+			ID:   "loop-final",
+			Done: true,
+			Choices: []model.Choice{{
+				Index:   0,
+				Message: model.NewAssistantMessage("finished"),
+			}},
+		}
+	}
+	close(ch)
+	return ch, nil
+}
+
+type boundarySpySessionService struct {
+	*inmemory.SessionService
+	mu         sync.Mutex
+	boundaries []string
+}
+
+func (s *boundarySpySessionService) CreateSessionSummary(ctx context.Context, sess *session.Session, filterKey string, force bool) error {
+	err := s.SessionService.CreateSessionSummary(ctx, sess, filterKey, force)
+	if err == nil && sess != nil && sess.Summaries != nil {
+		if sum := sess.Summaries[filterKey]; sum != nil && sum.Boundary != nil && sum.Boundary.LastEventID != "" {
+			s.mu.Lock()
+			s.boundaries = append(s.boundaries, sum.Boundary.LastEventID)
+			s.mu.Unlock()
+		}
+	}
+	return err
+}
+
+// TestSingleTurnRollingCompactionAdvancesBoundaryTwice 验证无 WithSkipRecentContext 时，
+// 单轮超长工具调用循环可以连续多次触发摘要并推进 boundary，不再卡死在 boundary_unmapped。
+func TestSingleTurnRollingCompactionAdvancesBoundaryTwice(t *testing.T) {
+	const window = 32000
+	counter, err := tiktoken.New("deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatalf("tiktoken: %v", err)
+	}
+	summary.SetTokenCounter(counter)
+
+	sumModel := &countingSummaryModel{}
+	summarizer := summary.NewSummarizer(
+		sumModel,
+		summary.WithContextThreshold(summary.WithContextThresholdRatio(0.70)),
+		summary.WithMaxSummaryWords(500),
+		summary.WithToolResultFormatter(func(msg model.Message) string {
+			content := strings.TrimSpace(msg.Content)
+			runes := []rune(content)
+			if len(runes) > 1000 {
+				content = string(runes[:500]) + "\n...[output truncated]...\n" + string(runes[len(runes)-500:])
+			}
+			return fmt.Sprintf("[%s returned: %s]", msg.ToolName, content)
+		}),
+	)
+
+	// 每次工具返回约 7k tokens，连续 8 步共 ~56k tokens，在 32k 窗口 (0.70=22.4k) 上应触发至少 2 次滚动压缩
+	stepPayload := strings.Repeat("alpha beta gamma delta epsilon ", 1400)
+	stepTool := function.NewFunctionTool(
+		func(_ context.Context, _ struct{}) (string, error) {
+			return stepPayload, nil
+		},
+		function.WithName("big_step"),
+		function.WithDescription("Returns a large payload to push context over threshold"),
+	)
+
+	loopModel := &singleTurnLoopModel{contextWindow: window, totalToolStep: 8}
+	opts := []llmagent.Option{
+		llmagent.WithModel(loopModel),
+		llmagent.WithTools([]tool.Tool{stepTool}),
+		llmagent.WithAddSessionSummary(true),
+		llmagent.WithSessionSummaryInjectionMode(llmagent.SessionSummaryInjectionUser),
+		llmagent.WithSyncSummaryIntraRun(true),
+	}
+	opts = append(opts, contextCompactionOptions(window, counter)...)
+
+	ag := llmagent.New("compact-single", opts...)
+	sessSvc := &boundarySpySessionService{
+		SessionService: inmemory.NewSessionService(inmemory.WithSummarizer(summarizer)),
+	}
+	defer sessSvc.Close()
+	r := runner.NewRunner("compact-single-app", ag, runner.WithSessionService(sessSvc))
+	defer r.Close()
+
+	runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	evCh, err := r.Run(runCtx, "u", "s-single", model.NewUserMessage("run long task"), agent.WithRequestID("req-single"))
+	if err != nil {
+		t.Fatalf("r.Run: %v", err)
+	}
+	var finalText string
+	for ev := range evCh {
+		if ev != nil && ev.Error != nil {
+			t.Fatalf("unexpected error event: %v", ev.Error)
+		}
+		if ev != nil && ev.Response != nil && !ev.Response.IsPartial && len(ev.Response.Choices) > 0 {
+			if ev.Response.Choices[0].Message.Role == model.RoleAssistant && ev.Response.Choices[0].Message.Content != "" {
+				finalText = ev.Response.Choices[0].Message.Content
+			}
+		}
+	}
+	if finalText != "finished" {
+		t.Fatalf("finalText = %q, want finished", finalText)
+	}
+
+	sumModel.mu.Lock()
+	gotCalls := sumModel.calls
+	sumModel.mu.Unlock()
+	if gotCalls < 2 {
+		t.Fatalf("summary model calls = %d, want >= 2 (rolling compaction in single turn)", gotCalls)
+	}
+
+	sessSvc.mu.Lock()
+	boundaries := append([]string(nil), sessSvc.boundaries...)
+	sessSvc.mu.Unlock()
+	seen := make(map[string]struct{}, len(boundaries))
+	for _, id := range boundaries {
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected summary boundary to advance to >= 2 distinct events, got boundaries=%v", boundaries)
+	}
+	sess, err := sessSvc.GetSession(context.Background(), session.Key{
+		AppName:   "compact-single-app",
+		UserID:    "u",
+		SessionID: "s-single",
+	})
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if sess == nil || sess.Summaries == nil || sess.Summaries["compact-single-app"] == nil || sess.Summaries["compact-single-app"].Boundary == nil {
+		t.Fatalf("expected persisted summary with boundary under compact-single-app, got %+v", sess)
 	}
 }

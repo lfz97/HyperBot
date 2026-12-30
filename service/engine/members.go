@@ -7,6 +7,7 @@ import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/models"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/logx"
 
 	goalext "trpc.group/trpc-go/trpc-agent-go/agent/extension/goal"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
@@ -80,11 +81,23 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, coun
 		opts = append(opts, llmagent.WithToolFilter(role.toolFilter))
 	}
 	if role.withGoal {
+		agentID := r.agentID
 		// 关闭扩展内置 guidance 注入，防止动态前置消息破坏前缀缓存
 		opts = append(opts, llmagent.WithExtensions(
 			goalext.New(
 				goalext.WithGuidance(false),
 				goalext.WithMaxRetries(3),
+				goalext.WithOnEnforce(func(evt goalext.EnforceEvent) {
+					goalID := ""
+					if evt.Goal != nil {
+						goalID = evt.Goal.ID
+					}
+					if evt.Reason == goalext.ReasonExhausted {
+						logx.Agent(agentID).Warnf("goal enforce exhausted: goal=%s attempt=%d/%d", goalID, evt.AttemptNumber, evt.MaxRetries)
+						return
+					}
+					logx.Agent(agentID).Infof("goal enforce blocked premature finish: goal=%s attempt=%d/%d", goalID, evt.AttemptNumber, evt.MaxRetries)
+				}),
 			),
 		))
 	}

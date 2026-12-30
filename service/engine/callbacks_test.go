@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
@@ -19,7 +21,9 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/runner"
 	"trpc.group/trpc-go/trpc-agent-go/session"
+	"trpc.group/trpc-go/trpc-agent-go/session/inmemory"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
@@ -370,5 +374,151 @@ func TestToolGuardWiredForMainAndWorker(t *testing.T) {
 				t.Fatalf("allowed file not written by %s: content=%q err=%v", tc.name, string(gotAllowed), err)
 			}
 		})
+	}
+}
+
+func TestRejectTruncatedEmptyAfterModel(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	rejectCases := map[string]*model.AfterModelArgs{
+		"length empty": {
+			Response: &model.Response{
+				Done: true,
+				Choices: []model.Choice{{
+					FinishReason: strPtr("length"),
+					Message:      model.Message{Role: model.RoleAssistant, ReasoningContent: "still thinking..."},
+				}},
+				Usage: &model.Usage{PromptTokens: 999000, CompletionTokens: 1024},
+			},
+		},
+		"max_tokens empty": {
+			Response: &model.Response{
+				Done: true,
+				Choices: []model.Choice{{
+					FinishReason: strPtr("max_tokens"),
+					Message:      model.Message{Role: model.RoleAssistant, Content: "   "},
+				}},
+			},
+		},
+	}
+	for name, args := range rejectCases {
+		t.Run("reject_"+name, func(t *testing.T) {
+			_, err := rejectTruncatedEmptyAfterModel(context.Background(), args)
+			if err == nil {
+				t.Fatalf("%s: expected error for truncated empty response", name)
+			}
+			if !strings.Contains(err.Error(), "truncated by max_tokens") {
+				t.Fatalf("%s: unexpected error message: %v", name, err)
+			}
+		})
+	}
+
+	allowCases := map[string]*model.AfterModelArgs{
+		"nil args":  nil,
+		"stop":      {Response: &model.Response{Done: true, Choices: []model.Choice{{FinishReason: strPtr("stop"), Message: model.Message{Role: model.RoleAssistant}}}}},
+		"with text": {Response: &model.Response{Done: true, Choices: []model.Choice{{FinishReason: strPtr("length"), Message: model.Message{Role: model.RoleAssistant, Content: "partial answer"}}}}},
+		"with tool call": {Response: &model.Response{Done: true, Choices: []model.Choice{{FinishReason: strPtr("length"), Message: model.Message{
+			Role:      model.RoleAssistant,
+			ToolCalls: []model.ToolCall{{ID: "c1", Type: "function", Function: model.FunctionDefinitionParam{Name: "f"}}},
+		}}}}},
+		"partial chunk": {Response: &model.Response{IsPartial: true, Done: false, Choices: []model.Choice{{FinishReason: strPtr("length"), Message: model.Message{Role: model.RoleAssistant}}}}},
+		"already error": {Response: &model.Response{Done: true, Error: &model.ResponseError{Message: "boom"}, Choices: []model.Choice{{FinishReason: strPtr("length"), Message: model.Message{Role: model.RoleAssistant}}}}},
+	}
+	for name, args := range allowCases {
+		t.Run("allow_"+name, func(t *testing.T) {
+			res, err := rejectTruncatedEmptyAfterModel(context.Background(), args)
+			if err != nil || res != nil {
+				t.Fatalf("%s: got (%#v, %v), want (nil, nil)", name, res, err)
+			}
+		})
+	}
+}
+
+type truncatedStreamModel struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *truncatedStreamModel) Info() model.Info {
+	return model.Info{Name: "test-model", ContextWindow: 128000}
+}
+
+func (m *truncatedStreamModel) GenerateContent(_ context.Context, _ *model.Request) (<-chan *model.Response, error) {
+	m.mu.Lock()
+	m.calls++
+	m.mu.Unlock()
+
+	reason := "length"
+	ch := make(chan *model.Response, 2)
+	// 先发一个流式 reasoning chunk（IsPartial=true），验证 RunTurn 不会因此清零 retry streak
+	ch <- &model.Response{
+		ID:        "trunc-part",
+		IsPartial: true,
+		Done:      false,
+		Choices: []model.Choice{{
+			Index: 0,
+			Delta: model.Message{Role: model.RoleAssistant, ReasoningContent: "thinking"},
+		}},
+	}
+	ch <- &model.Response{
+		ID:        "trunc-final",
+		IsPartial: false,
+		Done:      true,
+		Choices: []model.Choice{{
+			Index:        0,
+			FinishReason: &reason,
+			Message:      model.Message{Role: model.RoleAssistant, ReasoningContent: "thinking"},
+		}},
+		Usage: &model.Usage{PromptTokens: 100000, CompletionTokens: 1024},
+	}
+	close(ch)
+	return ch, nil
+}
+
+type testManagedRunner struct{ runner.Runner }
+
+func (m testManagedRunner) Cancel(string) bool                         { return false }
+func (m testManagedRunner) RunStatus(string) (runner.RunStatus, bool) { return runner.RunStatus{}, false }
+
+func TestRunTurnFailsLoudOnRepeatedTruncatedEmptyStream(t *testing.T) {
+	mdl := &truncatedStreamModel{}
+	sink := &recordingSink{}
+	eng := New()
+	eng.SetSink(sink)
+	eng.retryGap = time.Millisecond
+	eng.runtime.config.Store(&config.Config{Model: config.Model{MaxTokens: 512, ContextWindow: 128000, Stream: true}})
+
+	opts := append([]llmagent.Option{llmagent.WithModel(mdl)}, eng.runtime.mainCallbacksWith(eng.runtime.config.Load().Model, nil)...)
+	ag := llmagent.New("main", opts...)
+	sessSvc := inmemory.NewSessionService()
+	defer sessSvc.Close()
+	r := runner.NewRunner("main-app", ag, runner.WithSessionService(sessSvc))
+	defer r.Close()
+	eng.runtime.agentRunner = testManagedRunner{Runner: r}
+
+	out := eng.RunTurn(context.Background(), TurnRequest{
+		UserID:    "u1",
+		SessionID: "s-trunc",
+		RequestID: "req-trunc",
+		Prompt:    "run forever",
+	})
+	if out != TurnOutcomeFailed {
+		t.Fatalf("outcome = %q, want %q", out, TurnOutcomeFailed)
+	}
+	mdl.mu.Lock()
+	calls := mdl.calls
+	mdl.mu.Unlock()
+	if calls != defaultErrorMaxTimes {
+		t.Fatalf("model calls = %d, want %d (partial chunks must not reset retry streak)", calls, defaultErrorMaxTimes)
+	}
+	var sawTruncErr bool
+	for _, entry := range sink.snapshotRecords() {
+		if entry.rec.Type == RecError && strings.Contains(entry.rec.Text, "truncated by max_tokens") {
+			sawTruncErr = true
+			break
+		}
+	}
+	if !sawTruncErr {
+		t.Fatalf("expected error record mentioning truncated by max_tokens, got %+v", sink.snapshotRecords())
 	}
 }

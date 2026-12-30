@@ -218,8 +218,8 @@ func (e *Engine) agentRunOnce(ar *activeRun, scope EventScope, userPrompt string
 		}
 		if event.Response != nil && len(event.Response.Choices) > 0 {
 			steerEvt := isSteerConsumedEvent(event)
-			if !steerEvt {
-				*streak = 0 // 收到流式响应即重置连续失败计数与退避
+			if !steerEvt && !event.Response.IsPartial {
+				*streak = 0 // 仅收到定稿的非流式分片响应时重置连续失败计数与退避，避免 partial chunk 掩盖 AfterModel 或流中断失败
 				if bo != nil {
 					bo.Reset()
 				}

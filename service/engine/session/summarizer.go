@@ -3,14 +3,12 @@ package session
 import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/models"
-	"context"
 	"embed"
 	"fmt"
 	"regexp"
 	"strings"
 	"sync"
 
-	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	"trpc.group/trpc-go/trpc-agent-go/model/tiktoken"
 	"trpc.group/trpc-go/trpc-agent-go/session/summary"
@@ -24,7 +22,7 @@ var reThink = regexp.MustCompile(`<think>[\s\S]*?<\/think>`)
 var tokenCounterOnce sync.Once
 
 const (
-	// CheckTokenThresholdPercent 自动摘要触发水位，配合跳过当轮对话与 0.75 同步护栏预留单轮爆发余量。
+	// CheckTokenThresholdPercent 自动摘要触发水位，配合 0.75 pre-LLM 同步压缩护栏在长任务中持续滚动压缩。
 	CheckTokenThresholdPercent float64 = 0.70
 	maxSummaryWords            int     = 5000
 )
@@ -78,16 +76,6 @@ func summarizerOptions(sink summarySink, thresholdPercent float64) []summary.Opt
 		summary.WithMaxSummaryWords(maxSummaryWords), // 单位为词（非 token）
 		summary.WithSystemPrompt(mustReadPrompt("prompt/system.md")),
 		summary.WithPrompt(mustReadPrompt("prompt/user.md")),
-		summary.WithSkipRecentContext(func(_ context.Context, events []event.Event) int { // 跳过当轮对话，保留最新语境
-			skip := 0
-			for i := len(events) - 1; i >= 0; i-- {
-				skip++
-				if events[i].Author == "user" {
-					return skip
-				}
-			}
-			return 0
-		}),
 		summary.WithToolResultFormatter(func(msg model.Message) string {
 			content := strings.TrimSpace(msg.Content)
 			runes := []rune(content)

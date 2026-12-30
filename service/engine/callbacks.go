@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/functions"
@@ -105,7 +108,45 @@ func (r *runtimeState) mainModelCallbacksWith(modelConfig config.Model, counter 
 			clampMaxTokens(ctx, args.Request, clamp)
 			return nil, nil
 		},
-	)
+	).RegisterAfterModel(rejectTruncatedEmptyAfterModel)
+}
+
+// rejectTruncatedEmptyAfterModel 拦截因 max_tokens 耗尽（如深度思考占满输出配额）导致的空正文无工具调用响应，
+// 将其转为流式错误而非静默放行给 Goal 重试或当成 turn completed。
+func rejectTruncatedEmptyAfterModel(
+	_ context.Context,
+	args *model.AfterModelArgs,
+) (*model.AfterModelResult, error) {
+	if args == nil || args.Error != nil || args.Response == nil || args.Response.Error != nil {
+		return nil, nil
+	}
+	resp := args.Response
+	if resp.IsPartial || !resp.Done || resp.IsToolCallResponse() || len(resp.Choices) == 0 {
+		return nil, nil
+	}
+	truncated := false
+	for _, ch := range resp.Choices {
+		if strings.TrimSpace(ch.Message.Content) != "" || len(ch.Message.ContentParts) > 0 || len(ch.Message.ToolCalls) > 0 {
+			return nil, nil
+		}
+		if ch.FinishReason != nil {
+			reason := strings.ToLower(strings.TrimSpace(*ch.FinishReason))
+			if reason == "length" || reason == "max_tokens" {
+				truncated = true
+			}
+		}
+	}
+	if !truncated {
+		return nil, nil
+	}
+	if resp.Usage != nil && resp.Usage.CompletionTokens > 0 {
+		return nil, fmt.Errorf(
+			"model output truncated by max_tokens before producing content or tool calls (completion_tokens=%d, prompt_tokens=%d)",
+			resp.Usage.CompletionTokens,
+			resp.Usage.PromptTokens,
+		)
+	}
+	return nil, errors.New("model output truncated by max_tokens before producing content or tool calls")
 }
 
 // workerCallbacksWith 构建 Worker 的全量框架回调：注入基础状态栏、max_tokens 钳制与 ToolGuard（若已配置）。
@@ -127,7 +168,7 @@ func (r *runtimeState) workerCallbacksWith(modelConfig config.Model, counter mod
 				clampMaxTokens(ctx, args.Request, clamp)
 				return nil, nil
 			},
-		)),
+		).RegisterAfterModel(rejectTruncatedEmptyAfterModel)),
 	}
 	if r.toolGuard != nil {
 		opts = append(opts, llmagent.WithToolCallbacks(

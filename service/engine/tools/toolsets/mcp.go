@@ -19,7 +19,7 @@ import (
 // defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在配置中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
 
-// NamedMCP 将宿主 mcp.json 中的稳定服务 ID 与其统一配置绑定传给 ToolPool。
+// NamedMCP 将宿主 gateway/gateway.db 中的稳定服务 ID 与其统一配置绑定传给 ToolPool。
 type NamedMCP struct {
 	ID     string
 	Config config.MCPServer

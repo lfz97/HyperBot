@@ -27,7 +27,7 @@ import (
 func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
-	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	dbPath := layout.NewHome(homeDir).GatewayDB()
 	imDBPath := layout.NewHome(homeDir).IMDB()
 	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
@@ -39,37 +39,25 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := gateway.DefaultGatewayConfig()
-	m := cfg.Models[gateway.DefaultModelPreset]
-	m.APIKey = "sk-test"
-	cfg.Models[gateway.DefaultModelPreset] = m
-	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	mainDir := filepath.Join(homeDir, layout.AgentsFolder, "main")
-	if err := os.MkdirAll(mainDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
-	if err := os.WriteFile(filepath.Join(mainDir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	mainEng := newStubGatewayEngine()
 	var toolsMu sync.Mutex
 	var mainTools []tool.Tool
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    homeDir,
-		WorkDir:    workDir,
-		OutputDir:  outDir,
+		DBPath:    dbPath,
+		HomeDir:   homeDir,
+		WorkDir:   workDir,
+		OutputDir: outDir,
 	})
+	t.Cleanup(func() { _ = store.Close() })
+	m := gateway.DefaultGatewayConfig().Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-test"
+	if _, err := store.SaveModel(gateway.DefaultModelPreset, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateAgent("main", gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	gw := gateway.New(gateway.Options{
 		Store: store,
 		EngineFactory: func(agentID string, opts gateway.EngineOptions) gateway.Engine {
@@ -116,10 +104,10 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 
 	ch := newFakeIMChannel("qq:102000001")
 	imMgr, err := im.NewManager(im.ManagerOptions{
-		Port:       gw,
-		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
-		DBPath:     imDBPath,
-		InboxDir:   filepath.Join(outDir, layout.IMInboxFolder),
+		Port:     gw,
+		Bindings: []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		DBPath:   imDBPath,
+		InboxDir: filepath.Join(outDir, layout.IMInboxFolder),
 	})
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
@@ -364,7 +352,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
-	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	dbPath := layout.NewHome(homeDir).GatewayDB()
 	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
 	schedPath := layout.NewHome(homeDir).SchedulerDB()
@@ -372,23 +360,6 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := gateway.DefaultGatewayConfig()
-	m := cfg.Models[gateway.DefaultModelPreset]
-	m.APIKey = "sk-test"
-	cfg.Models[gateway.DefaultModelPreset] = m
-	cfgBytes, _ := json.MarshalIndent(cfg, "", "  ")
-	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mainDir := filepath.Join(homeDir, layout.AgentsFolder, "main")
-	if err := os.MkdirAll(mainDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	agBytes, _ := json.MarshalIndent(gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "  ")
-	if err := os.WriteFile(filepath.Join(mainDir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -408,11 +379,20 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	}
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    homeDir,
-		WorkDir:    workDir,
-		OutputDir:  outDir,
+		DBPath:    dbPath,
+		HomeDir:   homeDir,
+		WorkDir:   workDir,
+		OutputDir: outDir,
 	})
+	t.Cleanup(func() { _ = store.Close() })
+	m := gateway.DefaultGatewayConfig().Models[gateway.DefaultModelPreset]
+	m.APIKey = "sk-test"
+	if _, err := store.SaveModel(gateway.DefaultModelPreset, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateAgent("main", gateway.AgentConfig{Name: "MainBot", Model: gateway.DefaultModelPreset}, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	gw := gateway.New(gateway.Options{
 		Store: store,
 		EngineFactory: func(string, gateway.EngineOptions) gateway.Engine {

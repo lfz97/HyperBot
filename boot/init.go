@@ -25,7 +25,7 @@ const (
 	initAnthropicDefaultCtxWin  = "200000"
 )
 
-// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent、adapters/http/config.json 与可选 adapters/im/im.db。
+// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway/gateway.db、默认 main Agent、adapters/http/config.json 与可选 adapters/im/im.db。
 func Init(opts EnvOptions) error {
 	return RunInitWithOptions(os.Stdin, os.Stdout, opts)
 }
@@ -53,17 +53,18 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	}
 
 	home := layout.NewHome(homeDir)
-	gatewayConfigPath := home.GatewayConfig()
+	gatewayDBPath := home.GatewayDB()
 	httpConfigPath := home.HTTPConfig()
 	imDBPath := home.IMDB()
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: gatewayConfigPath,
-		HomeDir:    homeDir,
+		DBPath:  gatewayDBPath,
+		HomeDir: homeDir,
 	})
+	defer func() { _ = store.Close() }()
 	res, err := store.LoadOrInit()
 	if err != nil {
-		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", gatewayConfigPath, err)
+		return fmt.Errorf("existing gateway store (%s) or observability config is invalid (fix or remove it before running init): %w", gatewayDBPath, err)
 	}
 
 	httpStore := adapter.NewHTTPConfigStore(httpConfigPath)
@@ -149,8 +150,8 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Setup complete:")
 	fmt.Fprintf(out, "  Home:     %s\n", homeDir)
-	if _, statErr := os.Stat(gatewayConfigPath); statErr == nil {
-		fmt.Fprintf(out, "  Gateway:  %s\n", gatewayConfigPath)
+	if _, statErr := os.Stat(gatewayDBPath); statErr == nil {
+		fmt.Fprintf(out, "  Gateway:  %s (mode 0600)\n", gatewayDBPath)
 	}
 	if cfg != nil && len(cfg.Agents) > 0 {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
@@ -172,6 +173,7 @@ func ensureInitDirectories(homeDir string) error {
 		perm os.FileMode
 	}{
 		{home.Dir(), 0o755},
+		{home.GatewayDir(), 0o700},
 		{home.RunDir(), 0o700},
 		{home.AdaptersDir(), 0o700},
 		{home.CacheDir(), 0o755},

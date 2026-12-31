@@ -63,11 +63,11 @@ HyperBot 内置原生 IM 桥接适配器，无需公网回调域名即可把本�
 | 能力 | 说明 |
 |---|---|
 | **支持平台** | **QQ 官方机器人**（WebSocket）、**Telegram Bot**（HTTP 长轮询，支持 HTTP / SOCKS5 代理）与 **钉钉企业内部机器人**（Stream WebSocket，支持单/群聊） |
-| **灵活路由与共享记忆** | 支持 `im.bindings` 默认绑定与 `im.routes` 细粒度路由（单 Agent 多渠道、单渠道按单/群聊或特定会话分流多 Agent），共用人设、长期记忆、本地文件与 MCP 工具 |
+| **灵活路由与共享记忆** | 统一存储在 `adapters/im/im.db` 路由表中（按 `精确 peer > chat_type > channel 默认` 匹配，支持单 Agent 多渠道与单渠道多 Agent 分流），共用人设、长期记忆、本地文件与 MCP 工具 |
 | **富媒体与主动推送** | 支持入站图片/附件与引用消息；绑定会话自动启用 `send_message` 主动发图发文件，配合计划任务实现结果直推手机 |
-| **安全白名单与快捷指令** | `allow_users` 默认拒绝（fail-closed）并支持**免重启热重载**；私聊支持 `/new`（保留记忆并自动迁移计划任务）、`/goal`、`/stop`、`/reload`、`/help` 且自动同步平台指令面板 |
+| **安全白名单与快捷指令** | `allow_users` 默认拒绝（fail-closed）并支持**免重启推送式热生效**；私聊支持 `/new`（保留记忆并自动迁移计划任务）、`/goal`、`/stop`、`/reload`、`/help` 且自动同步平台指令面板 |
 
-> 在 `HyperBot init` 向导或 TUI 内输入 `/im` 即可完成渠道新增与绑定；完整配置示例见 [IM 渠道与计划任务指南](docs/im-and-scheduler.md)。
+> 在 `HyperBot init` 向导或 TUI 内输入 `/im` 即可完成渠道新增、绑定与统一路由维护（`r` 键）；完整说明见 [IM 渠道与计划任务指南](docs/im-and-scheduler.md)。
 
 ---
 
@@ -120,22 +120,22 @@ cd HyperBot
 | `Enter` / `Shift+Enter` | 发送消息（运行中再发送会自动进入轮中 Steer 队列）/ 换行 |
 | `ESC` / `↑` | 关闭浮层或中断当前轮次；空输入框按 `↑` 撤回排队消息至草稿 |
 | `/` | 打开命令与技能补全浮层（`Enter` 补全，再按 `Enter` 执行） |
-| `/agent [id]` | 切换或新建 Agent（支持多 Agent 后台并发运行） |
-| `/model [preset]` | 切换、编辑或新增模型预设（原地热更新，不断开 MCP） |
-| `/im [channel]` | 可视化管理 QQ / Telegram / 钉钉渠道与当前 Agent 绑定 |
+| `/agent [id]` | 切换、新建或双击 `d` 删除 Agent（保留磁盘文件，支持多 Agent 后台并发运行） |
+| `/model [preset]` | 切换、编辑（`e`）、新增或删除（`d`）模型预设（原地热更新，不断开 MCP） |
+| `/im [channel]` | 可视化管理 QQ / Telegram / 钉钉渠道与统一路由表（`r` 键） |
 | `/goal <objective>` | 为当前会话开启长期目标模式，达成前不提前收尾 |
 | `/resume [all]` | 恢复历史会话（默认按当前工作目录过滤，`Tab` 切换全工作区） |
-| `/reload [all]` | 显式重载磁盘配置、人设、技能与 MCP |
+| `/reload [all]` | 显式重载磁盘数据库配置、人设、技能与 MCP |
 | 点击 `▸` 头部 | 展开或折叠思考块（Thinking）与工具调用详情 |
 
 ---
 
 ## 进阶文档
 
-想深入了解配置文件格式、IM 机器人接入或计划任务玩法？请查看专项文档：
+想深入了解目录结构、SQLite 模块设计、IM 机器人接入或计划任务玩法？请查看专项文档：
 
-- **[配置与部署参考](docs/configuration.md)** — `~/.hyperbot/` 完整目录结构、`gateway.json` / `agent.json` / MCP 字段详解、CLI 与环境变量优先级、Linux/macOS/Windows 系统服务运维、Langfuse 可观测性与 v3 升级说明
-- **[IM 渠道与计划任务](docs/im-and-scheduler.md)** — QQ 官方机器人、Telegram Bot & 钉钉机器人接入、`allow_users` 热重载、自然语言计划任务（Cron / 定点 / 延迟）与可选 0-Token 预检脚本示例
+- **[配置与部署参考](docs/configuration.md)** — `~/.hyperbot/` 纯 6 目录模块化 SQLite 布局、`gateway/gateway.db` / 可选 `gateway/observability.json` / `adapters/http/config.json`、CLI 与环境变量优先级、系统服务运维与升级说明
+- **[IM 渠道与计划任务](docs/im-and-scheduler.md)** — QQ 官方机器人、Telegram Bot & 钉钉机器人接入、`adapters/im/im.db` 统一路由表、`allow_users` 热生效、自然语言计划任务（`adapters/scheduler/scheduler.db`）与可选 0-Token 预检脚本
 
 ---
 

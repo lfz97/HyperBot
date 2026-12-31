@@ -4,72 +4,39 @@
 
 ---
 
-## 一、`adapters.json` 完整配置
+## 一、HTTP 配置与 `adapters/im/im.db`
 
-外部适配器配置统一存放在 `~/.hyperbot/adapters.json`（`0600` 权限）。首次运行 `HyperBot init` 或 `HyperBot serve` 会自动生成 `http` 段；密钥与 Token 均支持字面量或 `${ENV_VAR}` 环境变量引用：
+外部适配器的数据统一归口在 `~/.hyperbot/adapters/`（`0700` 目录，Agent 工具禁止读写）：
+
+1. **`adapters/http/config.json`**（`0600`）：首次运行 `HyperBot init` 或 `HyperBot serve` 自动生成，仅保存 HTTP/SSE 服务监听地址与鉴权 Token（支持 `${ENV_VAR}` 引用）：
 
 ```json
 {
-  "http": {
-    "addr": "127.0.0.1:18789",
-    "token": "auto-generated-64-hex-token"
-  },
-  "im": {
-    "channels": {
-      "qq-main": {
-        "type": "qq",
-        "enabled": true,
-        "app_id": "your-app-id",
-        "app_secret": "${QQBOT_APP_SECRET}",
-        "allow_users": ["YOUR_USER_OPENID"]
-      },
-      "tg-main": {
-        "type": "telegram",
-        "enabled": true,
-        "bot_token": "${TELEGRAM_BOT_TOKEN}",
-        "proxy": "",
-        "allow_users": ["YOUR_TELEGRAM_USER_ID"]
-      },
-      "dt-main": {
-        "type": "dingtalk",
-        "enabled": true,
-        "client_id": "dingxxxx",
-        "client_secret": "${DINGTALK_CLIENT_SECRET}",
-        "robot_code": "dingxxxx",
-        "allow_users": ["YOUR_STAFF_ID"]
-      }
-    },
-    "bindings": {
-      "main": "qq-main"
-    },
-    "routes": [
-      {
-        "channel": "dt-main",
-        "chat_type": "group",
-        "peer_id": "cidxxxx",
-        "agent_id": "ops"
-      }
-    ]
-  }
+  "addr": "127.0.0.1:18789",
+  "token": "auto-generated-64-hex-token"
 }
 ```
 
-> `im.routes` 为可选细粒度入站路由规则，按 `精确 peer > chat_type > channel 默认（bindings）` 匹配，支持单个 Agent 绑定多渠道，以及单个渠道按单聊/群聊或特定群/用户分流至不同 Agent（`chat_type: "group"` 仅允许配置在支持群聊的渠道上，如 `dingtalk`，不支持群聊的渠道会在校验与启动期直接拦截）。渠道专属字段在内存中使用 `Options` map 保存，落盘 JSON 保持扁平键展开并同时兼容读取嵌套 `"options"` 对象。
+2. **`adapters/im/im.db`**（SQLite，`0600`，开启 WAL 与外键约束）：统一保存 IM 渠道、路由表与运行时会话映射：
+   - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`）；
+   - **`routes`**：统一的入站/回邮路由表，按最长前缀优先级 **`精确 peer > chat_type > channel 默认`** 匹配（`chat_type: "group"` 仅允许配置在支持群聊的渠道上，如 `dingtalk`）；
+   - **`sessions`**：自动托管的会话 ID 与回邮上下文（无需人工修改，无手动管理入口）。
 
 ### 在 TUI 中可视化配置 `/im`
 
-无需手写 JSON：在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可打开渠道管理浮层：
-- `Enter`：为当前 Agent 绑定 / 切换 IM 渠道
-- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持切换 `qq` / `telegram` / `dingtalk` 等已注册平台）
-- `d`：删除未被 `bindings` / `routes` 引用的渠道
+在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可可视化管理渠道与统一路由表：
+- `Enter`：为当前 Agent 绑定 / 切换默认 IM 渠道
+- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持 `qq` / `telegram` / `dingtalk`）
+- `d`：删除未被路由引用的渠道
+- `r`：打开统一路由表浮层（查看、新增、编辑或删除 `channel + chat_type + peer_id -> agent_id` 规则）
 - `+ Add channel`：新增命名渠道
-- `× Unbind IM channel`：解绑当前 Agent（不删渠道配置）
+- `× Unbind IM channel`：解绑当前 Agent 的默认路由（不删渠道配置）
 
-### 鉴权白名单与热重载
+### 鉴权白名单与推送式热生效
 
 - `allow_users` 默认 **fail-closed（拒绝所有未知用户）**；
 - 留空时给机器人发任意消息，机器人会直接回复你的用户 ID（QQ 为 `user_openid`，Telegram 为 `user_id`，钉钉为 `staff_id`）；
-- 将 ID 填入 `allow_users` 保存后，**下一条消息自动热生效**，无需重启 `HyperBot serve`；
+- 通过 `/im` 编辑保存 `allow_users` 后，存储层会**主动推送更新至运行中的 IM 管理器**，下一条消息立即热生效，无需重启 `HyperBot serve`；
 - 如需放行所有人，可显式配置 `["*"]`。
 
 ### 渠道能力与内置指令
@@ -95,7 +62,7 @@
 
 ## 二、计划任务（Scheduled Tasks）
 
-HyperBot 内置独立平权适配器 `service/adapter/scheduler`，由常驻 Daemon 每 5 秒驱动一次单线程调度循环，任务状态原子持久化于 `~/.hyperbot/state/schedules.json`（`0600`）。
+HyperBot 内置独立平权适配器 `service/adapter/scheduler`，由常驻 Daemon 每 5 秒驱动一次单线程调度循环，任务状态持久化于 `~/.hyperbot/adapters/scheduler/scheduler.db`（SQLite，`0600`）。
 
 ### 两种执行模式
 
@@ -116,7 +83,7 @@ HyperBot 内置独立平权适配器 `service/adapter/scheduler`，由常驻 Dae
 
 ### 直接用自然语言管理计划任务
 
-不需要手动编辑 `schedules.json`，直接对主 Agent 说即可（主 Agent 内置 `schedule_upsert` / `schedule_list` / `schedule_delete` 工具，自动绑定当前会话上下文）：
+不需要手动编辑 `scheduler.db`，直接对主 Agent 说即可（主 Agent 内置 `schedule_upsert` / `schedule_list` / `schedule_delete` 工具，自动绑定当前会话上下文）：
 
 - **周期性自然语言任务**：
   > “每个工作日早上 9 点帮我整理过去 24 小时的 git log 和待办清单。”

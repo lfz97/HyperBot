@@ -173,6 +173,13 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		_, stillValid := cfg.Agents[id]
 		return !stillValid || evictAll || evict[id]
 	})
+	if len(deletedSeen) > 0 {
+		for key := range g.rooms {
+			if deletedSeen[key.AgentID] {
+				delete(g.rooms, key)
+			}
+		}
+	}
 
 	var syncedIDs []string
 	for id := range cfg.Agents {
@@ -208,7 +215,7 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 	return nil
 }
 
-// Reload 显式重读磁盘上的 gateway.json 与 agents/ 目录：
+// Reload 显式重读 gateway/gateway.db 与可选 observability.json：
 // agentID 为空时重载全局配置并重建全部 Agent（任意 Agent 运行中则拒绝）；
 // agentID 非空时仅重载该目标 Agent（目标运行中或涉及被删运行中 Agent 时拒绝，其余在跑 Agent 保持不变）。
 func (g *Gateway) Reload(agentID string) error {
@@ -247,7 +254,7 @@ func (g *Gateway) Reload(agentID string) error {
 		}
 	}
 
-	st, err := g.store.readDiskForReload(accept)
+	nextCfg, err := g.store.readDBForReload(accept)
 	if err != nil {
 		logx.Gateway().Warnf("reload failed: target=%q err=%v", agentID, err)
 		if errors.Is(err, errReloadAgentNotFound) {
@@ -266,8 +273,8 @@ func (g *Gateway) Reload(agentID string) error {
 		return err
 	}
 
-	_, inNew := st.cfg.Agents[agentID]
-	if err := g.evictAgentsLocked(st.cfg, evictIDs, evictAll); err != nil {
+	_, inNew := nextCfg.Agents[agentID]
+	if err := g.evictAgentsLocked(nextCfg, evictIDs, evictAll); err != nil {
 		logx.Gateway().Warnf("reload evict failed: target=%q err=%v", agentID, err)
 		var busyErr *agentsBusyError
 		if errors.As(err, &busyErr) {
@@ -281,12 +288,10 @@ func (g *Gateway) Reload(agentID string) error {
 		return err
 	}
 
-	cfg := g.store.commitLoaded(st)
-	logx.Gateway().Infof("reload succeeded: target=%q agents=%v warnings=%d", agentID, sortedAgentIDs(cfg.Agents), len(st.warnings))
+	cfg := g.store.commitCatalog(nextCfg)
+	logx.Gateway().Infof("reload succeeded: target=%q agents=%v", agentID, sortedAgentIDs(cfg.Agents))
 
-	if len(st.warnings) > 0 {
-		g.setGlobalNotice(agentIgnoredNotice(st.warnings))
-	} else if agentID != "" && inNew {
+	if agentID != "" && inNew {
 		g.setGlobalNotice(engine.Notice{
 			Kind:   engine.NoticeSuccess,
 			Code:   api.NoticeCodeAgentReloaded,

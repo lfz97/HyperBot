@@ -1,15 +1,19 @@
 package gateway
 
 import (
-	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"HyperBot/service/engine/config"
 	"HyperBot/service/layout"
+
+	"gorm.io/gorm"
 )
 
 func TestDefaultGatewayConfigValidates(t *testing.T) {
@@ -27,107 +31,37 @@ func TestDefaultGatewayConfigValidates(t *testing.T) {
 	}
 }
 
-func TestLoadGatewayConfigMultiAgentAndValidation(t *testing.T) {
+func TestLoadObservabilityConfig(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, layout.GatewayConfigFile)
-	raw := `{
-  "observability": {"service": "langfuse", "enabled": true, "host": "lf:4317"},
-  "models": {
-    "default": {
-      "model": "  deepseek-reasoner ",
-      "baseurl": "https://api.deepseek.com",
-      "apikey": "sk-ds",
-      "apitype": " OpenAI ",
-      "contextwindow": 1000000,
-      "max_view_images": 0
-    },
-    "claude": {
-      "model": "claude-sonnet-4-6",
-      "baseurl": "https://api.anthropic.com",
-      "apikey": "sk-ant",
-      "apitype": "anthropic",
-      "auth_header": "  Authorization ",
-      "contextwindow": 200000,
-      "vision": true
-    }
-  }
-}`
-	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
+	path := layout.NewHome(dir).ObservabilityConfig()
+
+	// Missing file returns disabled default without creating a file.
+	obs, err := LoadObservabilityConfig(path)
+	if err != nil || obs.Enabled || obs.Service != "langfuse" {
+		t.Fatalf("LoadObservabilityConfig(missing) = (%+v, %v)", obs, err)
 	}
-	if err := writeMCPFileAtomic(dir, map[string]config.MCPServer{
-		"srv": {Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:8080/mcp"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
-		Name:  "HyperBot",
-		Model: "default",
-		MCPs:  []string{"srv"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{
-		Name:  "OpsBot",
-		Model: "claude",
-	}); err != nil {
-		t.Fatal(err)
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("missing observability.json must not be created, stat err=%v", statErr)
 	}
 
-	cfg, _, err := loadDiskConfig(path)
-	if err != nil {
-		t.Fatalf("loadDiskConfig: %v", err)
+	// Valid file trims fields.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if got := cfg.Models["default"]; got.Model != "deepseek-reasoner" || got.APIType != config.APITypeOpenAI || got.MaxViewImagesLimit() != 0 {
-		t.Fatalf("normalized default model = %+v", got)
+	if err := os.WriteFile(path, []byte(`{"service":" langfuse ","host":" lf:4317 ","public":" pk ","secret":" sk ","insecure":true,"enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if got := cfg.Models["claude"]; got.AuthHeader != "Authorization" || !got.Vision || got.MaxTokens != config.DefaultMaxTokens {
-		t.Fatalf("normalized claude model = %+v", got)
-	}
-	if len(cfg.Agents) != 2 {
-		t.Fatalf("agents = %d, want 2", len(cfg.Agents))
+	obs, err = LoadObservabilityConfig(path)
+	if err != nil || !obs.Enabled || !obs.Insecure || obs.Service != "langfuse" || obs.Host != "lf:4317" || obs.Public != "pk" || obs.Secret != "sk" {
+		t.Fatalf("LoadObservabilityConfig(valid) = (%+v, %v)", obs, err)
 	}
 
-	cases := []struct {
-		name string
-		edit func(*GatewayConfig)
-	}{
-		{"unknown model preset", func(c *GatewayConfig) {
-			ag := c.Agents["ops"]
-			ag.Model = "missing-model"
-			c.Agents["ops"] = ag
-		}},
-		{"invalid apitype", func(c *GatewayConfig) {
-			m := c.Models["default"]
-			m.APIType = "grpc"
-			c.Models["default"] = m
-		}},
-		{"negative contextwindow", func(c *GatewayConfig) {
-			m := c.Models["default"]
-			m.ContextWindow = -1
-			c.Models["default"] = m
-		}},
-		{"negative maxtokens", func(c *GatewayConfig) {
-			m := c.Models["default"]
-			m.MaxTokens = -5
-			c.Models["default"] = m
-		}},
-		{"negative max_view_images", func(c *GatewayConfig) {
-			neg := -1
-			m := c.Models["default"]
-			m.MaxViewImages = &neg
-			c.Models["default"] = m
-		}},
+	// Corrupt JSON fails loud.
+	if err := os.WriteFile(path, []byte(`{broken`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			bad := cfg.Clone()
-			tc.edit(bad)
-			bad.Normalize()
-			if err := bad.Validate(); err == nil {
-				t.Fatalf("expected validation error for %s", tc.name)
-			}
-		})
+	if _, err := LoadObservabilityConfig(path); err == nil {
+		t.Fatal("LoadObservabilityConfig(corrupt) must fail")
 	}
 }
 
@@ -151,16 +85,14 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 		ContextWindow: 200000,
 		Vision:        true,
 	}
-	gwCfg.Agents["ops"] = AgentConfig{
-		Model: "claude",
-	}
+	gwCfg.Agents["ops"] = AgentConfig{Model: "claude"}
 	gwCfg.Normalize()
 
 	opts := StoreOptions{
-		ConfigPath: filepath.Join(cfgDir, layout.GatewayConfigFile),
-		HomeDir:    cfgDir,
-		WorkDir:    "/default/ws",
-		OutputDir:  filepath.Join(dir, "output"),
+		DBPath:    layout.NewHome(cfgDir).GatewayDB(),
+		HomeDir:   cfgDir,
+		WorkDir:   "/default/ws",
+		OutputDir: filepath.Join(dir, "output"),
 	}
 
 	if _, err := gwCfg.ResolveAgentConfig("", opts); err == nil {
@@ -174,13 +106,10 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAgentConfig(main): %v", err)
 	}
-	if mainCfg.WorkDir != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, layout.AgentsFolder, "main") ||
-		mainCfg.AgentID != "main" {
+	if mainCfg.WorkDir != "/default/ws" || mainCfg.DataDir != filepath.Join(cfgDir, layout.AgentsFolder, "main") || mainCfg.AgentID != "main" {
 		t.Fatalf("unexpected main resolved config: %+v", mainCfg)
 	}
-	wantMainSkills := []string{
-		filepath.Join(cfgDir, layout.AgentsFolder, "main", layout.SkillsFolder),
-	}
+	wantMainSkills := []string{filepath.Join(cfgDir, layout.AgentsFolder, "main", layout.SkillsFolder)}
 	if !reflect.DeepEqual(mainCfg.SkillDirs, wantMainSkills) {
 		t.Fatalf("main SkillDirs = %v, want private-only %v", mainCfg.SkillDirs, wantMainSkills)
 	}
@@ -198,33 +127,29 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
+func TestConfigStoreSQLiteCRUDZeroValuesFKAndDeletes(t *testing.T) {
 	dir := t.TempDir()
-	cfgDir := layout.DefaultHome(dir).Dir()
-	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
+	homeDir := layout.DefaultHome(dir).Dir()
+	home := layout.NewHome(homeDir)
 	store := NewConfigStore(StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    cfgDir,
-		WorkDir:    filepath.Join(dir, "ws"),
-		OutputDir:  filepath.Join(dir, "out"),
+		DBPath:    home.GatewayDB(),
+		HomeDir:   homeDir,
+		WorkDir:   filepath.Join(dir, "ws"),
+		OutputDir: home.CacheDir(),
 	})
+	t.Cleanup(func() { _ = store.Close() })
 
-	if res, err := store.LoadOrInit(); err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
-		t.Fatalf("LoadOrInit(missing) = (%+v, %v), want empty ready cfg", res, err)
+	// 1. Empty DB starts cleanly with no valid models and no agents.
+	res, err := store.LoadOrInit()
+	if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 || len(res.Config.Agents) != 0 {
+		t.Fatalf("LoadOrInit(empty) = (%+v, %v)", res, err)
 	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("LoadOrInit(missing) must not touch disk, stat err = %v", err)
-	}
-
-	// 校验失败不写盘
+	// Failed save does not leave dirty state.
 	if _, err := store.saveModelPreset(DefaultModelPreset, map[string]string{"model": ""}, presetSaveUpsert); err == nil {
 		t.Fatal("invalid saveModelPreset must fail")
 	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("failed saveModelPreset must not create file, stat err = %v", err)
-	}
 
-	// 首次保存新建 gateway.json 并自动创建默认 agents/main/agent.json，且 gateway.json 不落 agents 与 user 段
+	// 2. First valid save creates default main agent and preserves zero-value updates on edit.
 	firstVals := map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.example.com",
@@ -239,56 +164,37 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveModelPreset(create): %v", err)
 	}
-	if _, err := os.Stat(layout.NewHome(cfgDir).Agent(testAgentID).Config()); err != nil {
-		t.Fatalf("agents/main/agent.json must be auto-created by first valid saveModelPreset, stat err=%v", err)
-	}
 	if mainAg, ok := saved.Agents[testAgentID]; !ok || mainAg.Model != DefaultModelPreset || mainAg.Name != DefaultAgentName {
-		t.Fatalf("auto-created main agent = (%+v, %v), want name=%q model=%q", mainAg, ok, DefaultAgentName, DefaultModelPreset)
+		t.Fatalf("auto-created main agent = (%+v, %v)", mainAg, ok)
 	}
-	rawSaved, _ := os.ReadFile(cfgPath)
-	if strings.Contains(string(rawSaved), `"agents"`) || strings.Contains(string(rawSaved), `"user"`) {
-		t.Fatalf("gateway.json must not serialize agents or user block: %s", rawSaved)
-	}
-
-	// 在磁盘上补充第二组 agent 包、observability 与 main 的 MCP，随后验证局部覆写保留全部其余段
-	saved.Observability = config.Observability{Service: "langfuse", Host: "lf:4317", Enabled: true}
-	saved.Models["secondary"] = config.Model{Model: "gpt-4o", BaseURL: "https://oai", APIKey: "sk-2", APIType: config.APITypeOpenAI, ContextWindow: 128000}
-	raw, err := json.MarshalIndent(saved, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeMCPFileAtomic(cfgDir, map[string]config.MCPServer{
-		"docs": {Enabled: true, Type: config.MCPTypeSSE, Endpoint: "http://127.0.0.1:8080/sse"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(cfgDir, "main", AgentConfig{
-		Name:  "HyperBot",
-		Model: DefaultModelPreset,
-		MCPs:  []string{"docs"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(cfgDir, "ops", AgentConfig{
-		Name:  "OpsBot",
-		Model: "secondary",
-	}); err != nil {
-		t.Fatal(err)
+	if info, err := os.Stat(home.GatewayDB()); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("gateway.db perm = %v (err=%v), want 0600", info, err)
 	}
 
+	// Save model with MaxViewImages = 0 explicitly and verify reload keeps &0.
+	zeroImg := 0
+	if _, err := store.SaveModel("zero-img", config.Model{
+		Model:         "gpt-4o",
+		BaseURL:       "https://api.openai.com/v1",
+		APIKey:        "sk-2",
+		APIType:       config.APITypeOpenAI,
+		Stream:        false,
+		ContextWindow: 128000,
+		Vision:        true,
+		MaxViewImages: &zeroImg,
+	}); err != nil {
+		t.Fatalf("SaveModel(zero-img): %v", err)
+	}
 	reloaded, err := store.Reload()
-	if err != nil || reloaded == nil || len(reloaded.Agents) != 2 {
-		t.Fatalf("Reload = (%v, %v)", reloaded, err)
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
 	}
-	if _, err := store.Reload(); err != nil {
-		t.Fatalf("second Reload failed: %v", err)
+	if zm := reloaded.Models["zero-img"]; zm.MaxViewImages == nil || *zm.MaxViewImages != 0 || zm.Stream {
+		t.Fatalf("zero values not preserved across Reload: %+v", zm)
 	}
 
-	// 局部更新 default 预设，不得破坏 auth_header/maxtokens/mcp/observability/ops
-	updatedVals := map[string]string{
+	// Toggle Vision true -> false and clear reasoning_effort while preserving auth_header.
+	afterPatch, err := store.saveModelPreset(DefaultModelPreset, map[string]string{
 		"model":            "deepseek-chat",
 		"baseurl":          "https://api.deepseek.com",
 		"apikey":           "sk-new",
@@ -296,32 +202,140 @@ func TestConfigStoreSaveModelFieldsAndReload(t *testing.T) {
 		"contextwindow":    "64000",
 		"reasoning_effort": "",
 		"vision":           "false",
-	}
-	afterPatch, err := store.saveModelPreset(DefaultModelPreset, updatedVals, presetSaveUpdate)
+	}, presetSaveUpdate)
 	if err != nil {
 		t.Fatalf("saveModelPreset(patch): %v", err)
 	}
-	if !afterPatch.Observability.Enabled || len(afterPatch.Agents) != 2 ||
-		afterPatch.Models["default"].AuthHeader != "Authorization" ||
-		len(afterPatch.Agents["main"].MCPs) != 1 || len(afterPatch.MCPs) != 1 {
-		t.Fatalf("saveModelPreset clobbered preserved sections: %+v", afterPatch)
+	if dm := afterPatch.Models[DefaultModelPreset]; dm.Vision || dm.ReasoningEffort != "" || dm.AuthHeader != "Authorization" {
+		t.Fatalf("patch failed zero-value or preserve semantics: %+v", dm)
 	}
 
-	// 写入非法 JSON 时 Reload 报错但保留原快照
-	if err := os.WriteFile(cfgPath, []byte(`{"models":`), 0o600); err != nil {
+	// 3. MCP CRUD + zero-value updates (Enabled true -> false, Timeout 120 -> 0, Description -> "").
+	if _, err := store.UpsertMCPServer("docs", func(*config.MCPServer, bool) (config.MCPServer, error) {
+		return config.MCPServer{
+			Enabled:     true,
+			Type:        config.MCPTypeSSE,
+			Endpoint:    "http://127.0.0.1:8080/sse",
+			Description: "docs server",
+			Timeout:     120,
+			Headers:     map[string]string{"Authorization": "Bearer secret"},
+			Args:        []string{"--flag"},
+		}, nil
+	}); err != nil {
+		t.Fatalf("UpsertMCPServer(create): %v", err)
+	}
+	if _, err := store.UpsertMCPServer("docs", func(existing *config.MCPServer, exists bool) (config.MCPServer, error) {
+		if !exists || existing == nil {
+			t.Fatal("expected docs to exist")
+		}
+		cp := existing.Clone()
+		cp.Enabled = false
+		cp.Timeout = 0
+		cp.Description = ""
+		return cp, nil
+	}); err != nil {
+		t.Fatalf("UpsertMCPServer(zero update): %v", err)
+	}
+	if got := store.Snapshot().MCPs["docs"]; got.Enabled || got.Timeout != 0 || got.Description != "" || got.Headers["Authorization"] != "Bearer secret" {
+		t.Fatalf("MCP zero-value update failed: %+v", got)
+	}
+
+	// Attach docs to main and add secondary agent ops referencing zero-img.
+	if _, err := store.PatchAgent("main", func(a *AgentConfig) error {
+		a.MCPs = []string{"docs"}
+		return nil
+	}); err != nil {
+		t.Fatalf("PatchAgent(main): %v", err)
+	}
+	if _, err := store.CreateAgent("ops", AgentConfig{Name: "Ops", Model: "zero-img", MCPs: []string{"docs"}}, "ops soul", "", ""); err != nil {
+		t.Fatalf("CreateAgent(ops): %v", err)
+	}
+	if _, err := store.RemoveMCPServer("docs"); err == nil {
+		t.Fatal("RemoveMCPServer must refuse while referenced by agents")
+	}
+
+	// 4. Verify FK DDL, zero empty-PK rows, and raw SQLite FK enforcement.
+	store.mu.Lock()
+	db := store.db
+	store.mu.Unlock()
+	var ddl string
+	if err := db.Raw(`SELECT sql FROM sqlite_master WHERE type='table' AND name='agent_mcps'`).Scan(&ddl).Error; err != nil {
+		t.Fatalf("inspect agent_mcps DDL: %v", err)
+	}
+	if !strings.Contains(ddl, "REFERENCES `agents`") && !strings.Contains(ddl, "REFERENCES agents") {
+		t.Fatalf("agent_mcps DDL missing agents FK: %s", ddl)
+	}
+	if !strings.Contains(ddl, "REFERENCES `mcp_servers`") && !strings.Contains(ddl, "REFERENCES mcp_servers") {
+		t.Fatalf("agent_mcps DDL missing mcp_servers FK: %s", ddl)
+	}
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM models WHERE preset = ''`,
+		`SELECT COUNT(*) FROM mcp_servers WHERE id = ''`,
+		`SELECT COUNT(*) FROM agents WHERE id = ''`,
+	} {
+		var cnt int64
+		if err := db.Raw(q).Scan(&cnt).Error; err != nil || cnt != 0 {
+			t.Fatalf("%s = (%d, %v), want 0", q, cnt, err)
+		}
+	}
+	// Orphan agent insert must violate FK.
+	if err := db.Omit("ModelRef").Create(&gatewayAgentRow{
+		ID:          "orphan",
+		Name:        "Orphan",
+		ModelPreset: "no-such-model",
+		UpdatedAt:   time.Now().UTC(),
+	}).Error; err == nil || (!errors.Is(err, gorm.ErrForeignKeyViolated) && !strings.Contains(err.Error(), "FOREIGN KEY")) {
+		t.Fatalf("orphan agent insert err = %v, want FK violation", err)
+	}
+	// Raw delete of referenced model must violate FK.
+	if err := db.Where("preset = ?", DefaultModelPreset).Delete(&gatewayModelRow{}).Error; err == nil || (!errors.Is(err, gorm.ErrForeignKeyViolated) && !strings.Contains(err.Error(), "FOREIGN KEY")) {
+		t.Fatalf("raw delete of referenced model err = %v, want FK violation", err)
+	}
+	// Raw delete of referenced MCP must violate FK.
+	if err := db.Where("id = ?", "docs").Delete(&gatewayMCPRow{}).Error; err == nil || (!errors.Is(err, gorm.ErrForeignKeyViolated) && !strings.Contains(err.Error(), "FOREIGN KEY")) {
+		t.Fatalf("raw delete of referenced mcp err = %v, want FK violation", err)
+	}
+
+	// 5. DeleteModelPreset refuses while referenced, succeeds once detached.
+	if _, err := store.DeleteModelPreset("zero-img"); err == nil {
+		t.Fatal("DeleteModelPreset must refuse while referenced by ops")
+	}
+
+	// DeleteAgent removes ops from DB (cascading agent_mcps) and preserves agents/ops/ directory on disk.
+	if _, err := store.DeleteAgent("ops"); err != nil {
+		t.Fatalf("DeleteAgent(ops): %v", err)
+	}
+	var opsLinks int64
+	if err := db.Model(&gatewayAgentMCPRow{}).Where("agent_id = ?", "ops").Count(&opsLinks).Error; err != nil || opsLinks != 0 {
+		t.Fatalf("agent_mcps for deleted ops = (%d, %v), want 0 (cascade)", opsLinks, err)
+	}
+	if _, err := os.Stat(home.Agent("ops").Soul()); err != nil {
+		t.Fatalf("DeleteAgent must preserve agents/ops/SOUL.md: %v", err)
+	}
+	// Last agent guard.
+	if _, err := store.DeleteAgent("main"); err == nil {
+		t.Fatal("DeleteAgent must refuse deleting the last remaining agent")
+	}
+	// Now zero-img is unreferenced and can be deleted.
+	if _, err := store.DeleteModelPreset("zero-img"); err != nil {
+		t.Fatalf("DeleteModelPreset(zero-img): %v", err)
+	}
+	if _, ok := store.Snapshot().Models["zero-img"]; ok {
+		t.Fatal("deleted model preset still present in snapshot")
+	}
+	// Detach docs from main and delete docs.
+	if _, err := store.PatchAgent("main", func(a *AgentConfig) error {
+		a.MCPs = nil
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	badReload, badErr := store.Reload()
-	if badErr == nil || badReload != nil {
-		t.Fatalf("invalid Reload = (%v, %v), want error", badReload, badErr)
-	}
-	if snap := store.Snapshot(); snap == nil || snap.Models["default"].Model != "deepseek-chat" {
-		t.Fatalf("invalid reload must keep previous valid snapshot, got %+v", snap)
+	if _, err := store.RemoveMCPServer("docs"); err != nil {
+		t.Fatalf("RemoveMCPServer(docs): %v", err)
 	}
 }
 
 func TestCoreModelConfigValidation(t *testing.T) {
-	// DefaultGatewayConfig 使用占位 apikey：结构 Validate 可过，但 CoreModel 尚未配好
 	cfg := DefaultGatewayConfig()
 	if HasValidCoreModelConfig(cfg) {
 		t.Fatal("placeholder apikey must not satisfy HasValidCoreModelConfig")
@@ -342,8 +356,6 @@ func TestCoreModelConfigValidation(t *testing.T) {
 	if HasValidCoreModelConfig(partial) {
 		t.Fatal("missing apikey must fail HasValidCoreModelConfig")
 	}
-
-	// 补齐有效 apikey 后但没有 Agent：核心模型检验与 Validate 均放行（由客户端引导创建 Agent）
 	m := partial.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	partial.Models[DefaultModelPreset] = m
@@ -361,23 +373,14 @@ func TestAgentMCPValidation(t *testing.T) {
 	m.APIKey = "sk-real"
 	cfg.Models[DefaultModelPreset] = m
 	cfg.MCPs = map[string]config.MCPServer{
-		"docs": {
-			Enabled:  true,
-			Type:     config.MCPTypeStreamableHTTP,
-			Endpoint: "http://127.0.0.1/mcp",
-		},
-		"fetch": {
-			Enabled: true,
-			Type:    config.MCPTypeStdin,
-			Command: "uvx",
-			Args:    []string{"mcp-server-fetch"},
-		},
+		"docs":  {Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1/mcp"},
+		"fetch": {Enabled: true, Type: config.MCPTypeStdin, Command: "uvx", Args: []string{"mcp-server-fetch"}},
 	}
 	ag := cfg.Agents[testAgentID]
 	ag.MCPs = []string{" docs ", "fetch", "docs", ""}
 	cfg.Agents[testAgentID] = ag
 	cfg.Normalize()
-	if got := cfg.Agents[testAgentID].MCPs; len(got) != 2 || got[0] != "docs" || got[1] != "fetch" {
+	if got := cfg.Agents[testAgentID].MCPs; !slices.Equal(got, []string{"docs", "fetch"}) {
 		t.Fatalf("NormalizeAgentConfig must trim, drop empties, and deduplicate mcps, got %v", got)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -390,7 +393,6 @@ func TestAgentMCPValidation(t *testing.T) {
 		t.Fatalf("ResolveAgentMCPs = %+v, want [docs fetch]", resolved)
 	}
 
-	// mcp.json 校验：非法 ID、缺 endpoint/command、非法 type、负 timeout、Agent 引用未知 ID 均须报错
 	for _, tc := range []struct {
 		name string
 		edit func(*GatewayConfig)
@@ -434,44 +436,27 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 	newStore := func(t *testing.T) (*ConfigStore, string, string) {
 		t.Helper()
 		dir := t.TempDir()
-		homeDir := layout.DefaultHome(dir).Dir()
-		cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
-		return NewConfigStore(StoreOptions{
-			ConfigPath: cfgPath,
-			HomeDir:    homeDir,
-			WorkDir:    filepath.Join(dir, "ws"),
-			OutputDir:  filepath.Join(dir, "out"),
-		}), homeDir, cfgPath
+		home := layout.DefaultHome(dir)
+		store := NewConfigStore(StoreOptions{
+			DBPath:    home.GatewayDB(),
+			HomeDir:   home.Dir(),
+			WorkDir:   filepath.Join(dir, "ws"),
+			OutputDir: home.CacheDir(),
+		})
+		t.Cleanup(func() { _ = store.Close() })
+		return store, home.Dir(), home.GatewayDB()
 	}
 
-	// 1. 缺失 gateway.json：NeedsConfig=true 且不触盘建文件
-	t.Run("missing_file", func(t *testing.T) {
-		store, _, cfgPath := newStore(t)
-		res, err := store.LoadOrInit()
-		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 {
-			t.Fatalf("LoadOrInit(missing) = (%+v, %v)", res, err)
-		}
-		if _, statErr := os.Stat(cfgPath); !os.IsNotExist(statErr) {
-			t.Fatalf("missing gateway.json must not be created, stat err=%v", statErr)
-		}
-	})
-
-	// 2. 部分填写（如占位 apikey）：HasValidModels=false，不自动生成 main，且 ModelPresetFields 可预填已有字段（apikey 置空）
 	t.Run("partial_model_prefill", func(t *testing.T) {
-		store, homeDir, cfgPath := newStore(t)
-		partial := DefaultGatewayConfig()
-		m := partial.Models[DefaultModelPreset]
-		m.Model = "my-partial-model"
-		m.BaseURL = "https://partial.example/v1"
-		partial.Models[DefaultModelPreset] = m
-		raw, _ := json.MarshalIndent(partial, "", "  ")
-		if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		store, _, _ := newStore(t)
+		if _, err := store.SaveModel(DefaultModelPreset, config.Model{
+			Model:   "my-partial-model",
+			BaseURL: "https://partial.example/v1",
+			APIKey:  PlaceholderAPIKey,
+			APIType: config.APITypeOpenAI,
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
 		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Agents) != 0 {
 			t.Fatalf("LoadOrInit(partial) = (%+v, %v)", res, err)
@@ -482,21 +467,13 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		}
 	})
 
-	// 3. 模型完整但无任何 agent.json：自动创建默认 agents/main/agent.json 指向有效预设
 	t.Run("valid_without_agents_creates_default_main", func(t *testing.T) {
-		store, homeDir, cfgPath := newStore(t)
-		cfg := DefaultGatewayConfig()
-		m := cfg.Models[DefaultModelPreset]
+		store, homeDir, _ := newStore(t)
+		m := DefaultGatewayConfig().Models[DefaultModelPreset]
 		m.APIKey = "sk-boot"
-		cfg.Models[DefaultModelPreset] = m
-		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		if _, err := store.SaveModel(DefaultModelPreset, m); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
 		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
 			t.Fatalf("LoadOrInit(empty-agents) = (%+v, %v)", res, err)
@@ -505,36 +482,21 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if !ok || mainAg.Name != DefaultAgentName || mainAg.Model != DefaultModelPreset {
 			t.Fatalf("expected auto-created main agent, got %+v", res.Config.Agents)
 		}
-		if _, err := os.Stat(layout.NewHome(homeDir).Agent(DefaultAgentID).Config()); err != nil {
-			t.Fatalf("agents/main/agent.json must be auto-created on disk, stat err=%v", err)
+		if info, err := os.Stat(layout.NewHome(homeDir).Agent(DefaultAgentID).Dir()); err != nil || !info.IsDir() {
+			t.Fatalf("agents/main dir must be created, err=%v", err)
 		}
 	})
 
-	// 4. 已有合法 agent 且含损坏兄弟目录：返回合法 Agent 与被忽略目录告警，不额外生成 main
-	t.Run("valid_with_existing_agents_and_warning", func(t *testing.T) {
-		store, homeDir, cfgPath := newStore(t)
-		cfg := DefaultGatewayConfig()
-		m := cfg.Models[DefaultModelPreset]
+	t.Run("valid_with_existing_agent_skips_auto_main", func(t *testing.T) {
+		store, _, _ := newStore(t)
+		m := DefaultGatewayConfig().Models[DefaultModelPreset]
 		m.APIKey = "sk-boot"
-		cfg.Models[DefaultModelPreset] = m
-		raw, _ := json.MarshalIndent(cfg, "", "  ")
-		if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		if _, err := store.SaveModel(DefaultModelPreset, m); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		if _, err := store.CreateAgent("ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeAgentManifestAtomic(homeDir, "ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}); err != nil {
-			t.Fatal(err)
-		}
-		badDir := layout.NewHome(homeDir).Agent("badjson").Dir()
-		if err := os.MkdirAll(badDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(badDir, layout.AgentConfigFile), []byte("{broken"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
 		res, err := store.LoadOrInit()
 		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
 			t.Fatalf("LoadOrInit(existing) = (%+v, %v)", res, err)
@@ -542,8 +504,18 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if _, ok := res.Config.Agents["ops"]; !ok || len(res.Config.Agents) != 1 {
 			t.Fatalf("expected only ops agent (no auto main), got %+v", res.Config.Agents)
 		}
-		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "badjson") {
-			t.Fatalf("Warnings = %v, want badjson warning", res.Warnings)
+	})
+
+	t.Run("corrupt_db_refused", func(t *testing.T) {
+		store, _, dbPath := newStore(t)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath, []byte("not-a-sqlite-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.LoadOrInit(); err == nil {
+			t.Fatal("LoadOrInit must refuse corrupt gateway.db")
 		}
 	})
 }

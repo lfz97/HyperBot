@@ -100,16 +100,14 @@ func TestGatewayInitEmptyConfigAndFirstModelSaveAutoMain(t *testing.T) {
 		t.Fatalf("unconfigured Submit notice = %+v, want %q", n, api.NoticeCodeNoModelConfigured)
 	}
 
-	// 1. SaveModelPreset 校验失败：返回错误供界面重试，不写盘。
+	// 1. SaveModelPreset 校验失败：返回错误供界面重试，不写入模型。
 	if err := gw.SaveModelPreset("", DefaultModelPreset, map[string]string{"model": ""}, true); err == nil {
 		t.Fatal("expected save model error")
 	}
-	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
-		t.Fatalf("failed SaveModelPreset must not touch disk, stat err = %v", err)
+	if bs := gw.Bootstrap(); bs.HasModels || len(bs.Agents) != 0 {
+		t.Fatalf("Bootstrap after failed save = %+v, want HasModels=false Agents=[]", bs)
 	}
-	if bs := gw.Bootstrap(); bs.HasModels {
-		t.Fatalf("HasModels after failed save = true, want false")
-	}
+	_ = cfgPath
 
 	// 2. 占位 APIKey：校验拒绝且不写盘。
 	placeholderVals := map[string]string{
@@ -484,17 +482,20 @@ func TestBootstrapReportsAgentRunningState(t *testing.T) {
 }
 
 func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
-	// 1. 磁盘已有 gateway.json 但缺少 apikey：Ready=true, HasModels=false，ModelPresetFields 预填已有字段（apikey 留空）
+	// 1. gateway.db 已有模型但缺少 apikey：Ready=true, HasModels=false，ModelPresetFields 预填已有字段（apikey 留空）
 	dir1 := t.TempDir()
-	cfgPath1 := filepath.Join(dir1, layout.HomeFolder, layout.GatewayConfigFile)
-	if err := os.MkdirAll(filepath.Dir(cfgPath1), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath1, []byte(`{"models":{"default":{"model":"gpt-4o","baseurl":"https://api.openai.com/v1","apitype":"openai"}}}`), 0o600); err != nil {
+	home1 := layout.DefaultHome(dir1)
+	store1 := NewConfigStore(StoreOptions{DBPath: home1.GatewayDB(), HomeDir: home1.Dir(), WorkDir: dir1})
+	t.Cleanup(func() { _ = store1.Close() })
+	if _, err := store1.SaveModel(DefaultModelPreset, config.Model{
+		Model:   "gpt-4o",
+		BaseURL: "https://api.openai.com/v1",
+		APIType: config.APITypeOpenAI,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	gw1 := New(Options{
-		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath1, WorkDir: dir1}),
+		Store:         store1,
 		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
 	})
 	defer gw1.Close()
@@ -534,18 +535,22 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 		t.Fatalf("after CreateAgent bootstrap = %+v", bs1)
 	}
 
-	// 2. 磁盘模型已配全但 agents/ 目录为空：自动落盘 agents/main/agent.json，随后仍可用非 ASCII 名称创建额外 Agent 且保持惰性
+	// 2. 模型已配全但 agents 表为空：自动创建默认 main Agent，随后仍可用非 ASCII 名称创建额外 Agent 且保持惰性
 	dir2 := t.TempDir()
-	cfgPath2 := filepath.Join(dir2, layout.HomeFolder, layout.GatewayConfigFile)
-	if err := os.MkdirAll(filepath.Dir(cfgPath2), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath2, []byte(`{"models":{"default":{"model":"deepseek-chat","baseurl":"https://api.deepseek.com","apikey":"sk-direct","apitype":"openai"}}}`), 0o600); err != nil {
+	home2 := layout.DefaultHome(dir2)
+	store2 := NewConfigStore(StoreOptions{DBPath: home2.GatewayDB(), HomeDir: home2.Dir(), WorkDir: dir2})
+	t.Cleanup(func() { _ = store2.Close() })
+	if _, err := store2.SaveModel(DefaultModelPreset, config.Model{
+		Model:   "deepseek-chat",
+		BaseURL: "https://api.deepseek.com",
+		APIKey:  "sk-direct",
+		APIType: config.APITypeOpenAI,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	fe2 := newFakeEngine()
 	gw2 := New(Options{
-		Store:         NewConfigStore(StoreOptions{ConfigPath: cfgPath2, WorkDir: dir2}),
+		Store:         store2,
 		EngineFactory: func(string, EngineOptions) Engine { return fe2 },
 	})
 	defer gw2.Close()
@@ -556,8 +561,8 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 	if !bs2.Ready || !bs2.HasModels || len(bs2.Agents) != 1 || bs2.Agents[0].ID != DefaultAgentID {
 		t.Fatalf("empty agents boot = %+v, want Ready=true HasModels=true auto main agent", bs2)
 	}
-	if _, err := os.Stat(layout.NewHome(filepath.Dir(cfgPath2)).Agent(DefaultAgentID).Config()); err != nil {
-		t.Fatalf("agents/main/agent.json must be auto-created on disk: stat err=%v", err)
+	if info, err := os.Stat(home2.Agent(DefaultAgentID).Dir()); err != nil || !info.IsDir() {
+		t.Fatalf("agents/main dir must be auto-created on disk: err=%v", err)
 	}
 	if fe2.startCalls != 0 {
 		t.Fatalf("Init auto-main must stay lazy without starting engine, got %d starts", fe2.startCalls)
@@ -569,12 +574,8 @@ func TestGatewayInitPartialModelAndAutoDefaultMainAgent(t *testing.T) {
 	if fe2.startCalls != 0 {
 		t.Fatalf("CreateAgent must register lazily without starting engine, got %d starts", fe2.startCalls)
 	}
-	if _, err := os.Stat(layout.NewHome(filepath.Dir(cfgPath2)).Agent(id2).Config()); err != nil {
-		t.Fatalf("created agent manifest missing on disk: %v", err)
-	}
-	rawDisk, _ := os.ReadFile(cfgPath2)
-	if strings.Contains(string(rawDisk), `"agents"`) {
-		t.Fatalf("gateway.json must not contain agents block: %s", rawDisk)
+	if info, err := os.Stat(home2.Agent(id2).Dir()); err != nil || !info.IsDir() {
+		t.Fatalf("created agent dir missing on disk: %v", err)
 	}
 }
 

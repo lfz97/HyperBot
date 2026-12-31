@@ -132,45 +132,33 @@ func newIntegrationGateway(
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
 	home := layout.NewHome(homeDir)
-	cfgPath := home.GatewayConfig()
+	dbPath := home.GatewayDB()
 	imDBPath := home.IMDB()
 	outDir := home.CacheDir()
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := gateway.DefaultGatewayConfig()
-	m := cfg.Models[gateway.DefaultModelPreset]
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		DBPath:    dbPath,
+		HomeDir:   homeDir,
+		WorkDir:   filepath.Join(root, "ws"),
+		OutputDir: outDir,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	m := gateway.DefaultGatewayConfig().Models[gateway.DefaultModelPreset]
 	m.APIKey = "sk-test"
-	cfg.Models[gateway.DefaultModelPreset] = m
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
+	if _, err := store.SaveModel(gateway.DefaultModelPreset, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	for id, ag := range map[string]gateway.AgentConfig{
 		"main": {Name: "MainBot", Model: gateway.DefaultModelPreset},
 		"ops":  {Name: "OpsBot", Model: gateway.DefaultModelPreset},
 	} {
-		dir := home.Agent(id).Dir()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		agBytes, _ := json.MarshalIndent(ag, "", "  ")
-		if err := os.WriteFile(filepath.Join(dir, layout.AgentConfigFile), agBytes, 0o600); err != nil {
+		if _, err := store.CreateAgent(id, ag, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    homeDir,
-		WorkDir:    filepath.Join(root, "ws"),
-		OutputDir:  outDir,
-	})
 	var mu sync.Mutex
 	seenTools := make(map[string][]tool.Tool)
 	seenFilters := make(map[string]tool.FilterFunc)
@@ -1302,5 +1290,82 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 	pushed := waitOutbound(t, ch)
 	if pushed.Text != "echo:"+newKey.SessionID {
 		t.Fatalf("scheduled IM push = %+v, want echo:%s", pushed, newKey.SessionID)
+	}
+}
+
+func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
+	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
+	gw.SetBeforeAgentDelete(func(agentID string) error {
+		routeCount := 0
+		for _, r := range imStore.IMRoutes() {
+			if r.AgentID == agentID {
+				routeCount++
+			}
+		}
+		if routeCount > 0 {
+			return errors.New("agent is referenced by active IM route")
+		}
+		return nil
+	})
+
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, "tok-e2e")
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, r)
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	})}
+	client := httpapi.NewRemoteClient("127.0.0.1:19999", "tok-e2e", httpapi.WithHTTPClient(hc))
+
+	// 1. 模型预设删除：被引用时拒绝，新增未引用预设后可删除。
+	if err := client.DeleteModelPreset(gateway.DefaultModelPreset); err == nil {
+		t.Fatal("expected DeleteModelPreset on referenced default preset to fail")
+	}
+	if err := client.SaveModelPreset("", "spare", map[string]string{
+		api.ModelFieldModel:   "gpt-4o-mini",
+		api.ModelFieldBaseURL: "https://api.example.com/v1",
+		api.ModelFieldAPIKey:  "sk-spare",
+		api.ModelFieldAPIType: config.APITypeOpenAI,
+	}, true); err != nil {
+		t.Fatalf("SaveModelPreset(spare): %v", err)
+	}
+	if err := client.DeleteModelPreset("spare"); err != nil {
+		t.Fatalf("DeleteModelPreset(spare): %v", err)
+	}
+	if _, found := client.ModelPresetFields("spare"); found {
+		t.Fatal("expected spare model preset to be deleted")
+	}
+
+	// 2. Agent 删除：有 IM 路由指向 ops 时被 BeforeAgentDelete 拦截；删除路由后可删除 ops。
+	if err := imStore.SaveIMChannel("", "qq-ops", map[string]string{
+		api.IMFieldType:      api.IMPlatformQQ,
+		api.IMFieldAppID:     "102000999",
+		api.IMFieldAppSecret: "sec-ops",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel(qq-ops): %v", err)
+	}
+	if err := imStore.SaveIMRoute(api.IMRoute{
+		Channel:  "qq-ops",
+		ChatType: "c2c",
+		PeerID:   "u-ops",
+		AgentID:  "ops",
+	}); err != nil {
+		t.Fatalf("SaveIMRoute: %v", err)
+	}
+	if err := client.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM route") {
+		t.Fatalf("expected DeleteAgent(ops) blocked by IM route hook, got %v", err)
+	}
+	if err := client.DeleteIMRoute("qq-ops", "c2c", "u-ops"); err != nil {
+		t.Fatalf("DeleteIMRoute: %v", err)
+	}
+	if err := client.DeleteAgent("ops"); err != nil {
+		t.Fatalf("DeleteAgent(ops) after route removal: %v", err)
+	}
+	if bs := client.Bootstrap(); len(bs.Agents) != 1 || bs.Agents[0].ID != "main" {
+		t.Fatalf("agents after DeleteAgent(ops) = %+v, want [main]", bs.Agents)
+	}
+	if err := client.DeleteAgent("main"); err == nil {
+		t.Fatal("expected DeleteAgent(main) on last remaining agent to fail")
 	}
 }

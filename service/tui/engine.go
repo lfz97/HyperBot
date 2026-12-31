@@ -125,7 +125,14 @@ func (t *TUI) createAgentCmd(name string) tea.Cmd {
 	}
 }
 
-// switchModelCmd 异步切换当前 Agent 的模型预设（写回 agent.json 并进程内热换）。
+// deleteAgentCmd 异步删除指定 Agent 配置（保留磁盘 agents/<id>/ 目录）。
+func (t *TUI) deleteAgentCmd(agentID string) tea.Cmd {
+	return func() tea.Msg {
+		return agentDeletedMsg{agentID: agentID, err: t.client.DeleteAgent(agentID)}
+	}
+}
+
+// switchModelCmd 异步切换当前 Agent 的模型预设（写回 gateway.db 并进程内热换）。
 func (t *TUI) switchModelCmd(agentID, preset string) tea.Cmd {
 	return func() tea.Msg {
 		return modelSwitchedMsg{err: t.client.SwitchModel(agentID, preset)}
@@ -136,6 +143,13 @@ func (t *TUI) switchModelCmd(agentID, preset string) tea.Cmd {
 func (t *TUI) saveModelPresetCmd(agentID, preset string, fields map[string]string, isNew bool) tea.Cmd {
 	return func() tea.Msg {
 		return modelSavedMsg{err: t.client.SaveModelPreset(agentID, preset, fields, isNew)}
+	}
+}
+
+// deleteModelPresetCmd 异步删除未被任何 Agent 引用的模型预设。
+func (t *TUI) deleteModelPresetCmd(preset string) tea.Cmd {
+	return func() tea.Msg {
+		return modelDeletedMsg{err: t.client.DeleteModelPreset(preset)}
 	}
 }
 

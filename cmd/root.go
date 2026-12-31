@@ -90,7 +90,7 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 	initCmd := &cobra.Command{
 		Use:     "init",
 		Aliases: []string{"onboard"},
-		Short:   "Interactive first-time setup wizard (model, optional IM channel, adapters/http/config.json & adapters/im/im.db)",
+		Short:   "Interactive first-time setup wizard (gateway/gateway.db, adapters/http/config.json & adapters/im/im.db)",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runners.runInit(resolveEnvOptions(v))

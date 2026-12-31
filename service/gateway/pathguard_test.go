@@ -29,11 +29,25 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	ops := home.Agent("ops")
 	newAg := home.Agent("new-agent")
 	blockedAll := []string{
+		home.GatewayDir(),
+		home.GatewayDB(),
+		home.ObservabilityConfig(),
 		home.TUIConfig(),
 		home.DaemonState(),
 		home.SchedulerDB(),
 		home.IMDB(),
 		home.HTTPConfig(),
+		ag.SessionDB(),
+		ag.SessionDBWAL(),
+		ag.SessionDBSHM(),
+		ag.MemoryDB(),
+		ag.MemoryDBWAL(),
+		ag.MemoryDBSHM(),
+		ops.Dir(),
+		ops.Soul(),
+		filepath.Join(ops.SkillsDir(), "demo", "SKILL.md"),
+		ops.SessionDB(),
+		newAg.Dir(),
 	}
 	for _, target := range blockedAll {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
@@ -49,47 +63,6 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 				Arguments: args,
 			}); !blocked || reason == "" {
 				t.Errorf("%s on %s = (%q, %v), want blocked (OpAll)", opTool, target, reason, blocked)
-			}
-		}
-	}
-
-	blockedWrites := []string{
-		home.GatewayConfig(),
-		home.MCPConfig(),
-		ag.Config(),
-		ag.SessionDB(),
-		ag.SessionDBWAL(),
-		ag.SessionDBSHM(),
-		ag.MemoryDB(),
-		ag.MemoryDBWAL(),
-		ag.MemoryDBSHM(),
-		ops.Config(),
-		ops.Soul(),
-		filepath.Join(ops.SkillsDir(), "demo", "SKILL.md"),
-		ops.SessionDB(),
-		newAg.Config(),
-	}
-	for _, target := range blockedWrites {
-		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
-		if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
-			ToolName:  functions.WriteFileToolName,
-			Arguments: args,
-		}); !blocked || reason == "" {
-			t.Errorf("write to %s = (%q, %v), want blocked", target, reason, blocked)
-		}
-		if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
-			ToolName:  functions.DeleteFileToolName,
-			Arguments: args,
-		}); !blocked || reason == "" {
-			t.Errorf("delete of %s = (%q, %v), want blocked", target, reason, blocked)
-		}
-		// Read operations remain allowed for transitional/OpMutate paths.
-		for _, readTool := range []string{functions.ReadFileToolName, functions.GrepToolName, functions.ListDirToolName} {
-			if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
-				ToolName:  readTool,
-				Arguments: args,
-			}); blocked {
-				t.Errorf("%s on %s blocked unexpectedly: %s", readTool, target, reason)
 			}
 		}
 	}
@@ -114,7 +87,16 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		}
 	}
 
-	allowedWrites := []string{
+	// Listing own agent directory stays allowed.
+	ownDirArgs := []byte(`{"Path":"` + strings.ReplaceAll(ag.Dir(), `\`, `\\`) + `"}`)
+	if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
+		ToolName:  functions.ListDirToolName,
+		Arguments: ownDirArgs,
+	}); blocked {
+		t.Errorf("list_dir on own dir %s blocked unexpectedly: %s", ag.Dir(), reason)
+	}
+
+	allowedRW := []string{
 		filepath.Join(ws, "main.go"),
 		ag.Soul(),
 		ag.AgentsRules(),
@@ -122,19 +104,15 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		ag.WorkerRules(),
 		filepath.Join(ag.SkillsDir(), "demo", "SKILL.md"),
 	}
-	for _, target := range allowedWrites {
+	for _, target := range allowedRW {
 		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
-		if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
-			ToolName:  functions.WriteFileToolName,
-			Arguments: args,
-		}); blocked {
-			t.Errorf("write to %s blocked unexpectedly: %s", target, reason)
-		}
-		if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
-			ToolName:  functions.DeleteFileToolName,
-			Arguments: args,
-		}); blocked {
-			t.Errorf("delete of %s blocked unexpectedly: %s", target, reason)
+		for _, opTool := range []string{functions.ReadFileToolName, functions.WriteFileToolName, functions.DeleteFileToolName} {
+			if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
+				ToolName:  opTool,
+				Arguments: args,
+			}); blocked {
+				t.Errorf("%s on %s blocked unexpectedly: %s", opTool, target, reason)
+			}
 		}
 	}
 }

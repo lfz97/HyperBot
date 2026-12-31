@@ -423,6 +423,13 @@ func (c *RemoteClient) SaveModelPreset(agentID, preset string, fields map[string
 	return err
 }
 
+func (c *RemoteClient) DeleteModelPreset(preset string) error {
+	err := c.doJSON(http.MethodPost, "/v1/models/delete", deleteModelPresetRequest{Preset: preset}, nil)
+	c.invalidateBootstrap()
+	c.refreshGlobalNotice()
+	return err
+}
+
 func (c *RemoteClient) IMTypes() []api.IMTypeSpec {
 	var resp imTypesResponse
 	if err := c.doJSON(http.MethodGet, "/v1/im/types", nil, &resp); err != nil {
@@ -526,6 +533,13 @@ func (c *RemoteClient) CreateAgent(name string) (string, error) {
 	c.invalidateBootstrap()
 	c.refreshGlobalNotice()
 	return resp.ID, nil
+}
+
+func (c *RemoteClient) DeleteAgent(agentID string) error {
+	err := c.doJSON(http.MethodPost, "/v1/agents/delete", agentRequest{AgentID: agentID}, nil)
+	c.invalidateBootstrap()
+	c.refreshGlobalNotice()
+	return err
 }
 
 func (c *RemoteClient) doJSON(method, path string, reqBody, respBody any) error {

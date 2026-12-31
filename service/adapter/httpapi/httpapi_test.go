@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -480,6 +481,17 @@ func (b *fakeBackend) SaveModelPreset(_, preset string, fields map[string]string
 	return nil
 }
 
+func (b *fakeBackend) DeleteModelPreset(preset string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.modelFields[preset]; !ok {
+		return fmt.Errorf("model preset %q not found", preset)
+	}
+	delete(b.modelFields, preset)
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeModelDeleted, Params: map[string]string{"preset": preset}, SetAt: time.Now()}
+	return nil
+}
+
 func (b *fakeBackend) IMTypes() []api.IMTypeSpec {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -572,6 +584,23 @@ func (b *fakeBackend) CreateAgent(name string) (string, error) {
 	b.bootstrap.Agents = append(b.bootstrap.Agents, api.AgentSummary{ID: "worker-x", Name: name, Model: "gpt-test"})
 	b.publishLocked(api.GatewayEvent{Type: api.EventCatalog})
 	return "worker-x", nil
+}
+
+func (b *fakeBackend) DeleteAgent(agentID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.bootstrap.Agents) <= 1 {
+		return fmt.Errorf("cannot delete the last remaining agent %q", agentID)
+	}
+	for i, ag := range b.bootstrap.Agents {
+		if ag.ID == agentID {
+			b.bootstrap.Agents = append(b.bootstrap.Agents[:i], b.bootstrap.Agents[i+1:]...)
+			b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeAgentDeleted, Params: map[string]string{api.NoticeParamAgentID: agentID}, SetAt: time.Now()}
+			b.publishLocked(api.GatewayEvent{Type: api.EventCatalog})
+			return nil
+		}
+	}
+	return fmt.Errorf("agent %q not found", agentID)
 }
 
 func TestDaemonInfoLifecycleAndDirectHTTPClient(t *testing.T) {
@@ -1553,6 +1582,44 @@ func TestSessionStatusEndpointAndRemoteClient(t *testing.T) {
 		st.TodoProgress.Total != 4 || st.TodoProgress.InProgress != "running tests" ||
 		len(st.RunningWorkers) != 1 || st.RunningWorkers[0].Task != "scan logs" {
 		t.Fatalf("unexpected extended RoomStatus round-trip: %+v", st)
+	}
+}
+
+func TestDeleteModelPresetAndDeleteAgentEndpoints(t *testing.T) {
+	backend := newFakeBackend()
+	backend.mu.Lock()
+	backend.modelFields["unused"] = map[string]string{api.ModelFieldModel: "unused-model"}
+	backend.bootstrap.Agents = append(backend.bootstrap.Agents, api.AgentSummary{ID: "ops", Name: "Ops", Model: "gpt-test"})
+	backend.mu.Unlock()
+
+	srv := NewServer(backend, "tok")
+	hc := &http.Client{Transport: &handlerRoundTripper{handler: srv.Handler()}}
+	client := NewRemoteClient("127.0.0.1:9999", "tok", WithHTTPClient(hc))
+
+	if err := client.DeleteModelPreset("unused"); err != nil {
+		t.Fatalf("DeleteModelPreset(unused): %v", err)
+	}
+	if _, found := client.ModelPresetFields("unused"); found {
+		t.Fatal("expected unused preset to be deleted")
+	}
+	if err := client.DeleteModelPreset("missing"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("DeleteModelPreset(missing) err = %v, want not found", err)
+	}
+	if n := client.Notice(api.SessionKey{}); n.Code != api.NoticeCodeModelDeleted || n.Params["preset"] != "unused" {
+		t.Fatalf("global notice after DeleteModelPreset = %+v", n)
+	}
+
+	if err := client.DeleteAgent("ops"); err != nil {
+		t.Fatalf("DeleteAgent(ops): %v", err)
+	}
+	if len(client.Bootstrap().Agents) != 1 || client.Bootstrap().Agents[0].ID != "main" {
+		t.Fatalf("agents after DeleteAgent(ops) = %+v", client.Bootstrap().Agents)
+	}
+	if n := client.Notice(api.SessionKey{}); n.Code != api.NoticeCodeAgentDeleted || n.Params[api.NoticeParamAgentID] != "ops" {
+		t.Fatalf("global notice after DeleteAgent = %+v", n)
+	}
+	if err := client.DeleteAgent("main"); err == nil || !strings.Contains(err.Error(), "last remaining") {
+		t.Fatalf("DeleteAgent(main) err = %v, want last remaining error", err)
 	}
 }
 

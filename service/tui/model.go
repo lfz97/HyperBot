@@ -56,6 +56,17 @@ type modelSwitchedMsg struct {
 	err error
 }
 
+// modelDeletedMsg 携带 /model 删除预设的执行结果。
+type modelDeletedMsg struct {
+	err error
+}
+
+// agentDeletedMsg 携带 /agent 删除 Agent 的执行结果。
+type agentDeletedMsg struct {
+	agentID string
+	err     error
+}
+
 // imSavedMsg 携带 /im 新增或编辑渠道配置的执行结果。
 type imSavedMsg struct {
 	err error

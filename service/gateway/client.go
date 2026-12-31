@@ -189,7 +189,7 @@ func (g *Gateway) Notice(key api.SessionKey) api.Notice {
 	return toAPINotice(n)
 }
 
-// Models 返回 gateway.json 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
+// Models 返回 gateway.db 中全部脱敏模型预设列表，并标注指定 Agent 当前绑定的预设。
 func (g *Gateway) Models(agentID string) []api.ModelPreset {
 	g.mu.Lock()
 	cfg := g.catalog

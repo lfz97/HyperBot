@@ -2,10 +2,10 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -37,30 +37,27 @@ const (
 	PlaceholderAPIKey  = "your-api-key"
 )
 
-// GatewayConfig 描述 gateway.json 的宿主级配置模型，以及从 mcp.json / agents/ 加载的运行映射。
+// GatewayConfig 描述 gateway/gateway.db 与可选 gateway/observability.json 组装的网关运行态快照。
 type GatewayConfig struct {
 	Observability config.Observability    `json:"observability"`
 	Models        map[string]config.Model `json:"models"`
-
-	// MCPs 由磁盘 <HomeDir>/mcp.json 加载，不写入 gateway.json。
-	MCPs map[string]config.MCPServer `json:"-"`
-	// Agents 由磁盘 <HomeDir>/agents/<id>/agent.json 扫描加载，不写入 gateway.json。
-	Agents map[string]AgentConfig `json:"-"`
+	MCPs          map[string]config.MCPServer
+	Agents        map[string]AgentConfig
 }
 
-// AgentConfig 描述单个具名 Agent 在 agents/<id>/agent.json 中的清单配置。
+// AgentConfig 描述单个具名 Agent 在 gateway.db（agents + agent_mcps）中的配置模型。
 type AgentConfig struct {
 	Name  string   `json:"name,omitempty"`
 	Model string   `json:"model,omitempty"`
 	MCPs  []string `json:"mcps,omitempty"`
 }
 
-// StoreOptions 描述宿主向 ConfigStore 注入的路径基准。
+// StoreOptions 描述宿主向 ConfigStore 注入的数据库与目录路径基准。
 type StoreOptions struct {
-	ConfigPath string
-	HomeDir    string
-	WorkDir    string
-	OutputDir  string
+	DBPath    string
+	HomeDir   string
+	WorkDir   string
+	OutputDir string
 }
 
 // DefaultGatewayConfig 返回用于首次初始化或表单预填的内存默认网关配置。
@@ -94,38 +91,29 @@ func DefaultGatewayConfig() *GatewayConfig {
 	}
 }
 
-// LoadGatewayConfigRaw 读取并归一化 gateway.json，不扫描 agents/ 也不做完整校验，
-// 供启动检查区分语法错误与未配模型参数。
-func LoadGatewayConfigRaw(path string) (*GatewayConfig, error) {
+// LoadObservabilityConfig 读取可选的 gateway/observability.json 启动配置。
+// 路径为空或文件不存在时返回默认关闭态且不落盘；文件存在但损坏时直接报错。
+func LoadObservabilityConfig(path string) (config.Observability, error) {
+	obs := DefaultGatewayConfig().Observability
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return obs, nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read gateway config: %w", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return obs, nil
+		}
+		return config.Observability{}, fmt.Errorf("failed to read observability config: %w", err)
 	}
-	var cfg GatewayConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse gateway config: %w", err)
+	if err := json.Unmarshal(data, &obs); err != nil {
+		return config.Observability{}, fmt.Errorf("failed to parse observability config: %w", err)
 	}
-	cfg.Normalize()
-	return &cfg, nil
-}
-
-func loadDiskConfig(path string) (*GatewayConfig, []string, error) {
-	cfg, err := LoadGatewayConfigRaw(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, nil, fmt.Errorf("invalid gateway config: %w", err)
-	}
-	homeDir := filepath.Dir(path)
-	mcps, err := loadMCPFile(homeDir)
-	if err != nil {
-		return nil, nil, err
-	}
-	cfg.MCPs = mcps
-	agents, warnings := scanAgentsDir(homeDir, cfg.Models, cfg.MCPs)
-	cfg.Agents = agents
-	return cfg, warnings, nil
+	obs.Service = strings.TrimSpace(obs.Service)
+	obs.Host = strings.TrimSpace(obs.Host)
+	obs.Public = strings.TrimSpace(obs.Public)
+	obs.Secret = strings.TrimSpace(obs.Secret)
+	return obs, nil
 }
 
 // ValidateAPIType 校验模型协议类型是否为受支持的值。
@@ -275,7 +263,7 @@ func (c *GatewayConfig) AgentDisplayName(agentID string) string {
 	return agentID
 }
 
-// ResolveAgentMCPs 按 Agent 的 mcps 引用顺序从宿主 mcp.json 映射解析出完整的 NamedMCP 列表。
+// ResolveAgentMCPs 按 Agent 的 mcps 引用顺序从网关配置映射解析出完整的 NamedMCP 列表。
 func (c *GatewayConfig) ResolveAgentMCPs(agentID string) []toolsets.NamedMCP {
 	if c == nil {
 		return nil

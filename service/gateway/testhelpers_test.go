@@ -167,44 +167,66 @@ func (f *fakeEngine) Shutdown() {
 	f.mu.Unlock()
 }
 
+func seedGatewayStore(t *testing.T, store *ConfigStore, cfg *GatewayConfig) {
+	t.Helper()
+	if cfg == nil {
+		return
+	}
+	cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("invalid test GatewayConfig: %v", err)
+	}
+	homeDir := store.homeDir()
+	if cfg.Observability != DefaultGatewayConfig().Observability && homeDir != "" {
+		obsPath := layout.NewHome(homeDir).ObservabilityConfig()
+		if err := os.MkdirAll(filepath.Dir(obsPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.MarshalIndent(cfg.Observability, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(obsPath, append(data, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for preset, m := range cfg.Models {
+		if _, err := store.SaveModel(preset, m); err != nil {
+			t.Fatalf("seed model %q: %v", preset, err)
+		}
+	}
+	for id, srv := range cfg.MCPs {
+		srvCopy := srv.Clone()
+		if _, err := store.UpsertMCPServer(id, func(*config.MCPServer, bool) (config.MCPServer, error) {
+			return srvCopy, nil
+		}); err != nil {
+			t.Fatalf("seed mcp %q: %v", id, err)
+		}
+	}
+	for _, id := range sortedAgentIDs(cfg.Agents) {
+		if _, err := store.CreateAgent(id, cfg.Agents[id], "", "", ""); err != nil {
+			t.Fatalf("seed agent %q: %v", id, err)
+		}
+	}
+}
+
 func newTestConfigStore(t *testing.T, cfg *GatewayConfig) (*ConfigStore, string) {
 	t.Helper()
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
-	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
+	dbPath := layout.NewHome(homeDir).GatewayDB()
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if cfg != nil {
-		cfg.Normalize()
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("invalid test GatewayConfig: %v", err)
-		}
-		if len(cfg.MCPs) > 0 {
-			if err := writeMCPFileAtomic(homeDir, cfg.MCPs); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for _, id := range sortedAgentIDs(cfg.Agents) {
-			if err := writeAgentManifestAtomic(homeDir, id, cfg.Agents[id]); err != nil {
-				t.Fatal(err)
-			}
-		}
-		data, err := json.MarshalIndent(cfg, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	store := NewConfigStore(StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    homeDir,
-		WorkDir:    filepath.Join(root, "ws"),
-		OutputDir:  filepath.Join(root, "output"),
+		DBPath:    dbPath,
+		HomeDir:   homeDir,
+		WorkDir:   filepath.Join(root, "ws"),
+		OutputDir: filepath.Join(root, "output"),
 	})
-	return store, cfgPath
+	t.Cleanup(func() { _ = store.Close() })
+	seedGatewayStore(t, store, cfg)
+	return store, dbPath
 }
 
 const testAgentID = "main"

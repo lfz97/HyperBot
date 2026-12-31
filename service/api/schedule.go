@@ -11,7 +11,7 @@ const (
 	ScheduleDeleteToolName = "schedule_delete"
 )
 
-// ScheduleJob 描述一条持久化的定时任务（落盘于 <HYPERBOT_HOME>/state/schedules.json）。
+// ScheduleJob 描述一条持久化的定时任务（落盘于 <HYPERBOT_HOME>/adapters/scheduler/scheduler.db）。
 type ScheduleJob struct {
 	ID          string     `json:"id"`
 	Name        string     `json:"name"`

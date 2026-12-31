@@ -27,25 +27,21 @@ const (
 	IMInboxFolder          = "im-inbox"
 	LogAgentsDir           = "agents"
 
-	// 根目录配置文件（过渡期保留，待 Phase 3 移除）
-	GatewayConfigFile = "gateway.json"
-	MCPConfigFile     = "mcp.json"
-
 	// 各模块私有存储与运行态文件
-	GatewayDBFile   = "gateway.db"
-	HTTPConfigFile  = "config.json"
-	IMDBFile        = "im.db"
-	SchedulerDBFile = "scheduler.db"
-	DaemonStateFile = "daemon.json"
-	TUIConfigFile   = "tui.json"
+	GatewayDBFile           = "gateway.db"
+	ObservabilityConfigFile = "observability.json"
+	HTTPConfigFile          = "config.json"
+	IMDBFile                = "im.db"
+	SchedulerDBFile         = "scheduler.db"
+	DaemonStateFile         = "daemon.json"
+	TUIConfigFile           = "tui.json"
 
 	// logs/ 日志文件
 	DaemonLogFile  = "daemon.log"
 	AdapterLogFile = "adapter.log"
 	TUILogFile     = "tui.log"
 
-	// agents/<id>/ 清单、人设与 SQLite 数据库文件（完整列出伴生文件，不做后缀拼接）
-	AgentConfigFile  = "agent.json"
+	// agents/<id>/ 人设与 SQLite 数据库文件（完整列出伴生文件，不做后缀拼接）
 	SoulFile         = "SOUL.md"
 	AgentsRulesFile  = "AGENTS.md"
 	UserProfileFile  = "USER.md"
@@ -90,11 +86,9 @@ func (h Home) Join(elem ...string) string {
 	return joinUnder(h.dir, elem...)
 }
 
-func (h Home) GatewayConfig() string { return h.Join(GatewayConfigFile) }
-func (h Home) MCPConfig() string     { return h.Join(MCPConfigFile) }
-
-func (h Home) GatewayDir() string { return h.Join(GatewayFolder) }
-func (h Home) GatewayDB() string  { return h.Join(GatewayFolder, GatewayDBFile) }
+func (h Home) GatewayDir() string          { return h.Join(GatewayFolder) }
+func (h Home) GatewayDB() string           { return h.Join(GatewayFolder, GatewayDBFile) }
+func (h Home) ObservabilityConfig() string { return h.Join(GatewayFolder, ObservabilityConfigFile) }
 
 func (h Home) AdaptersDir() string         { return h.Join(AdaptersFolder) }
 func (h Home) HTTPAdapterDir() string      { return h.Join(AdaptersFolder, HTTPAdapterFolder) }
@@ -151,7 +145,6 @@ func (a Agent) Join(elem ...string) string {
 	return joinUnder(a.dir, elem...)
 }
 
-func (a Agent) Config() string      { return a.Join(AgentConfigFile) }
 func (a Agent) SkillsDir() string   { return a.Join(SkillsFolder) }
 func (a Agent) Soul() string        { return a.Join(SoulFile) }
 func (a Agent) AgentsRules() string { return a.Join(AgentsRulesFile) }

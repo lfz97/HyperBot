@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	v1.GET("/model-fields", s.handleModelFields)
 	v1.POST("/models/switch", s.handleSwitchModel)
 	v1.POST("/models/save", s.handleSaveModelPreset)
+	v1.POST("/models/delete", s.handleDeleteModelPreset)
 	v1.GET("/im/types", s.handleIMTypes)
 	v1.GET("/im/channels", s.handleIMChannels)
 	v1.GET("/im/channel-fields", s.handleIMChannelFields)
@@ -92,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	v1.POST("/im/routes/delete", s.handleDeleteIMRoute)
 	v1.POST("/reload", s.handleReload)
 	v1.POST("/agents", s.handleCreateAgent)
+	v1.POST("/agents/delete", s.handleDeleteAgent)
 	v1.POST("/session/snapshot", s.handleSessionSnapshot)
 	v1.POST("/session/status", s.handleSessionStatus)
 	v1.POST("/session/submit", s.handleSessionSubmit)
@@ -369,6 +371,18 @@ func (s *Server) handleSaveModelPreset(c *gin.Context) {
 	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
+func (s *Server) handleDeleteModelPreset(c *gin.Context) {
+	var req deleteModelPresetRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := s.backend.DeleteModelPreset(req.Preset); err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, okResponse{OK: true})
+}
+
 func (s *Server) handleIMTypes(c *gin.Context) {
 	c.JSON(http.StatusOK, imTypesResponse{Types: s.backend.IMTypes()})
 }
@@ -482,6 +496,18 @@ func (s *Server) handleCreateAgent(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, createAgentResponse{ID: id})
+}
+
+func (s *Server) handleDeleteAgent(c *gin.Context) {
+	var req agentRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := s.backend.DeleteAgent(req.AgentID); err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
 func (s *Server) handleSessionSnapshot(c *gin.Context) {
@@ -674,6 +700,10 @@ type savePresetRequest struct {
 	Preset  string            `json:"preset"`
 	Fields  map[string]string `json:"fields"`
 	IsNew   bool              `json:"isNew"`
+}
+
+type deleteModelPresetRequest struct {
+	Preset string `json:"preset"`
 }
 
 type saveIMChannelRequest struct {

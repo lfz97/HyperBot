@@ -1,28 +1,19 @@
 package gateway
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
 
 	"HyperBot/service/engine/config"
-	"HyperBot/service/fsutil"
-	"HyperBot/service/layout"
 )
 
-// mcpIDPattern 约束 mcp.json 中服务 ID 的格式：字母或数字开头，仅含字母/数字/下划线/短横，最长 64。
+// mcpIDPattern 约束 mcp_servers 中服务 ID 的格式：字母或数字开头，仅含字母/数字/下划线/短横，最长 64。
 var mcpIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
-// MCPFileConfig 描述宿主级 <HomeDir>/mcp.json 的文件结构。
-type MCPFileConfig struct {
-	Servers map[string]config.MCPServer `json:"servers"`
-}
-
-// ValidateMCPID 校验 mcp.json 中 MCP 服务 ID 的合法性（不自动 trim，防止 map 键含首尾空白）。
+// ValidateMCPID 校验 MCP 服务 ID 的合法性（不自动 trim，防止主键含首尾空白）。
 func ValidateMCPID(id string) error {
 	if id == "" {
 		return fmt.Errorf("mcp server id is required")
@@ -86,50 +77,4 @@ func validateMCPServers(servers map[string]config.MCPServer) error {
 		}
 	}
 	return nil
-}
-
-func loadMCPFile(homeDir string) (map[string]config.MCPServer, error) {
-	path := layout.NewHome(homeDir).MCPConfig()
-	if path == "" {
-		return map[string]config.MCPServer{}, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return map[string]config.MCPServer{}, nil
-		}
-		return nil, fmt.Errorf("failed to read %s: %w", layout.MCPConfigFile, err)
-	}
-	var file MCPFileConfig
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("failed to parse %s: %w", layout.MCPConfigFile, err)
-	}
-	out := make(map[string]config.MCPServer, len(file.Servers))
-	for _, id := range slices.Sorted(maps.Keys(file.Servers)) {
-		srv := file.Servers[id].Clone()
-		NormalizeMCPServer(&srv)
-		if err := ValidateMCPServer(id, srv); err != nil {
-			return nil, fmt.Errorf("invalid %s: %w", layout.MCPConfigFile, err)
-		}
-		out[id] = srv
-	}
-	return out, nil
-}
-
-func writeMCPFileAtomic(homeDir string, servers map[string]config.MCPServer) error {
-	out := make(map[string]config.MCPServer, len(servers))
-	for id, srv := range servers {
-		cp := srv.Clone()
-		NormalizeMCPServer(&cp)
-		out[id] = cp
-	}
-	if err := validateMCPServers(out); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(MCPFileConfig{Servers: out}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal %s: %w", layout.MCPConfigFile, err)
-	}
-	data = append(data, '\n')
-	return fsutil.WriteFileAtomic(layout.NewHome(homeDir).MCPConfig(), data, 0o600)
 }

@@ -62,8 +62,11 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 		t.Fatalf("PrepareProcessEnvForMode(daemon) error = %v", err)
 	}
 
-	if _, err := os.Stat(env.GatewayConfigPath); !os.IsNotExist(err) {
-		t.Fatalf("首启不得写出半成品 gateway.json，stat err = %v", err)
+	if _, err := os.Stat(env.GatewayDBPath); !os.IsNotExist(err) {
+		t.Fatalf("首启不得提前写出 gateway.db，stat err = %v", err)
+	}
+	if _, err := os.Stat(env.ObservabilityConfigPath); !os.IsNotExist(err) {
+		t.Fatalf("首启不得提前写出 observability.json，stat err = %v", err)
 	}
 	if env.HomeDir != home {
 		t.Fatalf("HomeDir = %q, want %q", env.HomeDir, home)
@@ -74,11 +77,14 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.Layout.Dir() != home {
 		t.Fatalf("Layout.Dir() = %q, want %q", env.Layout.Dir(), home)
 	}
-	if env.GatewayConfigPath != filepath.Join(home, layout.GatewayConfigFile) {
-		t.Fatalf("GatewayConfigPath = %q", env.GatewayConfigPath)
+	if env.GatewayDir != filepath.Join(home, layout.GatewayFolder) {
+		t.Fatalf("GatewayDir = %q", env.GatewayDir)
 	}
-	if env.MCPConfigPath != filepath.Join(home, layout.MCPConfigFile) {
-		t.Fatalf("MCPConfigPath = %q", env.MCPConfigPath)
+	if env.GatewayDBPath != filepath.Join(home, layout.GatewayFolder, layout.GatewayDBFile) {
+		t.Fatalf("GatewayDBPath = %q", env.GatewayDBPath)
+	}
+	if env.ObservabilityConfigPath != filepath.Join(home, layout.GatewayFolder, layout.ObservabilityConfigFile) {
+		t.Fatalf("ObservabilityConfigPath = %q", env.ObservabilityConfigPath)
 	}
 	if env.HTTPConfigPath != filepath.Join(home, layout.AdaptersFolder, layout.HTTPAdapterFolder, layout.HTTPConfigFile) {
 		t.Fatalf("HTTPConfigPath = %q", env.HTTPConfigPath)
@@ -98,7 +104,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.CacheDir != filepath.Join(home, layout.CacheFolder) {
 		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
-	for _, dir := range []string{env.RunDir, env.AdaptersDir, env.CacheDir, env.LogsDir} {
+	for _, dir := range []string{env.GatewayDir, env.RunDir, env.AdaptersDir, env.CacheDir, env.LogsDir} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist (err=%v)", dir, err)

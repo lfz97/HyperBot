@@ -48,7 +48,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if !strings.HasPrefix(mainCfg.AgentPrompt, "# Agent\nYou are HyperBot, an autonomous agent.") {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
-	for _, want := range []string{"# Host Management Context", "- Config directory:", layout.GatewayConfigFile, layout.MCPConfigFile, layout.AdaptersFolder + "/", layout.RunFolder + "/", layout.CacheFolder + "/", layout.LogsFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.HomeDir, layout.NewHome(opts.HomeDir).Agent("main").Dir()} {
+	for _, want := range []string{"# Host Management Context", "- Config directory:", layout.GatewayFolder + "/", layout.AdaptersFolder + "/", layout.RunFolder + "/", layout.CacheFolder + "/", layout.LogsFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.HomeDir, layout.NewHome(opts.HomeDir).Agent("main").Dir()} {
 		if !strings.Contains(mainCfg.AgentPrompt, want) {
 			t.Fatalf("main host context missing %q: %q", want, mainCfg.AgentPrompt)
 		}
@@ -63,7 +63,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve ops: %v", err)
 	}
-	for _, want := range []string{"# Host Management Context", layout.GatewayConfigFile, layout.MCPConfigFile, layout.AgentConfigFile, "hyperbot-guide", opsData} {
+	for _, want := range []string{"# Host Management Context", layout.GatewayFolder + "/", layout.SessionDBFile, layout.MemoryDBFile, "hyperbot-guide", opsData} {
 		if !strings.Contains(opsCfg.AgentPrompt, want) {
 			t.Fatalf("ops must also receive host context %q, got %q", want, opsCfg.AgentPrompt)
 		}
@@ -151,7 +151,7 @@ func TestAssembleAgentPromptEnforcesRuneBudget(t *testing.T) {
 }
 
 func TestReloadPicksUpPersonaFilesAndPreservesSnapshotOnInvalidJSON(t *testing.T) {
-	store, cfgPath := newTestConfigStore(t, personaTestConfig())
+	store, _ := newTestConfigStore(t, personaTestConfig())
 	if _, err := store.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
@@ -193,12 +193,12 @@ func TestReloadPicksUpPersonaFilesAndPreservesSnapshotOnInvalidJSON(t *testing.T
 		t.Fatalf("opsCfg after SOUL removal still contained old soul: (%+v, %v)", opsCfg, err)
 	}
 
-	// gateway.json 改坏：返回错误且保留原快照，修好后 Reload 恢复
-	origRaw, err := os.ReadFile(cfgPath)
-	if err != nil {
+	// observability.json 改坏：返回错误且保留原快照，修好后 Reload 恢复
+	obsPath := layout.NewHome(store.homeDir()).ObservabilityConfig()
+	if err := os.MkdirAll(filepath.Dir(obsPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(obsPath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Reload(); err == nil {
@@ -207,7 +207,7 @@ func TestReloadPicksUpPersonaFilesAndPreservesSnapshotOnInvalidJSON(t *testing.T
 	if snap := store.Snapshot(); snap == nil || snap.Models[DefaultModelPreset].APIKey == "" {
 		t.Fatalf("invalid Reload must preserve previous snapshot, got %+v", snap)
 	}
-	if err := os.WriteFile(cfgPath, origRaw, 0o600); err != nil {
+	if err := os.Remove(obsPath); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Reload(); err != nil {

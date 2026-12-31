@@ -6,8 +6,6 @@ package contract_test
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,36 +118,25 @@ func gatewayHostTools(t *testing.T) []tool.Tool {
 	t.Helper()
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
-	if err := os.MkdirAll(filepath.Join(homeDir, layout.AgentsFolder, gateway.DefaultAgentID), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	home := layout.NewHome(homeDir)
+	store := gateway.NewConfigStore(gateway.StoreOptions{
+		DBPath:    home.GatewayDB(),
+		HomeDir:   homeDir,
+		WorkDir:   root,
+		OutputDir: home.CacheDir(),
+	})
+	t.Cleanup(func() { _ = store.Close() })
 	cfg := gateway.DefaultGatewayConfig()
 	m := cfg.Models[gateway.DefaultModelPreset]
 	m.APIKey = "sk-contract-test"
-	cfg.Models[gateway.DefaultModelPreset] = m
-	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := store.SaveModel(gateway.DefaultModelPreset, m); err != nil {
+		t.Fatalf("SaveModel: %v", err)
 	}
-	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
-	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	agBytes, err := json.MarshalIndent(gateway.AgentConfig{Name: "Main", Model: gateway.DefaultModelPreset}, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(homeDir, layout.AgentsFolder, gateway.DefaultAgentID, layout.AgentConfigFile), agBytes, 0o600); err != nil {
-		t.Fatal(err)
+	if _, err := store.CreateAgent(gateway.DefaultAgentID, gateway.AgentConfig{Name: "Main", Model: gateway.DefaultModelPreset}, "", "", ""); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
 	}
 
 	var captured []tool.Tool
-	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    homeDir,
-		WorkDir:    root,
-		OutputDir:  filepath.Join(homeDir, layout.CacheFolder),
-	})
 	gw := gateway.New(gateway.Options{
 		Store:      store,
 		Schedule:   noopScheduleService{},

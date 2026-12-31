@@ -60,12 +60,16 @@ func noticeText(code string, params map[string]string) string {
 		return formatBusyAgentNotice("/reload", p("agents"))
 	case api.NoticeCodeBusyModel:
 		return formatBusyAgentNotice("/model", p("agents"))
+	case api.NoticeCodeBusyAgent:
+		return formatBusyAgentNotice("/agent", p("agents"))
 	case api.NoticeCodeModelSwitched:
 		return formatModelPresetNotice("switched model to", p("preset"), p("model"))
 	case api.NoticeCodeModelAdded:
 		return formatModelPresetNotice("added model", p("preset"), p("model"))
 	case api.NoticeCodeModelUpdated:
 		return formatModelPresetNotice("updated model", p("preset"), p("model"))
+	case api.NoticeCodeModelDeleted:
+		return "deleted model " + p("preset")
 	case api.NoticeCodeModelUnknown:
 		return "unknown model preset " + p("preset") + ", use /model to list them"
 	case api.NoticeCodeModelSwitchFailed:
@@ -106,6 +110,8 @@ func noticeText(code string, params map[string]string) string {
 		return "created agent " + p(api.NoticeParamAgentID)
 	case api.NoticeCodeAgentCreateFailed:
 		return "failed to create agent: " + p("err")
+	case api.NoticeCodeAgentDeleted:
+		return "deleted agent " + p(api.NoticeParamAgentID)
 	case api.NoticeCodeConfigReloaded:
 		return "config reloaded"
 	case api.NoticeCodeAgentReloaded:

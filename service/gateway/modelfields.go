@@ -48,7 +48,7 @@ func (s *ConfigStore) ModelPresetFields(preset string) (map[string]string, bool)
 	if preset == "" {
 		return nil, false
 	}
-	cfg := s.snapshotOrLoadRaw()
+	cfg := s.snapshotOrLoadDB()
 	if cfg == nil {
 		return nil, false
 	}

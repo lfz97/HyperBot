@@ -41,7 +41,7 @@ var slashRegistry = []slashCmd{
 	{"/resume", "resume a session (/resume all for every workspace)", true, func(t *TUI, args string) slashResult {
 		return slashResult{handled: true, cmd: t.loadResumeItemsCmd(strings.EqualFold(args, "all"), false)}
 	}},
-	{"/agent", "switch or add an agent (/agent [name|id])", true, func(t *TUI, args string) slashResult {
+	{"/agent", "switch, add, or delete an agent (/agent [name|id])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openAgentPicker()
 			return slashResult{handled: true}
@@ -57,7 +57,7 @@ var slashRegistry = []slashCmd{
 		// StartGoal 须早于 SubmitInput 调用，以便与普通输入共用 busy 守卫。
 		return slashResult{handled: true, prompt: args}
 	}},
-	{"/model", "switch, edit, or add a model (/model [preset])", true, func(t *TUI, args string) slashResult {
+	{"/model", "switch, edit, add, or delete a model (/model [preset])", true, func(t *TUI, args string) slashResult {
 		if t.running {
 			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyModel, nil)
 			return slashResult{handled: true}
@@ -68,7 +68,7 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().AgentID, args)}
 	}},
-	{"/im", "bind, edit, or add an IM channel (/im [name])", true, func(t *TUI, args string) slashResult {
+	{"/im", "manage IM channels and routes (/im [name])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openIMPicker()
 			return slashResult{handled: true}

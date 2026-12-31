@@ -42,23 +42,24 @@ type EnvOptions struct {
 
 // ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
-	WorkDir           string
-	ExeDir            string
-	HomeDir           string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
-	Layout            layout.Home
-	GatewayConfigPath string // <HomeDir>/gateway.json
-	MCPConfigPath     string // <HomeDir>/mcp.json
-	HTTPConfigPath    string // <HomeDir>/adapters/http/config.json
-	IMDBPath          string // <HomeDir>/adapters/im/im.db
-	TUIConfigPath     string // <HomeDir>/run/tui.json
-	RunDir            string // <HomeDir>/run
-	AdaptersDir       string // <HomeDir>/adapters
-	DaemonInfoPath    string // <HomeDir>/run/daemon.json
-	SchedulesPath     string // <HomeDir>/adapters/scheduler/scheduler.db
-	CacheDir          string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
-	LogsDir           string // <HomeDir>/logs
-	LogManager        *logx.Manager
-	Notices           []api.Notice
+	WorkDir                 string
+	ExeDir                  string
+	HomeDir                 string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	Layout                  layout.Home
+	GatewayDir              string // <HomeDir>/gateway
+	GatewayDBPath           string // <HomeDir>/gateway/gateway.db
+	ObservabilityConfigPath string // <HomeDir>/gateway/observability.json
+	HTTPConfigPath          string // <HomeDir>/adapters/http/config.json
+	IMDBPath                string // <HomeDir>/adapters/im/im.db
+	TUIConfigPath           string // <HomeDir>/run/tui.json
+	RunDir                  string // <HomeDir>/run
+	AdaptersDir             string // <HomeDir>/adapters
+	DaemonInfoPath          string // <HomeDir>/run/daemon.json
+	SchedulesPath           string // <HomeDir>/adapters/scheduler/scheduler.db
+	CacheDir                string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
+	LogsDir                 string // <HomeDir>/logs
+	LogManager              *logx.Manager
+	Notices                 []api.Notice
 
 	restoreLog func()
 }
@@ -107,7 +108,7 @@ func ResolveHomeDirWith(override string) (string, error) {
 }
 
 // PrepareProcessEnv 按 Daemon 模式初始化 ~/.hyperbot（或 HYPERBOT_HOME）目录结构并重定向进程日志。
-// 不会自动写入 gateway.json，缺省配置由上层 Gateway 引导创建。
+// 不会自动写入 gateway.db 或 observability.json，缺省存储由上层 Gateway 引导创建。
 func PrepareProcessEnv() (*ProcessEnv, error) {
 	return PrepareProcessEnvForMode(logx.ModeDaemon)
 }
@@ -141,8 +142,9 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 		env.WorkDir = env.HomeDir
 	}
 
-	env.GatewayConfigPath = home.GatewayConfig()
-	env.MCPConfigPath = home.MCPConfig()
+	env.GatewayDir = home.GatewayDir()
+	env.GatewayDBPath = home.GatewayDB()
+	env.ObservabilityConfigPath = home.ObservabilityConfig()
 	env.HTTPConfigPath = home.HTTPConfig()
 	env.IMDBPath = home.IMDB()
 	env.TUIConfigPath = home.TUIConfig()
@@ -173,6 +175,10 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	env.redirectFrameworkLogWithLevel(mode, opts.LogLevel)
 
 	if mode == logx.ModeDaemon {
+		if err := os.MkdirAll(env.GatewayDir, 0o700); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create gateway directory: %w", err)
+		}
 		if err := os.MkdirAll(env.RunDir, 0o700); err != nil {
 			env.Close()
 			return nil, fmt.Errorf("failed to create run directory: %w", err)

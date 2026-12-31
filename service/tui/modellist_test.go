@@ -236,3 +236,112 @@ func TestPasteMsgBlockedOnNonInputModalsAndBusyConfig(t *testing.T) {
 		t.Fatalf("PasteMsg mutated busy modelPage field: got %q, want orig-model", got)
 	}
 }
+
+func TestModelListDeleteAndAgentTwoStepDelete(t *testing.T) {
+	fv := &fakeView{
+		models: []api.ModelPreset{
+			{Preset: "default", Model: "deepseek-reasoner", APIType: "openai", Current: true},
+			{Preset: "unused", Model: "gpt-4o", APIType: "openai"},
+		},
+		bootstrap: &api.BootstrapState{
+			Ready:     true,
+			HasModels: true,
+			Agents: []api.AgentSummary{
+				{ID: "main", Name: "Main", Model: "default"},
+				{ID: "ops", Name: "Ops", Model: "default"},
+			},
+		},
+	}
+	tu := NewTUI(fv, WithUserID("uid-test"))
+	tu.ta, _ = newMainTextArea(90, 1, 0)
+	tu.width, tu.height = 100, 32
+	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
+
+	// 1. /model 删除失败保持浮层并显示错误；删除成功刷新列表并保持浮层打开。
+	tu.openModelPicker()
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // unused
+	fv.deleteModelErr = errors.New("preset still in use")
+	_, cmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if cmd == nil {
+		t.Fatal("d on model preset must return deleteModelPresetCmd")
+	}
+	m, _ := tu.Update(cmd())
+	tu = m.(*TUI)
+	if !tu.modelList.isVisible() || !strings.Contains(tu.modelList.errText, "still in use") {
+		t.Fatalf("failed model delete must keep picker open with error: visible=%v err=%q", tu.modelList.isVisible(), tu.modelList.errText)
+	}
+	fv.deleteModelErr = nil
+	fv.models = []api.ModelPreset{{Preset: "default", Model: "deepseek-reasoner", APIType: "openai", Current: true}}
+	_, cmd = tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = tu.Update(cmd())
+	tu = m.(*TUI)
+	if !tu.modelList.isVisible() || len(tu.modelList.items) != 1 || tu.modelList.errText != "" {
+		t.Fatalf("successful model delete must refresh items and stay open: items=%+v err=%q", tu.modelList.items, tu.modelList.errText)
+	}
+	if len(fv.deleteModelCalls) != 2 || fv.deleteModelCalls[0] != "unused" {
+		t.Fatalf("deleteModelCalls = %+v", fv.deleteModelCalls)
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 2. /agent 双击 d 确认；按其它键取消确认；删除当前活动 Agent 后切到剩余 Agent 并保留 agent_deleted 通知。
+	tu.openAgentPicker()
+	_, cmd = tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if cmd != nil || tu.agentList.confirmDeleteID != "main" {
+		t.Fatalf("first d must arm confirmation without deleting: cmd=%v confirm=%q", cmd, tu.agentList.confirmDeleteID)
+	}
+	confirmPlain := ansi.Strip(tu.agentList.View(100, 32))
+	if !strings.Contains(confirmPlain, "Press d again to delete agent \"main\"") {
+		t.Fatalf("missing confirm banner in agent picker view:\n%s", confirmPlain)
+	}
+	// 移动方向键取消确认
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown})
+	if tu.agentList.confirmDeleteID != "" {
+		t.Fatalf("non-d key must cancel confirmDeleteID, got %q", tu.agentList.confirmDeleteID)
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp}) // back to main
+
+	// 第一次 d + 失败模拟
+	fv.deleteAgentErr = errors.New("active IM route references agent")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	_, cmd = tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if cmd == nil {
+		t.Fatal("second d must return deleteAgentCmd")
+	}
+	m, _ = tu.Update(cmd())
+	tu = m.(*TUI)
+	if !tu.agentList.isVisible() || !strings.Contains(tu.agentList.errText, "active IM route") {
+		t.Fatalf("failed agent delete must show error: visible=%v err=%q", tu.agentList.isVisible(), tu.agentList.errText)
+	}
+
+	// 再次双击 d 删除当前活动 Agent "main"
+	fv.deleteAgentErr = nil
+	fv.bootstrap = &api.BootstrapState{
+		Ready:     true,
+		HasModels: true,
+		Agents:    []api.AgentSummary{{ID: "ops", Name: "Ops", Model: "default"}},
+	}
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	_, cmd = tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = tu.Update(cmd())
+	tu = m.(*TUI)
+	if got := tu.currentTarget().AgentID; got != "ops" {
+		t.Fatalf("deleting active agent must switch to ops, got %q", got)
+	}
+	if n := tu.localNotice.Load(); n == nil || n.Code != api.NoticeCodeAgentDeleted || n.Params[api.NoticeParamAgentID] != "main" {
+		t.Fatalf("localNotice after deleting active agent = %+v, want agent_deleted(main)", n)
+	}
+	if len(tu.agentList.items) != 1 || tu.agentList.items[0].ID != "ops" {
+		t.Fatalf("agentList items after delete = %+v", tu.agentList.items)
+	}
+
+	// 3. 验证新增 noticeText 文案
+	if got := noticeText(api.NoticeCodeBusyAgent, map[string]string{"agents": "ops"}); !strings.Contains(got, "/agent") || !strings.Contains(got, "ops") {
+		t.Fatalf("busy_agent notice = %q", got)
+	}
+	if got := noticeText(api.NoticeCodeModelDeleted, map[string]string{"preset": "unused"}); got != "deleted model unused" {
+		t.Fatalf("model_deleted notice = %q", got)
+	}
+	if got := noticeText(api.NoticeCodeAgentDeleted, map[string]string{api.NoticeParamAgentID: "ops"}); got != "deleted agent ops" {
+		t.Fatalf("agent_deleted notice = %q", got)
+	}
+}

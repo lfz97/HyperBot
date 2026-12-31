@@ -222,11 +222,12 @@ func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		HomeDir:    homeDir,
-		ConfigPath: filepath.Join(homeDir, layout.GatewayConfigFile),
-		WorkDir:    root,
-		OutputDir:  filepath.Join(root, "output"),
+		HomeDir:   homeDir,
+		DBPath:    layout.NewHome(homeDir).GatewayDB(),
+		WorkDir:   root,
+		OutputDir: filepath.Join(root, "output"),
 	})
+	t.Cleanup(func() { _ = store.Close() })
 	gw := gateway.New(gateway.Options{Store: store})
 	defer gw.Close()
 	if err := gw.Init(); err != nil {

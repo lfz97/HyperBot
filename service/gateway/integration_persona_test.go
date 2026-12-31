@@ -36,21 +36,17 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("test config: %v", err)
 	}
-	cfgPath := filepath.Join(cfgDir, layout.GatewayConfigFile)
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range sortedAgentIDs(cfg.Agents) {
-		if err := writeAgentManifestAtomic(cfgDir, id, cfg.Agents[id]); err != nil {
-			t.Fatal(err)
-		}
-	}
+	home := layout.NewHome(cfgDir)
+	store := NewConfigStore(StoreOptions{
+		DBPath:    home.GatewayDB(),
+		HomeDir:   cfgDir,
+		WorkDir:   repo,
+		OutputDir: filepath.Join(root, "output"),
+	})
+	t.Cleanup(func() { _ = store.Close() })
+	seedGatewayStore(t, store, cfg)
 
-	reviewerData := layout.NewHome(cfgDir).Agent("reviewer").Dir()
+	reviewerData := home.Agent("reviewer").Dir()
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -70,13 +66,6 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	write(filepath.Join(cfgDir, layout.SkillsFolder, "lint", "SKILL.md"),
 		"---\nname: lint\ndescription: shared lint\n---\nshared body\n")
 
-	store := NewConfigStore(StoreOptions{
-		ConfigPath: cfgPath,
-		HomeDir:    cfgDir,
-		WorkDir:    repo,
-		OutputDir:  filepath.Join(root, "output"),
-	})
-
 	// 人设分层：Gateway 负责拼装，Engine 只消费注入结果
 	mainCfg, err := cfg.ResolveAgentConfig(testAgentID, store.Options())
 	if err != nil {
@@ -87,7 +76,7 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 		t.Fatalf("resolve reviewer: %v", err)
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
-		!strings.Contains(mainCfg.AgentPrompt, layout.GatewayConfigFile) ||
+		!strings.Contains(mainCfg.AgentPrompt, layout.GatewayFolder+"/") ||
 		!strings.Contains(mainCfg.AgentPrompt, personaBootstrapHeading) ||
 		strings.Contains(mainCfg.AgentPrompt, "LEAKED GLOBAL PROFILE") {
 		t.Fatal("uninitialized main must receive host management context and bootstrap signal without global USER.md leak")
@@ -202,10 +191,11 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	if err := reviewerEng.StartGoal(ctx, "uid-integration", "rev-chat", "review the diff"); err != nil {
 		t.Fatalf("StartGoal: %v", err)
 	}
-	ag := store.Snapshot().Agents["reviewer"]
-	ag.Name = "代码审查员"
-	if err := writeAgentManifestAtomic(cfgDir, "reviewer", ag); err != nil {
-		t.Fatalf("writeAgentManifestAtomic: %v", err)
+	if _, err := store.PatchAgent("reviewer", func(ag *AgentConfig) error {
+		ag.Name = "代码审查员"
+		return nil
+	}); err != nil {
+		t.Fatalf("PatchAgent(reviewer): %v", err)
 	}
 	if err := gw.Reload("reviewer"); err != nil {
 		t.Fatalf("Reload(reviewer): %v", err)

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,19 +55,12 @@ func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
 	mustEnsureAgent(t, gw, "ops")
 	v := openTestView(gw, "sess-reload")
 
-	// 手动修改磁盘 gateway.json，Submit 不得自动重载，需显式调用 Reload("")
-	disk, _, err := loadDiskConfig(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dm := disk.Models[DefaultModelPreset]
+	// 外部写入模型变更，Submit 不得自动重载，需显式调用 Reload("")
+	extStore := NewConfigStore(StoreOptions{DBPath: cfgPath, HomeDir: store.homeDir()})
+	defer func() { _ = extStore.Close() }()
+	dm := store.Snapshot().Models[DefaultModelPreset]
 	dm.Model = "disk-edited-model"
-	disk.Models[DefaultModelPreset] = dm
-	raw, err := json.MarshalIndent(disk, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+	if _, err := extStore.SaveModel(DefaultModelPreset, dm); err != nil {
 		t.Fatal(err)
 	}
 
@@ -104,8 +96,12 @@ func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
 		t.Fatalf("Reload did not rebuild main with disk model: startCalls=%d cfgs=%+v", st2, fe2.startedCfgs)
 	}
 
-	// 磁盘写入非法 JSON 时 Reload 返回错误、发出 config_reload_failed 告警并保留在跑实例
-	if err := os.WriteFile(cfgPath, []byte(`{invalid`), 0o600); err != nil {
+	// observability.json 写入非法 JSON 时 Reload 返回错误、发出 config_reload_failed 告警并保留在跑实例
+	obsPath := layout.NewHome(store.homeDir()).ObservabilityConfig()
+	if err := os.MkdirAll(filepath.Dir(obsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(obsPath, []byte(`{invalid`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err == nil {
@@ -122,8 +118,8 @@ func TestGatewayExplicitReloadUpdatesAndRejectsInvalidDiskJSON(t *testing.T) {
 	}
 	waitRoomIdle(t, gw, v.key.SessionID)
 
-	// 恢复合法磁盘文件并启动 ops2，验证不存在的目标 Agent 重载不改快照、不驱逐已有实例
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+	// 恢复合法配置并启动 ops2，验证不存在的目标 Agent 重载不改快照、不驱逐已有实例
+	if err := os.Remove(obsPath); err != nil {
 		t.Fatal(err)
 	}
 	mustEnsureAgent(t, gw, "ops")
@@ -292,7 +288,9 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("timed out waiting for ephemeral start")
 	}
 
-	if err := os.RemoveAll(layout.NewHome(store.homeDir()).Agent("ephemeral").Dir()); err != nil {
+	extStore := NewConfigStore(StoreOptions{DBPath: store.DBPath(), HomeDir: store.homeDir()})
+	defer func() { _ = extStore.Close() }()
+	if _, err := extStore.DeleteAgent("ephemeral"); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -316,7 +314,7 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("removed agent slot must be pruned once in-flight Start finishes")
 	}
 
-	// 2. 已运行过的空闲 Agent 被删档并 Reload("")，应立刻淘汰且不留空槽，同时主 Agent 仍正常。
+	// 2. 已运行过的空闲 Agent 被删除并 Reload("")，应立刻淘汰且不留空槽，同时主 Agent 仍正常。
 	mustEnsureAgent(t, gw, testAgentID)
 	gw.mu.Lock()
 	_, mainExists := gw.agents[testAgentID]
@@ -325,12 +323,11 @@ func TestGatewayAgentSlotPrunedOnDeleteAfterReloadAndFlight(t *testing.T) {
 		t.Fatal("expected main slot to exist while active")
 	}
 
-	homeDir := store.homeDir()
-	// 增加第二个临时 Agent 后删除 main，确保目录扫描仍有有效 Agent 可通过 Reload。
+	// 增加第二个临时 Agent 后删除 main，确保 DB 中仍有有效 Agent 可通过 Reload。
 	if _, err := gw.CreateAgent("Backup"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(layout.NewHome(homeDir).Agent(testAgentID).Dir()); err != nil {
+	if _, err := extStore.DeleteAgent(testAgentID); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {
@@ -546,7 +543,7 @@ func (pt *poolTracker) totalCloses(list []*trackedToolSet) int {
 
 func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, layout.GatewayConfigFile)
+	home := layout.DefaultHome(dir)
 	cfg := &GatewayConfig{
 		Models: map[string]config.Model{
 			DefaultModelPreset: {
@@ -566,33 +563,14 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 				Vision:        true,
 			},
 		},
-	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeMCPFileAtomic(dir, map[string]config.MCPServer{
-		"docs": {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://mcp.example.com", Enabled: true},
-		"fs":   {Type: config.MCPTypeStdin, Command: "mcp-fs", Enabled: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(dir, "main", AgentConfig{
-		Name:  "Main",
-		Model: DefaultModelPreset,
-		MCPs:  []string{"docs"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeAgentManifestAtomic(dir, "ops", AgentConfig{
-		Name:  "Ops",
-		Model: "claude",
-		MCPs:  []string{"fs"},
-	}); err != nil {
-		t.Fatal(err)
+		MCPs: map[string]config.MCPServer{
+			"docs": {Type: config.MCPTypeStreamableHTTP, Endpoint: "https://mcp.example.com", Enabled: true},
+			"fs":   {Type: config.MCPTypeStdin, Command: "mcp-fs", Enabled: true},
+		},
+		Agents: map[string]AgentConfig{
+			"main": {Name: "Main", Model: DefaultModelPreset, MCPs: []string{"docs"}},
+			"ops":  {Name: "Ops", Model: "claude", MCPs: []string{"fs"}},
+		},
 	}
 
 	tracker := newPoolTracker()
@@ -601,7 +579,9 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
-	store := NewConfigStore(StoreOptions{ConfigPath: cfgPath, WorkDir: dir, OutputDir: filepath.Join(dir, "out")})
+	store := NewConfigStore(StoreOptions{DBPath: home.GatewayDB(), HomeDir: home.Dir(), WorkDir: dir, OutputDir: filepath.Join(dir, "out")})
+	t.Cleanup(func() { _ = store.Close() })
+	seedGatewayStore(t, store, cfg)
 	gw := New(Options{
 		Store:    store,
 		ToolPool: tracker.pool,
@@ -665,13 +645,13 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	opsWorker1 := unwrapTracked(opsBt1.WorkerLocalExec)
 	opsMCP1 := unwrapTracked(opsBt1.MCPs[0])
 
-	// 3. SwitchModel(main -> claude)：写回 agents/main/agent.json，驱逐旧轻壳并在重建时复用同一组池化工具（0 close）。
+	// 3. SwitchModel(main -> claude)：写回 gateway.db，驱逐旧轻壳并在重建时复用同一组池化工具（0 close）。
 	if err := gw.SwitchModel("main", "claude"); err != nil {
 		t.Fatalf("SwitchModel(main, claude): %v", err)
 	}
-	agMain, err := loadAgentManifest(layout.NewHome(dir).Agent("main").Config())
-	if err != nil || agMain.Model != "claude" {
-		t.Fatalf("agent.json after SwitchModel = %+v (err=%v), want model=claude", agMain, err)
+	agMain, okMain := store.Snapshot().Agents["main"]
+	if !okMain || agMain.Model != "claude" {
+		t.Fatalf("agent main after SwitchModel = %+v (ok=%v), want model=claude", agMain, okMain)
 	}
 	if _, sh := fakeStats(mainEng1); sh != 1 {
 		t.Fatalf("SwitchModel must evict old engine shell, got shutdowns=%d", sh)
@@ -741,7 +721,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 			tracker.totalCloses(tracker.execs), tracker.totalCloses(tracker.mcps))
 	}
 
-	// 5. 新增预设（禁止重名，合法名落盘 gateway.json + 自动切换当前 Agent main + 重建轻壳并复用工具）。
+	// 5. 新增预设（禁止重名，合法名落盘 gateway.db + 自动切换当前 Agent main + 重建轻壳并复用工具）。
 	if err := gw.SaveModelPreset("main", "claude", map[string]string{
 		"model":   "dup",
 		"baseurl": "https://x.example.com",
@@ -760,9 +740,9 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("SaveModelPreset(add gpt4o): %v", err)
 	}
-	agMain, err = loadAgentManifest(layout.NewHome(dir).Agent("main").Config())
-	if err != nil || agMain.Model != "gpt4o" {
-		t.Fatalf("agent.json after add+auto-switch = %+v (err=%v), want model=gpt4o", agMain, err)
+	agMain, okMain = store.Snapshot().Agents["main"]
+	if !okMain || agMain.Model != "gpt4o" {
+		t.Fatalf("agent main after add+auto-switch = %+v (ok=%v), want model=gpt4o", agMain, okMain)
 	}
 	if _, shM := fakeStats(mainEng3); shM != 1 {
 		t.Fatalf("add+auto-switch must evict mainEng3, got %d", shM)
@@ -884,21 +864,25 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	tempKeep1 := tempMCPs1["keep-http"]
 	tempMCP1 := tempMCPs1["temp-http"]
 
-	// 0. 两个 Agent 引用同一个 mcp.json ID "keep-http"，各自拥有完全独立的池（localexec + MCP 实例）。
+	// 0. 两个 Agent 引用同一个 mcp_servers ID "keep-http"，各自拥有完全独立的池（localexec + MCP 实例）。
 	if mainExec1 == tempExec1 || mainWorker1 == tempWorker1 || mainMCPs1["keep-http"] == tempKeep1 {
 		t.Fatal("distinct agents referencing the same MCP ID must have isolated pool instances")
 	}
 
-	// 1. 仅改显示名并在 mcp.json 新增 1 个 MCP 挂到 main：Reload 复用 localexec 与全部未变 MCP（0 close）。
-	mcps := config.CloneMCPServers(cfg.MCPs)
-	mcps["added-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://added.example.com", Enabled: true}
-	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
+	extStore := NewConfigStore(StoreOptions{DBPath: store.DBPath(), HomeDir: homeDir})
+	t.Cleanup(func() { _ = extStore.Close() })
+
+	// 1. 仅改显示名并在 mcp_servers 新增 1 个 MCP 挂到 main：Reload 复用 localexec 与全部未变 MCP（0 close）。
+	if _, err := extStore.UpsertMCPServer("added-http", func(_ *config.MCPServer, _ bool) (config.MCPServer, error) {
+		return config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://added.example.com", Enabled: true}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	agMain := cfg.Agents["main"]
-	agMain.Name = "Main Renamed"
-	agMain.MCPs = append(slices.Clone(agMain.MCPs), "added-http")
-	if err := writeAgentManifestAtomic(homeDir, "main", agMain); err != nil {
+	if _, err := extStore.PatchAgent("main", func(ag *AgentConfig) error {
+		ag.Name = "Main Renamed"
+		ag.MCPs = append(slices.Clone(ag.MCPs), "added-http")
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err != nil {
@@ -921,17 +905,26 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatalf("Reload adding MCP must reuse existing handles and add new MCP: %+v", mainMCPs2)
 	}
 
-	// 2. 在 mcp.json 改 1 个 MCP 参数、禁用 1 个 MCP 并修改 keep-http：Reload("main") 仅影响 main，temp 的 keep-http 仍不受影响。
-	drop := mcps["drop-http"]
-	drop.Enabled = false
-	mcps["drop-http"] = drop
-	edit := mcps["edit-stdin"]
-	edit.Args = []string{"--v2"}
-	mcps["edit-stdin"] = edit
-	keep := mcps["keep-http"]
-	keep.Description = "updated for reload"
-	mcps["keep-http"] = keep
-	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
+	// 2. 在 mcp_servers 改 1 个 MCP 参数、禁用 1 个 MCP 并修改 keep-http：Reload("main") 仅影响 main，temp 的 keep-http 仍不受影响。
+	if _, err := extStore.UpsertMCPServer("drop-http", func(cur *config.MCPServer, _ bool) (config.MCPServer, error) {
+		next := *cur
+		next.Enabled = false
+		return next, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extStore.UpsertMCPServer("edit-stdin", func(cur *config.MCPServer, _ bool) (config.MCPServer, error) {
+		next := *cur
+		next.Args = []string{"--v2"}
+		return next, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extStore.UpsertMCPServer("keep-http", func(cur *config.MCPServer, _ bool) (config.MCPServer, error) {
+		next := *cur
+		next.Description = "updated for reload"
+		return next, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err != nil {
@@ -956,13 +949,13 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatalf("unexpected MCP handles after rebuild: %+v", mainMCPs3)
 	}
 
-	// 3. 删除正在运行中的 temp 并执行 Reload：必须拒绝、不关 temp 池化工具、且 store.Snapshot() 不发生漂移。
+	// 3. 外部删除正在运行中的 temp 并执行 Reload：必须拒绝、不关 temp 池化工具、且 store.Snapshot() 不发生漂移。
 	tempKey := api.SessionKey{AgentID: "temp", UserID: "uid-pool", SessionID: "s-temp"}
 	if _, _, ok := gw.Submit(tempKey, "hold temp"); !ok {
 		t.Fatal("Submit on temp failed")
 	}
 	<-tempEntered
-	if err := os.RemoveAll(layout.NewHome(homeDir).Agent("temp").Dir()); err != nil {
+	if _, err := extStore.DeleteAgent("temp"); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload("main"); err == nil {
@@ -990,18 +983,20 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 		t.Fatal("successful Reload must commit removal of temp into store.Snapshot()")
 	}
 
-	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被删档后 Reload 同样会被释放。
-	mcps["ghost-http"] = config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://ghost.example.com", Enabled: true}
-	if err := writeMCPFileAtomic(homeDir, mcps); err != nil {
+	// 4b. 验证“已从 g.agents 驱逐、仅残留在 ToolPool 中”的 Agent 被外部删除后 Reload 同样会被释放。
+	if _, err := extStore.UpsertMCPServer("ghost-http", func(_ *config.MCPServer, _ bool) (config.MCPServer, error) {
+		return config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://ghost.example.com", Enabled: true}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gw.CreateAgent("Ghost"); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAgentManifestAtomic(homeDir, "ghost", AgentConfig{
-		Name:  "Ghost",
-		Model: DefaultModelPreset,
-		MCPs:  []string{"ghost-http"},
+	if _, err := extStore.PatchAgent("ghost", func(ag *AgentConfig) error {
+		ag.Name = "Ghost"
+		ag.Model = DefaultModelPreset
+		ag.MCPs = []string{"ghost-http"}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1021,7 +1016,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	if ghostExec.closeCount() != 0 || ghostMCP.closeCount() != 0 {
 		t.Fatal("unchanged Reload(ghost) must keep pooled tools alive even after slot eviction")
 	}
-	if err := os.RemoveAll(layout.NewHome(homeDir).Agent("ghost").Dir()); err != nil {
+	if _, err := extStore.DeleteAgent("ghost"); err != nil {
 		t.Fatal(err)
 	}
 	if err := gw.Reload(""); err != nil {

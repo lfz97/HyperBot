@@ -13,10 +13,6 @@ import (
 )
 
 func (g *Gateway) setModelPresetNotice(code, preset, modelName string) {
-	if warnings := g.store.Warnings(); len(warnings) > 0 {
-		g.setGlobalNotice(agentIgnoredNotice(warnings))
-		return
-	}
 	g.setGlobalNotice(engine.Notice{
 		Kind:   engine.NoticeSuccess,
 		Code:   code,
@@ -43,7 +39,7 @@ func agentsUsingPreset(cfg *GatewayConfig, preset string) []string {
 	return affected
 }
 
-// SwitchModel 将指定 Agent 切换到已有模型预设：校验空闲后原子写回 agents/<id>/agent.json，
+// SwitchModel 将指定 Agent 切换到已有模型预设：校验空闲后写回 gateway.db，
 // 并经 evictAgentsLocked 驱逐旧轻壳（池化 localexec 与未变 MCP 在后续重建时原样复用）。
 func (g *Gateway) SwitchModel(agentID, preset string) error {
 	agentID = strings.TrimSpace(agentID)
@@ -130,9 +126,9 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 	return nil
 }
 
-// SaveModelPreset 在运行期新增或编辑 gateway.json 中的具名模型预设：
-// isNew=true 时校验不重名、在单次目录扫描内写入 gateway.json 并绑定到 agentID，随后驱逐受影响轻壳；
-// isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.json 并驱逐受影响轻壳。
+// SaveModelPreset 在运行期新增或编辑 gateway.db 中的具名模型预设：
+// isNew=true 时校验不重名、在单事务内写入 gateway.db 并绑定到 agentID，随后驱逐受影响轻壳；
+// isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.db 并驱逐受影响轻壳。
 // 池化 localexec 与未变 MCP 在后续重建时原样复用。
 func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	agentID = strings.TrimSpace(agentID)
@@ -203,7 +199,7 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]stri
 	return nil
 }
 
-// CreateAgent 按名称派生合法 ID、校验并在 agents/<id>/agent.json 原子落盘后更新网关目录（永不覆盖已存在文件）。
+// CreateAgent 按名称派生合法 ID、校验并写入 gateway.db 后更新网关目录（永不覆盖已存在 Agent）。
 func (g *Gateway) CreateAgent(name string) (string, error) {
 	if g.store == nil {
 		return "", engine.ErrEngineNotReady
@@ -242,6 +238,98 @@ func (g *Gateway) CreateAgent(name string) (string, error) {
 		return "", fmt.Errorf("agent %q persisted but failed to register: %w", id, err)
 	}
 	return id, nil
+}
+
+// DeleteModelPreset 删除未被任何 Agent 引用的模型预设并刷新网关目录。
+func (g *Gateway) DeleteModelPreset(preset string) error {
+	preset = strings.TrimSpace(preset)
+	if preset == "" {
+		return fmt.Errorf("model preset name is required")
+	}
+	if err := g.requireReady("model delete", false); err != nil {
+		return err
+	}
+
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	updated, err := g.store.DeleteModelPreset(preset)
+	if err != nil {
+		return err
+	}
+	if err := g.setCatalogLocked(updated); err != nil {
+		return fmt.Errorf("model preset %q deleted but catalog update failed: %w", preset, err)
+	}
+	g.setGlobalNotice(engine.Notice{
+		Kind:   engine.NoticeSuccess,
+		Code:   api.NoticeCodeModelDeleted,
+		Params: map[string]string{"preset": preset},
+	})
+	return nil
+}
+
+// DeleteAgent 删除指定 Agent 配置（保留磁盘 agents/<id>/ 目录）：
+// 拒绝删除最后一个剩余 Agent、正在运行的 Agent 或被 BeforeAgentDelete 钩子拦截的 Agent。
+func (g *Gateway) DeleteAgent(agentID string) error {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return fmt.Errorf("agent id is required")
+	}
+	if err := g.requireReady("agent delete", false); err != nil {
+		return err
+	}
+
+	g.reloadMu.Lock()
+	defer g.reloadMu.Unlock()
+
+	g.mu.Lock()
+	cfg := g.catalog
+	var exists bool
+	var agentCount int
+	if cfg != nil {
+		_, exists = cfg.Agents[agentID]
+		agentCount = len(cfg.Agents)
+	}
+	busy := g.busyAgentIDsLocked([]string{agentID}, false)
+	g.mu.Unlock()
+
+	if !exists {
+		g.setGlobalNotice(engine.Notice{
+			Kind:   engine.NoticeWarning,
+			Code:   api.NoticeCodeAgentUnknown,
+			Params: map[string]string{api.NoticeParamAgentID: agentID},
+		})
+		return fmt.Errorf("agent %q not found", agentID)
+	}
+	if agentCount <= 1 {
+		return fmt.Errorf("cannot delete the last remaining agent %q", agentID)
+	}
+	if len(busy) > 0 {
+		return g.rejectBusyAgents(api.NoticeCodeBusyAgent, "/agent", busy)
+	}
+	if hook := g.beforeAgentDeleteHook(); hook != nil {
+		if err := hook(agentID); err != nil {
+			return err
+		}
+	}
+
+	updated, err := g.store.DeleteAgent(agentID)
+	if err != nil {
+		return err
+	}
+	if err := g.evictAgentsLocked(updated, []string{agentID}, false); err != nil {
+		var busyErr *agentsBusyError
+		if errors.As(err, &busyErr) {
+			return g.rejectBusyAgents(api.NoticeCodeBusyAgent, "/agent", busyErr.ids)
+		}
+		return err
+	}
+	g.setGlobalNotice(engine.Notice{
+		Kind:   engine.NoticeSuccess,
+		Code:   api.NoticeCodeAgentDeleted,
+		Params: map[string]string{api.NoticeParamAgentID: agentID},
+	})
+	return nil
 }
 
 func deriveAgentID(name string) string {

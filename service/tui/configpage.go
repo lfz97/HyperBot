@@ -18,7 +18,7 @@ const (
 	modelPageHintAddClose  = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
 	modelPageHintEdit      = "←/→ toggle · tab/↑/↓ switch · enter save · esc back"
 	modelPageHintEditClose = "←/→ toggle · tab/↑/↓ switch · enter save · esc close"
-	modelPageAdvancedHint  = "advanced (auth_header/langfuse/mcp): gateway.json & agents/<id>/agent.json"
+	modelPageAdvancedHint  = "advanced: auth_header/mcp -> gateway.db · langfuse -> observability.json"
 
 	modelPageLabelW = 15
 	modelPageValueW = 54

@@ -132,11 +132,7 @@ func TestHostToolsNeverLeakCredentials(t *testing.T) {
 func TestAddAgentGuardrails(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	gw, seenOpts := newHostToolGateway(t, hostToolConfig(), engines)
-	cfgPath := gw.store.Options().ConfigPath
-	gwBytesBefore, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	modelsBefore := gw.store.Snapshot().Models
 
 	for _, args := range []string{
 		`{"agent_id":"../escape","model_preset":"default"}`,
@@ -181,9 +177,12 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if out.DataDir != dataDir {
 		t.Fatalf("out.DataDir = %q, want %q", out.DataDir, dataDir)
 	}
-	manifest, err := loadAgentManifest(layout.NewHome(gw.store.homeDir()).Agent("reviewer").Config())
-	if err != nil || !slices.Equal(manifest.MCPs, []string{"rea"}) {
-		t.Fatalf("new agent manifest = (%+v, %v), want mcps=[rea]", manifest, err)
+	reloaded, err := gw.store.Reload()
+	if err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if rev, ok := reloaded.Agents["reviewer"]; !ok || !slices.Equal(rev.MCPs, []string{"rea"}) {
+		t.Fatalf("new agent in gateway.db = (%+v, %v), want mcps=[rea]", rev, ok)
 	}
 	for name, want := range map[string]string{layout.SoulFile: "Be strict.", layout.AgentsRulesFile: "Cite files.", layout.WorkerRulesFile: "Report findings cleanly."} {
 		raw, err := os.ReadFile(filepath.Join(dataDir, name))
@@ -191,12 +190,11 @@ func TestAddAgentGuardrails(t *testing.T) {
 			t.Errorf("%s = (%q, %v), want %q", name, raw, err, want)
 		}
 	}
-	gwBytesAfter, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
-		t.Fatalf("%s must never modify gateway.json\nbefore: %s\nafter:  %s", GatewayAddAgentToolName, gwBytesBefore, gwBytesAfter)
+	if gotModels, _ := json.Marshal(reloaded.Models); true {
+		wantModels, _ := json.Marshal(modelsBefore)
+		if !bytes.Equal(wantModels, gotModels) {
+			t.Fatalf("%s must never modify model presets\nbefore: %s\nafter:  %s", GatewayAddAgentToolName, wantModels, gotModels)
+		}
 	}
 	if !containsString(testAgentIDs(gw), "reviewer") {
 		t.Fatalf("reviewer must appear in AgentIDs immediately, got %v", testAgentIDs(gw))
@@ -225,15 +223,11 @@ func TestAddAgentGuardrails(t *testing.T) {
 func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
-	cfgPath := gw.store.Options().ConfigPath
-	gwBytesBefore, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	modelsBefore, _ := json.Marshal(gw.store.Snapshot().Models)
 	mustEnsureAgent(t, gw, "main")
 	mustEnsureAgent(t, gw, "ops")
 
-	// 不带 headers 的更新必须保留已存密钥并写入 mcp.json，绝不驱逐运行中实例（等待用户显式 /reload 生效）
+	// 不带 headers 的更新必须保留已存密钥并写入 gateway.db，绝不驱逐运行中实例（等待用户显式 /reload 生效）
 	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"rea","timeout":600}`); err != nil {
 		t.Fatalf("%s: %v", MCPUpsertToolName, err)
@@ -268,7 +262,7 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 		t.Fatal("invalid type must be rejected")
 	}
 
-	// 新增 stdin server 到 mcp.json
+	// 新增 stdin server 到 gateway.db
 	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
 		`{"id":"local","type":"stdin","command":"npx","args":["-y","server"]}`); err != nil {
 		t.Fatalf("stdin upsert: %v", err)
@@ -284,20 +278,15 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 	if _, err := callHostTool(t, gw, "main", MCPRemoveToolName, `{"id":"rea"}`); err != nil {
 		t.Fatalf("%s after detach: %v", MCPRemoveToolName, err)
 	}
-	diskMCPs, err := loadMCPFile(gw.store.homeDir())
-	if err != nil || len(diskMCPs) != 1 || diskMCPs["local"].Command != "npx" {
-		t.Fatalf("mcp.json mismatch: (%+v, %v)", diskMCPs, err)
+	reloaded, err := gw.store.Reload()
+	if err != nil || len(reloaded.MCPs) != 1 || reloaded.MCPs["local"].Command != "npx" {
+		t.Fatalf("gateway.db mcps mismatch: (%+v, %v)", reloaded, err)
 	}
-	diskOps, err := loadAgentManifest(layout.NewHome(gw.store.homeDir()).Agent("ops").Config())
-	if err != nil || !slices.Equal(diskOps.MCPs, []string{"local"}) {
-		t.Fatalf("ops/agent.json mismatch: (%+v, %v)", diskOps, err)
+	if ops := reloaded.Agents["ops"]; !slices.Equal(ops.MCPs, []string{"local"}) {
+		t.Fatalf("ops mcps mismatch: %+v", ops)
 	}
-	gwBytesAfter, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gwBytesBefore, gwBytesAfter) {
-		t.Fatalf("%s/%s must never modify gateway.json", MCPUpsertToolName, MCPRemoveToolName)
+	if modelsAfter, _ := json.Marshal(reloaded.Models); !bytes.Equal(modelsBefore, modelsAfter) {
+		t.Fatalf("%s/%s must never modify model presets", MCPUpsertToolName, MCPRemoveToolName)
 	}
 
 	if _, err := callHostTool(t, gw, "main", MCPRemoveToolName, `{"id":"rea"}`); err == nil {
@@ -462,17 +451,12 @@ func TestAddAgentReadsDiskPresetsAndMCPUpsertClearsFields(t *testing.T) {
 	gw, _ := newHostToolGateway(t, hostToolConfig(), engines)
 	mustEnsureAgent(t, gw, "ops")
 
-	// 磁盘新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读盘识别
-	cfgPath := gw.store.Options().ConfigPath
-	disk, _, err := loadDiskConfig(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	disk.Models["fresh"] = config.Model{
+	// 外部写入新增 model preset 但尚未重载内存快照：gateway_add_agent 仍应直接读库识别
+	extStore := NewConfigStore(StoreOptions{DBPath: gw.store.DBPath(), HomeDir: gw.store.homeDir()})
+	defer func() { _ = extStore.Close() }()
+	if _, err := extStore.SaveModel("fresh", config.Model{
 		Model: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "sk-fresh", APIType: config.APITypeOpenAI,
-	}
-	raw, _ := json.MarshalIndent(disk, "", "  ")
-	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -519,11 +503,7 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 	engines := map[string]*fakeEngine{"main": newFakeEngine(), "ops": newFakeEngine()}
 	gw, _ := newHostToolGateway(t, cfg, engines)
 
-	cfgPath := gw.store.Options().ConfigPath
-	beforeGatewayJSON, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	beforeModels, _ := json.Marshal(gw.store.Snapshot().Models)
 
 	// 空更新与非法参数均应被拒绝。
 	if _, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{}`); err == nil {
@@ -542,7 +522,7 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 		t.Fatal("expected error for unknown agent")
 	}
 
-	// 省略 mcps 时必须保留现有 MCP 引用，且不碰 gateway.json。
+	// 省略 mcps 时必须保留现有 MCP 引用，且不修改模型预设。
 	resAny, err := callHostTool(t, gw, "main", GatewayUpdateAgentToolName, `{"agent_id":"ops","name":"SRE Bot","model_preset":"fast"}`)
 	if err != nil {
 		t.Fatalf("%s: %v", GatewayUpdateAgentToolName, err)
@@ -568,7 +548,7 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 
 	ag := gw.store.Snapshot().Agents["ops"]
 	if ag.Name != "SRE Bot" || ag.Model != "fast" || !slices.Equal(ag.MCPs, []string{"rea"}) {
-		t.Fatalf("agent manifest mismatch after update: %+v", ag)
+		t.Fatalf("agent mismatch after update: %+v", ag)
 	}
 
 	// 传空串 name 重置为默认 agent ID，传 mcps: [] 解绑全部 MCP。
@@ -584,12 +564,9 @@ func TestHostToolUpdateAgentAndGuardrails(t *testing.T) {
 		t.Fatalf("expected mcps=[] to detach all MCPs, got %+v", ag.MCPs)
 	}
 
-	afterGatewayJSON, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(afterGatewayJSON) != string(beforeGatewayJSON) {
-		t.Fatalf("%s must never modify gateway.json", GatewayUpdateAgentToolName)
+	afterModels, _ := json.Marshal(gw.store.Snapshot().Models)
+	if !bytes.Equal(beforeModels, afterModels) {
+		t.Fatalf("%s must never modify model presets", GatewayUpdateAgentToolName)
 	}
 }
 

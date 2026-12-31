@@ -55,8 +55,8 @@ type listAgentsRequest struct{}
 type addAgentRequest struct {
 	AgentID     string   `json:"agent_id" jsonschema:"description=New agent id: lowercase letter followed by letters/digits/underscore/dash, at most 32 characters. Must not already exist."`
 	Name        string   `json:"name,omitempty" jsonschema:"description=Display name shown in the UI and prompt. Defaults to the agent_id."`
-	ModelPreset string   `json:"model_preset" jsonschema:"description=Name of an existing model preset in gateway.json."`
-	MCPs        []string `json:"mcps,omitempty" jsonschema:"description=Optional list of MCP server IDs from mcp.json to attach to the new agent."`
+	ModelPreset string   `json:"model_preset" jsonschema:"description=Name of an existing model preset in gateway.db."`
+	MCPs        []string `json:"mcps,omitempty" jsonschema:"description=Optional list of MCP server IDs in gateway.db to attach to the new agent."`
 	Soul        string   `json:"soul,omitempty" jsonschema:"description=Persona markdown written to the new agent's SOUL.md."`
 	Rules       string   `json:"rules,omitempty" jsonschema:"description=Operating rules markdown written to the new agent's AGENTS.md."`
 	Worker      string   `json:"worker,omitempty" jsonschema:"description=Optional background Worker prompt appendix written to the new agent's WORKER.md."`
@@ -75,8 +75,8 @@ type addAgentResult struct {
 type updateAgentRequest struct {
 	AgentID     string    `json:"agent_id,omitempty" jsonschema:"description=Target agent id. Defaults to the calling agent."`
 	Name        *string   `json:"name,omitempty" jsonschema:"description=New display name shown in the UI and prompt. Pass empty string to reset to the agent id; omit to keep unchanged."`
-	ModelPreset *string   `json:"model_preset,omitempty" jsonschema:"description=Name of an existing model preset in gateway.json to switch this agent to. Omit to keep unchanged."`
-	MCPs        *[]string `json:"mcps,omitempty" jsonschema:"description=Full replacement list of MCP server IDs from mcp.json to attach to this agent. Pass [] to detach all MCPs; omit to keep unchanged."`
+	ModelPreset *string   `json:"model_preset,omitempty" jsonschema:"description=Name of an existing model preset in gateway.db to switch this agent to. Omit to keep unchanged."`
+	MCPs        *[]string `json:"mcps,omitempty" jsonschema:"description=Full replacement list of MCP server IDs in gateway.db to attach to this agent. Pass [] to detach all MCPs; omit to keep unchanged."`
 }
 
 type updateAgentResult struct {
@@ -129,7 +129,7 @@ type mcpListResult struct {
 }
 
 type mcpUpsertRequest struct {
-	ID          string            `json:"id" jsonschema:"description=MCP server id in mcp.json (letters/digits/underscore/dash, starting with letter or digit, max 64). Determines the tool prefix {id}_{toolName}."`
+	ID          string            `json:"id" jsonschema:"description=MCP server id in gateway.db (letters/digits/underscore/dash, starting with letter or digit, max 64). Determines the tool prefix {id}_{toolName}."`
 	Type        string            `json:"type,omitempty" jsonschema:"description=Transport type (required when creating).,enum=streamable_http,enum=sse,enum=stdin"`
 	Enabled     *bool             `json:"enabled,omitempty" jsonschema:"description=Whether the server is active. Defaults to true when creating."`
 	Endpoint    string            `json:"endpoint,omitempty" jsonschema:"description=HTTP MCP endpoint URL (for streamable_http or sse)."`
@@ -141,7 +141,7 @@ type mcpUpsertRequest struct {
 }
 
 type mcpRemoveRequest struct {
-	ID string `json:"id" jsonschema:"description=MCP server id in mcp.json to remove (must not be referenced by any agent)."`
+	ID string `json:"id" jsonschema:"description=MCP server id in gateway.db to remove (must not be referenced by any agent)."`
 }
 
 // hostToolset 聚合宿主工具所需的最小依赖（不触碰房间锁或在途 Engine，变更统一下次 /reload 生效）。
@@ -161,7 +161,7 @@ func (g *Gateway) newHostToolset() *hostToolset {
 	}
 }
 
-// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 与 mcp.json，绝不碰 gateway.json 或 adapters/）。
+// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 gateway.db 中的 agent/mcp 表与新 Agent 人设种子，绝不碰模型密钥或 adapters/）。
 func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return g.newHostToolset().tools(agentID)
 }
@@ -180,7 +180,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.addAgent(req)
 			},
 			function.WithName(GatewayAddAgentToolName),
-			function.WithDescription("Create a new agent package (agents/<agent_id>/agent.json) from an existing model_preset and optional MCP server IDs from mcp.json, optionally seeding its SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an agent_id that already exists. Never modifies gateway.json; cannot delete agents or change model presets, API keys, or global settings."),
+			function.WithDescription("Create a new agent in gateway.db from an existing model_preset and optional MCP server IDs, optionally seeding its agents/<agent_id>/ SOUL.md persona, AGENTS.md rules, and WORKER.md appendix, then register it immediately (started lazily on first use). Rejects an agent_id that already exists. Cannot delete agents or change model presets, API keys, or global settings."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -188,7 +188,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.updateAgent(agentID, req)
 			},
 			function.WithName(GatewayUpdateAgentToolName),
-			function.WithDescription("Update an existing agent's display name, model_preset (existing preset in gateway.json), and/or attached MCP server ID list (existing IDs in mcp.json; pass [] to detach all), writing atomically to agents/<agent_id>/agent.json. Never modifies gateway.json, mcp.json, or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
+			function.WithDescription("Update an existing agent's display name, model_preset (existing preset in gateway.db), and/or attached MCP server ID list (existing IDs in gateway.db; pass [] to detach all) transactionally. Never modifies model presets or credentials. Ask the user to run /reload (or /reload all) to apply changes to a running instance."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -196,14 +196,14 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.listMCP()
 			},
 			function.WithName(MCPListToolName),
-			function.WithDescription("List every MCP server defined in mcp.json along with which agents reference each ID. Header values are masked; use "+MCPUpsertToolName+" without the headers field to keep the stored values."),
+			function.WithDescription("List every MCP server defined in gateway.db along with which agents reference each ID. Header values are masked; use "+MCPUpsertToolName+" without the headers field to keep the stored values."),
 		),
 		function.NewFunctionTool(
 			func(_ context.Context, req mcpUpsertRequest) (map[string]string, error) {
 				return h.upsertMCP(req)
 			},
 			function.WithName(MCPUpsertToolName),
-			function.WithDescription("Add or update one named MCP server in host-wide mcp.json and validate atomically without touching gateway.json or agent.json. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Attach IDs to agents via "+GatewayUpdateAgentToolName+" and ask the user to run /reload (or /reload all) to apply changes."),
+			function.WithDescription("Add or update one named MCP server in gateway.db transactionally without touching model presets or credentials. Omitted fields keep their stored values; omit headers entirely to preserve secrets. Attach IDs to agents via "+GatewayUpdateAgentToolName+" and ask the user to run /reload (or /reload all) to apply changes."),
 			function.WithConcurrencySafe(false),
 		),
 		function.NewFunctionTool(
@@ -211,7 +211,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.removeMCP(req)
 			},
 			function.WithName(MCPRemoveToolName),
-			function.WithDescription("Remove one MCP server from mcp.json (refuses if any agent still references its ID; detach with "+GatewayUpdateAgentToolName+" first). Never touches gateway.json or agent.json."),
+			function.WithDescription("Remove one MCP server from gateway.db (refuses if any agent still references its ID; detach with "+GatewayUpdateAgentToolName+" first)."),
 			function.WithConcurrencySafe(false),
 		),
 	}
@@ -522,7 +522,7 @@ func (h *hostToolset) upsertMCP(req mcpUpsertRequest) (map[string]string, error)
 		"id":     id,
 		"type":   string(savedType),
 		"status": "saved",
-		"note":   "Saved to " + layout.MCPConfigFile + ". Attach it via " + GatewayUpdateAgentToolName + " if needed, then ask the user to run /reload (or /reload all) to apply.",
+		"note":   "Saved to " + layout.GatewayFolder + "/" + layout.GatewayDBFile + ". Attach it via " + GatewayUpdateAgentToolName + " if needed, then ask the user to run /reload (or /reload all) to apply.",
 	}, nil
 }
 
@@ -541,6 +541,6 @@ func (h *hostToolset) removeMCP(req mcpRemoveRequest) (map[string]string, error)
 	return map[string]string{
 		"id":     id,
 		"status": "removed",
-		"note":   "Removed from " + layout.MCPConfigFile + ".",
+		"note":   "Removed from " + layout.GatewayFolder + "/" + layout.GatewayDBFile + ".",
 	}, nil
 }

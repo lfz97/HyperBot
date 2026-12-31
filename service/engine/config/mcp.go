@@ -14,7 +14,7 @@ const (
 	MCPTypeStdin          MCPType = "stdin"
 )
 
-// MCPServer 描述宿主 mcp.json 中单个具名 MCP 服务的统一配置。
+// MCPServer 描述宿主 gateway/gateway.db 中单个具名 MCP 服务的统一配置。
 type MCPServer struct {
 	Enabled     bool              `json:"enabled"`
 	Type        MCPType           `json:"type"`

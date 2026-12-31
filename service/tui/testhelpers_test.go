@@ -35,6 +35,8 @@ type fakeView struct {
 	switchModelErr      error
 	saveModelCalls      []fakeSaveModelCall
 	saveModelErr        error
+	deleteModelCalls    []string
+	deleteModelErr      error
 	imTypes             []api.IMTypeSpec
 	imChannels          []api.IMChannelSummary
 	imFields            map[string]map[string]string
@@ -63,6 +65,8 @@ type fakeView struct {
 	reloadErr           error
 	createAgentCalls    []string
 	createAgent         func(name string) (string, error)
+	deleteAgentCalls    []string
+	deleteAgentErr      error
 }
 
 var _ api.Client = (*fakeView)(nil)
@@ -217,6 +221,10 @@ func (f *fakeView) SaveModelPreset(agentID, preset string, fields map[string]str
 		isNew:   isNew,
 	})
 	return f.saveModelErr
+}
+func (f *fakeView) DeleteModelPreset(preset string) error {
+	f.deleteModelCalls = append(f.deleteModelCalls, preset)
+	return f.deleteModelErr
 }
 
 type fakeSaveIMCall struct {
@@ -416,6 +424,10 @@ func (f *fakeView) CreateAgent(name string) (string, error) {
 		return f.createAgent(name)
 	}
 	return "agent-new", nil
+}
+func (f *fakeView) DeleteAgent(agentID string) error {
+	f.deleteAgentCalls = append(f.deleteAgentCalls, agentID)
+	return f.deleteAgentErr
 }
 
 func defaultTestModelFields(apiKey, reasoning string) map[string]string {

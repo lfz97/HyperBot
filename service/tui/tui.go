@@ -247,6 +247,20 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.refreshAfterMutation(true)
 		return t, nil
 
+	case modelDeletedMsg:
+		ml := t.modelList
+		ml.busy = false
+		if m.err != nil {
+			if ml.isVisible() {
+				ml.errText = m.err.Error()
+			}
+			return t, nil
+		}
+		ml.errText = ""
+		ml.setItems(t.client.Models(t.currentTarget().AgentID))
+		t.recalcComponentSize()
+		return t, nil
+
 	case imSavedMsg:
 		p := t.imPage
 		p.busy = false
@@ -334,6 +348,27 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.syncBootstrapMeta()
 		t.enterAgent(m.agentID)
 		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentCreated, map[string]string{api.NoticeParamAgentID: m.agentID})
+		t.refreshAfterMutation(false)
+		return t, nil
+
+	case agentDeletedMsg:
+		al := t.agentList
+		al.busy = false
+		al.confirmDeleteID = ""
+		if m.err != nil {
+			if al.isVisible() {
+				al.errText = m.err.Error()
+			}
+			return t, nil
+		}
+		al.errText = ""
+		bs := t.syncBootstrapMeta()
+		if t.currentTarget().AgentID == m.agentID && len(bs.Agents) > 0 {
+			t.enterAgent(bs.Agents[0].ID)
+		}
+		t.setLocalNotice(api.NoticeSuccess, api.NoticeCodeAgentDeleted, map[string]string{api.NoticeParamAgentID: m.agentID})
+		al.currentID = t.currentTarget().AgentID
+		al.updateItems(bs.Agents)
 		t.refreshAfterMutation(false)
 		return t, nil
 

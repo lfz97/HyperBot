@@ -56,10 +56,12 @@ const (
 	NoticeCodeBusyResume = "busy_resume"
 	NoticeCodeBusyReload = "busy_reload"
 	NoticeCodeBusyModel  = "busy_model"
+	NoticeCodeBusyAgent  = "busy_agent"
 
 	NoticeCodeModelSwitched     = "model_switched"
 	NoticeCodeModelAdded        = "model_added"
 	NoticeCodeModelUpdated      = "model_updated"
+	NoticeCodeModelDeleted      = "model_deleted"
 	NoticeCodeModelUnknown      = "model_unknown"
 	NoticeCodeModelSwitchFailed = "model_switch_failed"
 	NoticeCodeNoModelConfigured = "no_model_configured"
@@ -80,6 +82,7 @@ const (
 	NoticeCodeAgentSwitched     = "agent_switched"
 	NoticeCodeAgentCreated      = "agent_created"
 	NoticeCodeAgentCreateFailed = "agent_create_failed"
+	NoticeCodeAgentDeleted      = "agent_deleted"
 	NoticeCodeAgentReloaded     = "agent_reloaded"
 	NoticeCodeAgentIgnored      = "agent_ignored"
 	NoticeCodeAgentStartFailed  = "agent_start_failed"
@@ -547,8 +550,10 @@ type GatewayClient interface {
 	ModelPresetFields(preset string) (map[string]string, bool)
 	SwitchModel(agentID, preset string) error
 	SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error
+	DeleteModelPreset(preset string) error
 	Reload(agentID string) error
 	CreateAgent(name string) (string, error)
+	DeleteAgent(agentID string) error
 }
 
 // IMConfigClient 定义外围 IM 适配器存储（adapters/im/im.db）的渠道与路由查询及增删改绑契约。

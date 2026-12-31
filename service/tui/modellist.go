@@ -16,16 +16,16 @@ const (
 	modelMinTextW  = 24
 	modelColGap    = 2
 
-	modelTitle    = "Select Model  (↑/↓ select · enter switch · e edit · esc cancel)"
+	modelTitle    = "Select Model  (↑/↓ select · enter switch · e edit · d del · esc cancel)"
 	modelAddLabel = "+ Add model"
 )
 
 // modelList 管理 /model 模型选择、编辑入口与新增入口浮层的状态与列对齐渲染。
 type modelList struct {
-	items   []api.ModelPreset
-	visible bool
-	busy    bool
-	errText string
+	items      []api.ModelPreset
+	visible    bool
+	busy       bool
+	errText    string
 	scrollList // index 0..len(items)-1 为已有预设，len(items) 为 "+ Add model"
 }
 
@@ -60,12 +60,38 @@ func (m *modelList) open(items []api.ModelPreset) {
 	m.visible = true
 }
 
+func (m *modelList) setItems(items []api.ModelPreset) {
+	prev, hadPrev := m.selectedPreset()
+	m.items = append([]api.ModelPreset(nil), items...)
+	m.errText = ""
+	if hadPrev {
+		for i, it := range m.items {
+			if it.Preset == prev.Preset {
+				m.index = i
+				return
+			}
+		}
+	}
+	for i, it := range m.items {
+		if it.Current {
+			m.index = i
+			return
+		}
+	}
+	if m.index >= m.rowCount() {
+		m.index = max(0, m.rowCount()-1)
+	}
+	if m.index < 0 {
+		m.index = 0
+	}
+}
+
 // openModelPicker 拉取最新模型预设列表并打开 /model 选择浮层。
 func (t *TUI) openModelPicker() {
 	t.modelList.open(t.client.Models(t.currentTarget().AgentID))
 }
 
-// handleKey 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑与 Esc 关闭。
+// handleKey 模态处理 /model 浮层的上下选择、Enter 切换/新增、e 编辑、d 删除与 Esc 关闭。
 func (m *modelList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	input := msg.String()
 
@@ -109,6 +135,13 @@ func (m *modelList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			m.visible = false
 			m.errText = ""
 			t.modelPage.openEdit(sel.Preset, fields, true)
+		}
+		return t, nil
+	case "d", "D":
+		if sel, ok := m.selectedPreset(); ok {
+			m.busy = true
+			m.errText = ""
+			return t, t.deleteModelPresetCmd(sel.Preset)
 		}
 		return t, nil
 	}

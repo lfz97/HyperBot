@@ -3,7 +3,6 @@ package gateway
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"HyperBot/service/layout"
@@ -25,12 +24,9 @@ type agentPaths struct {
 	skillDirs []string
 }
 
-// resolveAgentPaths 按约定解析根目录、共享工作目录、Agent 私有数据目录与叠加技能目录。
+// resolveAgentPaths 按约定解析根目录、共享工作目录、Agent 私有数据目录与私有技能目录。
 func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	homeDir := strings.TrimSpace(opts.HomeDir)
-	if homeDir == "" && opts.ConfigPath != "" {
-		homeDir = filepath.Dir(opts.ConfigPath)
-	}
 
 	home := layout.NewHome(homeDir)
 	ag := home.Agent(agentID)
@@ -178,15 +174,15 @@ func hostContext(agentID, name string, p agentPaths) string {
 	} else if agentID != "" {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
-	hostFiles := "`" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/" + layout.AgentConfigFile + "`"
+	hostFiles := "`" + layout.GatewayFolder + "/`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/`"
 	if homeDir := p.home.Dir(); homeDir != "" {
 		sb.WriteString("- Config directory: `" + homeDir + "` (" + hostFiles + ").\n")
 	} else {
 		sb.WriteString("- Host files: " + hostFiles + ".\n")
 	}
 	if dataDir := p.agent.Dir(); dataDir != "" {
-		sb.WriteString("- Your data directory: `" + dataDir + "` (`" + layout.AgentConfigFile + "`, `" + layout.SoulFile + "`, `" + layout.AgentsRulesFile + "`, `" + layout.UserProfileFile + "`, `" + layout.WorkerRulesFile + "`, private `" + layout.SkillsFolder + "/`).\n")
+		sb.WriteString("- Your data directory: `" + dataDir + "` (`" + layout.SoulFile + "`, `" + layout.AgentsRulesFile + "`, `" + layout.UserProfileFile + "`, `" + layout.WorkerRulesFile + "`, private `" + layout.SkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong solely in your private `" + layout.SkillsFolder + "/` directory; there is no shared global skills directory or global `" + layout.UserProfileFile + "`. Never access `" + layout.AdaptersFolder + "/` or `" + layout.RunFolder + "/`, and never edit `" + layout.GatewayConfigFile + "` or `" + layout.MCPConfigFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents, managing MCP servers, and scheduling tasks, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong solely in your private `" + layout.SkillsFolder + "/` directory; there is no shared global skills directory or global `" + layout.UserProfileFile + "`. Never access `" + layout.GatewayFolder + "/`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, other agents' directories under `" + layout.AgentsFolder + "/`, or your `" + layout.SessionDBFile + "` / `" + layout.MemoryDBFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents, managing MCP servers, and scheduling tasks, and direct the user to `/model`, `/agent`, `/im`, or manual `" + layout.GatewayFolder + "/" + layout.ObservabilityConfigFile + "` / `" + layout.AdaptersFolder + "/" + layout.HTTPAdapterFolder + "/" + layout.HTTPConfigFile + "` editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
 	return sb.String()
 }

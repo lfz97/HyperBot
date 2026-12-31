@@ -38,7 +38,7 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 	}
 
 	// 验证目录结构已建立且不再创建 legacy state / global skills 目录。
-	for _, sub := range []string{layout.RunFolder, layout.AdaptersFolder, layout.CacheFolder, layout.LogsFolder} {
+	for _, sub := range []string{layout.GatewayFolder, layout.RunFolder, layout.AdaptersFolder, layout.CacheFolder, layout.LogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
@@ -49,10 +49,23 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, layout.SkillsFolder)); !os.IsNotExist(err) {
 		t.Fatalf("global skills dir must not be created, stat err=%v", err)
 	}
+	for _, legacy := range []string{"gateway.json", "mcp.json", "adapters.json", filepath.Join(layout.AgentsFolder, gateway.DefaultAgentID, "agent.json")} {
+		if _, err := os.Stat(filepath.Join(home, legacy)); !os.IsNotExist(err) {
+			t.Fatalf("legacy file %s must not be created, stat err=%v", legacy, err)
+		}
+	}
 
-	// 验证 gateway.json 内容与自动生成的 agents/main/agent.json
-	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
-	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
+	// 验证 gateway/gateway.db 权限为 0600，内容与自动生成的 main Agent 正确。
+	dbPath := layout.NewHome(home).GatewayDB()
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatalf("expected gateway.db to exist: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("gateway.db perm = %o, want 0600", info.Mode().Perm())
+	}
+	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
+	t.Cleanup(func() { _ = store.Close() })
 	res, err := store.LoadOrInit()
 	if err != nil {
 		t.Fatalf("LoadOrInit after RunInit: %v", err)
@@ -121,8 +134,9 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 		t.Fatalf("RunInit with IM failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
-	store := gateway.NewConfigStore(gateway.StoreOptions{ConfigPath: cfgPath, HomeDir: home})
+	dbPath := layout.NewHome(home).GatewayDB()
+	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
+	t.Cleanup(func() { _ = store.Close() })
 	res, err := store.LoadOrInit()
 	if err != nil {
 		t.Fatalf("LoadOrInit: %v", err)
@@ -135,11 +149,6 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 		t.Fatalf("main agent model = %q, want claude", got)
 	}
 
-	// IM 渠道与默认路由写入 adapters/im/im.db，而非 gateway.json
-	gwRaw, _ := os.ReadFile(cfgPath)
-	if strings.Contains(string(gwRaw), `"channels"`) || strings.Contains(string(gwRaw), `"im_bindings"`) {
-		t.Fatalf("gateway.json must not contain IM channels/bindings:\n%s", string(gwRaw))
-	}
 	httpCfg, err := adapter.LoadHTTPConfigRaw(layout.NewHome(home).HTTPConfig())
 	if err != nil {
 		t.Fatalf("LoadHTTPConfigRaw: %v", err)
@@ -198,34 +207,55 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 		t.Fatalf("add second preset RunInit: %v", err)
 	}
 
-	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
-	cfg, err := gateway.LoadGatewayConfigRaw(cfgPath)
+	dbPath := layout.NewHome(home).GatewayDB()
+	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
+	t.Cleanup(func() { _ = store.Close() })
+	res, err := store.LoadOrInit()
 	if err != nil {
-		t.Fatalf("load gateway.json: %v", err)
+		t.Fatalf("load gateway.db: %v", err)
 	}
-	if len(cfg.Models) != 2 || cfg.Models["default"].APIKey != "sk-first" || cfg.Models["work"].APIKey != "sk-second" {
-		t.Fatalf("expected both default and work presets preserved, got %+v", cfg.Models)
+	if len(res.Config.Models) != 2 || res.Config.Models["default"].APIKey != "sk-first" || res.Config.Models["work"].APIKey != "sk-second" {
+		t.Fatalf("expected both default and work presets preserved, got %+v", res.Config.Models)
 	}
 }
 
 func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
-	// 1. 损坏的 gateway.json
+	const broken = "{not-valid-json"
+
+	// 1. 损坏的 gateway/gateway.db
 	home := filepath.Join(t.TempDir(), "hb-corrupt")
 	t.Setenv(EnvHomeDir, home)
-	if err := os.MkdirAll(home, 0o755); err != nil {
+	dbPath := layout.NewHome(home).GatewayDB()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgPath := filepath.Join(home, layout.GatewayConfigFile)
-	const broken = "{not-valid-json"
-	if err := os.WriteFile(cfgPath, []byte(broken), 0o600); err != nil {
+	if err := os.WriteFile(dbPath, []byte("not-a-sqlite-db"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
-		t.Fatal("expected RunInit to refuse corrupted gateway.json")
+		t.Fatal("expected RunInit to refuse corrupted gateway.db")
 	}
-	raw, readErr := os.ReadFile(cfgPath)
-	if readErr != nil || string(raw) != broken {
-		t.Fatalf("RunInit must not overwrite corrupted gateway.json, got %q (err=%v)", string(raw), readErr)
+	raw, readErr := os.ReadFile(dbPath)
+	if readErr != nil || string(raw) != "not-a-sqlite-db" {
+		t.Fatalf("RunInit must not overwrite corrupted gateway.db, got %q (err=%v)", string(raw), readErr)
+	}
+
+	// 1b. 损坏的 gateway/observability.json
+	homeObs := filepath.Join(t.TempDir(), "hb-corrupt-obs")
+	t.Setenv(EnvHomeDir, homeObs)
+	obsPath := layout.NewHome(homeObs).ObservabilityConfig()
+	if err := os.MkdirAll(filepath.Dir(obsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(obsPath, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected RunInit to refuse corrupted observability.json")
+	}
+	rawObs, readObsErr := os.ReadFile(obsPath)
+	if readObsErr != nil || string(rawObs) != broken {
+		t.Fatalf("RunInit must not overwrite corrupted observability.json, got %q (err=%v)", string(rawObs), readObsErr)
 	}
 
 	// 2. 损坏的 adapters/http/config.json

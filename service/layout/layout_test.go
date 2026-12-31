@@ -19,10 +19,9 @@ func TestHomeAndNestedResolvers(t *testing.T) {
 		got  string
 		want string
 	}{
-		{"GatewayConfig", h.GatewayConfig(), filepath.Join(wantRoot, GatewayConfigFile)},
-		{"MCPConfig", h.MCPConfig(), filepath.Join(wantRoot, MCPConfigFile)},
 		{"GatewayDir", h.GatewayDir(), filepath.Join(wantRoot, GatewayFolder)},
 		{"GatewayDB", h.GatewayDB(), filepath.Join(wantRoot, GatewayFolder, GatewayDBFile)},
+		{"ObservabilityConfig", h.ObservabilityConfig(), filepath.Join(wantRoot, GatewayFolder, ObservabilityConfigFile)},
 		{"AdaptersDir", h.AdaptersDir(), filepath.Join(wantRoot, AdaptersFolder)},
 		{"HTTPAdapterDir", h.HTTPAdapterDir(), filepath.Join(wantRoot, AdaptersFolder, HTTPAdapterFolder)},
 		{"HTTPConfig", h.HTTPConfig(), filepath.Join(wantRoot, AdaptersFolder, HTTPAdapterFolder, HTTPConfigFile)},
@@ -54,7 +53,6 @@ func TestHomeAndNestedResolvers(t *testing.T) {
 		want string
 	}{
 		{"Agent.Dir", ag.Dir(), wantAgent},
-		{"Agent.Config", ag.Config(), filepath.Join(wantAgent, AgentConfigFile)},
 		{"Agent.SkillsDir", ag.SkillsDir(), filepath.Join(wantAgent, SkillsFolder)},
 		{"Agent.Soul", ag.Soul(), filepath.Join(wantAgent, SoulFile)},
 		{"Agent.AgentsRules", ag.AgentsRules(), filepath.Join(wantAgent, AgentsRulesFile)},
@@ -120,10 +118,9 @@ func TestEmptyRootsAndBlankIdentifiers(t *testing.T) {
 	for name, got := range map[string]string{
 		"Dir":                 h.Dir(),
 		"Join":                h.Join("x"),
-		"GatewayConfig":       h.GatewayConfig(),
-		"MCPConfig":           h.MCPConfig(),
 		"GatewayDir":          h.GatewayDir(),
 		"GatewayDB":           h.GatewayDB(),
+		"ObservabilityConfig": h.ObservabilityConfig(),
 		"AdaptersDir":         h.AdaptersDir(),
 		"HTTPAdapterDir":      h.HTTPAdapterDir(),
 		"HTTPConfig":          h.HTTPConfig(),
@@ -148,7 +145,7 @@ func TestEmptyRootsAndBlankIdentifiers(t *testing.T) {
 	}
 
 	nonEmpty := NewHome(filepath.Join(t.TempDir(), HomeFolder))
-	if ag := nonEmpty.Agent("   "); ag.Dir() != "" || ag.Config() != "" || ag.SessionDBFiles() != nil || ag.MemoryDBFiles() != nil {
+	if ag := nonEmpty.Agent("   "); ag.Dir() != "" || ag.SkillsDir() != "" || ag.SessionDBFiles() != nil || ag.MemoryDBFiles() != nil {
 		t.Fatalf("blank agentID returned non-empty Agent: %+v", ag)
 	}
 	if got := nonEmpty.Logs().Agent("   "); got != "" {
@@ -159,7 +156,6 @@ func TestEmptyRootsAndBlankIdentifiers(t *testing.T) {
 	for name, got := range map[string]string{
 		"Dir":          emptyAgent.Dir(),
 		"Join":         emptyAgent.Join("x"),
-		"Config":       emptyAgent.Config(),
 		"SkillsDir":    emptyAgent.SkillsDir(),
 		"Soul":         emptyAgent.Soul(),
 		"AgentsRules":  emptyAgent.AgentsRules(),

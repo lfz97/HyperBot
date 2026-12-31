@@ -109,11 +109,12 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	}()
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
-		ConfigPath: env.GatewayConfigPath,
-		HomeDir:    env.HomeDir,
-		WorkDir:    env.WorkDir,
-		OutputDir:  env.CacheDir,
+		DBPath:    env.GatewayDBPath,
+		HomeDir:   env.HomeDir,
+		WorkDir:   env.WorkDir,
+		OutputDir: env.CacheDir,
 	})
+	defer func() { _ = store.Close() }()
 
 	gw := gateway.New(gateway.Options{
 		Store:          store,
@@ -160,6 +161,21 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	}
 	defer func() { _ = imStore.Close() }()
 	gw.SetIMChannelLister(imStore.IMChannels)
+	gw.SetBeforeAgentDelete(func(agentID string) error {
+		routeCount := 0
+		for _, r := range imStore.IMRoutes() {
+			if r.AgentID == agentID {
+				routeCount++
+			}
+		}
+		if routeCount > 0 {
+			return fmt.Errorf("agent %q is referenced by %d IM route(s); delete them in /im first", agentID, routeCount)
+		}
+		if jobs := schedMgr.List(agentID); len(jobs) > 0 {
+			return fmt.Errorf("agent %q has %d scheduled job(s); delete them first", agentID, len(jobs))
+		}
+		return nil
+	})
 
 	bs := gw.Bootstrap()
 	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, token)
@@ -232,6 +248,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")
 	}
 	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
+	fmt.Fprintf(os.Stderr, "Gateway store: %s\n", env.GatewayDBPath)
 	fmt.Fprintf(os.Stderr, "HTTP config: %s\n", env.HTTPConfigPath)
 	fmt.Fprintf(os.Stderr, "IM store: %s\n", env.IMDBPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)

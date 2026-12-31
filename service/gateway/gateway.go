@@ -27,30 +27,35 @@ const (
 // 供主 Agent 只读查询已配置的 IM 渠道与绑定关系（不含密钥），同时保持 gateway 零 adapter 依赖。
 type IMChannelLister func(agentID string) []api.IMChannelSummary
 
+// BeforeAgentDeleteHook 是可选的删除 Agent 前置守卫（如检查 IM 路由或计划任务引用），返回 error 时阻止删除。
+type BeforeAgentDeleteHook func(agentID string) error
+
 // Options 描述构建 Gateway 所需的配置存储、多 Agent 引擎工厂与进程级初始化回调。
 type Options struct {
-	Store           *ConfigStore
-	EngineFactory   EngineFactory
-	ToolPool        *toolsets.ToolPool
-	InitialNotices  []api.Notice
-	OnObservability func(config.Observability) []api.Notice
-	Schedule        api.ScheduleService
-	IMChannels      IMChannelLister
-	RoomIdleTTL     time.Duration // 空闲 sessionRoom 回收阈值，<=0 默认 DefaultRoomIdleTTL
+	Store             *ConfigStore
+	EngineFactory     EngineFactory
+	ToolPool          *toolsets.ToolPool
+	InitialNotices    []api.Notice
+	OnObservability   func(config.Observability) []api.Notice
+	Schedule          api.ScheduleService
+	IMChannels        IMChannelLister
+	BeforeAgentDelete BeforeAgentDeleteHook
+	RoomIdleTTL       time.Duration // 空闲 sessionRoom 回收阈值，<=0 默认 DefaultRoomIdleTTL
 }
 
 // Gateway 管理网关配置文件、多 Agent 引擎实例、多会话内存房间及并发控制。
 // 锁序约束：reloadMu -> mu -> room.mu -> bus.mu。绝不在持有 mu、room.mu 或 bus.mu 时调用 Engine、同步回调或触盘 I/O。
 type Gateway struct {
-	store           *ConfigStore
-	factory         EngineFactory
-	tools           *toolsets.ToolPool
-	hub             *eventHub
-	initialNotices  []api.Notice
-	onObservability func(config.Observability) []api.Notice
-	schedule        api.ScheduleService
-	imChannels      IMChannelLister
-	roomIdleTTL     time.Duration
+	store             *ConfigStore
+	factory           EngineFactory
+	tools             *toolsets.ToolPool
+	hub               *eventHub
+	initialNotices    []api.Notice
+	onObservability   func(config.Observability) []api.Notice
+	schedule          api.ScheduleService
+	imChannels        IMChannelLister
+	beforeAgentDelete BeforeAgentDeleteHook
+	roomIdleTTL       time.Duration
 
 	closeCtx context.Context
 	cancel   context.CancelFunc
@@ -81,6 +86,20 @@ func (g *Gateway) SetIMChannelLister(fn IMChannelLister) {
 	g.mu.Lock()
 	g.imChannels = fn
 	g.mu.Unlock()
+}
+
+// SetBeforeAgentDelete 注入删除 Agent 前的引用守卫回调（如检查 IM 路由或计划任务引用）。
+func (g *Gateway) SetBeforeAgentDelete(fn BeforeAgentDeleteHook) {
+	g.mu.Lock()
+	g.beforeAgentDelete = fn
+	g.mu.Unlock()
+}
+
+func (g *Gateway) beforeAgentDeleteHook() BeforeAgentDeleteHook {
+	g.mu.Lock()
+	fn := g.beforeAgentDelete
+	g.mu.Unlock()
+	return fn
 }
 
 func (g *Gateway) imChannelLister() IMChannelLister {
@@ -136,20 +155,21 @@ func New(opts Options) *Gateway {
 	}
 	closeCtx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{
-		store:           opts.Store,
-		factory:         factory,
-		tools:           toolPool,
-		initialNotices:  append([]api.Notice(nil), opts.InitialNotices...),
-		onObservability: opts.OnObservability,
-		schedule:        opts.Schedule,
-		imChannels:      opts.IMChannels,
-		roomIdleTTL:     roomIdleTTL,
-		closeCtx:        closeCtx,
-		cancel:          cancel,
-		agents:          make(map[string]*agentSlot),
-		rooms:           make(map[api.SessionKey]*sessionRoom),
-		globalNotice:    noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
-		bus:             newEventBus(),
+		store:             opts.Store,
+		factory:           factory,
+		tools:             toolPool,
+		initialNotices:    append([]api.Notice(nil), opts.InitialNotices...),
+		onObservability:   opts.OnObservability,
+		schedule:          opts.Schedule,
+		imChannels:        opts.IMChannels,
+		beforeAgentDelete: opts.BeforeAgentDelete,
+		roomIdleTTL:       roomIdleTTL,
+		closeCtx:          closeCtx,
+		cancel:            cancel,
+		agents:            make(map[string]*agentSlot),
+		rooms:             make(map[api.SessionKey]*sessionRoom),
+		globalNotice:      noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
+		bus:               newEventBus(),
 	}
 	g.hub = newEventHub(g)
 	return g
@@ -299,8 +319,8 @@ func (g *Gateway) evictIdleRooms(now time.Time) int {
 	return evicted
 }
 
-// Init 经 ConfigStore.LoadOrInit 完成配置加载与目录扫描，随后直接进入就绪态；
-// 无 gateway.json 时以空模型池就绪，存在可用模型且无 Agent 时自动落盘默认 main Agent，Engine 实例按需惰性启动。
+// Init 经 ConfigStore.LoadOrInit 打开 gateway/gateway.db 与可选 observability.json，随后直接进入就绪态；
+// 无模型时以空模型池就绪，存在可用模型且 agents 表为空时自动插入默认 main Agent，Engine 实例按需惰性启动。
 func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
@@ -311,12 +331,9 @@ func (g *Gateway) Init() error {
 		return err
 	}
 	g.startRoomSweeper()
-	notices := make([]engine.Notice, 0, len(g.initialNotices)+1)
+	notices := make([]engine.Notice, 0, len(g.initialNotices))
 	for _, n := range g.initialNotices {
 		notices = append(notices, fromAPINotice(n))
-	}
-	if len(res.Warnings) > 0 {
-		notices = append(notices, agentIgnoredNotice(res.Warnings))
 	}
 	return g.loadAgents(res.Config, notices)
 }
@@ -370,7 +387,7 @@ func (g *Gateway) loadAgents(cfg *GatewayConfig, baseNotices []engine.Notice) er
 	return nil
 }
 
-// Close 幂等停机：摘除回调、取消全部在途运行并关闭所有 Agent 引擎。
+// Close 幂等停机：摘除回调、取消全部在途运行并关闭所有 Agent 引擎与底层配置库。
 func (g *Gateway) Close() {
 	g.closeOnce.Do(func() {
 		type cancelTarget struct {
@@ -426,6 +443,9 @@ func (g *Gateway) Close() {
 			g.tools.Close()
 		}
 		g.bus.Close()
+		if g.store != nil {
+			_ = g.store.Close()
+		}
 		logx.Gateway().Infof("gateway closed")
 	})
 }

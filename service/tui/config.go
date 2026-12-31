@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Config 描述 TUI 客户端自身的身份与会话偏好配置，与服务端 gateway.json 解耦。
+// Config 描述 TUI 客户端自身的身份与会话偏好配置，与服务端 gateway/gateway.db 解耦。
 type Config struct {
 	UserID    string `json:"userid"`
 	LastAgent string `json:"last_agent,omitempty"`

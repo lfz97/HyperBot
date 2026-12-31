@@ -14,17 +14,20 @@ const (
 	agentBoxHeight = 16
 
 	agentMinTextW    = 20
-	agentTitleSwitch = "Switch Agent  (↑/↓ select · enter switch · esc cancel)"
+	agentTitleSwitch = "Switch Agent  (↑/↓ select · enter switch · d del · esc cancel)"
 	agentAddLabel    = "+ Add agent"
 )
 
-// agentList 管理运行期 /agent 选择与新增入口浮层的状态与渲染。
+// agentList 管理运行期 /agent 选择、新增与删除确认浮层的状态与渲染。
 type agentList struct {
-	items         []api.AgentSummary
-	currentID     string
-	visible       bool
-	visibleAtomic atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
-	scrollList                // index 0..len(items)-1 为已有 Agent，len(items) 为 "+ Add agent"
+	items           []api.AgentSummary
+	currentID       string
+	visible         bool
+	visibleAtomic   atomic.Bool // 供 pull goroutine 无锁判断 /agent 浮层是否打开以刷新运行态
+	busy            bool
+	errText         string
+	confirmDeleteID string
+	scrollList      // index 0..len(items)-1 为已有 Agent，len(items) 为 "+ Add agent"
 }
 
 func newAgentList() *agentList { return &agentList{scrollList: newScrollList()} }
@@ -124,21 +127,44 @@ func (t *TUI) switchAgent(query string) bool {
 	return true
 }
 
-// handleKey 模态处理 /agent 浮层的选择、确认、新增与取消按键。
+// handleKey 模态处理 /agent 浮层的选择、确认、新增、双击 d 删除与取消按键。
 func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch m.String() {
+	input := m.String()
+	if a.busy {
+		return busyModalKey(t, input)
+	}
+	switch input {
 	case "ctrl+c":
 		return t, tea.Quit
+	case "d", "D":
+		if id, ok := a.selectedID(); ok {
+			if a.confirmDeleteID == id {
+				a.confirmDeleteID = ""
+				a.busy = true
+				a.errText = ""
+				return t, t.deleteAgentCmd(id)
+			}
+			a.confirmDeleteID = id
+			a.errText = ""
+			return t, nil
+		}
+		a.confirmDeleteID = ""
+		return t, nil
 	case "esc":
+		a.confirmDeleteID = ""
+		a.errText = ""
 		a.setVisible(false)
 		return t, nil
 	case "down":
+		a.confirmDeleteID = ""
 		a.moveDown(a.rowCount())
 		return t, nil
 	case "up":
+		a.confirmDeleteID = ""
 		a.moveUp(a.rowCount())
 		return t, nil
 	case "enter":
+		a.confirmDeleteID = ""
 		if a.isAddSelected() {
 			a.setVisible(false)
 			t.agentCreate.open(true)
@@ -152,6 +178,7 @@ func (a *agentList) handleKey(t *TUI, m tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return t, nil
 	}
+	a.confirmDeleteID = ""
 	return t, nil
 }
 
@@ -162,6 +189,9 @@ func (a *agentList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 func (a *agentList) open(items []api.AgentSummary, currentID string) {
 	a.items = append([]api.AgentSummary(nil), items...)
 	a.currentID = currentID
+	a.busy = false
+	a.errText = ""
+	a.confirmDeleteID = ""
 	a.index = 0
 	focusID := currentID
 	for i, it := range a.items {
@@ -183,16 +213,21 @@ func (a *agentList) updateItems(items []api.AgentSummary) {
 	a.items = append([]api.AgentSummary(nil), items...)
 	if wasAdd {
 		a.index = len(a.items)
+		a.confirmDeleteID = ""
 		return
 	}
 	if hadSel {
 		for i, it := range a.items {
 			if it.ID == selID {
 				a.index = i
+				if a.confirmDeleteID != "" && a.confirmDeleteID != selID {
+					a.confirmDeleteID = ""
+				}
 				return
 			}
 		}
 	}
+	a.confirmDeleteID = ""
 	if a.index < 0 || a.index >= a.rowCount() {
 		a.index = 0
 	}
@@ -209,17 +244,40 @@ func (a *agentList) selectedID() (string, bool) {
 func (a *agentList) View(termWidth, termHeight int) string {
 	textW, textH := modalTextBounds(agentBoxWidth, agentBoxHeight, agentMinTextW, termWidth, termHeight)
 
-	// 行数：Agent 行 + (有 Agent 时 1 空行) + "+ Add agent" 行 + 标题与空行
+	body := a.renderItems(textW)
+	extraBlock := ""
+	extraLines := 0
+	if a.confirmDeleteID != "" {
+		msg := "Press d again to delete agent \"" + a.confirmDeleteID + "\" (files on disk are kept); any other key cancels."
+		wrapped := strings.Split(wrapStatusText(msg, max(textW-2, 8)), "\n")
+		out := make([]string, len(wrapped))
+		for i, ln := range wrapped {
+			prefix := "  "
+			if i == 0 {
+				prefix = "! "
+			}
+			out[i] = colorText(cWarning, prefix+ln)
+		}
+		extraBlock += "\n" + strings.Join(out, "\n") + "\n"
+		extraLines += 1 + len(out)
+	}
+	if a.errText != "" {
+		errs := renderModalError(a.errText, textW)
+		extraBlock += "\n" + strings.Join(errs, "\n") + "\n"
+		extraLines += 1 + len(errs)
+	}
+
+	// 行数：Agent 行 + (有 Agent 时 1 空行) + "+ Add agent" 行 + 标题与空行 + 确认/错误行
 	extraSep := 0
 	if len(a.items) > 0 {
 		extraSep = 1
 	}
-	contentH := len(a.items) + extraSep + 1 + titleHeight
+	contentH := len(a.items) + extraSep + 1 + titleHeight + extraLines
 	focusLine := a.index + titleHeight
 	if a.isAddSelected() {
 		focusLine = len(a.items) + extraSep + titleHeight
 	}
-	content := agentTitleSwitch + strings.Repeat("\n", titleHeight) + a.renderItems(textW)
+	content := agentTitleSwitch + strings.Repeat("\n", titleHeight) + body + extraBlock
 	return a.renderViewport(textW, textH, contentH, focusLine, content)
 }
 

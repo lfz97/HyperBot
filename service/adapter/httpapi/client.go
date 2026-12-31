@@ -72,10 +72,10 @@ type RemoteClient struct {
 	globalHydrated   bool
 	globalRetryAfter time.Time
 	resyncSeq        uint64
-	bootstrap      api.BootstrapState
-	bootstrapAt    time.Time
-	bootstrapValid bool
-	streamReady    chan struct{}
+	bootstrap        api.BootstrapState
+	bootstrapAt      time.Time
+	bootstrapValid   bool
+	streamReady      chan struct{}
 
 	startOnce sync.Once
 	closeOnce sync.Once
@@ -479,6 +479,32 @@ func (c *RemoteClient) SaveIMChannel(agentID, name string, fields map[string]str
 
 func (c *RemoteClient) DeleteIMChannel(name string) error {
 	err := c.doJSON(http.MethodPost, "/v1/im/delete", deleteIMChannelRequest{Name: name}, nil)
+	c.invalidateBootstrap()
+	c.refreshGlobalNotice()
+	return err
+}
+
+func (c *RemoteClient) IMRoutes() []api.IMRoute {
+	var resp imRoutesResponse
+	if err := c.doJSON(http.MethodGet, "/v1/im/routes", nil, &resp); err != nil {
+		return nil
+	}
+	return resp.Routes
+}
+
+func (c *RemoteClient) SaveIMRoute(route api.IMRoute) error {
+	err := c.doJSON(http.MethodPost, "/v1/im/routes/save", route, nil)
+	c.invalidateBootstrap()
+	c.refreshGlobalNotice()
+	return err
+}
+
+func (c *RemoteClient) DeleteIMRoute(channel, chatType, peerID string) error {
+	err := c.doJSON(http.MethodPost, "/v1/im/routes/delete", deleteIMRouteRequest{
+		Channel:  channel,
+		ChatType: chatType,
+		PeerID:   peerID,
+	}, nil)
 	c.invalidateBootstrap()
 	c.refreshGlobalNotice()
 	return err

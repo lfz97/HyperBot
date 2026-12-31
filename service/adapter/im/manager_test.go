@@ -3,7 +3,6 @@ package im
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -79,8 +78,8 @@ type fakeBareChannel struct {
 	platform string
 }
 
-func (f *fakeBareChannel) ID() string                                          { return f.id }
-func (f *fakeBareChannel) Platform() string                                    { return f.platform }
+func (f *fakeBareChannel) ID() string       { return f.id }
+func (f *fakeBareChannel) Platform() string { return f.platform }
 func (f *fakeBareChannel) Start(ctx context.Context, _ func(context.Context, InboundMessage)) error {
 	<-ctx.Done()
 	return nil
@@ -206,12 +205,6 @@ func (p *fakePort) lastKey() api.SessionKey {
 }
 
 func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
-	initial := []byte(`{"im":{"channels":{"tg-main":{"type":"telegram","enabled":true,"bot_token":"999001:secret"}}}}`)
-	if err := os.WriteFile(cfgPath, initial, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	port := &fakePort{submitted: make(chan string, 4)}
 	tg := newFakeChannel("telegram:999001", "telegram")
 	qq := newFakeChannel("qq:102000001", api.IMPlatformQQ)
@@ -222,8 +215,7 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 			{Channel: tg, AgentID: "main", AllowUsers: nil},
 			{Channel: qq, AgentID: "ops", AllowUsers: nil},
 		},
-		ConfigPath: cfgPath,
-		InboxDir:   t.TempDir(),
+		InboxDir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -234,11 +226,11 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 	done := make(chan error, 1)
 	go func() { done <- mgr.Run(ctx) }()
 
-	// 1. Telegram 未授权回复应显示 user_id 而非 user_openid，并提示修改 adapters.json。
+	// 1. Telegram 未授权回复应显示 user_id 而非 user_openid，并提示执行 /im。
 	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m1", Text: "hello"})
 	tgReject := waitMsg(t, tg)
-	if !strings.Contains(tgReject.Text, "user_id") || strings.Contains(tgReject.Text, "user_openid") || !strings.Contains(tgReject.Text, "tg-42") || !strings.Contains(tgReject.Text, "adapters.json") {
-		t.Fatalf("telegram reject text = %q, want user_id, tg-42, and adapters.json (no user_openid)", tgReject.Text)
+	if !strings.Contains(tgReject.Text, "user_id") || strings.Contains(tgReject.Text, "user_openid") || !strings.Contains(tgReject.Text, "tg-42") || !strings.Contains(tgReject.Text, "/im") {
+		t.Fatalf("telegram reject text = %q, want user_id, tg-42, and /im (no user_openid)", tgReject.Text)
 	}
 
 	// 2. QQ 未授权回复仍应显示 user_openid。
@@ -248,13 +240,8 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		t.Fatalf("qq reject text = %q, want user_openid and qq-open-1", qqReject.Text)
 	}
 
-	// 3. 热更新 adapters.json 中 Telegram allow_users（确保触发 mtime/size 变化）后下一条消息立即放行。
-	updated := []byte(`{"im":{"channels":{"tg-main":{"type":"telegram","enabled":true,"bot_token":"999001:secret","allow_users":["tg-42"]}}}}`)
-	if err := os.WriteFile(cfgPath, updated, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(cfgPath, future, future)
+	// 3. 推送式热更新 Telegram allow_users 后下一条消息立即放行。
+	mgr.UpdateAllowUsers("telegram:999001", []string{"tg-42"})
 
 	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m2", Text: "hi again"})
 	select {
@@ -281,11 +268,7 @@ func (l *labeledFakeChannel) SenderIDLabel() string { return l.label }
 
 func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
-	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
 	port := &fakePort{submitted: make(chan string, 8)}
 	qqDefault := newFakeChannel("qq:102000001", api.IMPlatformQQ)
@@ -309,9 +292,8 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
 			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
 		},
-		ConfigPath:   cfgPath,
-		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -364,6 +346,7 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Manager.Run exit error: %v", err)
 	}
+	_ = mgr.Close()
 
 	// 5. 重启恢复时 router.Allows 校验保留合法的多 Agent 分流绑定，拒绝篡改后的路由。
 	mgr2, err := NewManager(ManagerOptions{
@@ -378,13 +361,13 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
 			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
 		},
-		ConfigPath:   cfgPath,
-		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager restart: %v", err)
 	}
+	defer func() { _ = mgr2.Close() }()
 	if !mgr2.CanDeliver(c2cKey) || !mgr2.CanDeliver(groupOpsKey) || !mgr2.CanDeliver(vipKey) {
 		t.Fatalf("restart delivery check failed: c2c=%v ops=%v vip=%v",
 			mgr2.CanDeliver(c2cKey), mgr2.CanDeliver(groupOpsKey), mgr2.CanDeliver(vipKey))
@@ -399,13 +382,13 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		Routes: []RouteRule{
 			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
 		},
-		ConfigPath:   cfgPath,
-		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager rerouted: %v", err)
 	}
+	defer func() { _ = mgr3.Close() }()
 	if mgr3.CanDeliver(groupOpsKey) {
 		t.Fatal("stale groupOpsKey must not be restored after route rule changed from ops to main")
 	}
@@ -416,13 +399,13 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		Bindings: []Binding{
 			{Channel: newFakeChannel("dingtalk:ding-1", "dingtalk"), AgentID: "main", AllowUsers: []string{"allowed-u"}},
 		},
-		ConfigPath:   cfgPath,
-		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager c2c-only downgrade: %v", err)
 	}
+	defer func() { _ = mgr4.Close() }()
 	if !mgr4.CanDeliver(c2cKey) || mgr4.CanDeliver(vipKey) {
 		t.Fatalf("downgraded c2c-only channel delivery = (c2c:%v group:%v), want (true, false)",
 			mgr4.CanDeliver(c2cKey), mgr4.CanDeliver(vipKey))
@@ -725,4 +708,3 @@ func TestManagerIsolatesChannelFailureAndAutoRecovers(t *testing.T) {
 		t.Fatal("RunAll did not shut down cleanly after cancel")
 	}
 }
-

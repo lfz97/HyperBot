@@ -19,16 +19,10 @@ const (
 
 var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// HTTPConfig 描述持久化于 adapters.json 中 "http" 段的 Gin HTTP/SSE 控制面监听地址与鉴权令牌配置。
+// HTTPConfig 描述持久化于 adapters/http/config.json 的 Gin HTTP/SSE 控制面监听地址与鉴权令牌配置。
 type HTTPConfig struct {
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
-}
-
-// AdapterConfig 描述 <HYPERBOT_HOME>/adapters.json 的完整外围接入适配器配置。
-type AdapterConfig struct {
-	HTTP HTTPConfig `json:"http"`
-	IM   *IMConfig  `json:"im,omitempty"`
 }
 
 // GenerateToken 生成用于 HTTP 控制面 Bearer 鉴权的随机 32 字节十六进制令牌。
@@ -71,18 +65,18 @@ func isSecretEnvRef(raw string) bool {
 	return strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") && envVarNamePattern.MatchString(s[2:len(s)-1])
 }
 
-// LoadConfigRaw 读取并归一化 adapters.json（不做完整语义校验）。
-func LoadConfigRaw(path string) (*AdapterConfig, error) {
+// LoadHTTPConfigRaw 读取并归一化 adapters/http/config.json（不做完整语义校验）。
+func LoadHTTPConfigRaw(path string) (HTTPConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read adapter config: %w", err)
+		return HTTPConfig{}, fmt.Errorf("failed to read http adapter config: %w", err)
 	}
-	var cfg AdapterConfig
+	var cfg HTTPConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse adapter config: %w", err)
+		return HTTPConfig{}, fmt.Errorf("failed to parse http adapter config: %w", err)
 	}
 	cfg.Normalize()
-	return &cfg, nil
+	return cfg, nil
 }
 
 // Normalize 规范化 HTTP 适配器配置字段空白。
@@ -114,42 +108,4 @@ func (c HTTPConfig) Validate() error {
 		return fmt.Errorf("token must not contain whitespace")
 	}
 	return nil
-}
-
-// Normalize 规范化所有适配器配置段，并在 IM 段为空时置 nil 以保持 JSON 简洁。
-func (c *AdapterConfig) Normalize() {
-	if c == nil {
-		return
-	}
-	c.HTTP.Normalize()
-	if c.IM != nil {
-		c.IM.Normalize()
-		if c.IM.IsEmpty() {
-			c.IM = nil
-		}
-	}
-}
-
-// Validate 依次校验各外围适配器配置段（http、im 等）的语义一致性。
-func (c *AdapterConfig) Validate() error {
-	if c == nil {
-		return fmt.Errorf("adapter config is nil")
-	}
-	if err := c.HTTP.Validate(); err != nil {
-		return fmt.Errorf("http: %w", err)
-	}
-	if err := c.IM.Validate(); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Clone 返回 AdapterConfig 的深拷贝。
-func (c *AdapterConfig) Clone() *AdapterConfig {
-	if c == nil {
-		return nil
-	}
-	cp := *c
-	cp.IM = c.IM.Clone()
-	return &cp
 }

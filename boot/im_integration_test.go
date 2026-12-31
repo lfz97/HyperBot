@@ -127,13 +127,14 @@ func newIntegrationGateway(
 	extraChannels map[string]adapter.IMChannelConfig,
 	extraBindings map[string]string,
 	engines map[string]*stubGatewayEngine,
-) (*gateway.Gateway, *adapter.ConfigStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
+) (*gateway.Gateway, *adapter.IMStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
-	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
-	adaptersPath := filepath.Join(homeDir, layout.AdaptersConfigFile)
-	outDir := filepath.Join(homeDir, layout.CacheFolder)
+	home := layout.NewHome(homeDir)
+	cfgPath := home.GatewayConfig()
+	imDBPath := home.IMDB()
+	outDir := home.CacheDir()
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -150,27 +151,11 @@ func newIntegrationGateway(
 		t.Fatal(err)
 	}
 
-	if len(extraChannels) > 0 || len(extraBindings) > 0 {
-		acfg := adapter.AdapterConfig{
-			IM: &adapter.IMConfig{
-				Channels: extraChannels,
-				Bindings: extraBindings,
-			},
-		}
-		adata, err := json.MarshalIndent(acfg, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(adaptersPath, adata, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	for id, ag := range map[string]gateway.AgentConfig{
 		"main": {Name: "MainBot", Model: gateway.DefaultModelPreset},
 		"ops":  {Name: "OpsBot", Model: gateway.DefaultModelPreset},
 	} {
-		dir := filepath.Join(homeDir, layout.AgentsFolder, id)
+		dir := home.Agent(id).Dir()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -206,12 +191,34 @@ func newIntegrationGateway(
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)
 	}
-	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
-		ConfigPath: adaptersPath,
-		HasAgent:   gw.HasAgent,
-		OnNotice:   gw.PublishNotice,
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+		DBPath:   imDBPath,
+		HasAgent: gw.HasAgent,
+		OnNotice: gw.PublishNotice,
 	})
-	return gw, adapterStore, adaptersPath, filepath.Join(outDir, layout.IMInboxFolder), seenTools, seenFilters
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
+	}
+	t.Cleanup(func() { _ = imStore.Close() })
+	for name, ch := range extraChannels {
+		fields := map[string]string{
+			api.IMFieldType:       ch.Type,
+			api.IMFieldEnabled:    strconv.FormatBool(ch.Enabled),
+			api.IMFieldAllowUsers: strings.Join(ch.AllowUsers, ","),
+		}
+		for k, v := range ch.Options {
+			fields[k] = v
+		}
+		if _, _, err := imStore.SaveIMChannelDetail("", name, fields, true); err != nil {
+			t.Fatalf("seed channel %q: %v", name, err)
+		}
+	}
+	for agentID, chName := range extraBindings {
+		if err := imStore.BindIMChannel(agentID, chName); err != nil {
+			t.Fatalf("seed binding %s -> %s: %v", agentID, chName, err)
+		}
+	}
+	return gw, imStore, homeDir, filepath.Join(outDir, layout.IMInboxFolder), seenTools, seenFilters
 }
 
 type fakeIMChannel struct {
@@ -354,18 +361,17 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 
 	mainEng := newStubGatewayEngine()
 	opsEng := newStubGatewayEngine()
-	gw, _, cfgPath, inboxDir, seenTools, seenFilters := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
+	gw, imStore, cfgDir, inboxDir, seenTools, seenFilters := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{
 		"main": mainEng,
 		"ops":  opsEng,
 	})
-	cfgDir := filepath.Dir(cfgPath)
 
 	ch := newFakeIMChannel("qq:102000001")
 	_, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
-		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
-		ConfigPath: cfgPath,
-		InboxDir:   inboxDir,
-		HTTPClient: attHC,
+		Bindings:     []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		SessionStore: imStore,
+		InboxDir:     inboxDir,
+		HTTPClient:   attHC,
 	})
 
 	prompts := make(chan string, 16)
@@ -625,14 +631,14 @@ func TestAdapterIMInboundRoutingSendMessageAndCommands(t *testing.T) {
 func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	// 1. EventSteerConsumed 重置 SentByTool + NotifyTyping + 时间戳。
 	mainEng := newStubGatewayEngine()
-	gw, _, cfgPath, inboxDir, seenTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, imStore, _, inboxDir, seenTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
 	ch := newFakeIMChannel("qq:main")
 	mgr, stopIM := startIMAdapter(t, gw, im.ManagerOptions{
-		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
-		ConfigPath: cfgPath,
-		InboxDir:   inboxDir,
-		Now:        func() time.Time { return time.Date(2026, 12, 19, 17, 38, 5, 0, time.Local) },
+		Bindings:     []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
+		SessionStore: imStore,
+		InboxDir:     inboxDir,
+		Now:          func() time.Time { return time.Date(2026, 12, 19, 17, 38, 5, 0, time.Local) },
 	})
 	_ = mgr
 
@@ -692,14 +698,14 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	}
 
 	qEng := newStubGatewayEngine()
-	qGW, _, qCfgPath, qInboxDir, qTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
+	qGW, qIMStore, _, qInboxDir, qTools, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": qEng})
 	qCh := newFakeIMChannel("qq:origin-ref")
 	_, stopQ := startIMAdapter(t, qGW, im.ManagerOptions{
-		Bindings:   []im.Binding{{Channel: qCh, AgentID: "main", AllowUsers: []string{"u1"}}},
-		ConfigPath: qCfgPath,
-		InboxDir:   qInboxDir,
-		HTTPClient: quoteHC,
-		Now:        func() time.Time { return time.Date(2026, 12, 19, 18, 0, 0, 0, time.Local) },
+		Bindings:     []im.Binding{{Channel: qCh, AgentID: "main", AllowUsers: []string{"u1"}}},
+		SessionStore: qIMStore,
+		InboxDir:     qInboxDir,
+		HTTPClient:   quoteHC,
+		Now:          func() time.Time { return time.Date(2026, 12, 19, 18, 0, 0, 0, time.Local) },
 	})
 
 	qPrompts := make(chan string, 8)
@@ -784,6 +790,63 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 	if err := stopQ(); err != nil {
 		t.Fatalf("qDone exit: %v", err)
 	}
+
+	// 3. 验证经 IMStore.SaveIMChannel 推送的 allow_users 热更新无需重启即可立即放行。
+	hotEng := newStubGatewayEngine()
+	hotPrompts := make(chan string, 2)
+	hotEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
+		hotPrompts <- req.Prompt
+		sink.OnRecord(engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}, engine.Record{
+			Type: engine.RecMessage,
+			Msg:  &model.Message{Role: model.RoleAssistant, Content: "welcome"},
+		})
+		return engine.TurnOutcomeCompleted
+	}
+	hotGW, hotIMStore, _, hotInboxDir, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": hotEng})
+	if err := hotIMStore.SaveIMChannel("main", "qq-hot", map[string]string{
+		api.IMFieldType:       api.IMPlatformQQ,
+		api.IMFieldEnabled:    "true",
+		api.IMFieldAppID:      "102000888",
+		api.IMFieldAppSecret:  "sec-hot",
+		api.IMFieldAllowUsers: "owner-1",
+	}, true); err != nil {
+		t.Fatalf("seed hot IM channel: %v", err)
+	}
+	hotCh := newFakeIMChannel("qq:102000888")
+	hotMgr, stopHot := startIMAdapter(t, hotGW, im.ManagerOptions{
+		Bindings:     []im.Binding{{Channel: hotCh, AgentID: "main", AllowUsers: []string{"owner-1"}}},
+		SessionStore: hotIMStore,
+		InboxDir:     hotInboxDir,
+	})
+	hotIMStore.SetOnAllowUsersChanged(hotMgr.UpdateAllowUsers)
+
+	hotCh.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000888", PeerID: "new-u", SenderID: "new-u", MessageID: "m-rej", Text: "blocked"})
+	if rej := waitOutbound(t, hotCh); !strings.Contains(rej.Text, "allow_users") || !strings.Contains(rej.Text, "/im") {
+		t.Fatalf("expected reject with /im hint, got %q", rej.Text)
+	}
+
+	if err := hotIMStore.SaveIMChannel("main", "qq-hot", map[string]string{
+		api.IMFieldType:       api.IMPlatformQQ,
+		api.IMFieldEnabled:    "true",
+		api.IMFieldAppID:      "102000888",
+		api.IMFieldAppSecret:  "sec-hot",
+		api.IMFieldAllowUsers: "owner-1, new-u",
+	}, false); err != nil {
+		t.Fatalf("update hot IM channel allow_users: %v", err)
+	}
+	hotCh.pushInbound(t, im.InboundMessage{ChannelID: "qq:102000888", PeerID: "new-u", SenderID: "new-u", MessageID: "m-ok", Text: "allowed now"})
+	select {
+	case got := <-hotPrompts:
+		if !strings.Contains(got, "allowed now") {
+			t.Fatalf("unexpected hot prompt: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected pushed allow_users update to allow new-u immediately")
+	}
+	_ = waitOutbound(t, hotCh)
+	if err := stopHot(); err != nil {
+		t.Fatalf("stopHot: %v", err)
+	}
 }
 
 type fakeSSEResponseWriter struct {
@@ -850,7 +913,7 @@ func newHandlerHTTPClient(h http.Handler) *http.Client {
 
 func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	mainEng := newStubGatewayEngine()
-	gw, adapterStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
+	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": mainEng})
 
 	mainEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {
 		scope := engine.EventScope{UserID: req.UserID, SessionID: req.SessionID, RequestID: req.RequestID}
@@ -863,7 +926,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 
 	const token = "e2e-token"
-	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, token)
 	hc := newHandlerHTTPClient(srv.Handler())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1002,7 +1065,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		t.Fatal("expected filtered SSE stream to still receive global EventCatalog")
 	}
 
-	// IM 配置由 daemonBackend 路由至 adapter.ConfigStore（写 adapters.json），并通过 Gateway.PublishNotice 广播全局 EventNotice。
+	// IM 配置由 daemonBackend 路由至 adapter.IMStore（写 adapters/im/im.db），并通过 Gateway.PublishNotice 广播全局 EventNotice。
 	if err := term1.SaveIMChannel("main", "qq_main", map[string]string{
 		"type":       api.IMPlatformQQ,
 		"app_id":     "102000001",
@@ -1032,7 +1095,28 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !sawIMNotice {
-		t.Fatal("expected global EventNotice from adapter.ConfigStore on filtered SSE stream")
+		t.Fatal("expected global EventNotice from adapter.IMStore on filtered SSE stream")
+	}
+
+	// 端到端验证 SaveIMRoute -> IMRoutes -> DeleteIMRoute -> UnbindIMChannel -> DeleteIMChannel。
+	if err := term1.SaveIMRoute(api.IMRoute{Channel: "qq_main", ChatType: "c2c", PeerID: "vip-u1", AgentID: "ops"}); err != nil {
+		t.Fatalf("term1.SaveIMRoute: %v", err)
+	}
+	routes := term2.IMRoutes()
+	if len(routes) != 2 {
+		t.Fatalf("term2.IMRoutes = %+v, want 2 routes (default + c2c:vip-u1)", routes)
+	}
+	if err := term1.DeleteIMRoute("qq_main", "c2c", "vip-u1"); err != nil {
+		t.Fatalf("term1.DeleteIMRoute: %v", err)
+	}
+	if routes := term2.IMRoutes(); len(routes) != 1 {
+		t.Fatalf("term2.IMRoutes after delete = %+v, want 1 default route", routes)
+	}
+	if err := term1.UnbindIMChannel("main"); err != nil {
+		t.Fatalf("term1.UnbindIMChannel: %v", err)
+	}
+	if err := term1.DeleteIMChannel("qq_main"); err != nil {
+		t.Fatalf("term1.DeleteIMChannel: %v", err)
 	}
 
 	sseMu.Lock()
@@ -1053,7 +1137,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 
 func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 	eng := newStubGatewayEngine()
-	gw, _, cfgPath, inboxDir, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": eng})
+	gw, imStore, _, inboxDir, _, _ := newIntegrationGateway(t, nil, nil, map[string]*stubGatewayEngine{"main": eng})
 
 	var clockMu sync.Mutex
 	now := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
@@ -1087,13 +1171,14 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 	imMgr, err := im.NewManager(im.ManagerOptions{
 		Port:            gw,
 		Bindings:        []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-1"}}},
-		ConfigPath:      cfgPath,
+		SessionStore:    imStore,
 		InboxDir:        inboxDir,
 		OnSessionRotate: schedMgr.RebindSession,
 	})
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = imMgr.Close() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

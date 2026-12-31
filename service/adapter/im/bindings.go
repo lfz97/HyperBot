@@ -1,43 +1,20 @@
 package im
 
 import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-	"HyperBot/service/fsutil"
 	"HyperBot/service/logx"
 )
 
-const (
-	persistedBindingsVer = 2
-)
-
-type persistedBinding struct {
-	AgentID   string    `json:"agentId"`
-	UserID    string    `json:"userId"`
-	SessionID string    `json:"sessionId"`
-	ChannelID string    `json:"channelId"`
-	ChatType  string    `json:"chatType"`
-	PeerID    string    `json:"peerId"`
-	UpdatedAt time.Time `json:"updatedAt,omitempty"`
-}
-
-type persistedBindingsFile struct {
-	Version  int                `json:"version"`
-	Bindings []persistedBinding `json:"bindings"`
-}
-
 // replyBindingStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
-// 并负责原子持久化到 state/im-reply-bindings.json（刻意不落盘 ReplyToMsgID）。
-// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行磁盘 I/O 或调用 onRotate。
+// 并经由 IMSessionStore 持久化到 adapters/im/im.db 的 sessions 表（刻意不落盘 ReplyToMsgID）。
+// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行数据库 I/O 或调用 onRotate。
 type replyBindingStore struct {
-	persistPath string
+	store adapter.IMSessionStore
 
 	persistMu sync.Mutex
 
@@ -46,28 +23,21 @@ type replyBindingStore struct {
 	deliveryRoutes map[api.SessionKey]DeliveryRoute
 }
 
-func newReplyBindingStore(persistPath string) *replyBindingStore {
+func newReplyBindingStore(store adapter.IMSessionStore) *replyBindingStore {
 	return &replyBindingStore{
-		persistPath:    strings.TrimSpace(persistPath),
+		store:          store,
 		activeSessions: make(map[ConversationKey]string),
 		deliveryRoutes: make(map[api.SessionKey]DeliveryRoute),
 	}
 }
 
 func (s *replyBindingStore) Load(canRoute func(agentID string, conv ConversationKey) bool) {
-	if s == nil || s.persistPath == "" {
+	if s == nil || s.store == nil {
 		return
 	}
-	data, err := os.ReadFile(s.persistPath)
+	entries, err := s.store.ListIMSessions()
 	if err != nil {
-		if !os.IsNotExist(err) {
-			logx.Adapter().Warnf("im load persisted bindings failed (%s): %v", s.persistPath, err)
-		}
-		return
-	}
-	var doc persistedBindingsFile
-	if err := json.Unmarshal(data, &doc); err != nil {
-		logx.Adapter().Warnf("im parse persisted bindings failed (%s): %v", s.persistPath, err)
+		logx.Adapter().Warnf("im load persisted sessions failed: %v", err)
 		return
 	}
 
@@ -75,7 +45,7 @@ func (s *replyBindingStore) Load(canRoute func(agentID string, conv Conversation
 	defer s.mu.Unlock()
 	bestKey := make(map[ConversationKey]api.SessionKey)
 	bestUpdated := make(map[ConversationKey]time.Time)
-	for _, entry := range doc.Bindings {
+	for _, entry := range entries {
 		if strings.TrimSpace(entry.ChannelID) == "" || strings.TrimSpace(entry.PeerID) == "" {
 			continue
 		}
@@ -92,7 +62,7 @@ func (s *replyBindingStore) Load(canRoute func(agentID string, conv Conversation
 		if !key.Valid() || !conv.Valid() {
 			continue
 		}
-		// 方案 2 强不变量：仅恢复 UserID 与 <channelId>:<chatType>:<peerId> 一致的记录，旧版 v1 条目静默跳过。
+		// 强不变量：仅恢复 UserID 与 <channelId>:<chatType>:<peerId> 一致的记录。
 		if key.UserID != conv.UserID() {
 			continue
 		}
@@ -238,7 +208,7 @@ func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, o
 	}
 	s.mu.Unlock()
 
-	if err := s.Persist(); err != nil {
+	if err := s.PersistConversation(conv); err != nil {
 		s.mu.Lock()
 		delete(s.deliveryRoutes, newKey)
 		for k, r := range removed {
@@ -262,8 +232,13 @@ func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, o
 	return newKey, migrated, nil
 }
 
-func (s *replyBindingStore) Persist() error {
-	if s == nil || s.persistPath == "" {
+// PersistConversation 将指定会话窗口当前的活跃 SessionKey 单行写入 IMSessionStore。
+func (s *replyBindingStore) PersistConversation(conv ConversationKey) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	conv = conv.Normalize()
+	if !conv.Valid() {
 		return nil
 	}
 
@@ -271,37 +246,30 @@ func (s *replyBindingStore) Persist() error {
 	defer s.persistMu.Unlock()
 
 	s.mu.Lock()
-	items := make([]persistedBinding, 0, len(s.deliveryRoutes))
-	for key, r := range s.deliveryRoutes {
-		items = append(items, persistedBinding{
-			AgentID:   key.AgentID,
-			UserID:    key.UserID,
-			SessionID: key.SessionID,
-			ChannelID: r.Conversation.ChannelID,
-			ChatType:  r.Conversation.ChatType,
-			PeerID:    r.Conversation.PeerID,
-			UpdatedAt: r.UpdatedAt,
-		})
+	sessionID := s.activeSessions[conv]
+	var rec adapter.IMSessionRecord
+	found := false
+	if sessionID != "" {
+		for k, r := range s.deliveryRoutes {
+			if k.SessionID == sessionID && r.Conversation == conv {
+				rec = adapter.IMSessionRecord{
+					ChannelID: conv.ChannelID,
+					ChatType:  conv.ChatType,
+					PeerID:    conv.PeerID,
+					AgentID:   k.AgentID,
+					UserID:    k.UserID,
+					SessionID: k.SessionID,
+					UpdatedAt: r.UpdatedAt,
+				}
+				found = true
+				break
+			}
+		}
 	}
 	s.mu.Unlock()
 
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].AgentID != items[j].AgentID {
-			return items[i].AgentID < items[j].AgentID
-		}
-		if items[i].UserID != items[j].UserID {
-			return items[i].UserID < items[j].UserID
-		}
-		return items[i].SessionID < items[j].SessionID
-	})
-
-	payload, err := json.MarshalIndent(persistedBindingsFile{
-		Version:  persistedBindingsVer,
-		Bindings: items,
-	}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal persisted bindings: %w", err)
+	if !found {
+		return nil
 	}
-	payload = append(payload, '\n')
-	return fsutil.WriteFileAtomic(s.persistPath, payload, 0o600)
+	return s.store.UpsertIMSession(rec)
 }

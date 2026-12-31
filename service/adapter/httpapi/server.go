@@ -87,6 +87,9 @@ func (s *Server) Handler() http.Handler {
 	v1.POST("/im/unbind", s.handleUnbindIMChannel)
 	v1.POST("/im/save", s.handleSaveIMChannel)
 	v1.POST("/im/delete", s.handleDeleteIMChannel)
+	v1.GET("/im/routes", s.handleIMRoutes)
+	v1.POST("/im/routes/save", s.handleSaveIMRoute)
+	v1.POST("/im/routes/delete", s.handleDeleteIMRoute)
 	v1.POST("/reload", s.handleReload)
 	v1.POST("/agents", s.handleCreateAgent)
 	v1.POST("/session/snapshot", s.handleSessionSnapshot)
@@ -428,6 +431,34 @@ func (s *Server) handleDeleteIMChannel(c *gin.Context) {
 	c.JSON(http.StatusOK, okResponse{OK: true})
 }
 
+func (s *Server) handleIMRoutes(c *gin.Context) {
+	c.JSON(http.StatusOK, imRoutesResponse{Routes: s.backend.IMRoutes()})
+}
+
+func (s *Server) handleSaveIMRoute(c *gin.Context) {
+	var req api.IMRoute
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := s.backend.SaveIMRoute(req); err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, okResponse{OK: true})
+}
+
+func (s *Server) handleDeleteIMRoute(c *gin.Context) {
+	var req deleteIMRouteRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := s.backend.DeleteIMRoute(req.Channel, req.ChatType, req.PeerID); err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, okResponse{OK: true})
+}
+
 func (s *Server) handleReload(c *gin.Context) {
 	var req agentRequest
 	if !bindJSON(c, &req) {
@@ -667,6 +698,16 @@ type imTypesResponse struct {
 
 type imChannelsResponse struct {
 	Channels []api.IMChannelSummary `json:"channels"`
+}
+
+type deleteIMRouteRequest struct {
+	Channel  string `json:"channel"`
+	ChatType string `json:"chatType"`
+	PeerID   string `json:"peerId"`
+}
+
+type imRoutesResponse struct {
+	Routes []api.IMRoute `json:"routes"`
 }
 
 func bindJSON(c *gin.Context, dst any) bool {

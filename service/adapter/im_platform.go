@@ -86,10 +86,11 @@ func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
 	)
 
 	return api.IMTypeSpec{
-		Type:          t,
-		DisplayName:   displayName,
-		SenderIDLabel: senderLabel,
-		Fields:        fields,
+		Type:               t,
+		DisplayName:        displayName,
+		SenderIDLabel:      senderLabel,
+		SupportedChatTypes: slices.Clone(d.SupportedChatTypes),
+		Fields:             fields,
 	}
 }
 

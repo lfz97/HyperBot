@@ -21,11 +21,11 @@ import (
 	"HyperBot/service/sysservice"
 )
 
-// daemonBackend 在进程组合根把核心网关与外围适配器配置存储拼装为 httpapi.Backend，
+// daemonBackend 在进程组合根把核心网关与 IM 适配器存储拼装为 httpapi.Backend，
 // 使 Gateway 与 Adapter 维持单向零依赖；同时用编译期断言确认 *gateway.Gateway 直接满足 adapter.Port。
 type daemonBackend struct {
 	*gateway.Gateway
-	*adapter.ConfigStore
+	*adapter.IMStore
 }
 
 var (
@@ -33,7 +33,7 @@ var (
 	_ httpapi.Backend = (*daemonBackend)(nil)
 )
 
-// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 adapters.json 的 http 段）。
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 adapters/http/config.json）。
 type ServeOptions struct {
 	EnvOptions
 	Addr    string
@@ -41,8 +41,8 @@ type ServeOptions struct {
 	WorkDir string
 }
 
-func resolveServeSettings(adapterStore *adapter.ConfigStore, opts ServeOptions) (addr, token string, err error) {
-	httpCfg, err := adapterStore.EnsureHTTPConfig()
+func resolveServeSettings(httpStore *adapter.HTTPConfigStore, opts ServeOptions) (addr, token string, err error) {
+	httpCfg, err := httpStore.Ensure()
 	if err != nil {
 		return "", "", err
 	}
@@ -144,25 +144,31 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		return err
 	}
 
-	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
-		ConfigPath: env.AdaptersConfigPath,
-		HasAgent:   gw.HasAgent,
-		OnNotice:   gw.PublishNotice,
-	})
-	gw.SetIMChannelLister(adapterStore.IMChannels)
-	listenAddr, token, err := resolveServeSettings(adapterStore, opts)
+	httpStore := adapter.NewHTTPConfigStore(env.HTTPConfigPath)
+	listenAddr, token, err := resolveServeSettings(httpStore, opts)
 	if err != nil {
 		return err
 	}
 
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+		DBPath:   env.IMDBPath,
+		HasAgent: gw.HasAgent,
+		OnNotice: gw.PublishNotice,
+	})
+	if err != nil {
+		return fmt.Errorf("init IM store: %w", err)
+	}
+	defer func() { _ = imStore.Close() }()
+	gw.SetIMChannelLister(imStore.IMChannels)
+
 	bs := gw.Bootstrap()
-	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, ConfigStore: adapterStore}, token)
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, token)
 	adapters := []adapter.Adapter{srv, schedMgr}
 
 	var bindings []im.Binding
 	var routes []im.RouteRule
-	if adapterCfg := adapterStore.Snapshot(); adapterCfg != nil && adapterCfg.IM != nil && (len(adapterCfg.IM.Bindings) > 0 || len(adapterCfg.IM.Routes) > 0) {
-		bindings, routes, err = buildIMRuntime(adapterCfg.IM, func(format string, args ...any) {
+	if imCfg := imStore.Snapshot(); imCfg != nil && len(imCfg.Routes) > 0 {
+		bindings, routes, err = buildIMRuntime(imCfg, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
 		})
 		if err != nil {
@@ -177,14 +183,15 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 				Port:            gw,
 				Bindings:        bindings,
 				Routes:          routes,
-				ConfigPath:      env.AdaptersConfigPath,
+				SessionStore:    imStore,
 				InboxDir:        inboxDir,
-				BindingsPath:    env.IMBindingsPath,
 				OnSessionRotate: schedMgr.RebindSession,
 			})
 			if err != nil {
 				return err
 			}
+			defer func() { _ = mgr.Close() }()
+			imStore.SetOnAllowUsersChanged(mgr.UpdateAllowUsers)
 			adapters = append(adapters, mgr)
 		}
 	}
@@ -213,7 +220,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		_ = httpapi.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d version=%s has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_bindings=%d im_routes=%d",
+	logx.Daemon().Infof("daemon started: pid=%d version=%s has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_channels=%d im_routes=%d",
 		pid, bi.String(), bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings), len(routes))
 
 	if localAddr != boundAddr {
@@ -225,16 +232,13 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		fmt.Fprintln(os.Stderr, "Note: no model configured yet. Run 'HyperBot init' or attach 'HyperBot' and use /model.")
 	}
 	fmt.Fprintf(os.Stderr, "Home: %s\n", env.HomeDir)
-	fmt.Fprintf(os.Stderr, "Adapters config: %s\n", env.AdaptersConfigPath)
+	fmt.Fprintf(os.Stderr, "HTTP config: %s\n", env.HTTPConfigPath)
+	fmt.Fprintf(os.Stderr, "IM store: %s\n", env.IMDBPath)
 	fmt.Fprintf(os.Stderr, "Control file: %s\n", daemonPath)
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))
 		for _, b := range bindings {
-			if b.AgentID != "" {
-				fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
-			} else {
-				fmt.Fprintf(os.Stderr, "  - %s (%s) -> routed\n", b.Channel.ID(), b.Channel.Platform())
-			}
+			fmt.Fprintf(os.Stderr, "  - %s (%s)\n", b.Channel.ID(), b.Channel.Platform())
 		}
 		for _, r := range routes {
 			scope := r.ChatType

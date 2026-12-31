@@ -14,7 +14,6 @@ import (
 
 	"HyperBot/service/adapter"
 	"HyperBot/service/api"
-	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -103,25 +102,20 @@ type turnTracker struct {
 }
 
 // Manager 管理监听模式下挂载的 IM 渠道、静态入站路由、动态会话回邮表、入站去重与兜底回复状态。
-// 锁序约束：allowRefreshMu -> mu；replyBindings 自有独立锁序（persistMu -> replyBindings.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、replyBindings、网络发送、HTTP 下载或触盘 I/O。
+// 锁序约束：replyBindings 自有独立锁序（persistMu -> replyBindings.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、replyBindings、网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
-	port            adapter.Port
-	channels        map[string]*boundChannel
-	router          *routeResolver
-	replyBindings   *replyBindingStore
-	configPath      string
-	inboxDir        string
+	port             adapter.Port
+	channels         map[string]*boundChannel
+	router           *routeResolver
+	replyBindings    *replyBindingStore
+	ownedStore       *adapter.IMStore
+	inboxDir         string
 	httpClient       *http.Client
 	retryBase        time.Duration
 	restartInitDelay time.Duration
 	restartMaxDelay  time.Duration
 	stableRunMin     time.Duration
 	onSessionRotate  func(oldKey, newKey api.SessionKey) (int, error)
-
-	allowRefreshMu sync.Mutex
-	hasConfigStat  bool
-	lastConfigMod  time.Time
-	lastConfigSize int64
 
 	mu     sync.Mutex
 	now    func() time.Time
@@ -180,27 +174,23 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		return nil, err
 	}
 
-	configPath := strings.TrimSpace(opts.ConfigPath)
-	var hasConfigStat bool
-	var lastConfigMod time.Time
-	var lastConfigSize int64
-	if configPath != "" {
-		if info, err := os.Stat(configPath); err == nil {
-			hasConfigStat = true
-			lastConfigMod = info.ModTime()
-			lastConfigSize = info.Size()
-		}
-	}
-
 	rawInboxDir := strings.TrimSpace(opts.InboxDir)
 	inboxDir := rawInboxDir
 	if inboxDir == "" {
 		inboxDir = filepath.Join(os.TempDir(), "hyperbot-im-inbox")
 	}
-	bindingsPath := strings.TrimSpace(opts.BindingsPath)
-	if bindingsPath == "" && rawInboxDir != "" {
-		bindingsPath = filepath.Join(rawInboxDir, layout.IMBindingsFile)
+
+	var ownedStore *adapter.IMStore
+	sessionStore := opts.SessionStore
+	if sessionStore == nil && strings.TrimSpace(opts.DBPath) != "" {
+		st, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: opts.DBPath})
+		if err != nil {
+			return nil, fmt.Errorf("open IM session store: %w", err)
+		}
+		ownedStore = st
+		sessionStore = st
 	}
+
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
 		httpClient = newDownloadHTTPClient()
@@ -229,7 +219,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		nowFn = time.Now
 	}
 
-	replyBindings := newReplyBindingStore(bindingsPath)
+	replyBindings := newReplyBindingStore(sessionStore)
 	replyBindings.Load(func(agentID string, conv ConversationKey) bool {
 		bc := channels[conv.ChannelID]
 		return bc != nil && bc.supportsChatType(conv.ChatType) && router.Allows(agentID, conv)
@@ -237,28 +227,28 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	dedupe, err := lru.New[string, struct{}](maxMessageDedupeEntries)
 	if err != nil {
+		if ownedStore != nil {
+			_ = ownedStore.Close()
+		}
 		return nil, fmt.Errorf("init IM dedupe cache: %w", err)
 	}
 
 	return &Manager{
-		port:            opts.Port,
-		channels:        channels,
-		router:          router,
-		replyBindings:   replyBindings,
-		configPath:      configPath,
-		inboxDir:        inboxDir,
+		port:             opts.Port,
+		channels:         channels,
+		router:           router,
+		replyBindings:    replyBindings,
+		ownedStore:       ownedStore,
+		inboxDir:         inboxDir,
 		httpClient:       httpClient,
 		retryBase:        retryBase,
 		restartInitDelay: restartInitDelay,
 		restartMaxDelay:  restartMaxDelay,
 		stableRunMin:     stableRunMin,
 		onSessionRotate:  opts.OnSessionRotate,
-		now:             nowFn,
-		hasConfigStat:   hasConfigStat,
-		lastConfigMod:   lastConfigMod,
-		lastConfigSize:  lastConfigSize,
-		turns:           make(map[string]*turnTracker),
-		dedupe:          dedupe,
+		now:              nowFn,
+		turns:            make(map[string]*turnTracker),
+		dedupe:           dedupe,
 	}, nil
 }
 
@@ -402,59 +392,41 @@ func (m *Manager) markSeenLocked(dedupeKey string) bool {
 	return true
 }
 
-func (m *Manager) refreshAllowUsersIfChanged() {
-	if m.configPath == "" {
-		return
+// Close 关闭由 Manager 内部打开的 SQLite 会话存储（若外部传入 SessionStore 则不代为关闭）。
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
 	}
-	m.allowRefreshMu.Lock()
-	defer m.allowRefreshMu.Unlock()
-
-	info, err := os.Stat(m.configPath)
-	if err != nil {
-		return
-	}
-	if m.hasConfigStat && info.ModTime().Equal(m.lastConfigMod) && info.Size() == m.lastConfigSize {
-		return
-	}
-
-	data, err := os.ReadFile(m.configPath)
-	if err != nil {
-		logx.Adapter().Warnf("im allow_users hot-reload read failed (%s): %v", m.configPath, err)
-		return
-	}
-	parsed, err := adapter.ParseIMAllowUsers(data)
-	if err != nil {
-		logx.Adapter().Warnf("im allow_users hot-reload skipped (invalid %s): %v", m.configPath, err)
-		return
-	}
-
-	type allowEntry struct {
-		allow    map[string]struct{}
-		allowAll bool
-	}
-	updates := make(map[string]allowEntry, len(parsed))
-	for chID, list := range parsed {
-		chID = strings.TrimSpace(chID)
-		if chID == "" {
-			continue
-		}
-		allow, allowAll := ParseAllowUsers(list)
-		updates[chID] = allowEntry{allow: allow, allowAll: allowAll}
-	}
-
 	m.mu.Lock()
-	for chID, entry := range updates {
-		if bc := m.channels[chID]; bc != nil {
-			bc.allowUsers = entry.allow
-			bc.allowAll = entry.allowAll
-		}
+	owned := m.ownedStore
+	m.ownedStore = nil
+	m.mu.Unlock()
+	if owned == nil {
+		return nil
+	}
+	return owned.Close()
+}
+
+// UpdateAllowUsers 推送式热更新指定运行时渠道的 allow_users 白名单（线程安全，立即生效）。
+func (m *Manager) UpdateAllowUsers(channelID string, allowUsers []string) {
+	if m == nil {
+		return
+	}
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return
+	}
+	allow, allowAll := ParseAllowUsers(allowUsers)
+	m.mu.Lock()
+	bc := m.channels[channelID]
+	if bc != nil {
+		bc.allowUsers = allow
+		bc.allowAll = allowAll
 	}
 	m.mu.Unlock()
-
-	m.lastConfigMod = info.ModTime()
-	m.lastConfigSize = info.Size()
-	m.hasConfigStat = true
-	logx.Adapter().Infof("im allow_users hot-reloaded from %s", m.configPath)
+	if bc != nil {
+		logx.Adapter().Infof("im allow_users hot-reloaded: channel=%s count=%d allow_all=%t", channelID, len(allow), allowAll)
+	}
 }
 
 func (m *Manager) isSenderAllowed(bc *boundChannel, senderID string) bool {

@@ -181,9 +181,9 @@ type ManagerOptions struct {
 	Port                    adapter.Port
 	Bindings                []Binding
 	Routes                  []RouteRule
-	ConfigPath              string
+	SessionStore            adapter.IMSessionStore
+	DBPath                  string
 	InboxDir                string
-	BindingsPath            string
 	HTTPClient              *http.Client
 	RetryBase               time.Duration
 	ChannelRestartInitDelay time.Duration

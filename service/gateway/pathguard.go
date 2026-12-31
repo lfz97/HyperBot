@@ -53,13 +53,6 @@ var defaultProtectedPaths = []protectedPathSpec{
 		Guidance: fmt.Sprintf("use %s or %s instead", MCPUpsertToolName, MCPRemoveToolName),
 	},
 	{
-		Label:    layout.AdaptersConfigFile,
-		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.AdaptersConfig()) },
-		Deny:     guard.OpMutate,
-		Owner:    "human-managed (HTTP/IM adapters and credentials)",
-		Guidance: "direct the user to /im or manual editing",
-	},
-	{
 		Label:    layout.AdaptersFolder + "/",
 		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.AdaptersDir()) },
 		Deny:     guard.OpAll,
@@ -71,13 +64,6 @@ var defaultProtectedPaths = []protectedPathSpec{
 		Resolve: func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.RunDir()) },
 		Deny:    guard.OpAll,
 		Owner:   "managed by the host runtime and TUI client (daemon discovery token, client state)",
-	},
-	{
-		Label:    layout.StateFolder + "/",
-		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.StateDir()) },
-		Deny:     guard.OpMutate,
-		Owner:    "managed by the host runtime (IM reply bindings)",
-		Guidance: fmt.Sprintf("use %s or %s for scheduled tasks", api.ScheduleUpsertToolName, api.ScheduleDeleteToolName),
 	},
 	{
 		Label:    layout.AgentsFolder + "/",

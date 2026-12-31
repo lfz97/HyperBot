@@ -2,28 +2,23 @@ package im
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/layout"
 )
 
 func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
-	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
-	// 1. 第一代运行期：收到入站消息后建立并持久化路由（不含 ReplyToMsgID）。
+	// 1. 第一代运行期：收到入站消息后建立并持久化会话（不含 ReplyToMsgID）。
 	port1 := &fakePort{submitted: make(chan string, 4)}
 	ch1 := newFakeChannel("qq:102000099", api.IMPlatformQQ)
 	mgr1, err := NewManager(ManagerOptions{
@@ -31,8 +26,8 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 		Bindings: []Binding{
 			{Channel: ch1, AgentID: "main", AllowUsers: []string{"u1"}},
 		},
-		ConfigPath: cfgPath,
-		InboxDir:   inboxDir,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager 1: %v", err)
@@ -63,44 +58,36 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	if err := <-done1; err != nil {
 		t.Fatalf("mgr1 exit: %v", err)
 	}
+	_ = mgr1.Close()
 
-	raw, err := os.ReadFile(bindingsPath)
+	// 向 im.db 额外写入一条已删除渠道的脏条目和一条 Agent 不匹配的条目，验证重启恢复会安全过滤。
+	seedStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", bindingsPath, err)
+		t.Fatalf("OpenIMStore seed: %v", err)
 	}
-	if strings.Contains(string(raw), "msg-yesterday") {
-		t.Fatalf("persisted reply_bindings must NOT store ReplyToMsgID: %s", raw)
-	}
-
-	// 向文件额外写入一条已删除渠道的脏条目和一条 Agent 不匹配的条目，验证重启恢复会安全过滤。
-	var doc persistedBindingsFile
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err := seedStore.UpsertIMSession(adapter.IMSessionRecord{
+		AgentID:   "main",
+		UserID:    "qq:deleted:c2c:u2",
+		SessionID: "qq:deleted:c2c:u2:old",
+		ChannelID: "qq:deleted",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "u2",
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	doc.Bindings = append(doc.Bindings,
-		persistedBinding{
-			AgentID:   "main",
-			UserID:    "qq:deleted:c2c:u2",
-			SessionID: "qq:deleted:c2c:u2:old",
-			ChannelID: "qq:deleted",
-			ChatType:  ChatTypeC2C,
-			PeerID:    "u2",
-			UpdatedAt: time.Now().UTC(),
-		},
-		persistedBinding{
-			AgentID:   "ops",
-			UserID:    "qq:102000099:c2c:u3",
-			SessionID: "qq:102000099:c2c:u3:old",
-			ChannelID: "qq:102000099",
-			ChatType:  ChatTypeC2C,
-			PeerID:    "u3",
-			UpdatedAt: time.Now().UTC(),
-		},
-	)
-	patched, _ := json.MarshalIndent(doc, "", "  ")
-	if err := os.WriteFile(bindingsPath, patched, 0o600); err != nil {
+	if err := seedStore.UpsertIMSession(adapter.IMSessionRecord{
+		AgentID:   "ops",
+		UserID:    "qq:102000099:c2c:u3",
+		SessionID: "qq:102000099:c2c:u3:old",
+		ChannelID: "qq:102000099",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "u3",
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
 		t.Fatal(err)
 	}
+	_ = seedStore.Close()
 
 	// 2. 第二代重启后：未收到任何新入站消息，直接触发出站推送与兜底回复。
 	port2 := &fakePort{submitted: make(chan string, 4)}
@@ -110,12 +97,13 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 		Bindings: []Binding{
 			{Channel: ch2, AgentID: "main", AllowUsers: []string{"u1"}},
 		},
-		ConfigPath: cfgPath,
-		InboxDir:   inboxDir,
+		DBPath:   dbPath,
+		InboxDir: inboxDir,
 	})
 	if err != nil {
 		t.Fatalf("NewManager 2: %v", err)
 	}
+	defer func() { _ = mgr2.Close() }()
 
 	restoredKey := firstKey
 	staleKey := api.SessionKey{
@@ -124,7 +112,6 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 		SessionID: "qq:deleted:c2c:u2:old",
 	}
 
-	// 仅合法有效绑定被恢复，且 ReplyToMsgID 为空。
 	gotRestored, hasRestored := mgr2.replyBindings.LookupDelivery(restoredKey)
 	_, hasDeleted := mgr2.replyBindings.LookupDelivery(staleKey)
 	if !hasRestored || gotRestored.ReplyToMsgID != "" || gotRestored.Conversation.PeerID != "peer-u1" {
@@ -182,43 +169,23 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 
 func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
-	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
-	// 预置无随机后缀但符合方案 2 UserID 的绑定和同会话一条更旧重复记录，验证取最新一条并复用。
-	legacyOld := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	legacyNew := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	legacyDoc := persistedBindingsFile{
-		Version: persistedBindingsVer,
-		Bindings: []persistedBinding{
-			{
-				AgentID:   "main",
-				UserID:    "qq:102000099:c2c:peer-u1",
-				SessionID: "qq:102000099:c2c:peer-u1:older",
-				ChannelID: "qq:102000099",
-				ChatType:  ChatTypeC2C,
-				PeerID:    "peer-u1",
-				UpdatedAt: legacyOld,
-			},
-			{
-				AgentID:   "main",
-				UserID:    "qq:102000099:c2c:peer-u1",
-				SessionID: "qq:102000099:c2c:peer-u1",
-				ChannelID: "qq:102000099",
-				ChatType:  ChatTypeC2C,
-				PeerID:    "peer-u1",
-				UpdatedAt: legacyNew,
-			},
-		},
-	}
-	rawLegacy, err := json.MarshalIndent(legacyDoc, "", "  ")
+	// 预置无随机后缀但符合强不变量 UserID 的会话记录，验证重启复用与 /new 旋转。
+	store, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("OpenIMStore: %v", err)
 	}
-	if err := os.WriteFile(bindingsPath, rawLegacy, 0o600); err != nil {
+	legacyNew := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	if err := store.UpsertIMSession(adapter.IMSessionRecord{
+		AgentID:   "main",
+		UserID:    "qq:102000099:c2c:peer-u1",
+		SessionID: "qq:102000099:c2c:peer-u1",
+		ChannelID: "qq:102000099",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "peer-u1",
+		UpdatedAt: legacyNew,
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -242,9 +209,8 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	mgr, err := NewManager(ManagerOptions{
 		Port:         port,
 		Bindings:     []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"peer-u1"}}},
-		ConfigPath:   cfgPath,
+		SessionStore: store,
 		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
 		OnSessionRotate: func(oldKey, newKey api.SessionKey) (int, error) {
 			rotMu.Lock()
 			defer rotMu.Unlock()
@@ -263,7 +229,7 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mgr.Run(ctx) }()
 
-	// 1. 复用了 UpdatedAt 最新的 SessionID（不带随机后缀）。
+	// 1. 复用了已落库的 SessionID（不带随机后缀）。
 	ch.push(InboundMessage{ChannelID: "qq:102000099", PeerID: "peer-u1", SenderID: "peer-u1", MessageID: "m1", Text: "hello"})
 	<-port.submitted
 	legacyKey := api.SessionKey{AgentID: "main", UserID: "qq:102000099:c2c:peer-u1", SessionID: "qq:102000099:c2c:peer-u1"}
@@ -356,17 +322,13 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 		t.Fatalf("mgr exit: %v", err)
 	}
 
-	// 6. 检查落盘仅保留新绑定，且重启后直接恢复到新 SessionID。
-	rawAfter, err := os.ReadFile(bindingsPath)
+	// 6. 检查 SQLite 仅保留新会话，且重启后直接恢复到新 SessionID。
+	rows, err := store.ListIMSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var docAfter persistedBindingsFile
-	if err := json.Unmarshal(rawAfter, &docAfter); err != nil {
-		t.Fatal(err)
-	}
-	if len(docAfter.Bindings) != 1 || docAfter.Bindings[0].SessionID != gotNew.SessionID {
-		t.Fatalf("persisted bindings after /new = %+v, want single entry %q", docAfter.Bindings, gotNew.SessionID)
+	if len(rows) != 1 || rows[0].SessionID != gotNew.SessionID {
+		t.Fatalf("persisted sessions after /new = %+v, want single entry %q", rows, gotNew.SessionID)
 	}
 
 	portRestart := &fakePort{submitted: make(chan string, 4)}
@@ -374,13 +336,13 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	mgrRestart, err := NewManager(ManagerOptions{
 		Port:         portRestart,
 		Bindings:     []Binding{{Channel: chRestart, AgentID: "main", AllowUsers: []string{"peer-u1"}}},
-		ConfigPath:   cfgPath,
+		SessionStore: store,
 		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
 	})
 	if err != nil {
 		t.Fatalf("NewManager restart: %v", err)
 	}
+	defer func() { _ = store.Close() }()
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	done2 := make(chan error, 1)
 	go func() { done2 <- mgrRestart.Run(ctx2) }()
@@ -395,34 +357,25 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	}
 }
 
-func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
+func TestGroupChatSharedSessionAndInvalidUserIDSkip(t *testing.T) {
 	inboxDir := t.TempDir()
-	bindingsPath := filepath.Join(inboxDir, layout.IMBindingsFile)
-	cfgPath := filepath.Join(t.TempDir(), layout.AdaptersConfigFile)
-	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
-	// 预置旧版 v1 条目（UserID 缺少 :c2c:），验证加载时静默跳过。
-	v1Doc := persistedBindingsFile{
-		Version: 1,
-		Bindings: []persistedBinding{
-			{
-				AgentID:   "main",
-				UserID:    "qq:102000099:peer-legacy",
-				SessionID: "qq:102000099:peer-legacy:old",
-				ChannelID: "qq:102000099",
-				ChatType:  ChatTypeC2C,
-				PeerID:    "peer-legacy",
-				UpdatedAt: time.Now().UTC(),
-			},
-		},
-	}
-	rawV1, err := json.MarshalIndent(v1Doc, "", "  ")
+	// 预置不满足 UserID 强不变量的脏记录（缺少 :c2c:），验证加载时静默跳过。
+	store, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("OpenIMStore: %v", err)
 	}
-	if err := os.WriteFile(bindingsPath, rawV1, 0o600); err != nil {
+	defer func() { _ = store.Close() }()
+	if err := store.UpsertIMSession(adapter.IMSessionRecord{
+		AgentID:   "main",
+		UserID:    "qq:102000099:peer-legacy",
+		SessionID: "qq:102000099:peer-legacy:old",
+		ChannelID: "qq:102000099",
+		ChatType:  ChatTypeC2C,
+		PeerID:    "peer-legacy",
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -433,9 +386,8 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 	mgr, err := NewManager(ManagerOptions{
 		Port:         port,
 		Bindings:     []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
-		ConfigPath:   cfgPath,
+		SessionStore: store,
 		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
 		OnSessionRotate: func(oldKey, newKey api.SessionKey) (int, error) {
 			rotMu.Lock()
 			rotCalls = append(rotCalls, [2]api.SessionKey{oldKey, newKey})
@@ -447,10 +399,10 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 
-	// 旧版 v1 条目不得被加载。
+	// 不合法 UserID 条目不得被加载。
 	legacyV1Key := api.SessionKey{AgentID: "main", UserID: "qq:102000099:peer-legacy", SessionID: "qq:102000099:peer-legacy:old"}
 	if mgr.CanDeliver(legacyV1Key) {
-		t.Fatal("legacy v1 binding missing :c2c: must be skipped on load")
+		t.Fatal("invalid binding missing :c2c: must be skipped on load")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -516,7 +468,7 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 		t.Fatalf("unexpected rotatedGroupKey = %+v", rotatedGroupKey)
 	}
 
-	// 3. legacy peer 新消息创建全新的方案 2 单聊会话。
+	// 3. legacy peer 新消息创建全新的单聊会话。
 	ch.push(InboundMessage{
 		ChannelID: "qq:102000099",
 		ChatType:  ChatTypeC2C,
@@ -545,9 +497,8 @@ func TestGroupChatSharedSessionAndLegacyV1Skip(t *testing.T) {
 	mgr2, err := NewManager(ManagerOptions{
 		Port:         port2,
 		Bindings:     []Binding{{Channel: ch2, AgentID: "main", AllowUsers: []string{"*"}}},
-		ConfigPath:   cfgPath,
+		SessionStore: store,
 		InboxDir:     inboxDir,
-		BindingsPath: bindingsPath,
 	})
 	if err != nil {
 		t.Fatalf("NewManager restart: %v", err)

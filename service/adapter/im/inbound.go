@@ -75,7 +75,6 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		UpdatedAt:    time.Now(),
 	}
 
-	m.refreshAllowUsersIfChanged()
 	if !m.isSenderAllowed(bc, msg.SenderID) {
 		label := bc.senderIDLabel
 		if label == "" {
@@ -83,7 +82,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		}
 		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", conv.ChannelID, msg.SenderID)
 		m.sendText(ctx, bc, rejectRoute, fmt.Sprintf(
-			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请将其加入 adapters.json 对应渠道的 allow_users（保存后立即生效，无需重启）。",
+			"当前用户未在 allow_users 白名单中，你的 %s 为：\n%s\n请在 TUI 执行 /im 编辑对应渠道的 Allow Users 加入该 ID（保存后立即生效，无需重启）。",
 			label,
 			msg.SenderID,
 		))
@@ -101,8 +100,8 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 
 	key, route, routeChanged := m.replyBindings.ResolveOrCreate(agentID, conv, msg.MessageID, time.Now())
 	if routeChanged {
-		if err := m.replyBindings.Persist(); err != nil {
-			logx.Adapter().Warnf("im persist reply bindings failed: %v", err)
+		if err := m.replyBindings.PersistConversation(conv); err != nil {
+			logx.Adapter().Warnf("im persist reply session failed: %v", err)
 		}
 	}
 

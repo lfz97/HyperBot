@@ -56,8 +56,6 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	blockedWrites := []string{
 		home.GatewayConfig(),
 		home.MCPConfig(),
-		home.AdaptersConfig(),
-		home.IMBindings(),
 		ag.Config(),
 		ag.SessionDB(),
 		ag.SessionDBWAL(),

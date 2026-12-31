@@ -112,6 +112,7 @@ type fakeBackend struct {
 	imTypes      []api.IMTypeSpec
 	imChannels   []api.IMChannelSummary
 	imFields     map[string]map[string]string
+	imRoutes     []api.IMRoute
 	resumeItems  []api.ResumeItem
 	globalNotice api.Notice
 	rooms        map[api.SessionKey]*fakeRoom
@@ -526,6 +527,37 @@ func (b *fakeBackend) DeleteIMChannel(name string) error {
 	return nil
 }
 
+func (b *fakeBackend) IMRoutes() []api.IMRoute {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]api.IMRoute(nil), b.imRoutes...)
+}
+
+func (b *fakeBackend) SaveIMRoute(route api.IMRoute) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, existing := range b.imRoutes {
+		if existing.Channel == route.Channel && existing.ChatType == route.ChatType && existing.PeerID == route.PeerID {
+			b.imRoutes[i] = route
+			return nil
+		}
+	}
+	b.imRoutes = append(b.imRoutes, route)
+	return nil
+}
+
+func (b *fakeBackend) DeleteIMRoute(channel, chatType, peerID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, existing := range b.imRoutes {
+		if existing.Channel == channel && existing.ChatType == chatType && existing.PeerID == peerID {
+			b.imRoutes = append(b.imRoutes[:i], b.imRoutes[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
 func (b *fakeBackend) Reload(agentID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -777,6 +809,18 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	}
 	if err := c1.DeleteIMChannel("qq-new"); err != nil {
 		t.Fatalf("DeleteIMChannel: %v", err)
+	}
+	if err := c1.SaveIMRoute(api.IMRoute{Channel: "qq-main", ChatType: "c2c", PeerID: "u1", AgentID: "main"}); err != nil {
+		t.Fatalf("SaveIMRoute: %v", err)
+	}
+	if routes := c1.IMRoutes(); len(routes) != 1 || routes[0].Channel != "qq-main" || routes[0].PeerID != "u1" || routes[0].AgentID != "main" {
+		t.Fatalf("IMRoutes = %+v", routes)
+	}
+	if err := c1.DeleteIMRoute("qq-main", "c2c", "u1"); err != nil {
+		t.Fatalf("DeleteIMRoute: %v", err)
+	}
+	if routes := c1.IMRoutes(); len(routes) != 0 {
+		t.Fatalf("IMRoutes after delete = %+v, want empty", routes)
 	}
 	if err := c1.StartGoal(key, "watch logs"); err != nil {
 		t.Fatalf("StartGoal: %v", err)

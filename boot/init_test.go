@@ -13,7 +13,7 @@ import (
 	"HyperBot/service/layout"
 )
 
-func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T) {
+func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-home")
 	t.Setenv(EnvHomeDir, home)
 
@@ -37,11 +37,14 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 		t.Fatalf("RunInit failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	// 验证目录结构已建立
-	for _, sub := range []string{layout.RunFolder, layout.AdaptersFolder, layout.StateFolder, layout.CacheFolder, layout.LogsFolder} {
+	// 验证目录结构已建立且不再创建 legacy state / global skills 目录。
+	for _, sub := range []string{layout.RunFolder, layout.AdaptersFolder, layout.CacheFolder, layout.LogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
+		t.Fatalf("legacy state dir must not be created, stat err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, layout.SkillsFolder)); !os.IsNotExist(err) {
 		t.Fatalf("global skills dir must not be created, stat err=%v", err)
@@ -73,12 +76,12 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 		t.Fatalf("unexpected main agent: %+v", mainAg)
 	}
 
-	// 验证 adapters.json 已落盘且令牌未在 stdout 明文泄漏
-	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
-	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{ConfigPath: adaptersPath})
-	httpCfg, err := adapterStore.EnsureHTTPConfig()
+	// 验证 adapters/http/config.json 已落盘且令牌未在 stdout 明文泄漏
+	httpPath := layout.NewHome(home).HTTPConfig()
+	httpStore := adapter.NewHTTPConfigStore(httpPath)
+	httpCfg, err := httpStore.Ensure()
 	if err != nil {
-		t.Fatalf("load adapters.json: %v", err)
+		t.Fatalf("load http config: %v", err)
 	}
 	if httpCfg.Addr != adapter.DefaultHTTPAddr || httpCfg.Token == "" {
 		t.Fatalf("unexpected http config: %+v", httpCfg)
@@ -86,9 +89,13 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 	if strings.Contains(out.String(), httpCfg.Token) {
 		t.Fatalf("RunInit stdout must not leak http token")
 	}
+	// 验证 adapters/im/im.db 已初始化。
+	if _, err := os.Stat(layout.NewHome(home).IMDB()); err != nil {
+		t.Fatalf("expected im.db to exist: %v", err)
+	}
 }
 
-func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
+func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-im")
 	t.Setenv(EnvHomeDir, home)
 
@@ -128,28 +135,31 @@ func TestRunInitWithIMChannelWritesAdaptersJSON(t *testing.T) {
 		t.Fatalf("main agent model = %q, want claude", got)
 	}
 
-	// IM 渠道与绑定写入 adapters.json，而非 gateway.json
+	// IM 渠道与默认路由写入 adapters/im/im.db，而非 gateway.json
 	gwRaw, _ := os.ReadFile(cfgPath)
 	if strings.Contains(string(gwRaw), `"channels"`) || strings.Contains(string(gwRaw), `"im_bindings"`) {
 		t.Fatalf("gateway.json must not contain IM channels/bindings:\n%s", string(gwRaw))
 	}
-	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
-	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
+	httpCfg, err := adapter.LoadHTTPConfigRaw(layout.NewHome(home).HTTPConfig())
 	if err != nil {
-		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)
+		t.Fatalf("LoadHTTPConfigRaw: %v", err)
 	}
-	if adapterCfg.HTTP.Addr != adapter.DefaultHTTPAddr || len(adapterCfg.HTTP.Token) != 64 {
-		t.Fatalf("unexpected adapters http config: %+v", adapterCfg.HTTP)
+	if httpCfg.Addr != adapter.DefaultHTTPAddr || len(httpCfg.Token) != 64 {
+		t.Fatalf("unexpected http config: %+v", httpCfg)
 	}
-	if adapterCfg.IM == nil {
-		t.Fatalf("expected IM config in adapters.json, got nil")
+
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
 	}
-	ch, ok := adapterCfg.IM.Channels["my-qq"]
+	defer func() { _ = imStore.Close() }()
+	snap := imStore.Snapshot()
+	ch, ok := snap.Channels["my-qq"]
 	if !ok || ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "1024001" || ch.Option(api.IMFieldAppSecret) != "${QQBOT_APP_SECRET}" || !ch.Enabled {
 		t.Fatalf("unexpected saved QQ channel: %+v", ch)
 	}
-	if adapterCfg.IM.Bindings[gateway.DefaultAgentID] != "my-qq" {
-		t.Fatalf("expected IM binding main -> my-qq, got %+v", adapterCfg.IM.Bindings)
+	if len(snap.Routes) != 1 || snap.Routes[0] != (adapter.IMRouteConfig{Channel: "my-qq", AgentID: gateway.DefaultAgentID}) {
+		t.Fatalf("expected default route my-qq -> main, got %+v", snap.Routes)
 	}
 }
 
@@ -157,7 +167,6 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-rerun")
 	t.Setenv(EnvHomeDir, home)
 
-	// 首次初始化写入 default
 	firstInput := strings.Join([]string{
 		"", "", "", "", "sk-first", "", "", "", "n",
 	}, "\n") + "\n"
@@ -165,7 +174,6 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 		t.Fatalf("first RunInit: %v", err)
 	}
 
-	// 二次运行跳过模型与 IM：保持原有配置不动
 	var skipOut bytes.Buffer
 	if err := RunInit(strings.NewReader("n\nn\n"), &skipOut); err != nil {
 		t.Fatalf("skip RunInit: %v\noutput:\n%s", err, skipOut.String())
@@ -174,7 +182,6 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 		t.Fatalf("expected existing config notice, got:\n%s", skipOut.String())
 	}
 
-	// 三次运行追加第二个预设 work
 	addInput := strings.Join([]string{
 		"y",                        // add/update model
 		"work",                     // preset name
@@ -213,7 +220,6 @@ func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
 		t.Fatal("expected RunInit to refuse corrupted gateway.json")
 	}
@@ -222,22 +228,40 @@ func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
 		t.Fatalf("RunInit must not overwrite corrupted gateway.json, got %q (err=%v)", string(raw), readErr)
 	}
 
-	// 2. 损坏的 adapters.json
-	home2 := filepath.Join(t.TempDir(), "hb-corrupt-adapters")
+	// 2. 损坏的 adapters/http/config.json
+	home2 := filepath.Join(t.TempDir(), "hb-corrupt-http")
 	t.Setenv(EnvHomeDir, home2)
-	if err := os.MkdirAll(home2, 0o755); err != nil {
+	httpPath := layout.NewHome(home2).HTTPConfig()
+	if err := os.MkdirAll(filepath.Dir(httpPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	adaptersPath := filepath.Join(home2, layout.AdaptersConfigFile)
-	if err := os.WriteFile(adaptersPath, []byte(broken), 0o600); err != nil {
+	if err := os.WriteFile(httpPath, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
-		t.Fatal("expected RunInit to refuse corrupted adapters.json")
+		t.Fatal("expected RunInit to refuse corrupted http config")
 	}
-	raw2, readErr2 := os.ReadFile(adaptersPath)
+	raw2, readErr2 := os.ReadFile(httpPath)
 	if readErr2 != nil || string(raw2) != broken {
-		t.Fatalf("RunInit must not overwrite corrupted adapters.json, got %q (err=%v)", string(raw2), readErr2)
+		t.Fatalf("RunInit must not overwrite corrupted http config, got %q (err=%v)", string(raw2), readErr2)
+	}
+
+	// 3. 损坏的 adapters/im/im.db
+	home3 := filepath.Join(t.TempDir(), "hb-corrupt-im")
+	t.Setenv(EnvHomeDir, home3)
+	imDBPath := layout.NewHome(home3).IMDB()
+	if err := os.MkdirAll(filepath.Dir(imDBPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imDBPath, []byte("not-a-sqlite-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected RunInit to refuse corrupted im.db")
+	}
+	raw3, readErr3 := os.ReadFile(imDBPath)
+	if readErr3 != nil || string(raw3) != "not-a-sqlite-db" {
+		t.Fatalf("RunInit must not overwrite corrupted im.db, got %q (err=%v)", string(raw3), readErr3)
 	}
 }
 
@@ -251,7 +275,7 @@ func TestRunInitAbortsCleanlyOnUnexpectedEOF(t *testing.T) {
 	}
 }
 
-func TestRunInitWithDingTalkChannelWritesAdaptersJSON(t *testing.T) {
+func TestRunInitWithDingTalkChannelWritesIMDB(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-dingtalk")
 	t.Setenv(EnvHomeDir, home)
 
@@ -277,22 +301,20 @@ func TestRunInitWithDingTalkChannelWritesAdaptersJSON(t *testing.T) {
 		t.Fatalf("RunInit with DingTalk failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	adaptersPath := filepath.Join(home, layout.AdaptersConfigFile)
-	adapterCfg, err := adapter.LoadConfigRaw(adaptersPath)
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
 	if err != nil {
-		t.Fatalf("LoadConfigRaw(adapters.json): %v", err)
+		t.Fatalf("OpenIMStore: %v", err)
 	}
-	if adapterCfg.IM == nil {
-		t.Fatalf("expected IM config in adapters.json, got nil")
-	}
-	ch, ok := adapterCfg.IM.Channels["my-dt"]
+	defer func() { _ = imStore.Close() }()
+	snap := imStore.Snapshot()
+	ch, ok := snap.Channels["my-dt"]
 	if !ok || ch.Type != api.IMPlatformDingTalk || !ch.Enabled ||
 		ch.Option(api.IMFieldClientID) != "ding-app-99" ||
 		ch.Option(api.IMFieldClientSecret) != "${DINGTALK_CLIENT_SECRET}" ||
 		ch.Option(api.IMFieldRobotCode) != "robot-99" {
 		t.Fatalf("unexpected saved DingTalk channel: %+v", ch)
 	}
-	if adapterCfg.IM.Bindings[gateway.DefaultAgentID] != "my-dt" {
-		t.Fatalf("expected IM binding main -> my-dt, got %+v", adapterCfg.IM.Bindings)
+	if len(snap.Routes) != 1 || snap.Routes[0] != (adapter.IMRouteConfig{Channel: "my-dt", AgentID: gateway.DefaultAgentID}) {
+		t.Fatalf("expected IM route my-dt -> main, got %+v", snap.Routes)
 	}
 }

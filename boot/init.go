@@ -25,7 +25,7 @@ const (
 	initAnthropicDefaultCtxWin  = "200000"
 )
 
-// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent 与 adapters.json（http + 可选 im）。
+// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway.json、默认 main Agent、adapters/http/config.json 与可选 adapters/im/im.db。
 func Init(opts EnvOptions) error {
 	return RunInitWithOptions(os.Stdin, os.Stdout, opts)
 }
@@ -54,7 +54,8 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 	home := layout.NewHome(homeDir)
 	gatewayConfigPath := home.GatewayConfig()
-	adaptersConfigPath := home.AdaptersConfig()
+	httpConfigPath := home.HTTPConfig()
+	imDBPath := home.IMDB()
 
 	store := gateway.NewConfigStore(gateway.StoreOptions{
 		ConfigPath: gatewayConfigPath,
@@ -65,8 +66,13 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", gatewayConfigPath, err)
 	}
 
-	adapterStore := adapter.NewConfigStore(adapter.StoreOptions{
-		ConfigPath: adaptersConfigPath,
+	httpStore := adapter.NewHTTPConfigStore(httpConfigPath)
+	if _, err := httpStore.Load(); err != nil {
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", httpConfigPath, err)
+	}
+
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+		DBPath: imDBPath,
 		HasAgent: func(agentID string) bool {
 			snap := store.Snapshot()
 			if snap == nil {
@@ -76,9 +82,10 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 			return ok
 		},
 	})
-	if _, err := adapterStore.Load(); err != nil {
-		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", adaptersConfigPath, err)
+	if err != nil {
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", imDBPath, err)
 	}
+	defer func() { _ = imStore.Close() }()
 
 	p := &initPrompter{
 		in:  in,
@@ -113,7 +120,7 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 	if cfg != nil && len(cfg.Agents) > 0 {
 		fmt.Fprintln(out)
-		imTypes := adapterStore.IMTypes()
+		imTypes := imStore.IMTypes()
 		imNames := make([]string, len(imTypes))
 		for i, spec := range imTypes {
 			imNames[i] = spec.Type
@@ -128,15 +135,15 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		}
 		if configureIM {
 			targetAgent := selectInitIMAgent(cfg.Agents)
-			if err := runInitIMWizard(p, adapterStore, targetAgent); err != nil {
+			if err := runInitIMWizard(p, imStore, targetAgent); err != nil {
 				return err
 			}
 		}
 	}
 
-	httpCfg, err := adapterStore.EnsureHTTPConfig()
+	httpCfg, err := httpStore.Ensure()
 	if err != nil {
-		return fmt.Errorf("initialize %s: %w", adaptersConfigPath, err)
+		return fmt.Errorf("initialize %s: %w", httpConfigPath, err)
 	}
 
 	fmt.Fprintln(out)
@@ -149,7 +156,8 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		ids := slices.Sorted(maps.Keys(cfg.Agents))
 		fmt.Fprintf(out, "  Agents:   %s (%s)\n", strings.Join(ids, ", "), home.AgentsDir())
 	}
-	fmt.Fprintf(out, "  Adapters: %s (http.addr=%s, token stored with mode 0600)\n", adaptersConfigPath, httpCfg.Addr)
+	fmt.Fprintf(out, "  HTTP:     %s (addr=%s, token stored with mode 0600)\n", httpConfigPath, httpCfg.Addr)
+	fmt.Fprintf(out, "  IM Store: %s (mode 0600)\n", imDBPath)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Next steps:")
 	fmt.Fprintln(out, "  1. Start the daemon:  HyperBot serve")
@@ -166,7 +174,6 @@ func ensureInitDirectories(homeDir string) error {
 		{home.Dir(), 0o755},
 		{home.RunDir(), 0o700},
 		{home.AdaptersDir(), 0o700},
-		{home.StateDir(), 0o755},
 		{home.CacheDir(), 0o755},
 		{home.LogsDir(), 0o755},
 	}
@@ -364,8 +371,8 @@ func promptInitContextWindow(p *initPrompter, def string) (string, error) {
 	}
 }
 
-func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetAgent string) error {
-	types := adapterStore.IMTypes()
+func runInitIMWizard(p *initPrompter, imStore *adapter.IMStore, targetAgent string) error {
+	types := imStore.IMTypes()
 	if len(types) == 0 {
 		return fmt.Errorf("no IM platform types registered")
 	}
@@ -448,7 +455,7 @@ func runInitIMWizard(p *initPrompter, adapterStore *adapter.ConfigStore, targetA
 			fields[field.Key] = val
 		}
 
-		_, savedName, _, err := adapterStore.SaveIMChannelDetail(targetAgent, chName, fields, true)
+		savedName, _, err := imStore.SaveIMChannelDetail(targetAgent, chName, fields, true)
 		if err != nil {
 			fmt.Fprintf(p.out, "  Failed to save IM channel: %v\n", err)
 			retry, retryErr := p.promptYesNo("Re-enter IM channel?", true)

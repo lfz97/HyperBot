@@ -85,6 +85,10 @@ func noticeText(code string, params map[string]string) string {
 		return "updated IM channel " + p("name") + " (" + p("type") + ") (restart serve to apply)"
 	case api.NoticeCodeIMDeleted:
 		return "deleted IM channel " + p("name") + " (restart serve to apply)"
+	case api.NoticeCodeIMRouteSaved:
+		return "saved IM route " + p("channel") + " [" + p("scope") + "] -> " + p(api.NoticeParamAgentID) + " (restart serve to apply)"
+	case api.NoticeCodeIMRouteDeleted:
+		return "deleted IM route " + p("channel") + " [" + p("scope") + "] (restart serve to apply)"
 	case api.NoticeCodeIMUnknown:
 		return "unknown IM channel " + p("name") + ", use /im to list them"
 	case api.NoticeCodeIMSaveFailed:

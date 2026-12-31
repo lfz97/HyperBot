@@ -1,8 +1,6 @@
 package adapter
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -15,8 +13,7 @@ import (
 // channelNamePattern 约束 IM 渠道池别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
 var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// IMChannelConfig 描述 adapters.json 中单个命名 IM 渠道的配置（通用信封 + 平台专属 Options 映射）。
-// JSON 序列化保持扁平展开以 100% 兼容既有 adapters.json；反序列化同时兼容扁平字段与嵌套 "options" 对象。
+// IMChannelConfig 描述单个命名 IM 渠道的配置（通用信封 + 平台专属 Options 映射）。
 type IMChannelConfig struct {
 	Type       string            `json:"type"`
 	Enabled    bool              `json:"enabled"`
@@ -24,7 +21,8 @@ type IMChannelConfig struct {
 	Options    map[string]string `json:"options,omitempty"`
 }
 
-// IMRouteConfig 描述声明式入站路由规则（支持按渠道、会话类型与具体 peer 分流至不同 Agent）。
+// IMRouteConfig 描述单条声明式入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
+// ChatType 与 PeerID 均为空时表示该渠道的默认归属路由。
 type IMRouteConfig struct {
 	Channel  string `json:"channel"`
 	ChatType string `json:"chat_type,omitempty"`
@@ -32,10 +30,9 @@ type IMRouteConfig struct {
 	AgentID  string `json:"agent_id"`
 }
 
-// IMConfig 描述 adapters.json 中 "im" 段的命名渠道池、Agent 绑定关系与可选细粒度路由规则。
+// IMConfig 描述 adapters/im/im.db 中的命名渠道池与统一入站路由表。
 type IMConfig struct {
 	Channels map[string]IMChannelConfig `json:"channels,omitempty"`
-	Bindings map[string]string          `json:"bindings,omitempty"`
 	Routes   []IMRouteConfig            `json:"routes,omitempty"`
 }
 
@@ -81,137 +78,9 @@ func (c *IMChannelConfig) SetOption(key, val string) {
 	c.Options[key] = val
 }
 
-// MarshalJSON 将通用信封与平台 Options 扁平展开为稳定键序的 JSON 对象。
-func (c IMChannelConfig) MarshalJSON() ([]byte, error) {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
-	writeKV := func(first *bool, k string, v any) error {
-		if !*first {
-			buf.WriteByte(',')
-		}
-		*first = false
-		kb, err := json.Marshal(k)
-		if err != nil {
-			return err
-		}
-		vb, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		buf.Write(kb)
-		buf.WriteByte(':')
-		buf.Write(vb)
-		return nil
-	}
-
-	first := true
-	if err := writeKV(&first, api.IMFieldType, c.Type); err != nil {
-		return nil, err
-	}
-	if err := writeKV(&first, api.IMFieldEnabled, c.Enabled); err != nil {
-		return nil, err
-	}
-	if len(c.Options) > 0 {
-		for _, k := range slices.Sorted(maps.Keys(c.Options)) {
-			tk := strings.TrimSpace(k)
-			if tk == "" || isReservedIMChannelKey(tk) {
-				continue
-			}
-			tv := strings.TrimSpace(c.Options[k])
-			if tv == "" {
-				continue
-			}
-			if err := writeKV(&first, tk, tv); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if len(c.AllowUsers) > 0 {
-		if err := writeKV(&first, api.IMFieldAllowUsers, c.AllowUsers); err != nil {
-			return nil, err
-		}
-	}
-	buf.WriteByte('}')
-	return buf.Bytes(), nil
-}
-
-// UnmarshalJSON 解析扁平或带嵌套 "options" 对象的 IM 渠道 JSON（顶层字段优先于嵌套 options）。
-func (c *IMChannelConfig) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	if raw == nil {
-		*c = IMChannelConfig{}
-		return nil
-	}
-
-	var next IMChannelConfig
-	if b, ok := raw[api.IMFieldType]; ok {
-		if err := json.Unmarshal(b, &next.Type); err != nil {
-			return fmt.Errorf("type: %w", err)
-		}
-	}
-	if b, ok := raw[api.IMFieldEnabled]; ok {
-		if err := json.Unmarshal(b, &next.Enabled); err != nil {
-			return fmt.Errorf("enabled: %w", err)
-		}
-	}
-	if b, ok := raw[api.IMFieldAllowUsers]; ok {
-		if err := json.Unmarshal(b, &next.AllowUsers); err != nil {
-			return fmt.Errorf("allow_users: %w", err)
-		}
-	}
-
-	var opts map[string]string
-	if b, ok := raw["options"]; ok && !bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		var nested map[string]string
-		if err := json.Unmarshal(b, &nested); err != nil {
-			return fmt.Errorf("options: %w", err)
-		}
-		for k, v := range nested {
-			tk := strings.TrimSpace(k)
-			tv := strings.TrimSpace(v)
-			if tk == "" || isReservedIMChannelKey(tk) || tv == "" {
-				continue
-			}
-			if opts == nil {
-				opts = make(map[string]string)
-			}
-			opts[tk] = tv
-		}
-	}
-
-	for _, k := range slices.Sorted(maps.Keys(raw)) {
-		if isReservedIMChannelKey(k) {
-			continue
-		}
-		b := bytes.TrimSpace(raw[k])
-		if bytes.Equal(b, []byte("null")) {
-			continue
-		}
-		var v string
-		if err := json.Unmarshal(b, &v); err != nil {
-			return fmt.Errorf("option %q must be a string: %w", k, err)
-		}
-		tk := strings.TrimSpace(k)
-		tv := strings.TrimSpace(v)
-		if tk == "" || tv == "" {
-			continue
-		}
-		if opts == nil {
-			opts = make(map[string]string)
-		}
-		opts[tk] = tv
-	}
-	next.Options = opts
-	*c = next
-	return nil
-}
-
-// IsEmpty 判断 IM 配置段是否为空（无渠道、无绑定且无路由规则）。
+// IsEmpty 判断 IM 配置段是否为空（无渠道且无路由规则）。
 func (c *IMConfig) IsEmpty() bool {
-	return c == nil || (len(c.Channels) == 0 && len(c.Bindings) == 0 && len(c.Routes) == 0)
+	return c == nil || (len(c.Channels) == 0 && len(c.Routes) == 0)
 }
 
 // ValidateIMChannelName 校验 IM 渠道别名的格式合法性。
@@ -246,28 +115,6 @@ func (c IMChannelConfig) DisplayAccount() string {
 		return ""
 	}
 	return strings.TrimSpace(driver.DisplayAccount(c.Options))
-}
-
-// ParseIMAllowUsers 从 adapters.json 原始字节提取每个 IM 渠道（按 RuntimeID）的最新 allow_users 列表，
-// 供 service/adapter/im 热重载白名单直接调用。
-func ParseIMAllowUsers(data []byte) (map[string][]string, error) {
-	var cfg AdapterConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, err
-	}
-	cfg.Normalize()
-	if cfg.IM == nil || len(cfg.IM.Channels) == 0 {
-		return map[string][]string{}, nil
-	}
-	updates := make(map[string][]string, len(cfg.IM.Channels))
-	for _, ch := range cfg.IM.Channels {
-		rid := ch.RuntimeID()
-		if rid == "" {
-			continue
-		}
-		updates[rid] = slices.Clone(ch.AllowUsers)
-	}
-	return updates, nil
 }
 
 // Normalize 规范化单个 IM 渠道配置的空白、类型大小写、平台 Options 与白名单条目。
@@ -337,7 +184,7 @@ func (c IMChannelConfig) Clone() IMChannelConfig {
 	return c
 }
 
-// Normalize 规范化 IM 适配器段中的所有渠道、绑定映射与路由规则，并清理空集合。
+// Normalize 规范化 IM 配置中的所有渠道与路由规则，按 (Channel, ChatType, PeerID) 稳定排序路由，并清理空集合。
 func (c *IMConfig) Normalize() {
 	if c == nil {
 		return
@@ -346,27 +193,32 @@ func (c *IMConfig) Normalize() {
 		ch.Normalize()
 		c.Channels[name] = ch
 	}
-	for agentID, chName := range c.Bindings {
-		c.Bindings[agentID] = strings.TrimSpace(chName)
-	}
 	for i := range c.Routes {
 		c.Routes[i].Channel = strings.TrimSpace(c.Routes[i].Channel)
 		c.Routes[i].ChatType = strings.ToLower(strings.TrimSpace(c.Routes[i].ChatType))
 		c.Routes[i].PeerID = strings.TrimSpace(c.Routes[i].PeerID)
 		c.Routes[i].AgentID = strings.TrimSpace(c.Routes[i].AgentID)
 	}
+	if len(c.Routes) > 1 {
+		slices.SortFunc(c.Routes, func(a, b IMRouteConfig) int {
+			if a.Channel != b.Channel {
+				return strings.Compare(a.Channel, b.Channel)
+			}
+			if a.ChatType != b.ChatType {
+				return strings.Compare(a.ChatType, b.ChatType)
+			}
+			return strings.Compare(a.PeerID, b.PeerID)
+		})
+	}
 	if len(c.Channels) == 0 {
 		c.Channels = nil
-	}
-	if len(c.Bindings) == 0 {
-		c.Bindings = nil
 	}
 	if len(c.Routes) == 0 {
 		c.Routes = nil
 	}
 }
 
-// Validate 校验 IM 适配器段的渠道字段、唯一运行时标识、绑定映射与细粒度路由规则。
+// Validate 校验 IM 配置的渠道字段、唯一运行时标识与统一路由规则。
 func (c *IMConfig) Validate() error {
 	if c == nil {
 		return nil
@@ -390,24 +242,6 @@ func (c *IMConfig) Validate() error {
 			}
 			seenRuntimeID[rid] = name
 		}
-	}
-
-	seenChannelOwner := make(map[string]string, len(c.Bindings))
-	for _, agentID := range slices.Sorted(maps.Keys(c.Bindings)) {
-		if err := api.ValidateAgentID(agentID); err != nil {
-			return fmt.Errorf("im.bindings[%q]: %w", agentID, err)
-		}
-		chName := strings.TrimSpace(c.Bindings[agentID])
-		if chName == "" {
-			return fmt.Errorf("im.bindings[%q]: channel name is required", agentID)
-		}
-		if _, ok := c.Channels[chName]; !ok {
-			return fmt.Errorf("im.bindings[%q]: unknown channel %q", agentID, chName)
-		}
-		if owner, dup := seenChannelOwner[chName]; dup {
-			return fmt.Errorf("im.bindings[%q]: channel %q is already bound to agent %q", agentID, chName, owner)
-		}
-		seenChannelOwner[chName] = agentID
 	}
 
 	type routeSelector struct {
@@ -445,11 +279,6 @@ func (c *IMConfig) Validate() error {
 		if peerID != "" && chatType == "" {
 			return fmt.Errorf("im.routes[%d]: chat_type is required when peer_id is set", i)
 		}
-		if chatType == "" && peerID == "" {
-			if owner, ok := seenChannelOwner[chName]; ok && owner != agentID {
-				return fmt.Errorf("im.routes[%d]: channel %q default route for agent %q conflicts with im.bindings[%q]", i, chName, agentID, owner)
-			}
-		}
 		sel := routeSelector{channel: chName, chatType: chatType, peerID: peerID}
 		if prevIdx, dup := seenRoutes[sel]; dup {
 			return fmt.Errorf("im.routes[%d]: duplicate route selector (already defined at im.routes[%d])", i, prevIdx)
@@ -470,9 +299,6 @@ func (c *IMConfig) Clone() *IMConfig {
 		for name, ch := range c.Channels {
 			imCopy.Channels[name] = ch.Clone()
 		}
-	}
-	if c.Bindings != nil {
-		imCopy.Bindings = maps.Clone(c.Bindings)
 	}
 	if c.Routes != nil {
 		imCopy.Routes = slices.Clone(c.Routes)

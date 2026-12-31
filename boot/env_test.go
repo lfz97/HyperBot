@@ -80,8 +80,11 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.MCPConfigPath != filepath.Join(home, layout.MCPConfigFile) {
 		t.Fatalf("MCPConfigPath = %q", env.MCPConfigPath)
 	}
-	if env.AdaptersConfigPath != filepath.Join(home, layout.AdaptersConfigFile) {
-		t.Fatalf("AdaptersConfigPath = %q", env.AdaptersConfigPath)
+	if env.HTTPConfigPath != filepath.Join(home, layout.AdaptersFolder, layout.HTTPAdapterFolder, layout.HTTPConfigFile) {
+		t.Fatalf("HTTPConfigPath = %q", env.HTTPConfigPath)
+	}
+	if env.IMDBPath != filepath.Join(home, layout.AdaptersFolder, layout.IMAdapterFolder, layout.IMDBFile) {
+		t.Fatalf("IMDBPath = %q", env.IMDBPath)
 	}
 	if env.TUIConfigPath != filepath.Join(home, layout.RunFolder, layout.TUIConfigFile) {
 		t.Fatalf("TUIConfigPath = %q", env.TUIConfigPath)
@@ -89,20 +92,20 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.DaemonInfoPath != filepath.Join(home, layout.RunFolder, layout.DaemonStateFile) {
 		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
 	}
-	if env.IMBindingsPath != filepath.Join(home, layout.StateFolder, layout.IMBindingsFile) {
-		t.Fatalf("IMBindingsPath = %q", env.IMBindingsPath)
-	}
 	if env.SchedulesPath != filepath.Join(home, layout.AdaptersFolder, layout.SchedulerAdapterFolder, layout.SchedulerDBFile) {
 		t.Fatalf("SchedulesPath = %q", env.SchedulesPath)
 	}
 	if env.CacheDir != filepath.Join(home, layout.CacheFolder) {
 		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
-	for _, dir := range []string{env.RunDir, env.AdaptersDir, env.StateDir, env.CacheDir, env.LogsDir} {
+	for _, dir := range []string{env.RunDir, env.AdaptersDir, env.CacheDir, env.LogsDir} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist (err=%v)", dir, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
+		t.Fatalf("legacy state dir must not be created, stat err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, layout.SkillsFolder)); !os.IsNotExist(err) {
 		t.Fatalf("global skills dir must not be created, stat err=%v", err)

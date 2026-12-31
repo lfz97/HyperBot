@@ -90,7 +90,7 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 	initCmd := &cobra.Command{
 		Use:     "init",
 		Aliases: []string{"onboard"},
-		Short:   "Interactive first-time setup wizard (model, optional IM channel, adapters.json)",
+		Short:   "Interactive first-time setup wizard (model, optional IM channel, adapters/http/config.json & adapters/im/im.db)",
 		Args:    cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runners.runInit(resolveEnvOptions(v))
@@ -110,8 +110,8 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 			})
 		},
 	}
-	serveCmd.Flags().String("addr", "", "Override HTTP/SSE listen address (env: "+boot.EnvAddr+", overrides adapters.json)")
-	serveCmd.Flags().String("token", "", "Override Bearer token (env: "+boot.EnvToken+", overrides adapters.json)")
+	serveCmd.Flags().String("addr", "", "Override HTTP/SSE listen address (env: "+boot.EnvAddr+", overrides adapters/http/config.json)")
+	serveCmd.Flags().String("token", "", "Override Bearer token (env: "+boot.EnvToken+", overrides adapters/http/config.json)")
 	serveCmd.Flags().String("workdir", "", "Override daemon working directory (env: "+boot.EnvWorkDir+", default: current directory)")
 	mustBindFlag(v, "addr", serveCmd.Flags().Lookup("addr"))
 	mustBindFlag(v, "token", serveCmd.Flags().Lookup("token"))
@@ -136,7 +136,7 @@ func newRootCmd(runners cliRunners) *cobra.Command {
 	}
 	installCmd.Flags().Bool("system", false, "Install as a system-wide service on Linux/macOS (requires sudo; Windows is always system-level)")
 	installCmd.Flags().String("addr", "", "Bake HTTP/SSE listen address override into the service (env: "+boot.EnvAddr+")")
-	installCmd.Flags().String("token", "", "Bake Bearer token override into the service (env: "+boot.EnvToken+"; omit to use 0600 adapters.json)")
+	installCmd.Flags().String("token", "", "Bake Bearer token override into the service (env: "+boot.EnvToken+"; omit to use 0600 adapters/http/config.json)")
 	installCmd.Flags().String("workdir", "", "Bake daemon working directory into the service (env: "+boot.EnvWorkDir+", default: current directory)")
 
 	addLifecycleSubcmd := func(use, short string, action sysservice.Action) *cobra.Command {

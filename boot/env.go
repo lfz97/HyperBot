@@ -42,24 +42,23 @@ type EnvOptions struct {
 
 // ProcessEnv 保存进程级根目录布局、日志管理器与非致命启动提示。
 type ProcessEnv struct {
-	WorkDir            string
-	ExeDir             string
-	HomeDir            string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
-	Layout             layout.Home
-	GatewayConfigPath  string // <HomeDir>/gateway.json
-	MCPConfigPath      string // <HomeDir>/mcp.json
-	AdaptersConfigPath string // <HomeDir>/adapters.json
-	TUIConfigPath      string // <HomeDir>/run/tui.json
-	RunDir             string // <HomeDir>/run
-	AdaptersDir        string // <HomeDir>/adapters
-	StateDir           string // <HomeDir>/state（过渡目录，待 Phase 2 移除）
-	DaemonInfoPath     string // <HomeDir>/run/daemon.json
-	IMBindingsPath     string // <HomeDir>/state/im-reply-bindings.json（过渡文件，待 Phase 2 移除）
-	SchedulesPath      string // <HomeDir>/adapters/scheduler/scheduler.db
-	CacheDir           string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
-	LogsDir            string // <HomeDir>/logs
-	LogManager         *logx.Manager
-	Notices            []api.Notice
+	WorkDir           string
+	ExeDir            string
+	HomeDir           string // <HYPERBOT_HOME>（默认 ~/.hyperbot）
+	Layout            layout.Home
+	GatewayConfigPath string // <HomeDir>/gateway.json
+	MCPConfigPath     string // <HomeDir>/mcp.json
+	HTTPConfigPath    string // <HomeDir>/adapters/http/config.json
+	IMDBPath          string // <HomeDir>/adapters/im/im.db
+	TUIConfigPath     string // <HomeDir>/run/tui.json
+	RunDir            string // <HomeDir>/run
+	AdaptersDir       string // <HomeDir>/adapters
+	DaemonInfoPath    string // <HomeDir>/run/daemon.json
+	SchedulesPath     string // <HomeDir>/adapters/scheduler/scheduler.db
+	CacheDir          string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
+	LogsDir           string // <HomeDir>/logs
+	LogManager        *logx.Manager
+	Notices           []api.Notice
 
 	restoreLog func()
 }
@@ -144,13 +143,12 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 
 	env.GatewayConfigPath = home.GatewayConfig()
 	env.MCPConfigPath = home.MCPConfig()
-	env.AdaptersConfigPath = home.AdaptersConfig()
+	env.HTTPConfigPath = home.HTTPConfig()
+	env.IMDBPath = home.IMDB()
 	env.TUIConfigPath = home.TUIConfig()
 	env.RunDir = home.RunDir()
 	env.AdaptersDir = home.AdaptersDir()
-	env.StateDir = home.StateDir()
 	env.DaemonInfoPath = home.DaemonState()
-	env.IMBindingsPath = home.IMBindings()
 	env.SchedulesPath = home.SchedulerDB()
 	env.CacheDir = home.CacheDir()
 	env.LogsDir = home.LogsDir()
@@ -182,10 +180,6 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 		if err := os.MkdirAll(env.AdaptersDir, 0o700); err != nil {
 			env.Close()
 			return nil, fmt.Errorf("failed to create adapters directory: %w", err)
-		}
-		if err := os.MkdirAll(env.StateDir, 0o755); err != nil {
-			env.Close()
-			return nil, fmt.Errorf("failed to create state directory: %w", err)
 		}
 		if err := os.MkdirAll(env.CacheDir, 0o755); err != nil {
 			env.Close()

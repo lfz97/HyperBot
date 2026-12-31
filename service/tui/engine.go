@@ -167,6 +167,20 @@ func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
 	}
 }
 
+// saveIMRouteCmd 异步保存单条 IM 入站路由规则。
+func (t *TUI) saveIMRouteCmd(route api.IMRoute) tea.Cmd {
+	return func() tea.Msg {
+		return imRouteSavedMsg{err: t.client.SaveIMRoute(route)}
+	}
+}
+
+// deleteIMRouteCmd 异步删除单条 IM 入站路由规则。
+func (t *TUI) deleteIMRouteCmd(channel, chatType, peerID string) tea.Cmd {
+	return func() tea.Msg {
+		return imRouteDeletedMsg{err: t.client.DeleteIMRoute(channel, chatType, peerID)}
+	}
+}
+
 // loadRoomStatusCmd 异步拉取目标会话房间的实时缓冲区与在途 Worker 快照。
 func (t *TUI) loadRoomStatusCmd(tgt api.SessionKey, auto bool) tea.Cmd {
 	return func() tea.Msg {

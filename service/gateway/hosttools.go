@@ -100,6 +100,7 @@ type hostIMChannelSummary struct {
 	AllowUsersCount  int    `json:"allow_users_count,omitempty"`
 	AllowAll         bool   `json:"allow_all,omitempty"`
 	BoundAgentID     string `json:"bound_agent_id,omitempty"`
+	RouteCount       int    `json:"route_count,omitempty"`
 	BoundToThisAgent bool   `json:"bound_to_this_agent,omitempty"`
 }
 
@@ -160,7 +161,7 @@ func (g *Gateway) newHostToolset() *hostToolset {
 	}
 }
 
-// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 与 mcp.json，绝不碰 gateway.json 与 adapters.json）。
+// hostTools 构造注入给全部主 Agent 的宿主工具（写入目标限定在 agents/<id>/ 与 mcp.json，绝不碰 gateway.json 或 adapters/）。
 func (g *Gateway) hostTools(agentID string) []tool.Tool {
 	return g.newHostToolset().tools(agentID)
 }
@@ -220,7 +221,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.listIMChannels(agentID, req.AgentID)
 			},
 			function.WithName(GatewayListIMChannelsToolName),
-			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, and bound_agent_id. Secrets are never returned; modifying IM channels or bindings is human-only via /im or "+layout.AdaptersConfigFile+"."),
+			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, bound_agent_id, and route_count. Secrets are never returned; modifying IM channels or routes is human-only via /im."),
 		))
 	}
 	return tools
@@ -373,6 +374,7 @@ func (h *hostToolset) listIMChannels(caller, requested string) (listIMChannelsRe
 			AllowUsersCount:  ch.AllowUsersCount,
 			AllowAll:         ch.AllowAll,
 			BoundAgentID:     ch.BoundAgent,
+			RouteCount:       ch.RouteCount,
 			BoundToThisAgent: ch.Current,
 		})
 	}

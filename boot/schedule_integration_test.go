@@ -28,7 +28,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
 	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
-	adaptersPath := filepath.Join(homeDir, layout.AdaptersConfigFile)
+	imDBPath := layout.NewHome(homeDir).IMDB()
 	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
 	schedPath := layout.NewHome(homeDir).SchedulerDB()
@@ -118,12 +118,13 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	imMgr, err := im.NewManager(im.ManagerOptions{
 		Port:       gw,
 		Bindings:   []im.Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"owner-openid"}}},
-		ConfigPath: adaptersPath,
+		DBPath:     imDBPath,
 		InboxDir:   filepath.Join(outDir, layout.IMInboxFolder),
 	})
 	if err != nil {
 		t.Fatalf("im.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = imMgr.Close() })
 
 	var (
 		idsMu          sync.Mutex

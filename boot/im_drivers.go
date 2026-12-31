@@ -68,28 +68,14 @@ var imChannelFactories = map[string]imChannelFactory{
 	},
 }
 
-// buildIMRuntime 将 adapters.json 中的 IM 绑定与细粒度路由编译为运行时渠道实例及路由规则。
-// 每个被引用且启用的渠道仅实例化一次，支持单 Agent 多渠道与单渠道多 Agent 分流。
+// buildIMRuntime 将 adapters/im/im.db 中的渠道与统一路由表编译为运行时渠道实例及路由规则。
+// 每个被路由引用且启用的渠道仅实例化一次，支持单 Agent 多渠道与单渠道多 Agent 分流。
 func buildIMRuntime(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, []im.RouteRule, error) {
 	if cfg == nil {
 		return nil, nil, nil
 	}
 
 	referenced := make(map[string]bool)
-	defaultAgentByChannel := make(map[string]string)
-
-	for _, agentID := range slices.Sorted(maps.Keys(cfg.Bindings)) {
-		chName := strings.TrimSpace(cfg.Bindings[agentID])
-		if _, ok := cfg.Channels[chName]; !ok {
-			return nil, nil, fmt.Errorf("im.bindings[%q]: unknown channel %q", agentID, chName)
-		}
-		if prev, dup := defaultAgentByChannel[chName]; dup {
-			return nil, nil, fmt.Errorf("im.bindings[%q]: channel %q is already bound to agent %q", agentID, chName, prev)
-		}
-		defaultAgentByChannel[chName] = agentID
-		referenced[chName] = true
-	}
-
 	for i, rule := range cfg.Routes {
 		chName := strings.TrimSpace(rule.Channel)
 		if _, ok := cfg.Channels[chName]; !ok {
@@ -116,7 +102,6 @@ func buildIMRuntime(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Bind
 		runtimeIDByName[chName] = ch.ID()
 		bindings = append(bindings, im.Binding{
 			Channel:       ch,
-			AgentID:       defaultAgentByChannel[chName],
 			AllowUsers:    chCfg.AllowUsers,
 			SenderIDLabel: adapter.IMSenderIDLabel(chCfg.Type),
 		})
@@ -137,9 +122,4 @@ func buildIMRuntime(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Bind
 	}
 
 	return bindings, routes, nil
-}
-
-func buildChannelBindings(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, error) {
-	bindings, _, err := buildIMRuntime(cfg, logf)
-	return bindings, err
 }

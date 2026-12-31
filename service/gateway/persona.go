@@ -178,7 +178,7 @@ func hostContext(agentID, name string, p agentPaths) string {
 	} else if agentID != "" {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
-	hostFiles := "`" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, `" + layout.AdaptersConfigFile + "`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, `" + layout.StateFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/" + layout.AgentConfigFile + "`"
+	hostFiles := "`" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/" + layout.AgentConfigFile + "`"
 	if homeDir := p.home.Dir(); homeDir != "" {
 		sb.WriteString("- Config directory: `" + homeDir + "` (" + hostFiles + ").\n")
 	} else {
@@ -187,6 +187,6 @@ func hostContext(agentID, name string, p agentPaths) string {
 	if dataDir := p.agent.Dir(); dataDir != "" {
 		sb.WriteString("- Your data directory: `" + dataDir + "` (`" + layout.AgentConfigFile + "`, `" + layout.SoulFile + "`, `" + layout.AgentsRulesFile + "`, `" + layout.UserProfileFile + "`, `" + layout.WorkerRulesFile + "`, private `" + layout.SkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong solely in your private `" + layout.SkillsFolder + "/` directory; there is no shared global skills directory or global `" + layout.UserProfileFile + "`. Never access `" + layout.AdaptersFolder + "/` or `" + layout.RunFolder + "/`, and never edit `" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, or `" + layout.AdaptersConfigFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents, managing MCP servers, and scheduling tasks, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong solely in your private `" + layout.SkillsFolder + "/` directory; there is no shared global skills directory or global `" + layout.UserProfileFile + "`. Never access `" + layout.AdaptersFolder + "/` or `" + layout.RunFolder + "/`, and never edit `" + layout.GatewayConfigFile + "` or `" + layout.MCPConfigFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents, managing MCP servers, and scheduling tasks, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
 	return sb.String()
 }

@@ -60,12 +60,13 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 
 	g.mu.Lock()
 	cfg := g.catalog
-	busy := g.busyAgentIDsLocked([]string{agentID}, false)
+	release, busy := g.acquireAgentMutationLocked([]string{agentID})
 	g.mu.Unlock()
 
 	if len(busy) > 0 {
 		return g.rejectBusyAgents(api.NoticeCodeBusyModel, "/model", busy)
 	}
+	defer release()
 	ag, ok := cfg.Agents[agentID]
 	if !ok {
 		g.setGlobalNotice(engine.Notice{
@@ -141,6 +142,11 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]stri
 	g.reloadMu.Lock()
 	defer g.reloadMu.Unlock()
 
+	var storeSnap *GatewayConfig
+	if !isNew && g.store != nil {
+		storeSnap = g.store.Snapshot()
+	}
+
 	g.mu.Lock()
 	oldCfg := g.catalog
 	var checkBusyIDs []string
@@ -149,14 +155,15 @@ func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]stri
 			checkBusyIDs = []string{agentID}
 		}
 	} else {
-		checkBusyIDs = agentsUsingPreset(oldCfg, preset)
+		checkBusyIDs = append(agentsUsingPreset(oldCfg, preset), agentsUsingPreset(storeSnap, preset)...)
 	}
-	busy := g.busyAgentIDsLocked(checkBusyIDs, false)
+	release, busy := g.acquireAgentMutationLocked(checkBusyIDs)
 	g.mu.Unlock()
 
 	if len(busy) > 0 {
 		return g.rejectBusyAgents(api.NoticeCodeBusyModel, "/model", busy)
 	}
+	defer release()
 
 	if isNew {
 		if agentID != "" && len(oldCfg.Agents) > 0 {
@@ -290,7 +297,11 @@ func (g *Gateway) DeleteAgent(agentID string) error {
 		_, exists = cfg.Agents[agentID]
 		agentCount = len(cfg.Agents)
 	}
-	busy := g.busyAgentIDsLocked([]string{agentID}, false)
+	var release func()
+	var busy []string
+	if exists && agentCount > 1 {
+		release, busy = g.acquireAgentMutationLocked([]string{agentID})
+	}
 	g.mu.Unlock()
 
 	if !exists {
@@ -307,6 +318,7 @@ func (g *Gateway) DeleteAgent(agentID string) error {
 	if len(busy) > 0 {
 		return g.rejectBusyAgents(api.NoticeCodeBusyAgent, "/agent", busy)
 	}
+	defer release()
 	if hook := g.beforeAgentDeleteHook(); hook != nil {
 		if err := hook(agentID); err != nil {
 			return err

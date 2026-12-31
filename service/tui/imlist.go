@@ -82,6 +82,13 @@ func (m *imList) open(agentID string, items []api.IMChannelSummary) {
 	m.visible = true
 }
 
+func (m *imList) setItems(items []api.IMChannelSummary) {
+	m.items = append([]api.IMChannelSummary(nil), items...)
+	if last := m.rowCount() - 1; m.index > last {
+		m.index = max(last, 0)
+	}
+}
+
 // openIMPicker 拉取渠道池摘要并打开 /im 选择浮层。
 func (t *TUI) openIMPicker() {
 	agentID := t.currentTarget().AgentID

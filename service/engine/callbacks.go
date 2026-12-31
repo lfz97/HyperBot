@@ -22,6 +22,11 @@ type ToolGuard interface {
 	CheckTool(workDir string, args *tool.BeforeToolArgs) (reason string, blocked bool)
 }
 
+// PathReadGuard 为 ToolGuard 的可选扩展接口，供目录遍历类工具（如 glob）在入栈前跳过受保护路径。
+type PathReadGuard interface {
+	IsReadBlocked(workDir, path string) bool
+}
+
 func newTokenClampFor(modelConfig config.Model, counter model.TokenCounter) *TokenClampConfig {
 	return &TokenClampConfig{
 		Counter:       counter,

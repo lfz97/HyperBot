@@ -1038,3 +1038,91 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 			mainMCPs3["edit-stdin"].closeCount())
 	}
 }
+
+func TestDeleteAgentMutationGateBlocksConcurrentTurns(t *testing.T) {
+	cfg := newTestGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-test"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["ops"] = AgentConfig{Name: "OpsBot", Model: DefaultModelPreset}
+	store, _ := newTestConfigStore(t, cfg)
+
+	entered := make(chan struct{}, 2)
+	allowProceed := make(chan struct{})
+	var hookErrMu sync.Mutex
+	var hookErr error
+
+	gw := New(Options{
+		Store: store,
+		EngineFactory: func(_ string, _ EngineOptions) Engine {
+			return newFakeEngine()
+		},
+		BeforeAgentDelete: func(agentID string) error {
+			if agentID != "ops" {
+				return nil
+			}
+			entered <- struct{}{}
+			<-allowProceed
+			hookErrMu.Lock()
+			defer hookErrMu.Unlock()
+			return hookErr
+		},
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatalf("gw.Init: %v", err)
+	}
+
+	mainKey := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s-main"}
+	opsKey := api.SessionKey{AgentID: "ops", UserID: "u1", SessionID: "s-ops"}
+
+	// 1. Hook 返回错误：暂停期间 ops 拒绝并发 Submit/SubmitDeferred/StartGoal，main 不受影响；失败后 gate 释放。
+	hookErr = os.ErrPermission
+	errCh := make(chan error, 1)
+	go func() { errCh <- gw.DeleteAgent("ops") }()
+	<-entered
+
+	if _, _, ok := gw.Submit(opsKey, "blocked"); ok {
+		t.Fatal("Submit(ops) must be rejected while DeleteAgent holds mutation gate")
+	}
+	if _, _, ok := gw.SubmitDeferred(opsKey, "blocked"); ok {
+		t.Fatal("SubmitDeferred(ops) must be rejected while DeleteAgent holds mutation gate")
+	}
+	if err := gw.StartGoal(opsKey, "blocked"); err == nil {
+		t.Fatal("StartGoal(ops) must fail while DeleteAgent holds mutation gate")
+	}
+	if _, _, ok := gw.Submit(mainKey, "allowed"); !ok {
+		t.Fatal("Submit(main) must not be blocked by ops DeleteAgent mutation gate")
+	}
+	waitKeyIdle(t, gw, mainKey)
+
+	close(allowProceed)
+	if err := <-errCh; err == nil {
+		t.Fatal("expected DeleteAgent(ops) error from hook")
+	}
+	if _, _, ok := gw.Submit(opsKey, "after-release"); !ok {
+		t.Fatal("Submit(ops) must succeed after failed DeleteAgent releases mutation gate")
+	}
+	waitKeyIdle(t, gw, opsKey)
+
+	// 2. Hook 成功：完成后 DB 与内存目录同步移除 ops，不发生分裂。
+	hookErrMu.Lock()
+	hookErr = nil
+	hookErrMu.Unlock()
+	allowProceed = make(chan struct{})
+	go func() { errCh <- gw.DeleteAgent("ops") }()
+	<-entered
+	if _, _, ok := gw.Submit(opsKey, "blocked-again"); ok {
+		t.Fatal("Submit(ops) must be rejected during successful DeleteAgent window")
+	}
+	close(allowProceed)
+	if err := <-errCh; err != nil {
+		t.Fatalf("DeleteAgent(ops) failed: %v", err)
+	}
+	if gw.HasAgent("ops") {
+		t.Fatal("ops must be removed from gateway catalog after DeleteAgent")
+	}
+	if _, exists := store.Snapshot().Agents["ops"]; exists {
+		t.Fatal("ops must be removed from gateway.db after DeleteAgent")
+	}
+}

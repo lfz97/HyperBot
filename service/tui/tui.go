@@ -285,8 +285,12 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return t, nil
 		}
-		il.visible = false
 		il.errText = ""
+		if m.keepOpen && il.isVisible() {
+			il.setItems(t.client.IMChannels(il.agentID))
+		} else {
+			il.visible = false
+		}
 		t.recalcComponentSize()
 		return t, nil
 

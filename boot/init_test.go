@@ -11,6 +11,7 @@ import (
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
 	"HyperBot/service/layout"
+	"HyperBot/service/sqlitex"
 )
 
 func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
@@ -346,5 +347,92 @@ func TestRunInitWithDingTalkChannelWritesIMDB(t *testing.T) {
 	}
 	if len(snap.Routes) != 1 || snap.Routes[0] != (adapter.IMRouteConfig{Channel: "my-dt", AgentID: gateway.DefaultAgentID}) {
 		t.Fatalf("expected IM route my-dt -> main, got %+v", snap.Routes)
+	}
+}
+
+func TestRunInitRefusesCorruptIMJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "hb-corrupt-im-json")
+	t.Setenv(EnvHomeDir, home)
+	imDBPath := layout.NewHome(home).IMDB()
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: imDBPath})
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
+	}
+	if err := imStore.SaveIMChannel("", "qq-bad", map[string]string{
+		api.IMFieldType:      api.IMPlatformQQ,
+		api.IMFieldAppID:     "100002",
+		api.IMFieldAppSecret: "sec",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel: %v", err)
+	}
+	if err := imStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sqlitex.Open(imDBPath)
+	if err != nil {
+		t.Fatalf("sqlitex.Open: %v", err)
+	}
+	if err := rawDB.Exec("UPDATE channels SET options_json = '{corrupt' WHERE name = 'qq-bad'").Error; err != nil {
+		_ = sqlitex.Close(rawDB)
+		t.Fatalf("corrupt options_json: %v", err)
+	}
+	if err := sqlitex.Close(rawDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunInit(strings.NewReader(""), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected RunInit to refuse im.db with corrupt JSON column")
+	}
+}
+
+func TestRunInitIMAllowUsersDefaultIsFailClosed(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "hb-im-default-closed")
+	t.Setenv(EnvHomeDir, home)
+
+	input := strings.Join([]string{
+		"", "", "", "", "sk-test", "", "", "n",
+		"y", "qq", "qq-closed", "1024002", "${QQBOT_APP_SECRET}",
+		"", // empty Enter -> must remain empty (fail-closed)
+	}, "\n") + "\n"
+	if err := RunInit(strings.NewReader(input), &bytes.Buffer{}); err != nil {
+		t.Fatalf("RunInit fail-closed allow_users: %v", err)
+	}
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
+	}
+	defer func() { _ = imStore.Close() }()
+	snap, err := imStore.SnapshotE()
+	if err != nil {
+		t.Fatalf("SnapshotE: %v", err)
+	}
+	ch, ok := snap.Channels["qq-closed"]
+	if !ok {
+		t.Fatalf("missing qq-closed channel: %+v", snap.Channels)
+	}
+	if len(ch.AllowUsers) != 0 {
+		t.Fatalf("default allow_users = %v, want empty (fail-closed)", ch.AllowUsers)
+	}
+
+	homeAll := filepath.Join(t.TempDir(), "hb-im-explicit-all")
+	t.Setenv(EnvHomeDir, homeAll)
+	inputAll := strings.Join([]string{
+		"", "", "", "", "sk-test", "", "", "n",
+		"y", "qq", "qq-all", "1024003", "${QQBOT_APP_SECRET}",
+		"*", // explicit wildcard
+	}, "\n") + "\n"
+	if err := RunInit(strings.NewReader(inputAll), &bytes.Buffer{}); err != nil {
+		t.Fatalf("RunInit explicit wildcard allow_users: %v", err)
+	}
+	imStore2, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(homeAll).IMDB()})
+	if err != nil {
+		t.Fatalf("OpenIMStore2: %v", err)
+	}
+	defer func() { _ = imStore2.Close() }()
+	snap2, err := imStore2.SnapshotE()
+	if err != nil {
+		t.Fatalf("SnapshotE2: %v", err)
+	}
+	if got := snap2.Channels["qq-all"].AllowUsers; len(got) != 1 || got[0] != "*" {
+		t.Fatalf("explicit allow_users = %v, want [*]", got)
 	}
 }

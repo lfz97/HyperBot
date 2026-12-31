@@ -123,7 +123,13 @@ func (r *runtimeState) buildBuiltinAssets() {
 	}
 
 	fileopsTools := functions.GetFileOperationsToolsInDir(r.workDir)
-	fileSystemTools := functions.GetFileSystemToolsInDir(r.workDir)
+	var fsOpts []functions.FileSystemOption
+	if pg, ok := r.toolGuard.(PathReadGuard); ok {
+		fsOpts = append(fsOpts, functions.WithGlobSkipFunc(func(path string) bool {
+			return pg.IsReadBlocked(r.workDir, path)
+		}))
+	}
+	fileSystemTools := functions.GetFileSystemToolsInDir(r.workDir, fsOpts...)
 	tools = append(tools, fileopsTools...)
 	tools = append(tools, fileSystemTools...)
 

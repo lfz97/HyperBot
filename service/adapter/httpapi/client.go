@@ -75,6 +75,7 @@ type RemoteClient struct {
 	bootstrap        api.BootstrapState
 	bootstrapAt      time.Time
 	bootstrapValid   bool
+	bootstrapGen     uint64
 	streamReady      chan struct{}
 
 	startOnce sync.Once
@@ -133,6 +134,7 @@ func (c *RemoteClient) Bootstrap() api.BootstrapState {
 		c.mu.Unlock()
 		return bs
 	}
+	gen := c.bootstrapGen
 	c.mu.Unlock()
 
 	var bs api.BootstrapState
@@ -143,9 +145,11 @@ func (c *RemoteClient) Bootstrap() api.BootstrapState {
 		return cached
 	}
 	c.mu.Lock()
-	c.bootstrap = bs
-	c.bootstrapAt = time.Now()
-	c.bootstrapValid = true
+	if c.bootstrapGen == gen {
+		c.bootstrap = bs
+		c.bootstrapAt = time.Now()
+		c.bootstrapValid = true
+	}
 	c.mu.Unlock()
 	return bs
 }

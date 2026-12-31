@@ -39,17 +39,17 @@ const (
 
 // GatewayConfig 描述 gateway/gateway.db 与可选 gateway/observability.json 组装的网关运行态快照。
 type GatewayConfig struct {
-	Observability config.Observability    `json:"observability"`
-	Models        map[string]config.Model `json:"models"`
+	Observability config.Observability
+	Models        map[string]config.Model
 	MCPs          map[string]config.MCPServer
 	Agents        map[string]AgentConfig
 }
 
 // AgentConfig 描述单个具名 Agent 在 gateway.db（agents + agent_mcps）中的配置模型。
 type AgentConfig struct {
-	Name  string   `json:"name,omitempty"`
-	Model string   `json:"model,omitempty"`
-	MCPs  []string `json:"mcps,omitempty"`
+	Name  string
+	Model string
+	MCPs  []string
 }
 
 // StoreOptions 描述宿主向 ConfigStore 注入的数据库与目录路径基准。

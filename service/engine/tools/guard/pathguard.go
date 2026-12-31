@@ -187,6 +187,12 @@ func (g *PathGuard) Check(workDir, rawPath string, op PathOp) (string, bool) {
 	return "", false
 }
 
+// IsReadBlocked 判断路径是否被 OpRead 规则拦截（供 glob 遍历阶段跳过受保护目录与文件）。
+func (g *PathGuard) IsReadBlocked(workDir, rawPath string) bool {
+	_, blocked := g.Check(workDir, rawPath, OpRead)
+	return blocked
+}
+
 func (r compiledRule) exceptCandidates() []string {
 	if len(r.exceptAbs) == 0 {
 		return nil

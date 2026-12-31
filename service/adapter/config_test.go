@@ -598,3 +598,45 @@ func TestIMPlatformRegistryThirdPlatform(t *testing.T) {
 		t.Fatal("isolated registry must not pollute global default registry")
 	}
 }
+
+func TestIMStoreSnapshotEAndIMRoutesEFailClosed(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+	store, err := OpenIMStore(IMStoreOptions{
+		DBPath:   dbPath,
+		HasAgent: func(id string) bool { return id == "main" },
+	})
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
+	}
+	if err := store.SaveIMChannel("main", "qq-main", map[string]string{
+		api.IMFieldType:      api.IMPlatformQQ,
+		api.IMFieldAppID:     "100001",
+		api.IMFieldAppSecret: "sec",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel: %v", err)
+	}
+
+	// Corrupt options_json directly in SQLite and verify SnapshotE fails loud.
+	db, err := store.getDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE channels SET options_json = '{bad-json' WHERE name = 'qq-main'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SnapshotE(); err == nil {
+		t.Fatal("SnapshotE must return error on corrupt options_json")
+	}
+	if snap := store.Snapshot(); snap == nil || len(snap.Channels) != 0 {
+		t.Fatalf("Snapshot on error should return empty config, got %+v", snap)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IMRoutesE(); err == nil {
+		t.Fatal("IMRoutesE must return error on closed store")
+	}
+	if _, err := store.SnapshotE(); err == nil {
+		t.Fatal("SnapshotE must return error on closed store")
+	}
+}

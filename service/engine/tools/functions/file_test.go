@@ -361,7 +361,7 @@ func TestGlobDepthPreservesSiblings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 0})
+	res, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 0}, nil)
 	if err != nil {
 		t.Fatalf("globInDir: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestGlobDepthPreservesSiblings(t *testing.T) {
 		t.Fatalf("Depth=0 matches = %v, want [00.txt zz.txt]", got)
 	}
 
-	res1, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 1})
+	res1, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: 1}, nil)
 	if err != nil {
 		t.Fatalf("globInDir Depth=1: %v", err)
 	}
@@ -383,6 +383,34 @@ func TestGlobDepthPreservesSiblings(t *testing.T) {
 	}
 	if len(got1) != 3 {
 		t.Fatalf("Depth=1 matches = %v, want 3 entries", got1)
+	}
+
+	// 验证 WithGlobSkipFunc 跳过受保护目录与文件，同时保留其余匹配项。
+	secretDir := filepath.Join(dir, "secret")
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "hidden.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(dir, "zz.txt")
+	resSkip, err := globInDir(context.Background(), dir, globRequest{Regex: `\.txt$`, Root: ".", Depth: -1}, func(abs string) bool {
+		return abs == secretDir || abs == secretFile
+	})
+	if err != nil {
+		t.Fatalf("globInDir skip: %v", err)
+	}
+	var gotSkip []string
+	if err := json.Unmarshal([]byte(resSkip["Matches"]), &gotSkip); err != nil {
+		t.Fatalf("unmarshal Matches skip: %v", err)
+	}
+	if len(gotSkip) != 3 {
+		t.Fatalf("skip matches = %v, want 3 entries without secret/hidden.txt and zz.txt", gotSkip)
+	}
+	for _, p := range gotSkip {
+		if p == secretFile || filepath.Dir(p) == secretDir {
+			t.Fatalf("skipped path leaked in glob matches: %q", p)
+		}
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
 	"HyperBot/service/layout"
+	"HyperBot/service/sqlitex"
 
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/model"
@@ -1367,5 +1368,71 @@ func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
 	}
 	if err := client.DeleteAgent("main"); err == nil {
 		t.Fatal("expected DeleteAgent(main) on last remaining agent to fail")
+	}
+}
+
+func TestServeFailsOnCorruptIMDBJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "hb-serve-corrupt-im")
+	imDBPath := layout.NewHome(home).IMDB()
+	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: imDBPath})
+	if err != nil {
+		t.Fatalf("OpenIMStore: %v", err)
+	}
+	if err := imStore.SaveIMChannel("", "qq-bad", map[string]string{
+		api.IMFieldType:      api.IMPlatformQQ,
+		api.IMFieldAppID:     "100003",
+		api.IMFieldAppSecret: "sec",
+	}, true); err != nil {
+		t.Fatalf("SaveIMChannel: %v", err)
+	}
+	if err := imStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sqlitex.Open(imDBPath)
+	if err != nil {
+		t.Fatalf("sqlitex.Open: %v", err)
+	}
+	if err := rawDB.Exec("UPDATE channels SET allow_users_json = '{bad-json' WHERE name = 'qq-bad'").Error; err != nil {
+		_ = sqlitex.Close(rawDB)
+		t.Fatalf("corrupt allow_users_json: %v", err)
+	}
+	if err := sqlitex.Close(rawDB); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = serveWithContext(ctx, ServeOptions{
+		EnvOptions: EnvOptions{HomeDir: home},
+		Addr:       "127.0.0.1:0",
+		Token:      "tok-test",
+	}, cancel)
+	if err == nil || !strings.Contains(err.Error(), "load IM config") {
+		t.Fatalf("serveWithContext on corrupt im.db JSON = %v, want load IM config error", err)
+	}
+}
+
+func TestBeforeAgentDeleteFailsClosedOnIMStoreError(t *testing.T) {
+	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
+	gw.SetBeforeAgentDelete(func(agentID string) error {
+		routes, err := imStore.IMRoutesE()
+		if err != nil {
+			return errors.New("im store error: " + err.Error())
+		}
+		for _, r := range routes {
+			if r.AgentID == agentID {
+				return errors.New("referenced")
+			}
+		}
+		return nil
+	})
+	if err := imStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "im store error") {
+		t.Fatalf("DeleteAgent(ops) with closed imStore = %v, want fail-closed error", err)
+	}
+	if !gw.HasAgent("ops") {
+		t.Fatal("ops must remain in gateway catalog when BeforeAgentDelete fails closed")
 	}
 }

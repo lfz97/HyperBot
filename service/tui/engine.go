@@ -177,7 +177,7 @@ func (t *TUI) saveIMChannelCmd(agentID, name string, fields map[string]string, i
 // deleteIMChannelCmd 异步删除未被绑定的命名 IM 渠道。
 func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.client.DeleteIMChannel(name)}
+		return imListActionMsg{err: t.client.DeleteIMChannel(name), keepOpen: true}
 	}
 }
 

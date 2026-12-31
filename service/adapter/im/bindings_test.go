@@ -507,3 +507,105 @@ func TestGroupChatSharedSessionAndInvalidUserIDSkip(t *testing.T) {
 		t.Fatalf("after restart: rotated=%v old=%v", mgr2.CanDeliver(rotatedGroupKey), mgr2.CanDeliver(aliceKey))
 	}
 }
+
+type failingSessionStore struct {
+	mu       sync.Mutex
+	failLeft int
+	saved    map[string]adapter.IMSessionRecord
+}
+
+func (s *failingSessionStore) ListIMSessions() ([]adapter.IMSessionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]adapter.IMSessionRecord, 0, len(s.saved))
+	for _, r := range s.saved {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (s *failingSessionStore) UpsertIMSession(rec adapter.IMSessionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failLeft > 0 {
+		s.failLeft--
+		return errors.New("simulated persist failure")
+	}
+	if s.saved == nil {
+		s.saved = make(map[string]adapter.IMSessionRecord)
+	}
+	key := rec.ChannelID + ":" + rec.ChatType + ":" + rec.PeerID
+	s.saved[key] = rec
+	return nil
+}
+
+func TestReplyBindingStoreConcurrentRotate(t *testing.T) {
+	ss := &failingSessionStore{}
+	bs := newReplyBindingStore(ss)
+	conv := ConversationKey{ChannelID: "qq:100", ChatType: ChatTypeC2C, PeerID: "u1"}
+	initialKey, initialRoute, _ := bs.ResolveOrCreate("main", conv, "m0", time.Now().UTC())
+	if err := bs.PersistConversation(conv); err != nil {
+		t.Fatalf("initial PersistConversation: %v", err)
+	}
+
+	var (
+		schedMu sync.Mutex
+		sched   = initialKey
+	)
+	onRotate := func(oldKey, newKey api.SessionKey) (int, error) {
+		time.Sleep(10 * time.Millisecond)
+		schedMu.Lock()
+		defer schedMu.Unlock()
+		if sched != oldKey {
+			t.Errorf("onRotate chain broken: schedule at %+v, got oldKey %+v", sched, oldKey)
+			return 0, nil
+		}
+		sched = newKey
+		return 1, nil
+	}
+
+	const n = 4
+	ss.mu.Lock()
+	ss.failLeft = 1
+	ss.mu.Unlock()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, err := bs.Rotate(initialKey, initialRoute, onRotate)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	okCount, failCount := 0, 0
+	for err := range errs {
+		if err != nil {
+			failCount++
+		} else {
+			okCount++
+		}
+	}
+	if okCount != n-1 || failCount != 1 {
+		t.Fatalf("concurrent Rotate results: ok=%d fail=%d, want %d/%d", okCount, failCount, n-1, 1)
+	}
+
+	bs.mu.Lock()
+	activeID := bs.activeSessions[conv]
+	routesCount := len(bs.deliveryRoutes)
+	_, hasActiveRoute := bs.deliveryRoutes[sched]
+	bs.mu.Unlock()
+
+	if routesCount != 1 || !hasActiveRoute || sched.SessionID != activeID {
+		t.Fatalf("post-rotate invariant broken: routes=%d hasActive=%v sched=%+v activeID=%q",
+			routesCount, hasActiveRoute, sched, activeID)
+	}
+	recs, _ := ss.ListIMSessions()
+	if len(recs) != 1 || recs[0].SessionID != activeID {
+		t.Fatalf("persisted session = %+v, want SessionID=%q", recs, activeID)
+	}
+}

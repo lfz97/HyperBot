@@ -404,28 +404,31 @@ func TestDispatchSlashModelAndPopup(t *testing.T) {
 		t.Fatal("/config must no longer be registered in slash popup")
 	}
 
-	// 运行中按 /model 与 /model <preset> 均应拦下并提示 busy_model，不打开浮层也不调用 SwitchModel。
+	// 运行中 /model <preset> 仍须拦下并提示 busy_model；裸 /model 允许打开浮层查看或管理无关预设。
 	tt.running = true
-	for _, cmdLine := range []string{"/model", "/model claude"} {
-		tt.localNotice.Store(nil)
-		res := tt.dispatchSlash(cmdLine)
-		if !res.handled || res.keepInput || res.cmd != nil {
-			t.Fatalf("busy %q dispatch = %+v, want handled=true keepInput=false cmd=nil", cmdLine, res)
-		}
-		if tt.modelList.isVisible() {
-			t.Fatalf("busy %q must not open modelList", cmdLine)
-		}
-		if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_model" {
-			t.Fatalf("local notice after busy %q = %+v, want warning busy_model", cmdLine, ln)
-		}
+	tt.localNotice.Store(nil)
+	res := tt.dispatchSlash("/model claude")
+	if !res.handled || res.keepInput || res.cmd != nil {
+		t.Fatalf("busy /model claude dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
+	}
+	if tt.modelList.isVisible() {
+		t.Fatal("busy /model claude must not open modelList")
+	}
+	if ln := tt.localNotice.Load(); ln == nil || ln.Kind != "warning" || ln.Code != "busy_model" {
+		t.Fatalf("local notice after busy /model claude = %+v, want warning busy_model", ln)
 	}
 	if len(e.switchModelCalls) != 0 {
 		t.Fatalf("busy /model must not call SwitchModel, got %+v", e.switchModelCalls)
 	}
+	res = tt.dispatchSlash("/model")
+	if !res.handled || res.keepInput || res.cmd != nil || !tt.modelList.isVisible() {
+		t.Fatalf("busy bare /model must open modelList: res=%+v visible=%v", res, tt.modelList.isVisible())
+	}
+	tt.modelList.visible = false
 
 	// 空闲裸 /model 打开选择浮层
 	tt.running = false
-	res := tt.dispatchSlash("/model")
+	res = tt.dispatchSlash("/model")
 	if !res.handled || res.keepInput || res.cmd != nil {
 		t.Fatalf("/model dispatch = %+v, want handled=true keepInput=false cmd=nil", res)
 	}

@@ -122,7 +122,7 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 运行时每个 Agent 仍各自拥有**独立**的 MCP 实例与 `localexec` 工具池，互不串扰：
 
 - **Agent 增删查**：TUI `/agent` 支持 `Enter` 切换、`+ Add agent` 新建、双击 `d` 删除（拒绝删除最后一个 Agent、运行中 Agent，以及仍被 IM 路由或计划任务引用的 Agent；删除仅移除数据库记录并**保留磁盘 `agents/<id>/` 文件**）。
-- **宿主工具**：主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `gateway_update_agent` / `mcp_list` / `mcp_upsert` / `mcp_remove`，直接事务写入 `gateway.db`（被任一 Agent 引用的 MCP 或模型均受外键保护拒绝删除）；变更后执行 `/reload` 或 `/reload all` 生效。
+- **宿主工具**：主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `gateway_update_agent` / `gateway_list_im_channels` / `mcp_list` / `mcp_upsert` / `mcp_remove`，直接事务写入 `gateway.db`（被任一 Agent 引用的 MCP 或模型均受外键保护拒绝删除）；变更后执行 `/reload` 或 `/reload all` 生效。
 
 ---
 

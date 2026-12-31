@@ -151,6 +151,20 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 		t.Fatalf("failed delete must stay open with error, visible=%v err=%q", tu.imList.isVisible(), tu.imList.errText)
 	}
 
+	// d 删除成功时保持列表打开并刷新剩余渠道（不关闭弹窗）
+	fv.deleteIMErr = nil
+	savedChannels := fv.imChannels
+	fv.imChannels = fv.imChannels[:1]
+	_, delOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = tu.Update(delOKCmd())
+	tu = m.(*TUI)
+	if !tu.imList.isVisible() || tu.imList.errText != "" || len(tu.imList.items) != 1 {
+		t.Fatalf("successful delete must keep imList open and refresh items: visible=%v err=%q items=%+v",
+			tu.imList.isVisible(), tu.imList.errText, tu.imList.items)
+	}
+	fv.imChannels = savedChannels
+	tu.openIMPicker()
+
 	// Up 到 qq-ops -> Enter 触发 BindIMChannel
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp})
 	_, bindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -600,5 +614,33 @@ func TestIMRoutesModalCRUDAndNarrowRender(t *testing.T) {
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if tu.imRouteList.isVisible() || !tu.imList.isVisible() {
 		t.Fatal("Esc from imRouteList must return to imList")
+	}
+
+	// 7. 新增路由：dt-shared(group, peer_id=cid-1) -> 切到仅支持 c2c 的 qq-main 时清空不兼容的 peer_id；
+	//    若 chat_type=c2c 且填了 peer_id，切到 qq-main 则保留二者。
+	channels := []api.IMChannelSummary{
+		{Name: "dt-shared", Type: api.IMPlatformDingTalk},
+		{Name: "qq-main", Type: api.IMPlatformQQ},
+	}
+	types := []api.IMTypeSpec{
+		defaultTestDingTalkIMTypeSpec(),
+		defaultTestQQIMTypeSpec(),
+	}
+	tu.imList.visible = false
+	tu.imRouteList.visible = false
+	tu.imRoutePage.openAdd("main", "dt-shared", channels, types, []string{"main"})
+	tu.imRoutePage.buildAddFields("dt-shared", "group", "cid-1", "main")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // dt-shared -> qq-main
+	gotGroupSwitch := tu.imRoutePage.buildRoute()
+	if gotGroupSwitch.Channel != "qq-main" || gotGroupSwitch.ChatType != "" || gotGroupSwitch.PeerID != "" {
+		t.Fatalf("switching group+peer_id to c2c-only qq = %+v, want channel=qq-main chat_type=\"\" peer_id=\"\"", gotGroupSwitch)
+	}
+
+	tu.imRoutePage.openAdd("main", "dt-shared", channels, types, []string{"main"})
+	tu.imRoutePage.buildAddFields("dt-shared", "c2c", "u-1", "main")
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // dt-shared -> qq-main
+	gotC2CSwitch := tu.imRoutePage.buildRoute()
+	if gotC2CSwitch.Channel != "qq-main" || gotC2CSwitch.ChatType != "c2c" || gotC2CSwitch.PeerID != "u-1" {
+		t.Fatalf("switching c2c+peer_id to qq = %+v, want channel=qq-main chat_type=c2c peer_id=u-1", gotC2CSwitch)
 	}
 }

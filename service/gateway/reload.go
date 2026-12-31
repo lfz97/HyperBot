@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
@@ -64,6 +65,54 @@ func (g *Gateway) busyAgentIDsLocked(evictIDs []string, evictAll bool) []string 
 		return nil
 	}
 	return slices.Sorted(maps.Keys(seen))
+}
+
+// isAgentMutatingLocked 判断目标 Agent 是否正在执行 DB 写入/驱逐/删除维护窗口。
+// 调用方须持 g.mu。
+func (g *Gateway) isAgentMutatingLocked(agentID string) bool {
+	return g.mutatingAgents[agentID] > 0
+}
+
+// acquireAgentMutationLocked 校验目标 Agent 空闲后登记维护计数，阻止并发启动新 turn，
+// 返回幂等 release 函数；若任一目标忙碌则不登记并返回忙碌 ID 列表。
+// 调用方须持 g.mu，并在释放 g.mu 后使用 defer release()。
+func (g *Gateway) acquireAgentMutationLocked(agentIDs []string) (func(), []string) {
+	if busy := g.busyAgentIDsLocked(agentIDs, false); len(busy) > 0 {
+		return nil, busy
+	}
+	seen := make(map[string]bool, len(agentIDs))
+	unique := make([]string, 0, len(agentIDs))
+	for _, id := range agentIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return func() {}, nil
+	}
+	if g.mutatingAgents == nil {
+		g.mutatingAgents = make(map[string]int)
+	}
+	for _, id := range unique {
+		g.mutatingAgents[id]++
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			for _, id := range unique {
+				if g.mutatingAgents[id] <= 1 {
+					delete(g.mutatingAgents, id)
+				} else {
+					g.mutatingAgents[id]--
+				}
+			}
+			g.mu.Unlock()
+		})
+	}, nil
 }
 
 func (g *Gateway) rejectBusyAgents(code, cmd string, busy []string) error {

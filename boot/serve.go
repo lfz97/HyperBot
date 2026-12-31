@@ -160,10 +160,17 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		return fmt.Errorf("init IM store: %w", err)
 	}
 	defer func() { _ = imStore.Close() }()
+	// gw.Close() 为 sync.Once 幂等：此处再注册一次使其在 LIFO 停机序中先于 imStore/schedMgr 执行，
+	// 保证在途 turn/tool 排空后再关闭底层存储（更早的 defer 仍兜底启动失败路径）。
+	defer gw.Close()
 	gw.SetIMChannelLister(imStore.IMChannels)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
+		routes, err := imStore.IMRoutesE()
+		if err != nil {
+			return fmt.Errorf("check IM routes for agent %q: %w", agentID, err)
+		}
 		routeCount := 0
-		for _, r := range imStore.IMRoutes() {
+		for _, r := range routes {
 			if r.AgentID == agentID {
 				routeCount++
 			}
@@ -183,7 +190,11 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 
 	var bindings []im.Binding
 	var routes []im.RouteRule
-	if imCfg := imStore.Snapshot(); imCfg != nil && len(imCfg.Routes) > 0 {
+	imCfg, err := imStore.SnapshotE()
+	if err != nil {
+		return fmt.Errorf("load IM config from %s: %w", env.IMDBPath, err)
+	}
+	if imCfg != nil && len(imCfg.Routes) > 0 {
 		bindings, routes, err = buildIMRuntime(imCfg, func(format string, args ...any) {
 			logx.Adapter().Infof(format, args...)
 		})

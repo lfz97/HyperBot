@@ -74,7 +74,8 @@ type imSavedMsg struct {
 
 // imListActionMsg 携带 /im 列表操作（绑定、解绑、删除）的执行结果。
 type imListActionMsg struct {
-	err error
+	err      error
+	keepOpen bool
 }
 
 // imRouteSavedMsg 携带 IM 路由新增或编辑的执行结果。

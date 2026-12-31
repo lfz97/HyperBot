@@ -13,7 +13,7 @@ import (
 const (
 	defaultIMSenderIDLabel         = "user_id"
 	defaultIMAllowUsersPlaceholder = "user_id1, user_id2 (empty=reply id, *=all)"
-	defaultIMAllowUsersPrompt      = "Allow users (comma-separated IDs, or * for all)"
+	defaultIMAllowUsersPrompt      = "Allow users (comma-separated IDs, empty=deny all & reply sender ID, *=all)"
 )
 
 // IMPlatformDriver 描述单个 IM 平台的轻量声明式规格与纯配置校验/标识钩子（不依赖任何平台 SDK）。
@@ -74,7 +74,7 @@ func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
 			Label:       "Allow Users",
 			Placeholder: allowPlaceholder,
 			Prompt:      defaultIMAllowUsersPrompt,
-			Default:     "*",
+			Default:     "",
 			AppendPaste: true,
 		},
 		api.IMFieldSpec{

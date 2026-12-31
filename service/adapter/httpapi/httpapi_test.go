@@ -1643,3 +1643,91 @@ func waitCond(t *testing.T, desc string, cond func() bool) {
 	}
 	t.Fatalf("timed out waiting for: %s", desc)
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRemoteClientBootstrapInvalidationPreventsStaleOverwrite(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+
+	hc := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/v1/bootstrap" {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header), Request: r}, nil
+			}
+			mu.Lock()
+			calls++
+			callNum := calls
+			mu.Unlock()
+			body := `{"ready":true,"hasModels":true,"agents":[{"id":"new","name":"New","model":"default"}]}`
+			if callNum == 1 {
+				body = `{"ready":true,"hasModels":true,"agents":[{"id":"stale","name":"Stale","model":"default"}]}`
+				close(firstStarted)
+				<-releaseFirst
+			}
+			hdr := make(http.Header)
+			hdr.Set("Content-Type", "application/json")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	c := NewRemoteClient("127.0.0.1:19999", "tok", WithHTTPClient(hc))
+	firstRes := make(chan api.BootstrapState, 1)
+	go func() {
+		firstRes <- c.Bootstrap()
+	}()
+	<-firstStarted
+
+	c.invalidateBootstrap()
+	close(releaseFirst)
+	got1 := <-firstRes
+	if len(got1.Agents) != 1 || got1.Agents[0].ID != "stale" {
+		t.Fatalf("first Bootstrap() = %+v, want stale", got1)
+	}
+
+	c.mu.Lock()
+	valid := c.bootstrapValid
+	c.mu.Unlock()
+	if valid {
+		t.Fatal("stale in-flight Bootstrap() must not set bootstrapValid=true after invalidateBootstrap()")
+	}
+
+	got2 := c.Bootstrap()
+	if len(got2.Agents) != 1 || got2.Agents[0].ID != "new" {
+		t.Fatalf("second Bootstrap() = %+v, want fresh 'new' agent", got2)
+	}
+
+	// Verify EventRoomState running flip also bumps bootstrapGen and blocks stale write-back.
+	firstStarted = make(chan struct{})
+	releaseFirst = make(chan struct{})
+	mu.Lock()
+	calls = 0
+	mu.Unlock()
+	c.invalidateBootstrap()
+	go func() {
+		firstRes <- c.Bootstrap()
+	}()
+	<-firstStarted
+	c.applyEvent(api.GatewayEvent{
+		Type:       api.EventRoomState,
+		SessionKey: api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s1"},
+		RoomState:  &api.RoomState{Running: true},
+	})
+	close(releaseFirst)
+	<-firstRes
+	c.mu.Lock()
+	valid = c.bootstrapValid
+	c.mu.Unlock()
+	if valid {
+		t.Fatal("stale in-flight Bootstrap() must not set bootstrapValid=true after EventRoomState running flip")
+	}
+}

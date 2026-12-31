@@ -12,10 +12,11 @@ import (
 
 // replyBindingStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
 // 并经由 IMSessionStore 持久化到 adapters/im/im.db 的 sessions 表（刻意不落盘 ReplyToMsgID）。
-// 锁序约束：persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行数据库 I/O 或调用 onRotate。
+// 锁序约束：rotateMu -> persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行数据库 I/O 或调用 onRotate。
 type replyBindingStore struct {
 	store adapter.IMSessionStore
 
+	rotateMu  sync.Mutex
 	persistMu sync.Mutex
 
 	mu             sync.Mutex
@@ -155,33 +156,42 @@ func (s *replyBindingStore) HasDelivery(key api.SessionKey, canDeliver func(Conv
 }
 
 func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate func(oldKey, newKey api.SessionKey) (int, error)) (api.SessionKey, int, error) {
+	oldKey = oldKey.Normalize()
 	conv := route.Conversation.Normalize()
 	route.Conversation = conv
 
+	s.rotateMu.Lock()
+	defer s.rotateMu.Unlock()
+
 	s.mu.Lock()
+	prevSessionID := s.activeSessions[conv]
+	effectiveOldKey := oldKey
+	if prevSessionID != "" && effectiveOldKey.SessionID != prevSessionID {
+		effectiveOldKey.SessionID = prevSessionID
+		effectiveOldKey.UserID = conv.UserID()
+	}
 	var newSessionID string
 	for {
 		candidate := conv.NewSessionID()
-		if candidate != oldKey.SessionID {
+		if candidate != effectiveOldKey.SessionID && candidate != oldKey.SessionID {
 			newSessionID = candidate
 			break
 		}
 	}
 	newKey := (api.SessionKey{
-		AgentID:   oldKey.AgentID,
+		AgentID:   effectiveOldKey.AgentID,
 		UserID:    conv.UserID(),
 		SessionID: newSessionID,
 	}).Normalize()
-	prevSessionID := s.activeSessions[conv]
 	s.activeSessions[conv] = newKey.SessionID
-	// 暂留 oldKey 直至 onRotate 成功，确保过渡期 newKey 已可投递且失败可回滚。
+	// 暂留旧键直至 onRotate 成功，确保过渡期 newKey 已可投递且失败可回滚。
 	s.deliveryRoutes[newKey] = route
 	s.mu.Unlock()
 
 	var migrated int
 	if onRotate != nil {
 		var err error
-		migrated, err = onRotate(oldKey, newKey)
+		migrated, err = onRotate(effectiveOldKey, newKey)
 		if err != nil {
 			s.mu.Lock()
 			delete(s.deliveryRoutes, newKey)
@@ -201,7 +211,7 @@ func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, o
 		if k == newKey {
 			continue
 		}
-		if k == oldKey || r.Conversation == conv {
+		if k == effectiveOldKey || k == oldKey || r.Conversation == conv {
 			removed[k] = r
 			delete(s.deliveryRoutes, k)
 		}
@@ -221,7 +231,7 @@ func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, o
 		}
 		s.mu.Unlock()
 		if migrated > 0 && onRotate != nil {
-			if _, revErr := onRotate(newKey, oldKey); revErr != nil {
+			if _, revErr := onRotate(newKey, effectiveOldKey); revErr != nil {
 				logx.Adapter().Warnf("im session rotate rollback schedules failed: channel=%s peer=%s err=%v",
 					conv.ChannelID, conv.PeerID, revErr)
 			}

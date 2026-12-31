@@ -38,6 +38,7 @@ func (c *RemoteClient) markAllUnhydratedLocked() {
 	c.globalRetryAfter = time.Time{}
 	c.globalSeq = 0
 	c.bootstrapValid = false
+	c.bootstrapGen++
 }
 
 func (c *RemoteClient) markAllUnhydrated() {
@@ -50,6 +51,7 @@ func (c *RemoteClient) markAllUnhydrated() {
 func (c *RemoteClient) invalidateBootstrap() {
 	c.mu.Lock()
 	c.bootstrapValid = false
+	c.bootstrapGen++
 	c.mu.Unlock()
 }
 
@@ -83,6 +85,7 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 
 	case api.EventCatalog:
 		c.bootstrapValid = false
+		c.bootstrapGen++
 
 	case api.EventNotice:
 		if ev.Notice == nil {
@@ -184,6 +187,7 @@ func (c *RemoteClient) applyEvent(ev api.GatewayEvent) {
 		}
 		if r.running != ev.RoomState.Running {
 			c.bootstrapValid = false
+			c.bootstrapGen++
 		}
 		r.running = ev.RoomState.Running
 		r.queued = slices.Clone(ev.RoomState.Queued)

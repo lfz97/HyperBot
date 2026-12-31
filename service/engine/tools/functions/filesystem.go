@@ -239,7 +239,21 @@ type globRequest struct {
 	Depth int    `json:"Depth" jsonschema:"description=Search depth. Defaults to 0 which only covers the same directory; pass -1 for unlimited depth."`
 }
 
-func globInDir(_ context.Context, workDir string, req globRequest) (map[string]string, error) {
+type fileSystemConfig struct {
+	globSkip func(absPath string) bool
+}
+
+// FileSystemOption 配置目录与路径操作工具的可选行为。
+type FileSystemOption func(*fileSystemConfig)
+
+// WithGlobSkipFunc 注册 glob 遍历时的路径跳过回调（返回 true 时目录直接 SkipDir、文件忽略）。
+func WithGlobSkipFunc(fn func(absPath string) bool) FileSystemOption {
+	return func(c *fileSystemConfig) {
+		c.globSkip = fn
+	}
+}
+
+func globInDir(_ context.Context, workDir string, req globRequest, shouldSkip func(string) bool) (map[string]string, error) {
 	if req.Depth < -1 {
 		return nil, errors.New("`Depth` must be -1 (for unlimited) or a non-negative integer")
 	}
@@ -268,6 +282,12 @@ func globInDir(_ context.Context, workDir string, req globRequest) (map[string]s
 			if path == resolvedRoot {
 				return walkErr
 			}
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if shouldSkip != nil && path != resolvedRoot && shouldSkip(path) {
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -327,7 +347,13 @@ func GetFileSystemTools() []tool.Tool {
 }
 
 // GetFileSystemToolsInDir 返回绑定了相对路径工作目录 workDir 的目录与路径操作工具列表。
-func GetFileSystemToolsInDir(workDir string) []tool.Tool {
+func GetFileSystemToolsInDir(workDir string, opts ...FileSystemOption) []tool.Tool {
+	var cfg fileSystemConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	listDirTool := function.NewFunctionTool(
 		func(ctx context.Context, req listDirRequest) (map[string]string, error) {
 			return listDirInDir(ctx, workDir, req)
@@ -358,7 +384,7 @@ func GetFileSystemToolsInDir(workDir string) []tool.Tool {
 	)
 	globTool := function.NewFunctionTool(
 		func(ctx context.Context, req globRequest) (map[string]string, error) {
-			return globInDir(ctx, workDir, req)
+			return globInDir(ctx, workDir, req, cfg.globSkip)
 		},
 		function.WithName(GlobToolName),
 		function.WithDescription("Search for file names by regular expression, with a configurable root directory and search depth."),

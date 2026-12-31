@@ -86,6 +86,10 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 	if err != nil {
 		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", imDBPath, err)
 	}
+	if _, err := imStore.SnapshotE(); err != nil {
+		_ = imStore.Close()
+		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", imDBPath, err)
+	}
 	defer func() { _ = imStore.Close() }()
 
 	p := &initPrompter{
@@ -427,11 +431,7 @@ func runInitIMWizard(p *initPrompter, imStore *adapter.IMStore, targetAgent stri
 			var val string
 			switch {
 			case field.Key == api.IMFieldAllowUsers:
-				def := field.Default
-				if def == "" {
-					def = "*"
-				}
-				val, err = p.promptDefault(promptLabel, def)
+				val, err = p.promptOptionalDefault(promptLabel, field.Default)
 			case field.Secret:
 				for {
 					val, err = p.promptSecret(promptLabel + ": ")

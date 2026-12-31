@@ -96,6 +96,10 @@ func (g *Gateway) Submit(key api.SessionKey, line string) (reqID string, queued 
 		}
 		return "", false, false
 	}
+	if g.isAgentMutatingLocked(key.AgentID) {
+		g.mu.Unlock()
+		return "", false, false
+	}
 	if !g.agentModelReadyLocked(key.AgentID) {
 		g.mu.Unlock()
 		g.setGlobalNotice(engine.Notice{Kind: engine.NoticeWarning, Code: api.NoticeCodeNoModelConfigured})
@@ -180,7 +184,7 @@ func (g *Gateway) SubmitDeferred(key api.SessionKey, line string) (reqID string,
 		g.mu.Unlock()
 		return "", false, false
 	}
-	if !g.hasConfiguredAgentLocked(key.AgentID) || !g.agentModelReadyLocked(key.AgentID) {
+	if !g.hasConfiguredAgentLocked(key.AgentID) || !g.agentModelReadyLocked(key.AgentID) || g.isAgentMutatingLocked(key.AgentID) {
 		g.mu.Unlock()
 		return "", false, false
 	}
@@ -257,7 +261,7 @@ func (g *Gateway) submitWorkerEvent(key api.SessionKey, ev engine.TaskRunEvent) 
 		room = g.newRoomLocked(key)
 	}
 	room.mu.Lock()
-	if room.activeReqID != "" || room.sessionOp {
+	if room.activeReqID != "" || room.sessionOp || g.isAgentMutatingLocked(key.AgentID) {
 		enqueued := room.enqueueWorkerEventLocked(ev)
 		reqID = room.activeReqID
 		var dispatch func()
@@ -427,7 +431,7 @@ func (g *Gateway) finishTurnStep(
 //   - 正常结束（!cancelled）：(workerEvents + queued[未暂停]) 按方案 A 合并优先续跑；无则 FIFO 弹出一条 deferred；
 //   - 主动取消（cancelled）：跳过 queued 与 workerEvents（留待下次对话带入），仅允许 deferred 定时任务正常接力。
 func (g *Gateway) tryStartQueuedTurnLocked(room *sessionRoom, agentID string, cancelled bool) (turnLaunch, bool) {
-	if g.closing || !g.hasConfiguredAgentLocked(agentID) {
+	if g.closing || !g.hasConfiguredAgentLocked(agentID) || g.isAgentMutatingLocked(agentID) {
 		return turnLaunch{}, false
 	}
 	if !cancelled {
@@ -585,7 +589,7 @@ func (g *Gateway) beginSessionOp(key api.SessionKey) (*sessionRoom, bool) {
 	if g.closing {
 		return nil, false
 	}
-	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) {
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) || g.isAgentMutatingLocked(key.AgentID) {
 		return nil, false
 	}
 	room := g.rooms[key]
@@ -682,7 +686,7 @@ func (g *Gateway) beginCheckoutOrAttach(key api.SessionKey) (room *sessionRoom, 
 	if g.closing {
 		return nil, false, false
 	}
-	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) {
+	if key.AgentID == "" || key.UserID == "" || key.SessionID == "" || !g.hasConfiguredAgentLocked(key.AgentID) || g.isAgentMutatingLocked(key.AgentID) {
 		return nil, false, false
 	}
 	room = g.rooms[key]

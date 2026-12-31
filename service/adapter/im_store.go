@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"HyperBot/service/api"
+	"HyperBot/service/logx"
 	"HyperBot/service/sqlitex"
 
 	"gorm.io/gorm"
@@ -155,11 +156,11 @@ func (s *IMStore) checkAgentExists(agentID string) error {
 	return nil
 }
 
-// Snapshot 在只读事务中读取全部渠道与统一路由规则，返回归一化且排序稳定的 IMConfig 副本。
-func (s *IMStore) Snapshot() *IMConfig {
+// SnapshotE 在只读事务中读取全部渠道与统一路由规则，DB 或 JSON 解码失败时显式返回错误。
+func (s *IMStore) SnapshotE() (*IMConfig, error) {
 	db, err := s.getDB()
 	if err != nil {
-		return &IMConfig{}
+		return nil, err
 	}
 	cfg := &IMConfig{}
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -195,9 +196,19 @@ func (s *IMStore) Snapshot() *IMConfig {
 		return nil
 	})
 	if err != nil {
-		return &IMConfig{}
+		return nil, err
 	}
 	cfg.Normalize()
+	return cfg, nil
+}
+
+// Snapshot 在只读事务中读取全部渠道与统一路由规则，返回归一化且排序稳定的 IMConfig 副本；失败时记录告警并返回空配置。
+func (s *IMStore) Snapshot() *IMConfig {
+	cfg, err := s.SnapshotE()
+	if err != nil {
+		logx.Adapter().Warnf("im store snapshot failed: %v", err)
+		return &IMConfig{}
+	}
 	return cfg
 }
 
@@ -263,14 +274,19 @@ func (s *IMStore) IMChannelFields(name string) (map[string]string, bool) {
 	}
 	db, err := s.getDB()
 	if err != nil {
+		logx.Adapter().Warnf("im store read channel fields failed: name=%q err=%v", name, err)
 		return nil, false
 	}
 	var row imChannelRow
 	if err := db.Where("name = ?", name).First(&row).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			logx.Adapter().Warnf("im store read channel fields failed: name=%q err=%v", name, err)
+		}
 		return nil, false
 	}
 	ch, err := decodeIMChannelRow(row)
 	if err != nil {
+		logx.Adapter().Warnf("im store decode channel fields failed: name=%q err=%v", name, err)
 		return nil, false
 	}
 	return formatIMChannelFields(ch), true
@@ -535,15 +551,15 @@ func (s *IMStore) DeleteIMChannel(name string) error {
 	return nil
 }
 
-// IMRoutes 返回 im.db 中的全部路由规则，按 (channel, chat_type, peer_id) 升序排列。
-func (s *IMStore) IMRoutes() []api.IMRoute {
+// IMRoutesE 返回 im.db 中的全部路由规则，DB 读取失败时显式返回错误。
+func (s *IMStore) IMRoutesE() ([]api.IMRoute, error) {
 	db, err := s.getDB()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var rows []imRouteRow
 	if err := db.Order("channel_name ASC, chat_type ASC, peer_id ASC").Find(&rows).Error; err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]api.IMRoute, 0, len(rows))
 	for _, r := range rows {
@@ -554,7 +570,17 @@ func (s *IMStore) IMRoutes() []api.IMRoute {
 			AgentID:  r.AgentID,
 		})
 	}
-	return out
+	return out, nil
+}
+
+// IMRoutes 返回 im.db 中的全部路由规则，按 (channel, chat_type, peer_id) 升序排列；失败时记录告警并返回 nil。
+func (s *IMStore) IMRoutes() []api.IMRoute {
+	routes, err := s.IMRoutesE()
+	if err != nil {
+		logx.Adapter().Warnf("im store list routes failed: %v", err)
+		return nil
+	}
+	return routes
 }
 
 // SaveIMRoute 新增或更新单条统一路由规则（主键为 channel_name + chat_type + peer_id）。

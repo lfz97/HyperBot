@@ -58,12 +58,12 @@ var slashRegistry = []slashCmd{
 		return slashResult{handled: true, prompt: args}
 	}},
 	{"/model", "switch, edit, add, or delete a model (/model [preset])", true, func(t *TUI, args string) slashResult {
-		if t.running {
-			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyModel, nil)
-			return slashResult{handled: true}
-		}
 		if args == "" {
 			t.openModelPicker()
+			return slashResult{handled: true}
+		}
+		if t.running {
+			t.setLocalNotice(api.NoticeWarning, api.NoticeCodeBusyModel, nil)
 			return slashResult{handled: true}
 		}
 		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().AgentID, args)}

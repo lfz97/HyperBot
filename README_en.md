@@ -65,7 +65,7 @@ HyperBot ships with built-in IM adapters — no public webhook domain required t
 | **Supported Platforms** | **QQ Official Bot** (WebSocket), **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy), and **DingTalk Enterprise Bot** (Stream WebSocket for DM &amp; group chats) |
 | **Flexible Routing** | Unified routing table in `adapters/im/im.db` (`exact peer > chat_type > channel default`), supporting multiple channels per agent and per-chat routing across shared personas, memory, workspace, and MCP tools |
 | **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
-| **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **push-updates live without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
+| **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **push-updates live without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/status`, `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
 
 > Configure channels, bindings, and unified routes (`r`) via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for details on `adapters/http/config.json` and `adapters/im/im.db`.
 

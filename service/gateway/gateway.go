@@ -64,9 +64,10 @@ type Gateway struct {
 	mu       sync.Mutex
 	closing  bool
 
-	catalogGen uint64
-	catalog    *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
-	agents     map[string]*agentSlot
+	catalogGen     uint64
+	catalog        *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
+	agents         map[string]*agentSlot
+	mutatingAgents map[string]int // 正在执行 DB 写入/驱逐/删除的 Agent 计数，阻止并发启动新 turn
 
 	rooms map[api.SessionKey]*sessionRoom
 
@@ -167,6 +168,7 @@ func New(opts Options) *Gateway {
 		closeCtx:          closeCtx,
 		cancel:            cancel,
 		agents:            make(map[string]*agentSlot),
+		mutatingAgents:    make(map[string]int),
 		rooms:             make(map[api.SessionKey]*sessionRoom),
 		globalNotice:      noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
 		bus:               newEventBus(),

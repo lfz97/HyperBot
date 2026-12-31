@@ -369,6 +369,9 @@ func (p *imRoutePage) buildAddFields(selectedCh, selectedChatType, peerVal, sele
 
 	ctField := newModalFormField(modalFormFieldSpec{key: "chat_type", label: "Chat Type", choices: ctChoices})
 	selectChoice(ctField, selectedChatType)
+	if selectedChatType != "" && selectedChatType != "*" && ctField.value() == "*" {
+		peerVal = ""
+	}
 
 	peerField := newModalFormField(modalFormFieldSpec{key: "peer_id", label: "Peer ID", placeholder: "optional (requires chat type)"})
 	peerField.input.SetValue(peerVal)

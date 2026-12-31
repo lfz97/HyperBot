@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/api"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 	"HyperBot/service/tui"

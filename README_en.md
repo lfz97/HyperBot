@@ -67,7 +67,7 @@ HyperBot ships with built-in IM adapters — no public webhook domain required t
 | **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
 | **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **push-updates live without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/status`, `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
 
-> Configure channels, bindings, and unified routes (`r`) via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for details on `adapters/http/config.json` and `adapters/im/im.db`.
+> Configure channels, bindings, and unified routes (`r`) via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for details on `http/config.json` and `adapters/im/im.db`.
 
 ---
 
@@ -134,7 +134,7 @@ cd HyperBot
 
 Detailed references live under `docs/` to keep this page scannable:
 
-- **[Configuration & Deployment Reference](docs/configuration.md)** — pure 6-dir `~/.hyperbot/` modular SQLite layout, `gateway/gateway.db`, optional `gateway/observability.json`, `adapters/http/config.json`, CLI & `HYPERBOT_*` precedence, native OS service tips, and upgrade notes
+- **[Configuration & Deployment Reference](docs/configuration.md)** — pure 7-dir `~/.hyperbot/` modular SQLite layout, `gateway/gateway.db`, optional `gateway/observability.json`, `http/config.json`, CLI & `HYPERBOT_*` precedence, native OS service tips, and upgrade notes
 - **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ, Telegram & DingTalk setup, `adapters/im/im.db` unified routes, live `allow_users` push updates, natural-language Cron / one-off tasks (`adapters/scheduler/scheduler.db`), and optional zero-token shell pre-check hooks
 
 ---

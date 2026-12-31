@@ -6,16 +6,16 @@
 
 ## 目录结构与迁移
 
-HyperBot 采用纯 6 目录单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--home` 或 `HYPERBOT_HOME` 覆盖，日志级别可通过 `--log-level` 或 `HYPERBOT_LOG_LEVEL` 调整），根目录不再放置任何 JSON 配置或全局画像/技能。会话库、记忆库与私有技能全部归口于 Agent 私有目录，不会向业务代码仓库写入 `.hyperbot/`。
+HyperBot 采用纯 7 目录单根目录组织，默认位于 `~/.hyperbot/`（可通过 `--home` 或 `HYPERBOT_HOME` 覆盖，日志级别可通过 `--log-level` 或 `HYPERBOT_LOG_LEVEL` 调整），根目录不再放置任何 JSON 配置或全局画像/技能。会话库、记忆库与私有技能全部归口于 Agent 私有目录，不会向业务代码仓库写入 `.hyperbot/`。
 
 ```text
 ~/.hyperbot/                             # 可通过 --home / HYPERBOT_HOME 覆盖
 ├── gateway/                             # Gateway 核心模块（0700，Agent 工具完全禁止读写）
 │   ├── gateway.db                       # SQLite（0600，WAL + FK）：models / mcp_servers / agents / agent_mcps
 │   └── observability.json               # 可选：Langfuse 启动配置（缺省不创建；损坏时拒绝启动）
-├── adapters/                            # 适配器配置与状态（0700，Agent 工具完全禁止读写）
-│   ├── http/
-│   │   └── config.json                  # HTTP/SSE 服务地址与鉴权 Token（0600）
+├── http/                                # HTTP/SSE 控制面配置（0700，Agent 工具完全禁止读写）
+│   └── config.json                      # 监听地址与鉴权 Token（0600）
+├── adapters/                            # 业务适配器配置与状态（0700，Agent 工具完全禁止读写）
 │   ├── im/
 │   │   └── im.db                        # SQLite（0600）：IM channels / unified routes / auto-managed sessions
 │   └── scheduler/
@@ -43,7 +43,7 @@ HyperBot 采用纯 6 目录单根目录组织，默认位于 `~/.hyperbot/`（�
         └── <agent-id>.log               # 对应 Agent 的轮次、记忆、上下文压缩与后台 Worker 日志
 ```
 
-> Agent 工具侧受严格路径隔离保护：`gateway/`、`adapters/`、`run/`、其他 Agent 的 `agents/<other>/` 以及本 Agent 的 `session.db` / `memory.db` 均禁止直接读写与删除；仅允许维护自身目录下的 `SOUL.md` / `AGENTS.md` / `USER.md` / `WORKER.md` / `skills/`，以及通过宿主工具或 TUI 管理库表数据。
+> Agent 工具侧受严格路径隔离保护：`gateway/`、`http/`、`adapters/`、`run/`、其他 Agent 的 `agents/<other>/` 以及本 Agent 的 `session.db` / `memory.db` 均禁止直接读写与删除；仅允许维护自身目录下的 `SOUL.md` / `AGENTS.md` / `USER.md` / `WORKER.md` / `skills/`，以及通过宿主工具或 TUI 管理库表数据。
 
 跨机器迁移只需拷贝 `~/.hyperbot/` 整个目录，所有模型、MCP、Agent、记忆、历史会话、IM 路由与定时任务即可完整保留：
 
@@ -135,15 +135,15 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 | `-v`, `--version` | — | 全局 | 打印版本与构建信息后退出 |
 | `--home` | `HYPERBOT_HOME` | 全局 | 数据根目录（默认 `~/.hyperbot`） |
 | `--log-level` | `HYPERBOT_LOG_LEVEL` | 全局 | 日志级别（`debug` / `info` / `warn` / `error`） |
-| `--addr` | `HYPERBOT_ADDR` | `serve` | 临时覆盖 HTTP/SSE 监听地址（默认 `127.0.0.1:18789`，覆盖 `adapters/http/config.json`） |
-| `--token` | `HYPERBOT_TOKEN` | `serve` | 临时覆盖 Bearer 鉴权 Token（覆盖 `adapters/http/config.json`） |
+| `--addr` | `HYPERBOT_ADDR` | `serve` | 临时覆盖 HTTP/SSE 监听地址（默认 `127.0.0.1:18789`，覆盖 `http/config.json`） |
+| `--token` | `HYPERBOT_TOKEN` | `serve` | 临时覆盖 Bearer 鉴权 Token（覆盖 `http/config.json`） |
 | `--workdir` | `HYPERBOT_WORKDIR` | `serve` | 指定 Daemon 与工具默认工作目录 |
 
 ---
 
 ## 4. 跨平台原生系统服务管理
 
-HyperBot 基于 `github.com/kardianos/service` 提供跨平台原生后台服务托管，安装时自动固化当前二进制绝对路径、`--home` 与 `--workdir`（未显式传 `--token` 时不落盘明文密钥，继续安全读取 `0600` 的 `adapters/http/config.json`）：
+HyperBot 基于 `github.com/kardianos/service` 提供跨平台原生后台服务托管，安装时自动固化当前二进制绝对路径、`--home` 与 `--workdir`（未显式传 `--token` 时不落盘明文密钥，继续安全读取 `0600` 的 `http/config.json`）：
 
 ```bash
 HyperBot serve install [--system] [--home <dir>] [--workdir <dir>]
@@ -180,6 +180,6 @@ HyperBot serve uninstall [--system]
 
 ## 6. 存储架构演进说明（Breaking Changes）
 
-`v4` 采用常驻 Daemon + 纯 6 目录模块化 SQLite 架构（旧 `v3` 单 Agent 末版已归档于 Git tag `archive/v3`）：
-- **模块化 SQLite**：不再使用根级分散 JSON 文件或旧 `hyperbot.yaml`，不内置自动迁移脚本；Gateway（`gateway/gateway.db`）、IM（`adapters/im/im.db`）与 Scheduler（`adapters/scheduler/scheduler.db`）各持独立 SQLite 库（WAL + 外键约束），HTTP 服务配置保留为极简 `adapters/http/config.json`。
+`v4` 采用常驻 Daemon + 纯 7 目录模块化 SQLite 架构（旧 `v3` 单 Agent 末版已归档于 Git tag `archive/v3`）：
+- **模块化 SQLite**：不再使用根级分散 JSON 文件或旧 `hyperbot.yaml`，不内置自动迁移脚本；Gateway（`gateway/gateway.db`）、IM（`adapters/im/im.db`）与 Scheduler（`adapters/scheduler/scheduler.db`）各持独立 SQLite 库（WAL + 外键约束），HTTP/SSE 控制面配置独立为极简 `http/config.json`。
 - **彻底按 Agent 隔离**：移除全局共享的 `USER.md` 与 `skills/`，每个 Agent 仅读取自身 `~/.hyperbot/agents/<agent-id>/` 下的人设、画像、技能、`session.db` 与 `memory.db`，不会污染业务工作目录。历史会话通过 `hyperbot:workspace` 标签在 `/resume` 中默认按当前工作目录过滤（支持按 `Tab` 切换全工作区）。

@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/layout"
 )
@@ -1342,7 +1341,7 @@ func TestServerSSEBaseContextCancelsPromptlyOnShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- adapter.RunAll(ctx, srv)
+		errCh <- srv.Run(ctx)
 	}()
 
 	sseClient := NewDirectHTTPClient(0)
@@ -1378,11 +1377,11 @@ func TestServerSSEBaseContextCancelsPromptlyOnShutdown(t *testing.T) {
 		t.Fatalf("SSE subscriber = (count=%d, cap=%d), want (1, %d)", subCount, subCap, sseStreamBufferSize)
 	}
 
-	// 取消 RunAll ctx 后，即便未手动关闭 backend stream，SSE 请求也应迅速退出而不卡满 3s 超时。
+	// 取消 Run ctx 后，即便未手动关闭 backend stream，SSE 请求也应迅速退出而不卡满 3s 超时。
 	start := time.Now()
 	cancel()
 	if err := <-errCh; err != nil {
-		t.Fatalf("adapter.RunAll exit err = %v", err)
+		t.Fatalf("srv.Run exit err = %v", err)
 	}
 	readDone := make(chan struct{})
 	go func() {

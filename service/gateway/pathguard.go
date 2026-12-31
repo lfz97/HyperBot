@@ -46,10 +46,17 @@ var defaultProtectedPaths = []protectedPathSpec{
 		Guidance: fmt.Sprintf("use %s / %s / %s / %s / %s / %s or direct the user to /model and /agent", GatewayListAgentsToolName, GatewayAddAgentToolName, GatewayUpdateAgentToolName, MCPListToolName, MCPUpsertToolName, MCPRemoveToolName),
 	},
 	{
+		Label:    layout.HTTPFolder + "/",
+		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.HTTPDir()) },
+		Deny:     guard.OpAll,
+		Owner:    "managed by the HyperBot HTTP control plane (listen address and Bearer token)",
+		Guidance: "direct the user to edit http/config.json manually if needed",
+	},
+	{
 		Label:    layout.AdaptersFolder + "/",
 		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.AdaptersDir()) },
 		Deny:     guard.OpAll,
-		Owner:    "managed by host adapters (scheduler, IM, HTTP)",
+		Owner:    "managed by host adapters (scheduler, IM)",
 		Guidance: fmt.Sprintf("use %s or %s for scheduled tasks, or direct the user to /im", api.ScheduleUpsertToolName, api.ScheduleDeleteToolName),
 	},
 	{

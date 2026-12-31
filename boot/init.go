@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 	"golang.org/x/term"
 )
@@ -26,7 +26,7 @@ const (
 	initAnthropicDefaultCtxWin  = "200000"
 )
 
-// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway/gateway.db、默认 main Agent、adapters/http/config.json 与可选 adapters/im/im.db。
+// Init 启动交互式 CLI 初始化向导，面向首次配置与无头服务器场景，写入 gateway/gateway.db、默认 main Agent、http/config.json 与可选 adapters/im/im.db。
 func Init(opts EnvOptions) error {
 	return RunInitWithOptions(os.Stdin, os.Stdout, opts)
 }
@@ -178,6 +178,7 @@ func ensureInitDirectories(homeDir string) error {
 	}{
 		{home.Dir(), 0o755},
 		{home.GatewayDir(), 0o700},
+		{home.HTTPDir(), 0o700},
 		{home.RunDir(), 0o700},
 		{home.AdaptersDir(), 0o700},
 		{home.CacheDir(), 0o755},

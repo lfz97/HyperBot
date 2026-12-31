@@ -108,6 +108,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/gateway",
 			"HyperBot/service/engine",
 			"HyperBot/service/adapter",
+			"HyperBot/service/httpapi",
 			"HyperBot/service/observability",
 			"HyperBot/service/sysservice",
 			"trpc.group/",
@@ -122,6 +123,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 		for _, forbidden := range []string{
 			"HyperBot/service/tui",
 			"HyperBot/service/adapter",
+			"HyperBot/service/httpapi",
 			"HyperBot/service/observability",
 			"HyperBot/service/sysservice",
 		} {
@@ -135,12 +137,32 @@ func TestLayerImportBoundaries(t *testing.T) {
 		for _, forbidden := range []string{
 			"HyperBot/service/gateway",
 			"HyperBot/service/engine",
+			"HyperBot/service/httpapi",
 			"HyperBot/service/tui",
 			"HyperBot/service/observability",
 			"HyperBot/service/sysservice",
 		} {
 			if strings.HasPrefix(imp, forbidden) {
 				t.Errorf("%s: service/adapter must not import %q", file, imp)
+			}
+		}
+	})
+
+	// HTTP/SSE 控制面层独立于网关、执行内核、业务适配器与持久化驱动。
+	checkPackageImports(t, filepath.Join("..", "httpapi"), func(file, imp string) {
+		for _, forbidden := range []string{
+			"HyperBot/service/gateway",
+			"HyperBot/service/engine",
+			"HyperBot/service/adapter",
+			"HyperBot/service/tui",
+			"HyperBot/service/observability",
+			"HyperBot/service/sysservice",
+			"HyperBot/service/sqlitex",
+			"gorm.io/",
+			"trpc.group/",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/httpapi must not import %q", file, imp)
 			}
 		}
 	})
@@ -166,35 +188,15 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	// 适配器子包之间保持水平解耦：im（含各渠道驱动）、httpapi 与 scheduler 互不依赖。
+	// 适配器子包之间保持水平解耦：im（含各渠道驱动）与 scheduler 互不依赖。
 	checkPackageImports(t, filepath.Join("..", "adapter", "im"), func(file, imp string) {
-		for _, forbidden := range []string{
-			"HyperBot/service/adapter/httpapi",
-			"HyperBot/service/adapter/scheduler",
-		} {
-			if strings.HasPrefix(imp, forbidden) {
-				t.Errorf("%s: service/adapter/im must not import %q", file, imp)
-			}
-		}
-	})
-	checkPackageImports(t, filepath.Join("..", "adapter", "httpapi"), func(file, imp string) {
-		for _, forbidden := range []string{
-			"HyperBot/service/adapter/im",
-			"HyperBot/service/adapter/scheduler",
-		} {
-			if strings.HasPrefix(imp, forbidden) {
-				t.Errorf("%s: service/adapter/httpapi must not import %q", file, imp)
-			}
+		if strings.HasPrefix(imp, "HyperBot/service/adapter/scheduler") {
+			t.Errorf("%s: service/adapter/im must not import %q", file, imp)
 		}
 	})
 	checkPackageImports(t, filepath.Join("..", "adapter", "scheduler"), func(file, imp string) {
-		for _, forbidden := range []string{
-			"HyperBot/service/adapter/httpapi",
-			"HyperBot/service/adapter/im",
-		} {
-			if strings.HasPrefix(imp, forbidden) {
-				t.Errorf("%s: service/adapter/scheduler must not import %q", file, imp)
-			}
+		if strings.HasPrefix(imp, "HyperBot/service/adapter/im") {
+			t.Errorf("%s: service/adapter/scheduler must not import %q", file, imp)
 		}
 	})
 
@@ -211,6 +213,7 @@ func TestLayerImportBoundaries(t *testing.T) {
 			"HyperBot/service/tui",
 			"HyperBot/service/api",
 			"HyperBot/service/adapter",
+			"HyperBot/service/httpapi",
 			"HyperBot/service/observability",
 			"HyperBot/service/sysservice",
 		} {

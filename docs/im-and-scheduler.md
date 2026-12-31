@@ -4,11 +4,9 @@
 
 ---
 
-## 一、HTTP 配置与 `adapters/im/im.db`
+## 一、HTTP 控制面配置与 `adapters/im/im.db`
 
-外部适配器的数据统一归口在 `~/.hyperbot/adapters/`（`0700` 目录，Agent 工具禁止读写）：
-
-1. **`adapters/http/config.json`**（`0600`）：首次运行 `HyperBot init` 或 `HyperBot serve` 自动生成，仅保存 HTTP/SSE 服务监听地址与鉴权 Token（支持 `${ENV_VAR}` 引用）：
+1. **`http/config.json`**（`~/.hyperbot/http/`，`0700` 目录、`0600` 文件，Agent 工具禁止读写）：首次运行 `HyperBot init` 或 `HyperBot serve` 自动生成，仅保存 Daemon HTTP/SSE 控制面监听地址与鉴权 Token（支持 `${ENV_VAR}` 引用）：
 
 ```json
 {
@@ -17,7 +15,7 @@
 }
 ```
 
-2. **`adapters/im/im.db`**（SQLite，`0600`，开启 WAL 与外键约束）：统一保存 IM 渠道、路由表与运行时会话映射：
+2. **`adapters/im/im.db`**（`~/.hyperbot/adapters/im/`，SQLite，`0600`，开启 WAL 与外键约束，Agent 工具禁止读写）：统一保存 IM 渠道、路由表与运行时会话映射：
    - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`）；
    - **`routes`**：统一的入站/回邮路由表，按最长前缀优先级 **`精确 peer > chat_type > channel 默认`** 匹配（`chat_type: "group"` 仅允许配置在支持群聊的渠道上，如 `dingtalk`）；
    - **`sessions`**：自动托管的会话 ID 与回邮上下文（无需人工修改，无手动管理入口）。

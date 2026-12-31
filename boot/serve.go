@@ -9,16 +9,17 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 	"HyperBot/service/logx"
 	"HyperBot/service/observability"
 	"HyperBot/service/sysservice"
+	"golang.org/x/sync/errgroup"
 )
 
 // daemonBackend 在进程组合根把核心网关与 IM 适配器存储拼装为 httpapi.Backend，
@@ -33,7 +34,7 @@ var (
 	_ httpapi.Backend = (*daemonBackend)(nil)
 )
 
-// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 adapters/http/config.json）。
+// ServeOptions 控制常驻 Daemon（HyperBot serve）的命令行/环境变量临时覆盖参数（优先于 http/config.json）。
 type ServeOptions struct {
 	EnvOptions
 	Addr    string
@@ -54,7 +55,7 @@ func resolveServeSettings(httpStore *httpapi.ConfigStore, opts ServeOptions) (ad
 	}
 	httpCfg.Normalize()
 	if err := httpCfg.Validate(); err != nil {
-		return "", "", fmt.Errorf("invalid http adapter config: %w", err)
+		return "", "", fmt.Errorf("invalid http config: %w", err)
 	}
 	token, err = httpapi.ResolveToken(httpCfg.Token)
 	if err != nil {
@@ -63,7 +64,7 @@ func resolveServeSettings(httpStore *httpapi.ConfigStore, opts ServeOptions) (ad
 	return httpCfg.Addr, token, nil
 }
 
-// Serve 启动唯一常驻的 HyperBot Gateway Daemon（统一以 adapter.RunAll 托管 HTTP/SSE、Scheduler 与可选 IM 适配器）。
+// Serve 启动唯一常驻的 HyperBot Gateway Daemon（协同托管 HTTP/SSE 控制面以及 Scheduler/IM 业务适配器）。
 // 允许在未配模型或 0 个 IM 渠道下启动，以便 TUI 客户端附着完成首启配置或日常纯终端使用。
 // 在 Windows 下会自动识别是否由 SCM 拉起并接入原生服务控制循环。
 func Serve(opts ServeOptions) error {
@@ -186,7 +187,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 
 	bs := gw.Bootstrap()
 	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, Store: imStore}, token)
-	adapters := []adapter.Adapter{srv, schedMgr}
+	adapters := []adapter.Adapter{schedMgr}
 
 	var bindings []im.Binding
 	var routes []im.RouteRule
@@ -286,5 +287,15 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	if onReady != nil {
 		onReady()
 	}
-	return adapter.RunAll(ctx, adapters...)
+	g, runCtx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		if err := srv.Run(runCtx); err != nil && runCtx.Err() == nil {
+			return err
+		}
+		return nil
+	})
+	g.Go(func() error {
+		return adapter.RunAll(runCtx, adapters...)
+	})
+	return g.Wait()
 }

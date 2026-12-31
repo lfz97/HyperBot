@@ -14,10 +14,10 @@ const (
 	// 目录名
 	HomeFolder             = ".hyperbot"
 	GatewayFolder          = "gateway"
+	HTTPFolder             = "http"
 	AgentsFolder           = "agents"
 	SkillsFolder           = "skills" // 仅用于 Agent 私有 skills/
 	AdaptersFolder         = "adapters"
-	HTTPAdapterFolder      = "http"
 	IMAdapterFolder        = "im"
 	SchedulerAdapterFolder = "scheduler"
 	RunFolder              = "run"
@@ -90,9 +90,10 @@ func (h Home) GatewayDir() string          { return h.Join(GatewayFolder) }
 func (h Home) GatewayDB() string           { return h.Join(GatewayFolder, GatewayDBFile) }
 func (h Home) ObservabilityConfig() string { return h.Join(GatewayFolder, ObservabilityConfigFile) }
 
+func (h Home) HTTPDir() string    { return h.Join(HTTPFolder) }
+func (h Home) HTTPConfig() string { return h.Join(HTTPFolder, HTTPConfigFile) }
+
 func (h Home) AdaptersDir() string         { return h.Join(AdaptersFolder) }
-func (h Home) HTTPAdapterDir() string      { return h.Join(AdaptersFolder, HTTPAdapterFolder) }
-func (h Home) HTTPConfig() string          { return h.Join(AdaptersFolder, HTTPAdapterFolder, HTTPConfigFile) }
 func (h Home) IMAdapterDir() string        { return h.Join(AdaptersFolder, IMAdapterFolder) }
 func (h Home) IMDB() string                { return h.Join(AdaptersFolder, IMAdapterFolder, IMDBFile) }
 func (h Home) SchedulerAdapterDir() string { return h.Join(AdaptersFolder, SchedulerAdapterFolder) }

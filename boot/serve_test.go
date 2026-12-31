@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 )
 
@@ -252,7 +252,7 @@ func TestResolveServeSettingsPrecedence(t *testing.T) {
 	cfgPath := layout.DefaultHome(t.TempDir()).HTTPConfig()
 	httpStore := httpapi.NewConfigStore(cfgPath)
 
-	// 1. 首次自动落盘 adapters/http/config.json 并复用同一固定端口与 token。
+	// 1. 首次自动落盘 http/config.json 并复用同一固定端口与 token。
 	addr1, tok1, err := resolveServeSettings(httpStore, ServeOptions{})
 	if err != nil {
 		t.Fatalf("resolveServeSettings(1): %v", err)

@@ -49,7 +49,8 @@ type ProcessEnv struct {
 	GatewayDir              string // <HomeDir>/gateway
 	GatewayDBPath           string // <HomeDir>/gateway/gateway.db
 	ObservabilityConfigPath string // <HomeDir>/gateway/observability.json
-	HTTPConfigPath          string // <HomeDir>/adapters/http/config.json
+	HTTPDir                 string // <HomeDir>/http
+	HTTPConfigPath          string // <HomeDir>/http/config.json
 	IMDBPath                string // <HomeDir>/adapters/im/im.db
 	TUIConfigPath           string // <HomeDir>/run/tui.json
 	RunDir                  string // <HomeDir>/run
@@ -139,6 +140,7 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	env.GatewayDir = home.GatewayDir()
 	env.GatewayDBPath = home.GatewayDB()
 	env.ObservabilityConfigPath = home.ObservabilityConfig()
+	env.HTTPDir = home.HTTPDir()
 	env.HTTPConfigPath = home.HTTPConfig()
 	env.IMDBPath = home.IMDB()
 	env.TUIConfigPath = home.TUIConfig()
@@ -172,6 +174,10 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 		if err := os.MkdirAll(env.GatewayDir, 0o700); err != nil {
 			env.Close()
 			return nil, fmt.Errorf("failed to create gateway directory: %w", err)
+		}
+		if err := os.MkdirAll(env.HTTPDir, 0o700); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create http directory: %w", err)
 		}
 		if err := os.MkdirAll(env.RunDir, 0o700); err != nil {
 			env.Close()

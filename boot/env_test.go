@@ -86,7 +86,10 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.ObservabilityConfigPath != filepath.Join(home, layout.GatewayFolder, layout.ObservabilityConfigFile) {
 		t.Fatalf("ObservabilityConfigPath = %q", env.ObservabilityConfigPath)
 	}
-	if env.HTTPConfigPath != filepath.Join(home, layout.AdaptersFolder, layout.HTTPAdapterFolder, layout.HTTPConfigFile) {
+	if env.HTTPDir != filepath.Join(home, layout.HTTPFolder) {
+		t.Fatalf("HTTPDir = %q", env.HTTPDir)
+	}
+	if env.HTTPConfigPath != filepath.Join(home, layout.HTTPFolder, layout.HTTPConfigFile) {
 		t.Fatalf("HTTPConfigPath = %q", env.HTTPConfigPath)
 	}
 	if env.IMDBPath != filepath.Join(home, layout.AdaptersFolder, layout.IMAdapterFolder, layout.IMDBFile) {
@@ -104,7 +107,7 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.CacheDir != filepath.Join(home, layout.CacheFolder) {
 		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
-	for _, dir := range []string{env.GatewayDir, env.RunDir, env.AdaptersDir, env.CacheDir, env.LogsDir} {
+	for _, dir := range []string{env.GatewayDir, env.HTTPDir, env.RunDir, env.AdaptersDir, env.CacheDir, env.LogsDir} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist (err=%v)", dir, err)

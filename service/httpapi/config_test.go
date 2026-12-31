@@ -13,7 +13,7 @@ func TestConfigStoreEnsureLoadAndTokenResolution(t *testing.T) {
 	cfgPath := layout.DefaultHome(t.TempDir()).HTTPConfig()
 	store := NewConfigStore(cfgPath)
 
-	// 1. 首次自动创建 0600 权限 adapters/http/config.json，写入扁平 addr/token。
+	// 1. 首次自动创建 0600 权限 http/config.json，写入扁平 addr/token。
 	first, err := store.Ensure()
 	if err != nil {
 		t.Fatalf("Ensure(first): %v", err)
@@ -87,6 +87,9 @@ func TestConfigStoreEnsureLoadAndTokenResolution(t *testing.T) {
 	t.Setenv("HYPERBOT_TEST_HTTP_TOKEN", "fixed-env-secret")
 	if tok, err := ResolveToken("${HYPERBOT_TEST_HTTP_TOKEN}"); err != nil || tok != "fixed-env-secret" {
 		t.Fatalf("ResolveToken(env) = (%q, %v)", tok, err)
+	}
+	if tok, err := ResolveToken("${123}"); err != nil || tok != "${123}" {
+		t.Fatalf("ResolveToken(non-env-ref) = (%q, %v), want literal", tok, err)
 	}
 	if _, err := ResolveToken("${HYPERBOT_MISSING_HTTP_TOKEN}"); err == nil {
 		t.Fatal("expected unset env http token to fail")

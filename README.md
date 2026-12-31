@@ -134,7 +134,7 @@ cd HyperBot
 
 想深入了解目录结构、SQLite 模块设计、IM 机器人接入或计划任务玩法？请查看专项文档：
 
-- **[配置与部署参考](docs/configuration.md)** — `~/.hyperbot/` 纯 6 目录模块化 SQLite 布局、`gateway/gateway.db` / 可选 `gateway/observability.json` / `adapters/http/config.json`、CLI 与环境变量优先级、系统服务运维与升级说明
+- **[配置与部署参考](docs/configuration.md)** — `~/.hyperbot/` 纯 7 目录模块化 SQLite 布局、`gateway/gateway.db` / 可选 `gateway/observability.json` / `http/config.json`、CLI 与环境变量优先级、系统服务运维与升级说明
 - **[IM 渠道与计划任务](docs/im-and-scheduler.md)** — QQ 官方机器人、Telegram Bot & 钉钉机器人接入、`adapters/im/im.db` 统一路由表、`allow_users` 热生效、自然语言计划任务（`adapters/scheduler/scheduler.db`）与可选 0-Token 预检脚本
 
 ---

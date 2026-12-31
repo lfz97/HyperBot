@@ -17,13 +17,13 @@ import (
 	"time"
 
 	"HyperBot/service/adapter"
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/adapter/scheduler"
 	"HyperBot/service/api"
 	"HyperBot/service/engine"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 	"HyperBot/service/sqlitex"
 

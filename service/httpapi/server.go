@@ -15,7 +15,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
 )
@@ -30,14 +29,14 @@ func init() {
 	gin.SetMode(gin.ReleaseMode)
 }
 
-// Backend 定义 HTTP+SSE 适配器所需的后端控制面最小契约。
+// Backend 定义 HTTP/SSE 控制面服务所需的后端最小契约。
 type Backend interface {
 	api.Client
 	SessionSnapshot(key api.SessionKey) api.SessionSnapshot
 	SubscribeStream(userID string, buf int) (<-chan api.GatewayEvent, func())
 }
 
-// Server 将 Backend 暴露为带 Bearer 鉴权的本机 HTTP REST + SSE 适配器，并实现 adapter.Adapter。
+// Server 将 Backend 暴露为带 Bearer 鉴权的本机 HTTP REST + SSE 控制面服务。
 type Server struct {
 	backend Backend
 	token   string
@@ -47,9 +46,7 @@ type Server struct {
 	ln   net.Listener
 }
 
-var _ adapter.Adapter = (*Server)(nil)
-
-// NewServer 构造 HTTP+SSE 适配器服务端。
+// NewServer 构造 HTTP/SSE 控制面服务端。
 func NewServer(backend Backend, token string) *Server {
 	return &Server{
 		backend: backend,
@@ -134,7 +131,7 @@ func (s *Server) accessLogMiddleware() gin.HandlerFunc {
 }
 
 // Bind 在指定地址（默认 DefaultAddr）同步打开 TCP 监听，返回实际绑定地址（支持 :0 随机端口），
-// 供启动编排在调用 adapter.RunAll 之前完成端口冲突检查与 daemon.json 落盘。
+// 供启动编排在调用 Run 之前完成端口冲突检查与 daemon.json 落盘。
 func (s *Server) Bind(addr string) (string, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
@@ -166,7 +163,7 @@ func (s *Server) Close() error {
 	return ln.Close()
 }
 
-// Run 作为 adapter.Adapter 阻塞运行 HTTP/SSE 服务直至 ctx 取消或监听异常退出。
+// Run 阻塞运行 HTTP/SSE 控制面服务直至 ctx 取消或监听异常退出。
 // 若此前已调用 Bind，则直接复用预绑定监听器；否则按默认地址现场监听。
 func (s *Server) Run(ctx context.Context) error {
 	if ctx == nil {

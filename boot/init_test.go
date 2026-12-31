@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"HyperBot/service/adapter/httpapi"
 	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
+	"HyperBot/service/httpapi"
 	"HyperBot/service/layout"
 	"HyperBot/service/sqlitex"
 )
@@ -40,7 +40,7 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 	}
 
 	// 验证目录结构已建立且不再创建 legacy state / global skills 目录。
-	for _, sub := range []string{layout.GatewayFolder, layout.RunFolder, layout.AdaptersFolder, layout.CacheFolder, layout.LogsFolder} {
+	for _, sub := range []string{layout.GatewayFolder, layout.HTTPFolder, layout.RunFolder, layout.AdaptersFolder, layout.CacheFolder, layout.LogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
@@ -91,7 +91,7 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 		t.Fatalf("unexpected main agent: %+v", mainAg)
 	}
 
-	// 验证 adapters/http/config.json 已落盘且令牌未在 stdout 明文泄漏
+	// 验证 http/config.json 已落盘且令牌未在 stdout 明文泄漏
 	httpPath := layout.NewHome(home).HTTPConfig()
 	httpStore := httpapi.NewConfigStore(httpPath)
 	httpCfg, err := httpStore.Ensure()
@@ -260,7 +260,7 @@ func TestRunInitRefusesCorruptedConfigs(t *testing.T) {
 		t.Fatalf("RunInit must not overwrite corrupted observability.json, got %q (err=%v)", string(rawObs), readObsErr)
 	}
 
-	// 2. 损坏的 adapters/http/config.json
+	// 2. 损坏的 http/config.json
 	home2 := filepath.Join(t.TempDir(), "hb-corrupt-http")
 	t.Setenv(EnvHomeDir, home2)
 	httpPath := layout.NewHome(home2).HTTPConfig()

@@ -40,6 +40,7 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		home.DaemonState(),
 		home.SchedulerDB(),
 		home.IMDB(),
+		home.HTTPDir(),
 		home.HTTPConfig(),
 		ag.SessionDB(),
 		ag.SessionDBWAL(),

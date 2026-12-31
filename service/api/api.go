@@ -84,7 +84,6 @@ const (
 	NoticeCodeAgentCreateFailed = "agent_create_failed"
 	NoticeCodeAgentDeleted      = "agent_deleted"
 	NoticeCodeAgentReloaded     = "agent_reloaded"
-	NoticeCodeAgentIgnored      = "agent_ignored"
 	NoticeCodeAgentStartFailed  = "agent_start_failed"
 
 	NoticeCodeConfigReloaded     = "config_reloaded"

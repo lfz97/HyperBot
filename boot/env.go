@@ -107,12 +107,6 @@ func ResolveHomeDirWith(override string) (string, error) {
 	return layout.DefaultHome(home).Dir(), nil
 }
 
-// PrepareProcessEnv 按 Daemon 模式初始化 ~/.hyperbot（或 HYPERBOT_HOME）目录结构并重定向进程日志。
-// 不会自动写入 gateway.db 或 observability.json，缺省存储由上层 Gateway 引导创建。
-func PrepareProcessEnv() (*ProcessEnv, error) {
-	return PrepareProcessEnvForMode(logx.ModeDaemon)
-}
-
 // PrepareProcessEnvForMode 按指定进程模式（Daemon / TUI）初始化目录与隔离日志。
 func PrepareProcessEnvForMode(mode logx.Mode) (*ProcessEnv, error) {
 	return PrepareProcessEnvWithOptions(mode, EnvOptions{})
@@ -212,12 +206,8 @@ func (e *ProcessEnv) Close() {
 	}
 }
 
-// redirectFrameworkLog 安装进程级轮转日志管理器，并将 trpc-agent-go、MCP 及标准库日志路由至对应文件。
+// redirectFrameworkLogWithLevel 安装进程级轮转日志管理器，并将 trpc-agent-go、MCP 及标准库日志路由至对应文件。
 // 打开失败时自动降级到 io.Discard 并推送告警通知，避免污染终端。
-func (e *ProcessEnv) redirectFrameworkLog(mode logx.Mode) {
-	e.redirectFrameworkLogWithLevel(mode, "")
-}
-
 func (e *ProcessEnv) redirectFrameworkLogWithLevel(mode logx.Mode, level string) {
 	logsDir := strings.TrimSpace(e.LogsDir)
 	if logsDir == "" && strings.TrimSpace(e.HomeDir) != "" {

@@ -75,9 +75,6 @@ func (s *ConfigStore) Close() error {
 	return sqlitex.Close(db)
 }
 
-// Warnings 保留空实现（SQLite 强约束后不再有被静默忽略的损坏目录告警）。
-func (s *ConfigStore) Warnings() []string { return nil }
-
 func (s *ConfigStore) ensureDBLocked() (*gorm.DB, error) {
 	if s == nil || s.opts.DBPath == "" {
 		return nil, fmt.Errorf("gateway db path is not configured")
@@ -108,19 +105,13 @@ func (s *ConfigStore) commitCatalog(cfg *GatewayConfig) *GatewayConfig {
 	return cloned
 }
 
-// BootstrapLoadResult 描述启动加载结果。
-type BootstrapLoadResult struct {
-	Config   *GatewayConfig
-	Warnings []string
-}
-
 // LoadOrInit 打开 gateway/gateway.db 并加载模型、MCP、Agent 与可选 observability.json：
 // - gateway.db 不存在时自动建表并以空模型池就绪；
 // - 存在可用模型且 agents 表为空时自动插入默认 main Agent；
 // - gateway.db 或 observability.json 损坏时直接返回 error（绝不静默覆盖）。
-func (s *ConfigStore) LoadOrInit() (BootstrapLoadResult, error) {
+func (s *ConfigStore) LoadOrInit() (*GatewayConfig, error) {
 	if s == nil || s.opts.DBPath == "" {
-		return BootstrapLoadResult{}, fmt.Errorf("gateway db path is not configured")
+		return nil, fmt.Errorf("gateway db path is not configured")
 	}
 
 	s.mu.Lock()
@@ -128,22 +119,22 @@ func (s *ConfigStore) LoadOrInit() (BootstrapLoadResult, error) {
 
 	db, err := s.ensureDBLocked()
 	if err != nil {
-		return BootstrapLoadResult{}, err
+		return nil, err
 	}
 	cfg, err := s.loadFromDBLocked(db)
 	if err != nil {
-		return BootstrapLoadResult{}, err
+		return nil, err
 	}
 	if HasValidModels(cfg) && len(cfg.Agents) == 0 {
 		if err := s.ensureDefaultAgentLocked(db, cfg, defaultModelPresetFor(cfg.Models)); err != nil {
-			return BootstrapLoadResult{}, err
+			return nil, err
 		}
 		cfg, err = s.loadFromDBLocked(db)
 		if err != nil {
-			return BootstrapLoadResult{}, err
+			return nil, err
 		}
 	}
-	return BootstrapLoadResult{Config: s.commitCatalogLocked(cfg)}, nil
+	return s.commitCatalogLocked(cfg), nil
 }
 
 func (s *ConfigStore) ensureDefaultAgentLocked(db *gorm.DB, cfg *GatewayConfig, preferredPreset string) error {

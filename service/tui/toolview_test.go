@@ -412,7 +412,7 @@ func TestResultPartsPermissionDeniedFallback(t *testing.T) {
 		ToolMapper{Name: "silent_tool", In: []string{}, Out: []string{}},
 	)
 
-	deniedJSON := `{"status":"denied","tool":"write_file","reason":"gateway.json is human-managed"}`
+	deniedJSON := `{"status":"denied","tool":"write_file","reason":"gateway/ is managed by the HyperBot gateway"}`
 	rows, blocks, _ := r.resultParts("write_file", deniedJSON)
 	if len(blocks) != 0 || len(rows) != 2 {
 		t.Fatalf("write_file denied rows=%#v blocks=%#v, want 2 rows (status, reason)", rows, blocks)
@@ -420,8 +420,8 @@ func TestResultPartsPermissionDeniedFallback(t *testing.T) {
 	if rows[0].key != "status" || rows[0].val != "denied" {
 		t.Errorf("row0 = %#v, want status=denied", rows[0])
 	}
-	if rows[1].key != "reason" || rows[1].val != "gateway.json is human-managed" {
-		t.Errorf("row1 = %#v, want reason=gateway.json is human-managed", rows[1])
+	if rows[1].key != "reason" || rows[1].val != "gateway/ is managed by the HyperBot gateway" {
+		t.Errorf("row1 = %#v, want reason=gateway/ is managed by the HyperBot gateway", rows[1])
 	}
 
 	// Explicit empty Out slice keeps suppressing all fields.

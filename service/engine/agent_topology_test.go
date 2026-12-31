@@ -295,7 +295,7 @@ func TestAgentPromptsResolveAllPlaceholders(t *testing.T) {
 		t.Error("system prompt must still carry the engine runtime protocol")
 	}
 	// 宿主配置概念已整体上移到 Gateway，引擎提示词不得再出现
-	for _, hostConcept := range []string{"gateway.json", "hyperbot.log", "Config Directory"} {
+	for _, hostConcept := range []string{"gateway.json", "gateway.db", "hyperbot.log", "Config Directory"} {
 		if strings.Contains(sysPrompt, hostConcept) {
 			t.Errorf("engine system prompt must not mention host concept %q", hostConcept)
 		}

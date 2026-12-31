@@ -66,24 +66,24 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 	}
 	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
 	t.Cleanup(func() { _ = store.Close() })
-	res, err := store.LoadOrInit()
+	cfg, err := store.LoadOrInit()
 	if err != nil {
 		t.Fatalf("LoadOrInit after RunInit: %v", err)
 	}
-	if !gateway.HasValidModels(res.Config) {
+	if !gateway.HasValidModels(cfg) {
 		t.Fatalf("expected HasValidModels=true after RunInit")
 	}
-	m, ok := res.Config.Models["default"]
+	m, ok := cfg.Models["default"]
 	if !ok {
-		t.Fatalf("missing default model preset: %+v", res.Config.Models)
+		t.Fatalf("missing default model preset: %+v", cfg.Models)
 	}
 	if m.Model != "gpt-4o" || m.BaseURL != "https://api.example.com" || m.APIKey != "${OPENAI_API_KEY}" ||
 		m.APIType != "openai" || m.ContextWindow != 128000 || m.ReasoningEffort != "medium" || !m.Vision {
 		t.Fatalf("unexpected saved model: %+v", m)
 	}
-	mainAg, ok := res.Config.Agents[gateway.DefaultAgentID]
+	mainAg, ok := cfg.Agents[gateway.DefaultAgentID]
 	if !ok {
-		t.Fatalf("expected default main agent to be auto-created, got agents=%+v", res.Config.Agents)
+		t.Fatalf("expected default main agent to be auto-created, got agents=%+v", cfg.Agents)
 	}
 	if mainAg.Model != "default" || mainAg.Name != gateway.DefaultAgentName {
 		t.Fatalf("unexpected main agent: %+v", mainAg)
@@ -137,15 +137,15 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 	dbPath := layout.NewHome(home).GatewayDB()
 	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
 	t.Cleanup(func() { _ = store.Close() })
-	res, err := store.LoadOrInit()
+	cfg, err := store.LoadOrInit()
 	if err != nil {
 		t.Fatalf("LoadOrInit: %v", err)
 	}
-	m := res.Config.Models["claude"]
+	m := cfg.Models["claude"]
 	if m.APIType != "anthropic" || m.Model != initAnthropicDefaultModel || m.ContextWindow != 200000 {
 		t.Fatalf("unexpected anthropic preset: %+v", m)
 	}
-	if got := res.Config.Agents[gateway.DefaultAgentID].Model; got != "claude" {
+	if got := cfg.Agents[gateway.DefaultAgentID].Model; got != "claude" {
 		t.Fatalf("main agent model = %q, want claude", got)
 	}
 
@@ -210,12 +210,12 @@ func TestRunInitExistingConfigSkipAndAddSecondPreset(t *testing.T) {
 	dbPath := layout.NewHome(home).GatewayDB()
 	store := gateway.NewConfigStore(gateway.StoreOptions{DBPath: dbPath, HomeDir: home})
 	t.Cleanup(func() { _ = store.Close() })
-	res, err := store.LoadOrInit()
+	cfg, err := store.LoadOrInit()
 	if err != nil {
 		t.Fatalf("load gateway.db: %v", err)
 	}
-	if len(res.Config.Models) != 2 || res.Config.Models["default"].APIKey != "sk-first" || res.Config.Models["work"].APIKey != "sk-second" {
-		t.Fatalf("expected both default and work presets preserved, got %+v", res.Config.Models)
+	if len(cfg.Models) != 2 || cfg.Models["default"].APIKey != "sk-first" || cfg.Models["work"].APIKey != "sk-second" {
+		t.Fatalf("expected both default and work presets preserved, got %+v", cfg.Models)
 	}
 }
 

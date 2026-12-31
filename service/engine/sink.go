@@ -170,36 +170,12 @@ func (h *sinkHolder) emitMessage(scope EventScope, typ string, msg model.Message
 	h.emitRecord(scope, Record{Type: typ, Msg: &msg})
 }
 
-func (h *sinkHolder) emitDiscardDeltas(scope EventScope) {
-	s := h.load()
-	if s == nil {
-		return
-	}
-	s.OnDiscardDeltas(scope)
-}
-
 func (h *sinkHolder) emitTodo(scope EventScope, items []todo.Item) {
 	s := h.load()
 	if s == nil {
 		return
 	}
 	s.OnTodoSnapshot(scope, slices.Clone(items))
-}
-
-func (h *sinkHolder) emitNotice(scope EventScope, n Notice) {
-	s := h.load()
-	if s == nil {
-		return
-	}
-	if n.SetAt.IsZero() {
-		n.SetAt = time.Now()
-	}
-	if len(n.Params) == 0 {
-		n.Params = nil
-	} else {
-		n.Params = maps.Clone(n.Params)
-	}
-	s.OnNotice(scope, n)
 }
 
 func (h *sinkHolder) drainSteer(scope EventScope) []string {

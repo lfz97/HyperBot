@@ -49,11 +49,10 @@ type agentLogEntry struct {
 // Daemon 模式下拆分 daemon.log、adapter.log 与 agents/<id>.log；
 // TUI 模式下全部统一写入 tui.log，杜绝跨进程并发抢写同一日志文件。
 type Manager struct {
-	mode        Mode
-	logsDir     string
-	primaryPath string
-	level       zapcore.Level
-	rotate      RotateConfig
+	mode    Mode
+	logsDir string
+	level   zapcore.Level
+	rotate  RotateConfig
 
 	primaryWriter *RotatingWriter
 	primarySink   zapcore.WriteSyncer
@@ -110,7 +109,6 @@ func NewManager(opts Options) *Manager {
 	m := &Manager{
 		mode:        mode,
 		logsDir:     logsDir,
-		primaryPath: primaryPath,
 		level:       level,
 		rotate:      opts.Rotate,
 		primarySink: zapcore.AddSync(io.Discard),
@@ -186,30 +184,6 @@ func (m *Manager) LogsDir() string {
 		return ""
 	}
 	return m.logsDir
-}
-
-// PrimaryPath 返回主日志文件路径（daemon.log 或 tui.log）。
-func (m *Manager) PrimaryPath() string {
-	if m == nil {
-		return ""
-	}
-	return m.primaryPath
-}
-
-// AdapterPath 返回适配器日志文件路径（仅 Daemon 模式有效）。
-func (m *Manager) AdapterPath() string {
-	if m == nil || m.logsDir == "" || m.mode != ModeDaemon {
-		return ""
-	}
-	return layout.NewLogsDir(m.logsDir).Adapter()
-}
-
-// AgentPath 返回指定 Agent 的独立日志文件路径（仅 Daemon 模式有效）。
-func (m *Manager) AgentPath(agentID string) string {
-	if m == nil || m.logsDir == "" || m.mode != ModeDaemon {
-		return ""
-	}
-	return layout.NewLogsDir(m.logsDir).Agent(SanitizeAgentLogName(agentID))
 }
 
 // Daemon 返回 Daemon HTTP/SSE 控制面 logger。

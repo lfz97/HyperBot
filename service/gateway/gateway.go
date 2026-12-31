@@ -175,12 +175,6 @@ func New(opts Options) *Gateway {
 	return g
 }
 
-func (g *Gateway) publishEvent(ev api.GatewayEvent) {
-	if g.bus != nil {
-		g.bus.Publish(ev)
-	}
-}
-
 func (g *Gateway) enqueueEventLocked(ev api.GatewayEvent) func() {
 	if g.bus == nil {
 		return nil
@@ -325,7 +319,7 @@ func (g *Gateway) Init() error {
 	if g.store == nil || g.factory == nil {
 		return engine.ErrEngineNotReady
 	}
-	res, err := g.store.LoadOrInit()
+	cfg, err := g.store.LoadOrInit()
 	if err != nil {
 		logx.Gateway().Errorf("gateway bootstrap failed: %v", err)
 		return err
@@ -335,7 +329,7 @@ func (g *Gateway) Init() error {
 	for _, n := range g.initialNotices {
 		notices = append(notices, fromAPINotice(n))
 	}
-	return g.loadAgents(res.Config, notices)
+	return g.loadAgents(cfg, notices)
 }
 
 func sortedAgentIDs(items map[string]AgentConfig) []string {

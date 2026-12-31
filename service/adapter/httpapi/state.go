@@ -14,7 +14,7 @@ import (
 	"HyperBot/service/fsutil"
 )
 
-// DaemonInfo 描述运行中的 HyperBot serve 控制面发现元数据（落盘于 <HYPERBOT_HOME>/state/daemon.json）。
+// DaemonInfo 描述运行中的 HyperBot serve 控制面发现元数据（落盘于 <HYPERBOT_HOME>/run/daemon.json）。
 type DaemonInfo struct {
 	PID       int       `json:"pid"`
 	Addr      string    `json:"addr"`

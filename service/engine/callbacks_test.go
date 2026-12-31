@@ -275,10 +275,10 @@ func (m *toolGuardScriptedModel) GenerateContent(_ context.Context, _ *model.Req
 }
 
 func TestToolGuardBeforeToolUnit(t *testing.T) {
-	eng := New(WithToolGuard(stubToolGuard{blockedPath: "/cfg/gateway.json", reason: "use /model"}))
+	eng := New(WithToolGuard(stubToolGuard{blockedPath: "/cfg/gateway/gateway.db", reason: "use /model"}))
 	res, err := eng.runtime.toolGuardBeforeTool(context.Background(), &tool.BeforeToolArgs{
 		ToolName:  functions.WriteFileToolName,
-		Arguments: []byte(`{"Path":"/cfg/gateway.json","Content":"bad"}`),
+		Arguments: []byte(`{"Path":"/cfg/gateway/gateway.db","Content":"bad"}`),
 	})
 	if err != nil {
 		t.Fatalf("unexpected error (must not abort turn): %v", err)
@@ -306,7 +306,7 @@ func TestToolGuardWiredForMainAndWorker(t *testing.T) {
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	protected := filepath.Join(root, "gateway.json")
+	protected := filepath.Join(root, "gateway.db")
 	if err := os.WriteFile(protected, []byte(`{"orig":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -477,8 +477,10 @@ func (m *truncatedStreamModel) GenerateContent(_ context.Context, _ *model.Reque
 
 type testManagedRunner struct{ runner.Runner }
 
-func (m testManagedRunner) Cancel(string) bool                         { return false }
-func (m testManagedRunner) RunStatus(string) (runner.RunStatus, bool) { return runner.RunStatus{}, false }
+func (m testManagedRunner) Cancel(string) bool { return false }
+func (m testManagedRunner) RunStatus(string) (runner.RunStatus, bool) {
+	return runner.RunStatus{}, false
+}
 
 func TestRunTurnFailsLoudOnRepeatedTruncatedEmptyStream(t *testing.T) {
 	mdl := &truncatedStreamModel{}

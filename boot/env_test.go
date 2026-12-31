@@ -182,7 +182,7 @@ func TestRedirectFrameworkLogFallsBackToDiscard(t *testing.T) {
 	}
 
 	env := &ProcessEnv{HomeDir: parent, LogsDir: filepath.Join(parent, layout.LogsFolder)}
-	env.redirectFrameworkLog(logx.ModeDaemon)
+	env.redirectFrameworkLogWithLevel(logx.ModeDaemon, "")
 	defer env.Close()
 
 	if env.LogManager == nil || env.LogManager.OpenErr() == nil {

@@ -273,14 +273,6 @@ func (m *Manager) Attach() func() {
 	}
 }
 
-// ChannelsForAgent 返回绑定到指定 Agent 的运行时渠道 ID 列表副本。
-func (m *Manager) ChannelsForAgent(agentID string) []string {
-	if m == nil {
-		return nil
-	}
-	return m.router.channelsForAgent(agentID)
-}
-
 // InboxDir 返回入站附件与磁盘引用索引目录路径。
 func (m *Manager) InboxDir() string {
 	if m == nil {
@@ -289,22 +281,9 @@ func (m *Manager) InboxDir() string {
 	return m.inboxDir
 }
 
-// SetNow 覆盖内部时钟函数（用于单测固定时间戳）；传 nil 时恢复 time.Now。
-func (m *Manager) SetNow(fn func() time.Time) {
-	if fn == nil {
-		fn = time.Now
-	}
-	m.mu.Lock()
-	m.now = fn
-	m.mu.Unlock()
-}
-
 func (m *Manager) nowTime() time.Time {
-	m.mu.Lock()
-	fn := m.now
-	m.mu.Unlock()
-	if fn != nil {
-		return fn()
+	if m != nil && m.now != nil {
+		return m.now()
 	}
 	return time.Now()
 }

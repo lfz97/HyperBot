@@ -8,9 +8,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// EventHandler 消费来自 Gateway 的统一异步事件（Record、TurnFinish、Notice 等）。
-type EventHandler func(ctx context.Context, ev api.GatewayEvent)
-
 // OutboundHandler 处理 Agent 经 send_message 发起的渠道无关出站消息与投递能力判定。
 type OutboundHandler = api.OutboundHandler
 

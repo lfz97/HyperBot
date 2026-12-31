@@ -329,15 +329,6 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 	}, nil
 }
 
-// EmptyGatewayConfig 返回不含占位模型预设的空白宿主配置，供首次无配置文件启动与保存首模型使用。
-func EmptyGatewayConfig() *GatewayConfig {
-	return &GatewayConfig{
-		Observability: DefaultGatewayConfig().Observability,
-		Models:        map[string]config.Model{},
-		MCPs:          map[string]config.MCPServer{},
-	}
-}
-
 // IsCoreModelConfigured 检查模型核心连接参数是否已就绪（模型名、BaseURL、非占位符 APIKey、APIType）。
 func IsCoreModelConfigured(m config.Model) bool {
 	key := strings.TrimSpace(m.APIKey)
@@ -372,39 +363,4 @@ func firstValidModelPreset(models map[string]config.Model) string {
 		}
 	}
 	return ""
-}
-
-// HasValidCoreModelConfig 检查网关配置是否已具备可启动的核心模型配置。
-func HasValidCoreModelConfig(cfg *GatewayConfig) bool {
-	m, ok := resolveModelForCoreCheck(cfg)
-	return ok && IsCoreModelConfigured(m)
-}
-
-func resolveModelForCoreCheck(cfg *GatewayConfig) (config.Model, bool) {
-	if cfg == nil {
-		return config.Model{}, false
-	}
-	if len(cfg.Agents) > 0 {
-		ag := cfg.Agents[sortedAgentIDs(cfg.Agents)[0]]
-		if m, ok := cfg.Models[ag.Model]; ok {
-			return m, true
-		}
-	}
-	if len(cfg.Models) == 0 {
-		return config.Model{}, false
-	}
-	if m, ok := cfg.Models[DefaultModelPreset]; ok {
-		return m, true
-	}
-	return cfg.Models[defaultModelPresetFor(cfg.Models)], true
-}
-
-// appendUniquePath 追加不重复的路径，保持优先级顺序。
-func appendUniquePath(list []string, p string) []string {
-	for _, existing := range list {
-		if existing == p {
-			return list
-		}
-	}
-	return append(list, p)
 }

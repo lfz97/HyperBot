@@ -140,9 +140,9 @@ func TestConfigStoreSQLiteCRUDZeroValuesFKAndDeletes(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	// 1. Empty DB starts cleanly with no valid models and no agents.
-	res, err := store.LoadOrInit()
-	if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Models) != 0 || len(res.Config.Agents) != 0 {
-		t.Fatalf("LoadOrInit(empty) = (%+v, %v)", res, err)
+	cfg, err := store.LoadOrInit()
+	if err != nil || cfg == nil || HasValidModels(cfg) || len(cfg.Models) != 0 || len(cfg.Agents) != 0 {
+		t.Fatalf("LoadOrInit(empty) = (%+v, %v)", cfg, err)
 	}
 	// Failed save does not leave dirty state.
 	if _, err := store.saveModelPreset(DefaultModelPreset, map[string]string{"model": ""}, presetSaveUpsert); err == nil {
@@ -337,11 +337,11 @@ func TestConfigStoreSQLiteCRUDZeroValuesFKAndDeletes(t *testing.T) {
 
 func TestCoreModelConfigValidation(t *testing.T) {
 	cfg := DefaultGatewayConfig()
-	if HasValidCoreModelConfig(cfg) {
-		t.Fatal("placeholder apikey must not satisfy HasValidCoreModelConfig")
+	if HasValidModels(cfg) {
+		t.Fatal("placeholder apikey must not satisfy HasValidModels")
 	}
-	if HasValidCoreModelConfig(&GatewayConfig{}) {
-		t.Fatal("empty config must not satisfy HasValidCoreModelConfig")
+	if HasValidModels(&GatewayConfig{}) {
+		t.Fatal("empty config must not satisfy HasValidModels")
 	}
 	partial := &GatewayConfig{
 		Models: map[string]config.Model{
@@ -353,14 +353,14 @@ func TestCoreModelConfigValidation(t *testing.T) {
 		},
 	}
 	partial.Normalize()
-	if HasValidCoreModelConfig(partial) {
-		t.Fatal("missing apikey must fail HasValidCoreModelConfig")
+	if HasValidModels(partial) {
+		t.Fatal("missing apikey must fail HasValidModels")
 	}
 	m := partial.Models[DefaultModelPreset]
 	m.APIKey = "sk-real"
 	partial.Models[DefaultModelPreset] = m
-	if !HasValidCoreModelConfig(partial) {
-		t.Fatal("complete model preset with empty agents must pass HasValidCoreModelConfig")
+	if !HasValidModels(partial) {
+		t.Fatal("complete model preset with empty agents must pass HasValidModels")
 	}
 	if err := partial.Validate(); err != nil {
 		t.Fatalf("empty agents with valid model must pass Validate(): %v", err)
@@ -457,9 +457,9 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		res, err := store.LoadOrInit()
-		if err != nil || res.Config == nil || HasValidModels(res.Config) || len(res.Config.Agents) != 0 {
-			t.Fatalf("LoadOrInit(partial) = (%+v, %v)", res, err)
+		cfg, err := store.LoadOrInit()
+		if err != nil || cfg == nil || HasValidModels(cfg) || len(cfg.Agents) != 0 {
+			t.Fatalf("LoadOrInit(partial) = (%+v, %v)", cfg, err)
 		}
 		fields, ok := store.ModelPresetFields(DefaultModelPreset)
 		if !ok || fields["model"] != "my-partial-model" || fields["baseurl"] != "https://partial.example/v1" || fields["apikey"] != "" {
@@ -474,13 +474,13 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if _, err := store.SaveModel(DefaultModelPreset, m); err != nil {
 			t.Fatal(err)
 		}
-		res, err := store.LoadOrInit()
-		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
-			t.Fatalf("LoadOrInit(empty-agents) = (%+v, %v)", res, err)
+		cfg, err := store.LoadOrInit()
+		if err != nil || cfg == nil || !HasValidModels(cfg) {
+			t.Fatalf("LoadOrInit(empty-agents) = (%+v, %v)", cfg, err)
 		}
-		mainAg, ok := res.Config.Agents[DefaultAgentID]
+		mainAg, ok := cfg.Agents[DefaultAgentID]
 		if !ok || mainAg.Name != DefaultAgentName || mainAg.Model != DefaultModelPreset {
-			t.Fatalf("expected auto-created main agent, got %+v", res.Config.Agents)
+			t.Fatalf("expected auto-created main agent, got %+v", cfg.Agents)
 		}
 		if info, err := os.Stat(layout.NewHome(homeDir).Agent(DefaultAgentID).Dir()); err != nil || !info.IsDir() {
 			t.Fatalf("agents/main dir must be created, err=%v", err)
@@ -497,12 +497,12 @@ func TestConfigStoreLoadOrInitScenarios(t *testing.T) {
 		if _, err := store.CreateAgent("ops", AgentConfig{Name: "Ops", Model: DefaultModelPreset}, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
-		res, err := store.LoadOrInit()
-		if err != nil || res.Config == nil || !HasValidModels(res.Config) {
-			t.Fatalf("LoadOrInit(existing) = (%+v, %v)", res, err)
+		cfg, err := store.LoadOrInit()
+		if err != nil || cfg == nil || !HasValidModels(cfg) {
+			t.Fatalf("LoadOrInit(existing) = (%+v, %v)", cfg, err)
 		}
-		if _, ok := res.Config.Agents["ops"]; !ok || len(res.Config.Agents) != 1 {
-			t.Fatalf("expected only ops agent (no auto main), got %+v", res.Config.Agents)
+		if _, ok := cfg.Agents["ops"]; !ok || len(cfg.Agents) != 1 {
+			t.Fatalf("expected only ops agent (no auto main), got %+v", cfg.Agents)
 		}
 	})
 

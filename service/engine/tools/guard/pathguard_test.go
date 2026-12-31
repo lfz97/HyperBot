@@ -52,12 +52,12 @@ func TestNewPathGuardIgnoresEmptyAndZeroDenyRules(t *testing.T) {
 	}
 
 	var nilGuard *PathGuard
-	if reason, blocked := nilGuard.Check("/ws", "/cfg/gateway.json", OpWrite); blocked || reason != "" {
+	if reason, blocked := nilGuard.Check("/ws", "/cfg/gateway.db", OpWrite); blocked || reason != "" {
 		t.Fatalf("nil guard Check = (%q, %v), want (\"\", false)", reason, blocked)
 	}
 	if reason, blocked := nilGuard.CheckTool("/ws", &tool.BeforeToolArgs{
 		ToolName:  functions.WriteFileToolName,
-		Arguments: []byte(`{"Path":"/cfg/gateway.json"}`),
+		Arguments: []byte(`{"Path":"/cfg/gateway.db"}`),
 	}); blocked || reason != "" {
 		t.Fatalf("nil guard CheckTool = (%q, %v), want (\"\", false)", reason, blocked)
 	}
@@ -70,8 +70,8 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 	stateDir := filepath.Join(cfgDir, "state")
 	state2Dir := filepath.Join(cfgDir, "state2")
 	secretFile := filepath.Join(cfgDir, "secret.json")
-	gatewayFile := filepath.Join(cfgDir, "gateway.json")
-	gatewayBak := filepath.Join(cfgDir, "gateway.json.bak")
+	gatewayFile := filepath.Join(cfgDir, "gateway.db")
+	gatewayBak := filepath.Join(cfgDir, "gateway.db.bak")
 	skillsDir := filepath.Join(cfgDir, "skills")
 
 	for _, dir := range []string{ws, stateDir, state2Dir, skillsDir} {
@@ -83,7 +83,7 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 		gatewayFile,
 		gatewayBak,
 		secretFile,
-		filepath.Join(stateDir, "schedules.json"),
+		filepath.Join(stateDir, "scheduler.db"),
 		filepath.Join(state2Dir, "file.json"),
 		filepath.Join(ws, "app.go"),
 	} {
@@ -93,7 +93,7 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 	}
 
 	// Symlink to protected file and symlinked parent directory (macOS /var -> /private/var pattern).
-	linkToGateway := filepath.Join(ws, "link_gateway.json")
+	linkToGateway := filepath.Join(ws, "link_gateway.db")
 	if err := os.Symlink(gatewayFile, linkToGateway); err != nil {
 		t.Fatalf("symlink file: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 			name:        "write exact file via relative traversal",
 			workDir:     ws,
 			toolName:    functions.EditFileToolName,
-			args:        `{"Path":"../cfg/gateway.json"}`,
+			args:        `{"Path":"../cfg/gateway.db"}`,
 			wantBlocked: true,
 			wantSubstr:  "Do not attempt to bypass",
 		},
@@ -144,7 +144,7 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 			name:        "write nested existing file under protected dir",
 			workDir:     ws,
 			toolName:    functions.WriteFileToolName,
-			args:        `{"Path":` + quote(filepath.Join(stateDir, "schedules.json")) + `}`,
+			args:        `{"Path":` + quote(filepath.Join(stateDir, "scheduler.db")) + `}`,
 			wantBlocked: true,
 			wantSubstr:  "use schedule_*",
 		},
@@ -189,7 +189,7 @@ func TestPathGuardCheckAndCheckTool(t *testing.T) {
 			name:        "symlinked parent dir blocked for existing file",
 			workDir:     ws,
 			toolName:    functions.WriteFileToolName,
-			args:        `{"Path":` + quote(filepath.Join(cfgAlias, "gateway.json")) + `}`,
+			args:        `{"Path":` + quote(filepath.Join(cfgAlias, "gateway.db")) + `}`,
 			wantBlocked: true,
 			wantSubstr:  "use /model",
 		},
@@ -381,7 +381,7 @@ func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
 	agentsDir := filepath.Join(homeDir, "agents")
 	mainDir := filepath.Join(agentsDir, "main")
 	opsDir := filepath.Join(agentsDir, "ops")
-	mainCfg := filepath.Join(mainDir, "agent.json")
+	mainCfg := filepath.Join(mainDir, "session.db")
 	mainSoul := filepath.Join(mainDir, "SOUL.md")
 	opsSoul := filepath.Join(opsDir, "SOUL.md")
 	for _, dir := range []string{mainDir, opsDir} {
@@ -396,7 +396,7 @@ func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
 	}
 
 	parentRule := PathRule{Path: agentsDir, Except: []string{mainDir}, Deny: OpMutate, Reason: "agents isolated"}
-	childRule := PathRule{Path: mainCfg, Deny: OpMutate, Reason: "agent.json protected"}
+	childRule := PathRule{Path: mainCfg, Deny: OpMutate, Reason: "session.db protected"}
 
 	// Both rule orders must behave identically.
 	for _, tc := range []struct {
@@ -416,7 +416,7 @@ func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
 			}
 			// Child deny rule inside Except still blocks write/delete, allows read.
 			for _, op := range []PathOp{OpWrite, OpDelete} {
-				if reason, blocked := g.Check(root, mainCfg, op); !blocked || !strings.Contains(reason, "agent.json protected") {
+				if reason, blocked := g.Check(root, mainCfg, op); !blocked || !strings.Contains(reason, "session.db protected") {
 					t.Errorf("op %d on %s = (%q, %v), want child deny", op, mainCfg, reason, blocked)
 				}
 			}
@@ -424,7 +424,7 @@ func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
 				t.Errorf("read on %s blocked unexpectedly: %s", mainCfg, reason)
 			}
 			// Sibling agent dir remains protected by parent rule for write/delete, readable.
-			for _, target := range []string{opsSoul, filepath.Join(agentsDir, "new-agent", "agent.json")} {
+			for _, target := range []string{opsSoul, filepath.Join(agentsDir, "new-agent", "session.db")} {
 				for _, op := range []PathOp{OpWrite, OpDelete} {
 					if reason, blocked := g.Check(root, target, op); !blocked || !strings.Contains(reason, "agents isolated") {
 						t.Errorf("op %d on %s = (%q, %v), want parent deny", op, target, reason, blocked)
@@ -441,7 +441,7 @@ func TestPathGuardExceptAndSymlinkEscape(t *testing.T) {
 			if reason, blocked := g.Check(root, agentsDir, OpRead); blocked {
 				t.Errorf("read on %s blocked unexpectedly: %s", agentsDir, reason)
 			}
-			// Deleting homeDir, agents/, or mainDir (contains agent.json) must be blocked (whichever rule fires first).
+			// Deleting homeDir, agents/, or mainDir (contains session.db) must be blocked (whichever rule fires first).
 			for _, ancestor := range []string{homeDir, agentsDir, mainDir} {
 				if _, blocked := g.Check(root, ancestor, OpDelete); !blocked {
 					t.Errorf("delete ancestor %s must be blocked", ancestor)

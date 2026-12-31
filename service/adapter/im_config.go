@@ -78,11 +78,6 @@ func (c *IMChannelConfig) SetOption(key, val string) {
 	c.Options[key] = val
 }
 
-// IsEmpty 判断 IM 配置段是否为空（无渠道且无路由规则）。
-func (c *IMConfig) IsEmpty() bool {
-	return c == nil || (len(c.Channels) == 0 && len(c.Routes) == 0)
-}
-
 // ValidateIMChannelName 校验 IM 渠道别名的格式合法性。
 func ValidateIMChannelName(name string) error {
 	name = strings.TrimSpace(name)

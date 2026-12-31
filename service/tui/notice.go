@@ -142,8 +142,6 @@ func noticeText(code string, params map[string]string) string {
 		return "langfuse tracing enabled"
 	case api.NoticeCodeConfigReloadFailed:
 		return "config reload failed, using previous config: " + p("err")
-	case api.NoticeCodeAgentIgnored:
-		return "ignored invalid agent config: " + p("err")
 	case api.NoticeCodeAgentStartFailed:
 		return "failed to start agent " + p(api.NoticeParamAgentID) + ": " + p("err")
 	case api.NoticeCodeSessionDBDirFailed:

@@ -35,7 +35,7 @@ func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	// 严格按 Agent 隔离，仅加载当前 Agent 私有技能目录
 	var skillDirs []string
 	if dir := ag.SkillsDir(); dir != "" {
-		skillDirs = appendUniquePath(skillDirs, dir)
+		skillDirs = []string{dir}
 	}
 
 	return agentPaths{home: home, agent: ag, workDir: workDir, skillDirs: skillDirs}

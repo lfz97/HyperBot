@@ -62,7 +62,7 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		HomeDir: homeDir,
 	})
 	defer func() { _ = store.Close() }()
-	res, err := store.LoadOrInit()
+	cfg, err := store.LoadOrInit()
 	if err != nil {
 		return fmt.Errorf("existing gateway store (%s) or observability config is invalid (fix or remove it before running init): %w", gatewayDBPath, err)
 	}
@@ -96,7 +96,6 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 	fmt.Fprintf(out, "HyperBot setup (%s)\n\n", homeDir)
 
-	cfg := res.Config
 	alreadyConfigured := gateway.HasValidModels(cfg)
 	configureModel := true
 	if alreadyConfigured {

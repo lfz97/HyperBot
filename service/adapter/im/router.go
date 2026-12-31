@@ -16,11 +16,9 @@ type routeSelector struct {
 // routeResolver 负责不可变的静态入站路由判定（精确 peer > chat_type > channel 默认）。
 // 支持 1 Agent 绑定多渠道，以及 1 渠道按会话类型/peer 分流至多 Agent。
 type routeResolver struct {
-	rules       []RouteRule
-	exact       map[routeSelector]string
-	byChatType  map[routeSelector]string
-	byChannel   map[string]string
-	boundAgents map[string][]string
+	exact      map[routeSelector]string
+	byChatType map[routeSelector]string
+	byChannel  map[string]string
 }
 
 func newRouteResolver(
@@ -36,7 +34,6 @@ func newRouteResolver(
 	}
 
 	seen := make(map[routeSelector]string)
-	agentSets := make(map[string]map[string]struct{})
 	channelHasRule := make(map[string]bool, len(channels))
 
 	addRule := func(rule RouteRule, src string) error {
@@ -81,7 +78,6 @@ func newRouteResolver(
 			return nil
 		}
 		seen[sel] = rule.AgentID
-		r.rules = append(r.rules, rule)
 		switch {
 		case rule.PeerID != "":
 			r.exact[sel] = rule.AgentID
@@ -91,10 +87,6 @@ func newRouteResolver(
 			r.byChannel[rule.ChannelID] = rule.AgentID
 		}
 		channelHasRule[rule.ChannelID] = true
-		if agentSets[rule.AgentID] == nil {
-			agentSets[rule.AgentID] = make(map[string]struct{})
-		}
-		agentSets[rule.AgentID][rule.ChannelID] = struct{}{}
 		return nil
 	}
 
@@ -121,10 +113,6 @@ func newRouteResolver(
 		}
 	}
 
-	r.boundAgents = make(map[string][]string, len(agentSets))
-	for agentID, set := range agentSets {
-		r.boundAgents[agentID] = slices.Sorted(maps.Keys(set))
-	}
 	return r, nil
 }
 
@@ -153,11 +141,4 @@ func (r *routeResolver) Resolve(conv ConversationKey) (string, bool) {
 func (r *routeResolver) Allows(agentID string, conv ConversationKey) bool {
 	resolved, ok := r.Resolve(conv)
 	return ok && resolved == strings.TrimSpace(agentID)
-}
-
-func (r *routeResolver) channelsForAgent(agentID string) []string {
-	if r == nil {
-		return nil
-	}
-	return slices.Clone(r.boundAgents[strings.TrimSpace(agentID)])
 }

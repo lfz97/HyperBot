@@ -125,15 +125,6 @@ func preview(data []byte) []byte {
 	return modeltext.TrimPartialRune(data[:previewBytes])
 }
 
-// gcSpillDirInOutputDir 删除指定输出目录下修改时间早于 maxAge 的落盘文件，仅清理 `.output` / `.output.tmp` 文件以防误删。
-func gcSpillDirInOutputDir(outputDir string, maxAge time.Duration) (int, error) {
-	dir, err := spillDirInOutputDir(outputDir)
-	if err != nil {
-		return 0, err
-	}
-	return gcSpillDir(dir, maxAge)
-}
-
 func gcSpillDir(dir string, maxAge time.Duration) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

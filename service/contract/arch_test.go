@@ -145,10 +145,24 @@ func TestLayerImportBoundaries(t *testing.T) {
 		}
 	})
 
-	// 适配器抽象与配置根包不依赖任何具体协议子包。
+	checkPackageImports(t, filepath.Join("..", "sqlitex"), func(file, imp string) {
+		if imp == "HyperBot" || strings.HasPrefix(imp, "HyperBot/") || strings.HasPrefix(imp, "trpc.group/") {
+			t.Errorf("%s: service/sqlitex must not import internal HyperBot or trpc.group packages, found %q", file, imp)
+		}
+	})
+
+	// 适配器抽象与公共工具根包不依赖任何具体协议子包，也不承载存储/DAO/日志实现。
 	checkDirectPackageImports(t, filepath.Join("..", "adapter"), func(file, imp string) {
-		if strings.HasPrefix(imp, "HyperBot/service/adapter/") {
-			t.Errorf("%s: service/adapter root must not import subpackage %q", file, imp)
+		for _, forbidden := range []string{
+			"HyperBot/service/adapter/",
+			"HyperBot/service/sqlitex",
+			"HyperBot/service/fsutil",
+			"HyperBot/service/logx",
+			"gorm.io/",
+		} {
+			if strings.HasPrefix(imp, forbidden) {
+				t.Errorf("%s: service/adapter root must not import %q", file, imp)
+			}
 		}
 	})
 

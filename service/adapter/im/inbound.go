@@ -10,7 +10,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
 )
@@ -78,7 +77,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	if !m.isSenderAllowed(bc, msg.SenderID) {
 		label := bc.senderIDLabel
 		if label == "" {
-			label = adapter.IMSenderIDLabel(msg.Platform)
+			label = SenderIDLabel(msg.Platform)
 		}
 		logx.Adapter().Warnf("im inbound rejected: channel=%s sender=%s not in allow_users", conv.ChannelID, msg.SenderID)
 		m.sendText(ctx, bc, rejectRoute, fmt.Sprintf(

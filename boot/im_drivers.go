@@ -14,10 +14,10 @@ import (
 	"HyperBot/service/api"
 )
 
-type imChannelFactory func(chCfg adapter.IMChannelConfig, logf func(string, ...any)) (im.Channel, error)
+type imChannelFactory func(chCfg im.ChannelConfig, logf func(string, ...any)) (im.Channel, error)
 
 var imChannelFactories = map[string]imChannelFactory{
-	api.IMPlatformQQ: func(chCfg adapter.IMChannelConfig, logf func(string, ...any)) (im.Channel, error) {
+	api.IMPlatformQQ: func(chCfg im.ChannelConfig, logf func(string, ...any)) (im.Channel, error) {
 		secret := adapter.ResolveSecret(chCfg.Option(api.IMFieldAppSecret))
 		if secret == "" {
 			return nil, fmt.Errorf("app_secret resolved to empty value")
@@ -33,7 +33,7 @@ var imChannelFactories = map[string]imChannelFactory{
 			Logger:    logf,
 		})
 	},
-	api.IMPlatformTelegram: func(chCfg adapter.IMChannelConfig, logf func(string, ...any)) (im.Channel, error) {
+	api.IMPlatformTelegram: func(chCfg im.ChannelConfig, logf func(string, ...any)) (im.Channel, error) {
 		token := adapter.ResolveSecret(chCfg.Option(api.IMFieldBotToken))
 		if token == "" {
 			return nil, fmt.Errorf("bot_token resolved to empty value")
@@ -49,7 +49,7 @@ var imChannelFactories = map[string]imChannelFactory{
 			Logger:   logf,
 		})
 	},
-	api.IMPlatformDingTalk: func(chCfg adapter.IMChannelConfig, logf func(string, ...any)) (im.Channel, error) {
+	api.IMPlatformDingTalk: func(chCfg im.ChannelConfig, logf func(string, ...any)) (im.Channel, error) {
 		secret := adapter.ResolveSecret(chCfg.Option(api.IMFieldClientSecret))
 		if secret == "" {
 			return nil, fmt.Errorf("client_secret resolved to empty value")
@@ -70,7 +70,7 @@ var imChannelFactories = map[string]imChannelFactory{
 
 // buildIMRuntime 将 adapters/im/im.db 中的渠道与统一路由表编译为运行时渠道实例及路由规则。
 // 每个被路由引用且启用的渠道仅实例化一次，支持单 Agent 多渠道与单渠道多 Agent 分流。
-func buildIMRuntime(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Binding, []im.RouteRule, error) {
+func buildIMRuntime(cfg *im.Config, logf func(string, ...any)) ([]im.Binding, []im.RouteRule, error) {
 	if cfg == nil {
 		return nil, nil, nil
 	}
@@ -103,7 +103,7 @@ func buildIMRuntime(cfg *adapter.IMConfig, logf func(string, ...any)) ([]im.Bind
 		bindings = append(bindings, im.Binding{
 			Channel:       ch,
 			AllowUsers:    chCfg.AllowUsers,
-			SenderIDLabel: adapter.IMSenderIDLabel(chCfg.Type),
+			SenderIDLabel: im.SenderIDLabel(chCfg.Type),
 		})
 	}
 

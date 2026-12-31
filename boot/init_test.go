@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
+	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/gateway"
 	"HyperBot/service/layout"
@@ -92,12 +93,12 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndHTTPConfig(t *testing.T) {
 
 	// 验证 adapters/http/config.json 已落盘且令牌未在 stdout 明文泄漏
 	httpPath := layout.NewHome(home).HTTPConfig()
-	httpStore := adapter.NewHTTPConfigStore(httpPath)
+	httpStore := httpapi.NewConfigStore(httpPath)
 	httpCfg, err := httpStore.Ensure()
 	if err != nil {
 		t.Fatalf("load http config: %v", err)
 	}
-	if httpCfg.Addr != adapter.DefaultHTTPAddr || httpCfg.Token == "" {
+	if httpCfg.Addr != httpapi.DefaultAddr || httpCfg.Token == "" {
 		t.Fatalf("unexpected http config: %+v", httpCfg)
 	}
 	if strings.Contains(out.String(), httpCfg.Token) {
@@ -150,17 +151,17 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 		t.Fatalf("main agent model = %q, want claude", got)
 	}
 
-	httpCfg, err := adapter.LoadHTTPConfigRaw(layout.NewHome(home).HTTPConfig())
+	httpCfg, err := httpapi.LoadConfigRaw(layout.NewHome(home).HTTPConfig())
 	if err != nil {
-		t.Fatalf("LoadHTTPConfigRaw: %v", err)
+		t.Fatalf("LoadConfigRaw: %v", err)
 	}
-	if httpCfg.Addr != adapter.DefaultHTTPAddr || len(httpCfg.Token) != 64 {
+	if httpCfg.Addr != httpapi.DefaultAddr || len(httpCfg.Token) != 64 {
 		t.Fatalf("unexpected http config: %+v", httpCfg)
 	}
 
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
+	imStore, err := im.OpenStore(im.StoreOptions{DBPath: layout.NewHome(home).IMDB()})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = imStore.Close() }()
 	snap := imStore.Snapshot()
@@ -168,7 +169,7 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 	if !ok || ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "1024001" || ch.Option(api.IMFieldAppSecret) != "${QQBOT_APP_SECRET}" || !ch.Enabled {
 		t.Fatalf("unexpected saved QQ channel: %+v", ch)
 	}
-	if len(snap.Routes) != 1 || snap.Routes[0] != (adapter.IMRouteConfig{Channel: "my-qq", AgentID: gateway.DefaultAgentID}) {
+	if len(snap.Routes) != 1 || snap.Routes[0] != (im.RouteConfig{Channel: "my-qq", AgentID: gateway.DefaultAgentID}) {
 		t.Fatalf("expected default route my-qq -> main, got %+v", snap.Routes)
 	}
 }
@@ -332,9 +333,9 @@ func TestRunInitWithDingTalkChannelWritesIMDB(t *testing.T) {
 		t.Fatalf("RunInit with DingTalk failed: %v\noutput:\n%s", err, out.String())
 	}
 
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
+	imStore, err := im.OpenStore(im.StoreOptions{DBPath: layout.NewHome(home).IMDB()})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = imStore.Close() }()
 	snap := imStore.Snapshot()
@@ -345,7 +346,7 @@ func TestRunInitWithDingTalkChannelWritesIMDB(t *testing.T) {
 		ch.Option(api.IMFieldRobotCode) != "robot-99" {
 		t.Fatalf("unexpected saved DingTalk channel: %+v", ch)
 	}
-	if len(snap.Routes) != 1 || snap.Routes[0] != (adapter.IMRouteConfig{Channel: "my-dt", AgentID: gateway.DefaultAgentID}) {
+	if len(snap.Routes) != 1 || snap.Routes[0] != (im.RouteConfig{Channel: "my-dt", AgentID: gateway.DefaultAgentID}) {
 		t.Fatalf("expected IM route my-dt -> main, got %+v", snap.Routes)
 	}
 }
@@ -354,9 +355,9 @@ func TestRunInitRefusesCorruptIMJSON(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-corrupt-im-json")
 	t.Setenv(EnvHomeDir, home)
 	imDBPath := layout.NewHome(home).IMDB()
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: imDBPath})
+	imStore, err := im.OpenStore(im.StoreOptions{DBPath: imDBPath})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	if err := imStore.SaveIMChannel("", "qq-bad", map[string]string{
 		api.IMFieldType:      api.IMPlatformQQ,
@@ -396,9 +397,9 @@ func TestRunInitIMAllowUsersDefaultIsFailClosed(t *testing.T) {
 	if err := RunInit(strings.NewReader(input), &bytes.Buffer{}); err != nil {
 		t.Fatalf("RunInit fail-closed allow_users: %v", err)
 	}
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(home).IMDB()})
+	imStore, err := im.OpenStore(im.StoreOptions{DBPath: layout.NewHome(home).IMDB()})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = imStore.Close() }()
 	snap, err := imStore.SnapshotE()
@@ -423,9 +424,9 @@ func TestRunInitIMAllowUsersDefaultIsFailClosed(t *testing.T) {
 	if err := RunInit(strings.NewReader(inputAll), &bytes.Buffer{}); err != nil {
 		t.Fatalf("RunInit explicit wildcard allow_users: %v", err)
 	}
-	imStore2, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: layout.NewHome(homeAll).IMDB()})
+	imStore2, err := im.OpenStore(im.StoreOptions{DBPath: layout.NewHome(homeAll).IMDB()})
 	if err != nil {
-		t.Fatalf("OpenIMStore2: %v", err)
+		t.Fatalf("OpenStore2: %v", err)
 	}
 	defer func() { _ = imStore2.Close() }()
 	snap2, err := imStore2.SnapshotE()

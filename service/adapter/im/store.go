@@ -1,4 +1,4 @@
-package adapter
+package im
 
 import (
 	"errors"
@@ -20,8 +20,8 @@ import (
 
 var errIMChannelNotFound = errors.New("im channel not found")
 
-// IMSessionRecord 描述 IM 会话窗口与当前活跃 SessionKey 的轻量连接跟踪记录（不含被动回复消息 ID）。
-type IMSessionRecord struct {
+// SessionRecord 描述 IM 会话窗口与当前活跃 SessionKey 的轻量连接跟踪记录（不含被动回复消息 ID）。
+type SessionRecord struct {
 	ChannelID string
 	ChatType  string
 	PeerID    string
@@ -31,14 +31,14 @@ type IMSessionRecord struct {
 	UpdatedAt time.Time
 }
 
-// IMSessionStore 定义 IM 运行时连接跟踪表（sessions）的持久化读写契约。
-type IMSessionStore interface {
-	ListIMSessions() ([]IMSessionRecord, error)
-	UpsertIMSession(rec IMSessionRecord) error
+// SessionStore 定义 IM 运行时连接跟踪表（sessions）的持久化读写契约。
+type SessionStore interface {
+	ListSessions() ([]SessionRecord, error)
+	UpsertSession(rec SessionRecord) error
 }
 
-// IMStoreOptions 描述打开 adapters/im/im.db 所需的路径与运行期回调。
-type IMStoreOptions struct {
+// StoreOptions 描述打开 adapters/im/im.db 所需的路径与运行期回调。
+type StoreOptions struct {
 	DBPath string
 	// HasAgent 校验目标 Agent 是否存在（可选；未设置时仅校验 agentID 语法格式）。
 	HasAgent func(agentID string) bool
@@ -46,9 +46,9 @@ type IMStoreOptions struct {
 	OnNotice func(api.Notice)
 }
 
-// IMStore 封装 adapters/im/im.db（channels、routes、sessions 三张表），
-// 同时实现 api.IMConfigClient 与 IMSessionStore。
-type IMStore struct {
+// Store 封装 adapters/im/im.db（channels、routes、sessions 三张表），
+// 同时实现 api.IMConfigClient 与 SessionStore。
+type Store struct {
 	dbPath   string
 	hasAgent func(string) bool
 	onNotice func(api.Notice)
@@ -59,18 +59,18 @@ type IMStore struct {
 }
 
 var (
-	_ api.IMConfigClient = (*IMStore)(nil)
-	_ IMSessionStore     = (*IMStore)(nil)
+	_ api.IMConfigClient = (*Store)(nil)
+	_ SessionStore       = (*Store)(nil)
 )
 
-// OpenIMStore 打开或创建 adapters/im/im.db 并自动迁移 channels、routes 与 sessions 表。
-func OpenIMStore(opts IMStoreOptions) (*IMStore, error) {
+// OpenStore 打开或创建 adapters/im/im.db 并自动迁移 channels、routes 与 sessions 表。
+func OpenStore(opts StoreOptions) (*Store, error) {
 	dbPath := strings.TrimSpace(opts.DBPath)
 	db, err := openIMDB(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	return &IMStore{
+	return &Store{
 		dbPath:   dbPath,
 		hasAgent: opts.HasAgent,
 		onNotice: opts.OnNotice,
@@ -79,7 +79,7 @@ func OpenIMStore(opts IMStoreOptions) (*IMStore, error) {
 }
 
 // DBPath 返回当前存储绑定的 im.db 路径。
-func (s *IMStore) DBPath() string {
+func (s *Store) DBPath() string {
 	if s == nil {
 		return ""
 	}
@@ -87,7 +87,7 @@ func (s *IMStore) DBPath() string {
 }
 
 // Close 安全关闭底层 SQLite 连接池（可安全重复调用）。
-func (s *IMStore) Close() error {
+func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
@@ -100,7 +100,7 @@ func (s *IMStore) Close() error {
 }
 
 // SetOnAllowUsersChanged 注册渠道 allow_users 变更后的运行期热更新回调（在事务提交且释放锁后触发）。
-func (s *IMStore) SetOnAllowUsersChanged(fn func(runtimeID string, allowUsers []string)) {
+func (s *Store) SetOnAllowUsersChanged(fn func(runtimeID string, allowUsers []string)) {
 	if s == nil {
 		return
 	}
@@ -109,7 +109,7 @@ func (s *IMStore) SetOnAllowUsersChanged(fn func(runtimeID string, allowUsers []
 	s.mu.Unlock()
 }
 
-func (s *IMStore) getDB() (*gorm.DB, error) {
+func (s *Store) getDB() (*gorm.DB, error) {
 	if s == nil {
 		return nil, fmt.Errorf("im store is not initialized")
 	}
@@ -122,7 +122,7 @@ func (s *IMStore) getDB() (*gorm.DB, error) {
 	return db, nil
 }
 
-func (s *IMStore) notifyAllowUsersChanged(runtimeID string, allowUsers []string) {
+func (s *Store) notifyAllowUsersChanged(runtimeID string, allowUsers []string) {
 	if s == nil || runtimeID == "" {
 		return
 	}
@@ -134,7 +134,7 @@ func (s *IMStore) notifyAllowUsersChanged(runtimeID string, allowUsers []string)
 	}
 }
 
-func (s *IMStore) emitNotice(kind, code string, params map[string]string) {
+func (s *Store) emitNotice(kind, code string, params map[string]string) {
 	if s == nil || s.onNotice == nil {
 		return
 	}
@@ -146,7 +146,7 @@ func (s *IMStore) emitNotice(kind, code string, params map[string]string) {
 	})
 }
 
-func (s *IMStore) checkAgentExists(agentID string) error {
+func (s *Store) checkAgentExists(agentID string) error {
 	if err := api.ValidateAgentID(agentID); err != nil {
 		return err
 	}
@@ -157,19 +157,19 @@ func (s *IMStore) checkAgentExists(agentID string) error {
 }
 
 // SnapshotE 在只读事务中读取全部渠道与统一路由规则，DB 或 JSON 解码失败时显式返回错误。
-func (s *IMStore) SnapshotE() (*IMConfig, error) {
+func (s *Store) SnapshotE() (*Config, error) {
 	db, err := s.getDB()
 	if err != nil {
 		return nil, err
 	}
-	cfg := &IMConfig{}
+	cfg := &Config{}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var chRows []imChannelRow
 		if err := tx.Order("name ASC").Find(&chRows).Error; err != nil {
 			return err
 		}
 		if len(chRows) > 0 {
-			cfg.Channels = make(map[string]IMChannelConfig, len(chRows))
+			cfg.Channels = make(map[string]ChannelConfig, len(chRows))
 			for _, row := range chRows {
 				ch, err := decodeIMChannelRow(row)
 				if err != nil {
@@ -183,9 +183,9 @@ func (s *IMStore) SnapshotE() (*IMConfig, error) {
 			return err
 		}
 		if len(routeRows) > 0 {
-			cfg.Routes = make([]IMRouteConfig, 0, len(routeRows))
+			cfg.Routes = make([]RouteConfig, 0, len(routeRows))
 			for _, r := range routeRows {
-				cfg.Routes = append(cfg.Routes, IMRouteConfig{
+				cfg.Routes = append(cfg.Routes, RouteConfig{
 					Channel:  r.ChannelName,
 					ChatType: r.ChatType,
 					PeerID:   r.PeerID,
@@ -202,19 +202,19 @@ func (s *IMStore) SnapshotE() (*IMConfig, error) {
 	return cfg, nil
 }
 
-// Snapshot 在只读事务中读取全部渠道与统一路由规则，返回归一化且排序稳定的 IMConfig 副本；失败时记录告警并返回空配置。
-func (s *IMStore) Snapshot() *IMConfig {
+// Snapshot 在只读事务中读取全部渠道与统一路由规则，返回归一化且排序稳定的 Config 副本；失败时记录告警并返回空配置。
+func (s *Store) Snapshot() *Config {
 	cfg, err := s.SnapshotE()
 	if err != nil {
 		logx.Adapter().Warnf("im store snapshot failed: %v", err)
-		return &IMConfig{}
+		return &Config{}
 	}
 	return cfg
 }
 
 // IMTypes 返回当前已注册的 IM 渠道类型及声明式表单元数据列表。
-func (s *IMStore) IMTypes() []api.IMTypeSpec {
-	drivers := RegisteredIMPlatforms()
+func (s *Store) IMTypes() []api.IMTypeSpec {
+	drivers := RegisteredPlatforms()
 	out := make([]api.IMTypeSpec, 0, len(drivers))
 	for _, d := range drivers {
 		out = append(out, d.TypeSpec())
@@ -223,7 +223,7 @@ func (s *IMStore) IMTypes() []api.IMTypeSpec {
 }
 
 // IMChannels 返回 im.db 中全部命名 IM 渠道的脱敏摘要，并标注默认归属方及细粒度路由数量。
-func (s *IMStore) IMChannels(agentID string) []api.IMChannelSummary {
+func (s *Store) IMChannels(agentID string) []api.IMChannelSummary {
 	agentID = strings.TrimSpace(agentID)
 	cfg := s.Snapshot()
 	if cfg == nil || len(cfg.Channels) == 0 {
@@ -267,7 +267,7 @@ func (s *IMStore) IMChannels(agentID string) []api.IMChannelSummary {
 }
 
 // IMChannelFields 返回指定命名 IM 渠道的可编辑表单字段；渠道不存在时返回 (nil, false)。
-func (s *IMStore) IMChannelFields(name string) (map[string]string, bool) {
+func (s *Store) IMChannelFields(name string) (map[string]string, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, false
@@ -293,7 +293,7 @@ func (s *IMStore) IMChannelFields(name string) (map[string]string, bool) {
 }
 
 // SaveIMChannel 在 im.db 中新增（isNew=true 时支持空名自动生成并写入默认路由绑定 agentID）或编辑命名 IM 渠道。
-func (s *IMStore) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
+func (s *Store) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
 	savedName, savedType, err := s.SaveIMChannelDetail(agentID, name, fields, isNew)
 	if err != nil {
 		return err
@@ -311,7 +311,7 @@ func (s *IMStore) SaveIMChannel(agentID, name string, fields map[string]string, 
 }
 
 // SaveIMChannelDetail 校验并事务保存命名 IM 渠道配置，返回最终渠道名与平台类型，并在提交后推送白名单热更新。
-func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]string, isNew bool) (string, string, error) {
+func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]string, isNew bool) (string, string, error) {
 	db, err := s.getDB()
 	if err != nil {
 		return "", "", err
@@ -334,7 +334,7 @@ func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]st
 		if err := tx.Find(&rows).Error; err != nil {
 			return fmt.Errorf("list im channels: %w", err)
 		}
-		existing := make(map[string]IMChannelConfig, len(rows))
+		existing := make(map[string]ChannelConfig, len(rows))
 		for _, r := range rows {
 			ch, err := decodeIMChannelRow(r)
 			if err != nil {
@@ -352,7 +352,7 @@ func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]st
 			if name == "" {
 				name = deriveIMChannelName(next, existing)
 			} else {
-				if err := ValidateIMChannelName(name); err != nil {
+				if err := ValidateChannelName(name); err != nil {
 					return err
 				}
 				if _, exists := existing[name]; exists {
@@ -370,7 +370,7 @@ func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]st
 			if err := tx.Where("channel_name = ?", name).Find(&existingRoutes).Error; err != nil {
 				return fmt.Errorf("check routes for channel %q: %w", name, err)
 			}
-			driver, _ := LookupIMPlatform(next.Type)
+			driver, _ := LookupPlatform(next.Type)
 			for _, r := range existingRoutes {
 				if r.ChatType != "" && !driver.SupportsChatType(r.ChatType) {
 					return fmt.Errorf("channel %q (type %q) does not support existing route %s", name, next.Type, formatIMRouteScope(r.ChatType, r.PeerID))
@@ -384,7 +384,7 @@ func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]st
 					continue
 				}
 				if other.RuntimeID() == rid {
-					if driver, ok := LookupIMPlatform(next.Type); ok && driver.DuplicateError != nil {
+					if driver, ok := LookupPlatform(next.Type); ok && driver.DuplicateError != nil {
 						return errors.New(driver.DuplicateError(next.Options, otherName))
 					}
 					return fmt.Errorf("channel identity %q is already used by channel %q", rid, otherName)
@@ -425,7 +425,7 @@ func (s *IMStore) SaveIMChannelDetail(agentID, name string, fields map[string]st
 }
 
 // BindIMChannel 将指定渠道的默认路由 (channel_name, "", "") 绑定到 agentID（允许多渠道指向同一 Agent，拒绝抢占他人已绑渠道）。
-func (s *IMStore) BindIMChannel(agentID, name string) error {
+func (s *Store) BindIMChannel(agentID, name string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
@@ -483,7 +483,7 @@ func (s *IMStore) BindIMChannel(agentID, name string) error {
 }
 
 // UnbindIMChannel 解除指定 Agent 的全部默认渠道路由绑定（幂等，保留渠道本身与细粒度路由）。
-func (s *IMStore) UnbindIMChannel(agentID string) error {
+func (s *Store) UnbindIMChannel(agentID string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
@@ -508,7 +508,7 @@ func (s *IMStore) UnbindIMChannel(agentID string) error {
 }
 
 // DeleteIMChannel 删除未被任何默认路由或细粒度路由引用的 IM 渠道（同时受 SQLite 外键 ON DELETE RESTRICT 保护）。
-func (s *IMStore) DeleteIMChannel(name string) error {
+func (s *Store) DeleteIMChannel(name string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
@@ -552,7 +552,7 @@ func (s *IMStore) DeleteIMChannel(name string) error {
 }
 
 // IMRoutesE 返回 im.db 中的全部路由规则，DB 读取失败时显式返回错误。
-func (s *IMStore) IMRoutesE() ([]api.IMRoute, error) {
+func (s *Store) IMRoutesE() ([]api.IMRoute, error) {
 	db, err := s.getDB()
 	if err != nil {
 		return nil, err
@@ -574,7 +574,7 @@ func (s *IMStore) IMRoutesE() ([]api.IMRoute, error) {
 }
 
 // IMRoutes 返回 im.db 中的全部路由规则，按 (channel, chat_type, peer_id) 升序排列；失败时记录告警并返回 nil。
-func (s *IMStore) IMRoutes() []api.IMRoute {
+func (s *Store) IMRoutes() []api.IMRoute {
 	routes, err := s.IMRoutesE()
 	if err != nil {
 		logx.Adapter().Warnf("im store list routes failed: %v", err)
@@ -584,7 +584,7 @@ func (s *IMStore) IMRoutes() []api.IMRoute {
 }
 
 // SaveIMRoute 新增或更新单条统一路由规则（主键为 channel_name + chat_type + peer_id）。
-func (s *IMStore) SaveIMRoute(route api.IMRoute) error {
+func (s *Store) SaveIMRoute(route api.IMRoute) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
@@ -603,9 +603,9 @@ func (s *IMStore) SaveIMRoute(route api.IMRoute) error {
 			return err
 		}
 		switch route.ChatType {
-		case "", "c2c", "group":
+		case "", ChatTypeC2C, ChatTypeGroup:
 		default:
-			return fmt.Errorf("unsupported chat_type %q (want c2c or group)", route.ChatType)
+			return fmt.Errorf("unsupported chat_type %q (want %s or %s)", route.ChatType, ChatTypeC2C, ChatTypeGroup)
 		}
 		if route.PeerID != "" && route.ChatType == "" {
 			return fmt.Errorf("chat_type is required when peer_id is set")
@@ -620,7 +620,7 @@ func (s *IMStore) SaveIMRoute(route api.IMRoute) error {
 				return err
 			}
 			if route.ChatType != "" {
-				if driver, ok := LookupIMPlatform(ch.Type); ok && !driver.SupportsChatType(route.ChatType) {
+				if driver, ok := LookupPlatform(ch.Type); ok && !driver.SupportsChatType(route.ChatType) {
 					return fmt.Errorf("channel %q (type %q) does not support chat_type %q", route.Channel, ch.Type, route.ChatType)
 				}
 			}
@@ -647,7 +647,7 @@ func (s *IMStore) SaveIMRoute(route api.IMRoute) error {
 }
 
 // DeleteIMRoute 删除指定选择器对应的单条路由规则。
-func (s *IMStore) DeleteIMRoute(channel, chatType, peerID string) error {
+func (s *Store) DeleteIMRoute(channel, chatType, peerID string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
@@ -674,8 +674,8 @@ func (s *IMStore) DeleteIMRoute(channel, chatType, peerID string) error {
 	return nil
 }
 
-// ListIMSessions 返回 sessions 表中的全部连接跟踪记录。
-func (s *IMStore) ListIMSessions() ([]IMSessionRecord, error) {
+// ListSessions 返回 sessions 表中的全部连接跟踪记录。
+func (s *Store) ListSessions() ([]SessionRecord, error) {
 	db, err := s.getDB()
 	if err != nil {
 		return nil, err
@@ -684,9 +684,9 @@ func (s *IMStore) ListIMSessions() ([]IMSessionRecord, error) {
 	if err := db.Order("updated_at ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list im sessions: %w", err)
 	}
-	out := make([]IMSessionRecord, 0, len(rows))
+	out := make([]SessionRecord, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, IMSessionRecord{
+		out = append(out, SessionRecord{
 			ChannelID: r.ChannelID,
 			ChatType:  r.ChatType,
 			PeerID:    r.PeerID,
@@ -699,8 +699,8 @@ func (s *IMStore) ListIMSessions() ([]IMSessionRecord, error) {
 	return out, nil
 }
 
-// UpsertIMSession 按 (channel_id, chat_type, peer_id) 原子写入或更新单条会话连接跟踪记录。
-func (s *IMStore) UpsertIMSession(rec IMSessionRecord) error {
+// UpsertSession 按 (channel_id, chat_type, peer_id) 原子写入或更新单条会话连接跟踪记录。
+func (s *Store) UpsertSession(rec SessionRecord) error {
 	db, err := s.getDB()
 	if err != nil {
 		return err
@@ -766,13 +766,13 @@ func parseIMAllowUsersInput(raw string) []string {
 	return out
 }
 
-func formatIMChannelFields(ch IMChannelConfig) map[string]string {
+func formatIMChannelFields(ch ChannelConfig) map[string]string {
 	fields := map[string]string{
 		api.IMFieldType:       ch.Type,
 		api.IMFieldEnabled:    strconv.FormatBool(ch.Enabled),
 		api.IMFieldAllowUsers: strings.Join(ch.AllowUsers, ", "),
 	}
-	if driver, ok := LookupIMPlatform(ch.Type); ok {
+	if driver, ok := LookupPlatform(ch.Type); ok {
 		for _, f := range driver.PlatformFields {
 			fields[f.Key] = ch.Option(f.Key)
 		}
@@ -800,15 +800,15 @@ func parseIMEnabledField(fields map[string]string) (bool, error) {
 	}
 }
 
-func parseIMChannelFieldMap(fields map[string]string) (IMChannelConfig, error) {
+func parseIMChannelFieldMap(fields map[string]string) (ChannelConfig, error) {
 	imType := strings.ToLower(strings.TrimSpace(fields[api.IMFieldType]))
 	enabled, err := parseIMEnabledField(fields)
 	if err != nil {
-		return IMChannelConfig{}, err
+		return ChannelConfig{}, err
 	}
-	driver, ok := LookupIMPlatform(imType)
+	driver, ok := LookupPlatform(imType)
 	if !ok {
-		return IMChannelConfig{}, fmt.Errorf("unsupported IM type %q", imType)
+		return ChannelConfig{}, fmt.Errorf("unsupported IM type %q", imType)
 	}
 
 	var opts map[string]string
@@ -828,10 +828,10 @@ func parseIMChannelFieldMap(fields map[string]string) (IMChannelConfig, error) {
 	if driver.ValidateOptions != nil {
 		// 表单保存阶段始终按严格必填规则校验，即便用户将 enabled 设为 false。
 		if err := driver.ValidateOptions(opts, true); err != nil {
-			return IMChannelConfig{}, fmt.Errorf("im %w", err)
+			return ChannelConfig{}, fmt.Errorf("im %w", err)
 		}
 	}
-	return IMChannelConfig{
+	return ChannelConfig{
 		Type:       driver.Type,
 		Enabled:    enabled,
 		AllowUsers: parseIMAllowUsersInput(fields[api.IMFieldAllowUsers]),
@@ -852,9 +852,9 @@ func sanitizeChannelNameSegment(raw string) string {
 	return strings.Trim(b.String(), "._-")
 }
 
-func deriveIMChannelName(ch IMChannelConfig, existing map[string]IMChannelConfig) string {
+func deriveIMChannelName(ch ChannelConfig, existing map[string]ChannelConfig) string {
 	var base string
-	if driver, ok := LookupIMPlatform(ch.Type); ok {
+	if driver, ok := LookupPlatform(ch.Type); ok {
 		prefix := sanitizeChannelNameSegment(driver.NamePrefix)
 		if prefix == "" {
 			prefix = sanitizeChannelNameSegment(driver.Type)

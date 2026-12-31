@@ -125,10 +125,10 @@ func (f *stubGatewayEngine) Shutdown() {
 
 func newIntegrationGateway(
 	t *testing.T,
-	extraChannels map[string]adapter.IMChannelConfig,
+	extraChannels map[string]im.ChannelConfig,
 	extraBindings map[string]string,
 	engines map[string]*stubGatewayEngine,
-) (*gateway.Gateway, *adapter.IMStore, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
+) (*gateway.Gateway, *im.Store, string, string, map[string][]tool.Tool, map[string]tool.FilterFunc) {
 	t.Helper()
 	root := t.TempDir()
 	homeDir := filepath.Join(root, layout.HomeFolder)
@@ -180,13 +180,13 @@ func newIntegrationGateway(
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)
 	}
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+	imStore, err := im.OpenStore(im.StoreOptions{
 		DBPath:   imDBPath,
 		HasAgent: gw.HasAgent,
 		OnNotice: gw.PublishNotice,
 	})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	t.Cleanup(func() { _ = imStore.Close() })
 	for name, ch := range extraChannels {
@@ -915,7 +915,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	}
 
 	const token = "e2e-token"
-	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, token)
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, Store: imStore}, token)
 	hc := newHandlerHTTPClient(srv.Handler())
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1054,7 +1054,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		t.Fatal("expected filtered SSE stream to still receive global EventCatalog")
 	}
 
-	// IM 配置由 daemonBackend 路由至 adapter.IMStore（写 adapters/im/im.db），并通过 Gateway.PublishNotice 广播全局 EventNotice。
+	// IM 配置由 daemonBackend 路由至 im.Store（写 adapters/im/im.db），并通过 Gateway.PublishNotice 广播全局 EventNotice。
 	if err := term1.SaveIMChannel("main", "qq_main", map[string]string{
 		"type":       api.IMPlatformQQ,
 		"app_id":     "102000001",
@@ -1084,7 +1084,7 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !sawIMNotice {
-		t.Fatal("expected global EventNotice from adapter.IMStore on filtered SSE stream")
+		t.Fatal("expected global EventNotice from im.Store on filtered SSE stream")
 	}
 
 	// 端到端验证 SaveIMRoute -> IMRoutes -> DeleteIMRoute -> UnbindIMChannel -> DeleteIMChannel。
@@ -1309,7 +1309,7 @@ func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
 		return nil
 	})
 
-	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, "tok-e2e")
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, Store: imStore}, "tok-e2e")
 	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, r)
@@ -1374,9 +1374,9 @@ func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
 func TestServeFailsOnCorruptIMDBJSON(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "hb-serve-corrupt-im")
 	imDBPath := layout.NewHome(home).IMDB()
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: imDBPath})
+	imStore, err := im.OpenStore(im.StoreOptions{DBPath: imDBPath})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	if err := imStore.SaveIMChannel("", "qq-bad", map[string]string{
 		api.IMFieldType:      api.IMPlatformQQ,

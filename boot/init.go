@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"HyperBot/service/adapter"
+	"HyperBot/service/adapter/httpapi"
+	"HyperBot/service/adapter/im"
 	"HyperBot/service/api"
 	"HyperBot/service/engine/config"
 	"HyperBot/service/gateway"
@@ -67,12 +68,12 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 		return fmt.Errorf("existing gateway store (%s) or observability config is invalid (fix or remove it before running init): %w", gatewayDBPath, err)
 	}
 
-	httpStore := adapter.NewHTTPConfigStore(httpConfigPath)
+	httpStore := httpapi.NewConfigStore(httpConfigPath)
 	if _, err := httpStore.Load(); err != nil {
 		return fmt.Errorf("existing %s is invalid (fix or remove it before running init): %w", httpConfigPath, err)
 	}
 
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+	imStore, err := im.OpenStore(im.StoreOptions{
 		DBPath: imDBPath,
 		HasAgent: func(agentID string) bool {
 			snap := store.Snapshot()
@@ -376,7 +377,7 @@ func promptInitContextWindow(p *initPrompter, def string) (string, error) {
 	}
 }
 
-func runInitIMWizard(p *initPrompter, imStore *adapter.IMStore, targetAgent string) error {
+func runInitIMWizard(p *initPrompter, imStore *im.Store, targetAgent string) error {
 	types := imStore.IMTypes()
 	if len(types) == 0 {
 		return fmt.Errorf("no IM platform types registered")

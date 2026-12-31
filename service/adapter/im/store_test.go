@@ -1,4 +1,4 @@
-package adapter
+package im
 
 import (
 	"errors"
@@ -16,144 +16,15 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func TestHTTPConfigStoreEnsureLoadAndTokenResolution(t *testing.T) {
-	cfgPath := layout.DefaultHome(t.TempDir()).HTTPConfig()
-	store := NewHTTPConfigStore(cfgPath)
-
-	// 1. 首次自动创建 0600 权限 adapters/http/config.json，写入扁平 addr/token。
-	first, err := store.Ensure()
-	if err != nil {
-		t.Fatalf("Ensure(first): %v", err)
-	}
-	if first.Addr != DefaultHTTPAddr || len(first.Token) != 64 {
-		t.Fatalf("first HTTPConfig = %+v, want addr=%q and 64-hex token", first, DefaultHTTPAddr)
-	}
-	st, err := os.Stat(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := st.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("http config perm = %o, want 0600", perm)
-	}
-	rawBytes, _ := os.ReadFile(cfgPath)
-	if strings.Contains(string(rawBytes), `"http"`) || strings.Contains(string(rawBytes), `"im"`) {
-		t.Fatalf("http config must be flat JSON without wrapper sections:\n%s", string(rawBytes))
-	}
-
-	// 2. 二次读取复用同一 addr 与 token。
-	second, err := store.Ensure()
-	if err != nil || second != first {
-		t.Fatalf("Ensure(second) = (%+v, %v), want %+v", second, err, first)
-	}
-
-	// 3. 缺失文件 Load 返回零值且不落盘。
-	missingPath := filepath.Join(t.TempDir(), layout.HTTPConfigFile)
-	loadedZero, err := NewHTTPConfigStore(missingPath).Load()
-	if err != nil || loadedZero != (HTTPConfig{}) {
-		t.Fatalf("Load(missing) = (%+v, %v), want zero value", loadedZero, err)
-	}
-	if _, statErr := os.Stat(missingPath); !os.IsNotExist(statErr) {
-		t.Fatalf("Load(missing) must not create file, stat err=%v", statErr)
-	}
-
-	// 4. 仅手写 addr 省略 token 时保留 addr 并补齐随机 token。
-	partialPath := filepath.Join(t.TempDir(), layout.HTTPConfigFile)
-	if err := os.WriteFile(partialPath, []byte(`{"addr":"0.0.0.0:19999"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	partialStore := NewHTTPConfigStore(partialPath)
-	partial, err := partialStore.Ensure()
-	if err != nil {
-		t.Fatalf("Ensure(partial): %v", err)
-	}
-	if partial.Addr != "0.0.0.0:19999" || len(partial.Token) != 64 {
-		t.Fatalf("partial HTTPConfig = %+v", partial)
-	}
-	partialAgain, err := partialStore.Ensure()
-	if err != nil || partialAgain != partial {
-		t.Fatalf("Ensure(partial again) = (%+v, %v), want %+v", partialAgain, err, partial)
-	}
-
-	// 5. 损坏或非法 addr 均报错且不覆盖原文件。
-	corruptPath := filepath.Join(t.TempDir(), layout.HTTPConfigFile)
-	if err := os.WriteFile(corruptPath, []byte(`{not-json`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewHTTPConfigStore(corruptPath).Load(); err == nil {
-		t.Fatal("Load must reject corrupted JSON")
-	}
-	badPath := filepath.Join(t.TempDir(), layout.HTTPConfigFile)
-	if err := os.WriteFile(badPath, []byte(`{"addr":"not-a-host-port"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewHTTPConfigStore(badPath).Ensure(); err == nil {
-		t.Fatal("Ensure must reject invalid addr on disk")
-	}
-
-	// 6. ResolveHTTPToken 支持字面量与 ${ENV_VAR}。
-	t.Setenv("HYPERBOT_TEST_HTTP_TOKEN", "fixed-env-secret")
-	if tok, err := ResolveHTTPToken("${HYPERBOT_TEST_HTTP_TOKEN}"); err != nil || tok != "fixed-env-secret" {
-		t.Fatalf("ResolveHTTPToken(env) = (%q, %v)", tok, err)
-	}
-	if _, err := ResolveHTTPToken("${HYPERBOT_MISSING_HTTP_TOKEN}"); err == nil {
-		t.Fatal("expected unset env http token to fail")
-	}
-	if _, err := ResolveHTTPToken("   "); err == nil {
-		t.Fatal("expected blank http token to fail")
-	}
-}
-
-func TestHTTPConfigAndIMConfigNormalizeValidateClone(t *testing.T) {
-	// 1. HTTPConfig 校验
-	httpCfg := HTTPConfig{Addr: "  127.0.0.1:18789  ", Token: "  ${HYPERBOT_TOKEN}  "}
-	httpCfg.Normalize()
-	if httpCfg.Addr != "127.0.0.1:18789" || httpCfg.Token != "${HYPERBOT_TOKEN}" {
-		t.Fatalf("HTTPConfig.Normalize = %+v", httpCfg)
-	}
-	for _, okCfg := range []HTTPConfig{
-		{},
-		{Addr: "127.0.0.1:18789", Token: "tok-1"},
-		{Addr: "0.0.0.0:0", Token: "${ENV_TOK}"},
-		{Addr: ":18789"},
-		{Addr: "[::1]:18789"},
-	} {
-		if err := okCfg.Validate(); err != nil {
-			t.Fatalf("HTTPConfig(%+v).Validate unexpected err: %v", okCfg, err)
-		}
-	}
-	for _, badCfg := range []HTTPConfig{
-		{Addr: "127.0.0.1"},
-		{Addr: "127.0.0.1:abc"},
-		{Addr: "127.0.0.1:70000"},
-		{Addr: "127.0.0.1:-1"},
-		{Addr: "bad host:18789"},
-		{Addr: "http://127.0.0.1:18789"},
-		{Addr: "127.0.0.1:18789", Token: "tok with space"},
-	} {
-		if err := badCfg.Validate(); err == nil {
-			t.Fatalf("HTTPConfig(%+v).Validate expected error", badCfg)
-		}
-	}
-
-	// 2. ResolveSecret
+func TestConfigNormalizeValidateClone(t *testing.T) {
 	t.Setenv("TEST_QQ_SECRET", "  env-secret-value  ")
-	if got := ResolveSecret("literal-secret"); got != "literal-secret" {
-		t.Fatalf("ResolveSecret literal = %q", got)
-	}
-	if got := ResolveSecret(" ${TEST_QQ_SECRET} "); got != "env-secret-value" {
-		t.Fatalf("ResolveSecret env = %q", got)
-	}
-	if got := ResolveSecret("${MISSING_ENV_FOR_TEST}"); got != "" {
-		t.Fatalf("ResolveSecret missing env = %q, want empty", got)
-	}
 
-	// 3. IMConfig Normalize / Clone / Validate (统一 Routes，不含 Bindings)
-	var nilIM *IMConfig
+	var nilIM *Config
 	if err := nilIM.Validate(); err != nil {
-		t.Fatalf("nil IMConfig.Validate: %v", err)
+		t.Fatalf("nil Config.Validate: %v", err)
 	}
-	cfg := &IMConfig{
-		Channels: map[string]IMChannelConfig{
+	cfg := &Config{
+		Channels: map[string]ChannelConfig{
 			"qq-main": {
 				Type:       " QQ ",
 				Enabled:    true,
@@ -170,7 +41,7 @@ func TestHTTPConfigAndIMConfigNormalizeValidateClone(t *testing.T) {
 				},
 			},
 		},
-		Routes: []IMRouteConfig{
+		Routes: []RouteConfig{
 			{Channel: " dt-shared ", ChatType: " GROUP ", PeerID: " grp-1 ", AgentID: " ops "},
 			{Channel: " qq-main ", AgentID: " main "},
 		},
@@ -201,53 +72,53 @@ func TestHTTPConfigAndIMConfigNormalizeValidateClone(t *testing.T) {
 	// 非法场景校验
 	badCases := []struct {
 		name string
-		edit func(*IMConfig)
+		edit func(*Config)
 	}{
-		{"invalid channel name", func(c *IMConfig) {
-			c.Channels["bad name"] = IMChannelConfig{Type: "qq", Enabled: false}
+		{"invalid channel name", func(c *Config) {
+			c.Channels["bad name"] = ChannelConfig{Type: "qq", Enabled: false}
 		}},
-		{"unsupported type", func(c *IMConfig) {
-			c.Channels["other"] = IMChannelConfig{Type: "irc", Enabled: false}
+		{"unsupported type", func(c *Config) {
+			c.Channels["other"] = ChannelConfig{Type: "irc", Enabled: false}
 		}},
-		{"duplicate app_id", func(c *IMConfig) {
-			c.Channels["qq-dup"] = IMChannelConfig{
+		{"duplicate app_id", func(c *Config) {
+			c.Channels["qq-dup"] = ChannelConfig{
 				Type:    "qq",
 				Enabled: true,
 				Options: map[string]string{api.IMFieldAppID: "102000001", api.IMFieldAppSecret: "sec-2"},
 			}
 		}},
-		{"app_id whitespace", func(c *IMConfig) {
+		{"app_id whitespace", func(c *Config) {
 			x := c.Channels["qq-main"]
 			x.SetOption(api.IMFieldAppID, "102 001")
 			c.Channels["qq-main"] = x
 		}},
-		{"enabled missing app_id", func(c *IMConfig) {
+		{"enabled missing app_id", func(c *Config) {
 			x := c.Channels["qq-main"]
 			x.SetOption(api.IMFieldAppID, "")
 			c.Channels["qq-main"] = x
 		}},
-		{"enabled missing app_secret", func(c *IMConfig) {
+		{"enabled missing app_secret", func(c *Config) {
 			x := c.Channels["qq-main"]
 			x.SetOption(api.IMFieldAppSecret, "")
 			c.Channels["qq-main"] = x
 		}},
-		{"route unknown channel", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "missing", AgentID: "ops"})
+		{"route unknown channel", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "missing", AgentID: "ops"})
 		}},
-		{"route invalid agent id", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "dt-shared", AgentID: "../bad"})
+		{"route invalid agent id", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", AgentID: "../bad"})
 		}},
-		{"route unsupported chat_type", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "dt-shared", ChatType: "channel", AgentID: "ops"})
+		{"route unsupported chat_type", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", ChatType: "channel", AgentID: "ops"})
 		}},
-		{"route peer without chat_type", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "dt-shared", PeerID: "grp-1", AgentID: "ops"})
+		{"route peer without chat_type", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", PeerID: "grp-1", AgentID: "ops"})
 		}},
-		{"route unsupported platform chat_type", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "qq-main", ChatType: "group", AgentID: "ops"})
+		{"route unsupported platform chat_type", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "qq-main", ChatType: "group", AgentID: "ops"})
 		}},
-		{"duplicate route selector", func(c *IMConfig) {
-			c.Routes = append(c.Routes, IMRouteConfig{Channel: "dt-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
+		{"duplicate route selector", func(c *Config) {
+			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
 		}},
 	}
 	for _, tc := range badCases {
@@ -262,7 +133,7 @@ func TestHTTPConfigAndIMConfigNormalizeValidateClone(t *testing.T) {
 	}
 }
 
-func TestIMStoreCRUDRoutesFKAndSessions(t *testing.T) {
+func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 	dbPath := layout.DefaultHome(t.TempDir()).IMDB()
 	agents := map[string]bool{"main": true, "ops": true}
 	var lastNotice api.Notice
@@ -270,13 +141,13 @@ func TestIMStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		rid   string
 		users []string
 	}
-	store, err := OpenIMStore(IMStoreOptions{
+	store, err := OpenStore(StoreOptions{
 		DBPath:   dbPath,
 		HasAgent: func(id string) bool { return agents[id] },
 		OnNotice: func(n api.Notice) { lastNotice = n },
 	})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
 
@@ -468,7 +339,7 @@ func TestIMStoreCRUDRoutesFKAndSessions(t *testing.T) {
 
 	// 7. Sessions 连接跟踪表读写与更新。
 	now := time.Now().UTC().Truncate(time.Second)
-	rec1 := IMSessionRecord{
+	rec1 := SessionRecord{
 		ChannelID: "qq:102000001",
 		ChatType:  "c2c",
 		PeerID:    "u9",
@@ -477,38 +348,38 @@ func TestIMStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		SessionID: "qq:102000001:c2c:u9:s1",
 		UpdatedAt: now,
 	}
-	if err := store.UpsertIMSession(rec1); err != nil {
-		t.Fatalf("UpsertIMSession(1): %v", err)
+	if err := store.UpsertSession(rec1); err != nil {
+		t.Fatalf("UpsertSession(1): %v", err)
 	}
 	rec1.SessionID = "qq:102000001:c2c:u9:s2"
 	rec1.UpdatedAt = now.Add(time.Minute)
-	if err := store.UpsertIMSession(rec1); err != nil {
-		t.Fatalf("UpsertIMSession(2): %v", err)
+	if err := store.UpsertSession(rec1); err != nil {
+		t.Fatalf("UpsertSession(2): %v", err)
 	}
-	sessions, err := store.ListIMSessions()
+	sessions, err := store.ListSessions()
 	if err != nil {
-		t.Fatalf("ListIMSessions: %v", err)
+		t.Fatalf("ListSessions: %v", err)
 	}
 	if len(sessions) != 1 || sessions[0].SessionID != "qq:102000001:c2c:u9:s2" {
-		t.Fatalf("ListIMSessions = %+v", sessions)
+		t.Fatalf("ListSessions = %+v", sessions)
 	}
 }
 
-func TestTelegramAndDingTalkIMStoreHelpers(t *testing.T) {
+func TestTelegramAndDingTalkStoreHelpers(t *testing.T) {
 	t.Setenv("TEST_TG_ENV_TOKEN", "777888999:env-secret-value")
-	lit := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "123456:secret-part"}}
+	lit := ChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "123456:secret-part"}}
 	if lit.RuntimeID() != "telegram:123456" || lit.DisplayAccount() != "123456" {
 		t.Fatalf("literal TG identity = (%q, %q)", lit.RuntimeID(), lit.DisplayAccount())
 	}
-	envSet := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${TEST_TG_ENV_TOKEN}"}}
+	envSet := ChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${TEST_TG_ENV_TOKEN}"}}
 	if envSet.RuntimeID() != "telegram:777888999" || envSet.DisplayAccount() != "777888999" {
 		t.Fatalf("env-set TG identity = (%q, %q)", envSet.RuntimeID(), envSet.DisplayAccount())
 	}
-	envMiss := IMChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${MISSING_TG_ENV_TOKEN}"}}
+	envMiss := ChannelConfig{Type: api.IMPlatformTelegram, Options: map[string]string{api.IMFieldBotToken: "${MISSING_TG_ENV_TOKEN}"}}
 	if envMiss.RuntimeID() != "" || envMiss.DisplayAccount() != "${MISSING_TG_ENV_TOKEN}" {
 		t.Fatalf("env-miss TG identity = (%q, %q)", envMiss.RuntimeID(), envMiss.DisplayAccount())
 	}
-	dt := IMChannelConfig{
+	dt := ChannelConfig{
 		Type: api.IMPlatformDingTalk,
 		Options: map[string]string{
 			api.IMFieldClientID:     " ding-100 ",
@@ -518,16 +389,16 @@ func TestTelegramAndDingTalkIMStoreHelpers(t *testing.T) {
 	if dt.RuntimeID() != "dingtalk:ding-100" || dt.DisplayAccount() != "ding-100" {
 		t.Fatalf("DingTalk identity = (%q, %q)", dt.RuntimeID(), dt.DisplayAccount())
 	}
-	if got := IMSenderIDLabel(api.IMPlatformDingTalk); got != "staff_id" {
-		t.Fatalf("IMSenderIDLabel(dingtalk) = %q, want staff_id", got)
+	if got := SenderIDLabel(api.IMPlatformDingTalk); got != "staff_id" {
+		t.Fatalf("SenderIDLabel(dingtalk) = %q, want staff_id", got)
 	}
 
-	store, err := OpenIMStore(IMStoreOptions{
+	store, err := OpenStore(StoreOptions{
 		DBPath:   filepath.Join(t.TempDir(), layout.IMDBFile),
 		HasAgent: func(id string) bool { return id == "main" || id == "ops" },
 	})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
 
@@ -553,12 +424,12 @@ func TestTelegramAndDingTalkIMStoreHelpers(t *testing.T) {
 	}
 }
 
-func TestIMPlatformRegistryThirdPlatform(t *testing.T) {
-	reg := NewIMPlatformRegistry()
-	if err := reg.Register(IMPlatformDriver{}); err == nil {
+func TestPlatformRegistryThirdPlatform(t *testing.T) {
+	reg := NewPlatformRegistry()
+	if err := reg.Register(PlatformDriver{}); err == nil {
 		t.Fatal("empty platform type must fail registration")
 	}
-	err := reg.Register(IMPlatformDriver{
+	err := reg.Register(PlatformDriver{
 		Type:               "feishu",
 		DisplayName:        "Feishu",
 		SenderIDLabel:      "open_id",
@@ -594,19 +465,19 @@ func TestIMPlatformRegistryThirdPlatform(t *testing.T) {
 	if drv.RuntimeAccount(map[string]string{"app_id": "cli-1"}) != "cli-1" {
 		t.Fatal("unexpected feishu RuntimeAccount")
 	}
-	if _, exists := LookupIMPlatform("feishu"); exists {
+	if _, exists := LookupPlatform("feishu"); exists {
 		t.Fatal("isolated registry must not pollute global default registry")
 	}
 }
 
-func TestIMStoreSnapshotEAndIMRoutesEFailClosed(t *testing.T) {
+func TestStoreSnapshotEAndRoutesEFailClosed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
-	store, err := OpenIMStore(IMStoreOptions{
+	store, err := OpenStore(StoreOptions{
 		DBPath:   dbPath,
 		HasAgent: func(id string) bool { return id == "main" },
 	})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	if err := store.SaveIMChannel("main", "qq-main", map[string]string{
 		api.IMFieldType:      api.IMPlatformQQ,

@@ -1,4 +1,4 @@
-package adapter
+package im
 
 import (
 	"fmt"
@@ -13,27 +13,27 @@ import (
 // channelNamePattern 约束 IM 渠道池别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
 var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// IMChannelConfig 描述单个命名 IM 渠道的配置（通用信封 + 平台专属 Options 映射）。
-type IMChannelConfig struct {
-	Type       string            `json:"type"`
-	Enabled    bool              `json:"enabled"`
-	AllowUsers []string          `json:"allow_users,omitempty"`
-	Options    map[string]string `json:"options,omitempty"`
+// ChannelConfig 描述单个命名 IM 渠道的配置（通用信封 + 平台专属 Options 映射）。
+type ChannelConfig struct {
+	Type       string
+	Enabled    bool
+	AllowUsers []string
+	Options    map[string]string
 }
 
-// IMRouteConfig 描述单条声明式入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
+// RouteConfig 描述单条声明式入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
 // ChatType 与 PeerID 均为空时表示该渠道的默认归属路由。
-type IMRouteConfig struct {
-	Channel  string `json:"channel"`
-	ChatType string `json:"chat_type,omitempty"`
-	PeerID   string `json:"peer_id,omitempty"`
-	AgentID  string `json:"agent_id"`
+type RouteConfig struct {
+	Channel  string
+	ChatType string
+	PeerID   string
+	AgentID  string
 }
 
-// IMConfig 描述 adapters/im/im.db 中的命名渠道池与统一入站路由表。
-type IMConfig struct {
-	Channels map[string]IMChannelConfig `json:"channels,omitempty"`
-	Routes   []IMRouteConfig            `json:"routes,omitempty"`
+// Config 描述 adapters/im/im.db 中的命名渠道池与统一入站路由表。
+type Config struct {
+	Channels map[string]ChannelConfig
+	Routes   []RouteConfig
 }
 
 func isReservedIMChannelKey(key string) bool {
@@ -46,7 +46,7 @@ func isReservedIMChannelKey(key string) bool {
 }
 
 // Option 返回去除首尾空白后的平台专属配置值。
-func (c IMChannelConfig) Option(key string) string {
+func (c ChannelConfig) Option(key string) string {
 	if len(c.Options) == 0 {
 		return ""
 	}
@@ -54,7 +54,7 @@ func (c IMChannelConfig) Option(key string) string {
 }
 
 // SetOption 设置或删除（值为空时）平台专属配置项。
-func (c *IMChannelConfig) SetOption(key, val string) {
+func (c *ChannelConfig) SetOption(key, val string) {
 	if c == nil {
 		return
 	}
@@ -78,8 +78,8 @@ func (c *IMChannelConfig) SetOption(key, val string) {
 	c.Options[key] = val
 }
 
-// ValidateIMChannelName 校验 IM 渠道别名的格式合法性。
-func ValidateIMChannelName(name string) error {
+// ValidateChannelName 校验 IM 渠道别名的格式合法性。
+func ValidateChannelName(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return fmt.Errorf("channel name is required")
@@ -91,8 +91,8 @@ func ValidateIMChannelName(name string) error {
 }
 
 // RuntimeID 返回渠道在运行时的稳定主键（如 "qq:<app_id>"、"telegram:<bot_id>"）；缺少有效账号标识或类型未注册时返回空串。
-func (c IMChannelConfig) RuntimeID() string {
-	driver, ok := LookupIMPlatform(c.Type)
+func (c ChannelConfig) RuntimeID() string {
+	driver, ok := LookupPlatform(c.Type)
 	if !ok || driver.RuntimeAccount == nil {
 		return ""
 	}
@@ -104,8 +104,8 @@ func (c IMChannelConfig) RuntimeID() string {
 }
 
 // DisplayAccount 返回用于脱敏摘要展示的平台账号标识（永不暴露密钥）。
-func (c IMChannelConfig) DisplayAccount() string {
-	driver, ok := LookupIMPlatform(c.Type)
+func (c ChannelConfig) DisplayAccount() string {
+	driver, ok := LookupPlatform(c.Type)
 	if !ok || driver.DisplayAccount == nil {
 		return ""
 	}
@@ -113,7 +113,7 @@ func (c IMChannelConfig) DisplayAccount() string {
 }
 
 // Normalize 规范化单个 IM 渠道配置的空白、类型大小写、平台 Options 与白名单条目。
-func (c *IMChannelConfig) Normalize() {
+func (c *ChannelConfig) Normalize() {
 	if c == nil {
 		return
 	}
@@ -128,7 +128,7 @@ func (c *IMChannelConfig) Normalize() {
 			}
 			cleaned[tk] = tv
 		}
-		if driver, ok := LookupIMPlatform(c.Type); ok && driver.NormalizeOptions != nil {
+		if driver, ok := LookupPlatform(c.Type); ok && driver.NormalizeOptions != nil {
 			driver.NormalizeOptions(cleaned)
 		}
 		if len(cleaned) == 0 {
@@ -158,9 +158,9 @@ func (c *IMChannelConfig) Normalize() {
 }
 
 // Validate 校验单个 IM 渠道的平台类型与平台注册规格字段合法性。
-func (c IMChannelConfig) Validate() error {
+func (c ChannelConfig) Validate() error {
 	c.Normalize()
-	driver, ok := LookupIMPlatform(c.Type)
+	driver, ok := LookupPlatform(c.Type)
 	if !ok {
 		return fmt.Errorf("unsupported type %q", c.Type)
 	}
@@ -170,8 +170,8 @@ func (c IMChannelConfig) Validate() error {
 	return nil
 }
 
-// Clone 返回 IMChannelConfig 的深拷贝。
-func (c IMChannelConfig) Clone() IMChannelConfig {
+// Clone 返回 ChannelConfig 的深拷贝。
+func (c ChannelConfig) Clone() ChannelConfig {
 	c.AllowUsers = slices.Clone(c.AllowUsers)
 	if c.Options != nil {
 		c.Options = maps.Clone(c.Options)
@@ -180,7 +180,7 @@ func (c IMChannelConfig) Clone() IMChannelConfig {
 }
 
 // Normalize 规范化 IM 配置中的所有渠道与路由规则，按 (Channel, ChatType, PeerID) 稳定排序路由，并清理空集合。
-func (c *IMConfig) Normalize() {
+func (c *Config) Normalize() {
 	if c == nil {
 		return
 	}
@@ -195,7 +195,7 @@ func (c *IMConfig) Normalize() {
 		c.Routes[i].AgentID = strings.TrimSpace(c.Routes[i].AgentID)
 	}
 	if len(c.Routes) > 1 {
-		slices.SortFunc(c.Routes, func(a, b IMRouteConfig) int {
+		slices.SortFunc(c.Routes, func(a, b RouteConfig) int {
 			if a.Channel != b.Channel {
 				return strings.Compare(a.Channel, b.Channel)
 			}
@@ -214,14 +214,14 @@ func (c *IMConfig) Normalize() {
 }
 
 // Validate 校验 IM 配置的渠道字段、唯一运行时标识与统一路由规则。
-func (c *IMConfig) Validate() error {
+func (c *Config) Validate() error {
 	if c == nil {
 		return nil
 	}
 
 	seenRuntimeID := make(map[string]string, len(c.Channels))
 	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
-		if err := ValidateIMChannelName(name); err != nil {
+		if err := ValidateChannelName(name); err != nil {
 			return fmt.Errorf("im.channels[%q]: %w", name, err)
 		}
 		ch := c.Channels[name]
@@ -230,7 +230,7 @@ func (c *IMConfig) Validate() error {
 		}
 		if rid := ch.RuntimeID(); rid != "" {
 			if prev, dup := seenRuntimeID[rid]; dup {
-				if driver, ok := LookupIMPlatform(ch.Type); ok && driver.DuplicateError != nil {
+				if driver, ok := LookupPlatform(ch.Type); ok && driver.DuplicateError != nil {
 					return fmt.Errorf("im.channels[%q]: %s", name, driver.DuplicateError(ch.Options, prev))
 				}
 				return fmt.Errorf("im.channels[%q]: duplicate runtime id %q (already used by %q)", name, rid, prev)
@@ -262,12 +262,12 @@ func (c *IMConfig) Validate() error {
 			return fmt.Errorf("im.routes[%d]: %w", i, err)
 		}
 		switch chatType {
-		case "", "c2c", "group":
+		case "", ChatTypeC2C, ChatTypeGroup:
 		default:
-			return fmt.Errorf("im.routes[%d]: unsupported chat_type %q (want c2c or group)", i, chatType)
+			return fmt.Errorf("im.routes[%d]: unsupported chat_type %q (want %s or %s)", i, chatType, ChatTypeC2C, ChatTypeGroup)
 		}
 		if chatType != "" {
-			if driver, ok := LookupIMPlatform(ch.Type); ok && !driver.SupportsChatType(chatType) {
+			if driver, ok := LookupPlatform(ch.Type); ok && !driver.SupportsChatType(chatType) {
 				return fmt.Errorf("im.routes[%d]: channel %q (type %q) does not support chat_type %q", i, chName, ch.Type, chatType)
 			}
 		}
@@ -283,14 +283,14 @@ func (c *IMConfig) Validate() error {
 	return nil
 }
 
-// Clone 返回 IMConfig 的深拷贝。
-func (c *IMConfig) Clone() *IMConfig {
+// Clone 返回 Config 的深拷贝。
+func (c *Config) Clone() *Config {
 	if c == nil {
 		return nil
 	}
-	imCopy := &IMConfig{}
+	imCopy := &Config{}
 	if c.Channels != nil {
-		imCopy.Channels = make(map[string]IMChannelConfig, len(c.Channels))
+		imCopy.Channels = make(map[string]ChannelConfig, len(c.Channels))
 		for name, ch := range c.Channels {
 			imCopy.Channels[name] = ch.Clone()
 		}

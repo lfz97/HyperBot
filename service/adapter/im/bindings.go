@@ -5,16 +5,15 @@ import (
 	"sync"
 	"time"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/logx"
 )
 
 // replyBindingStore 统一维护 IM 会话窗口到活跃 SessionID 的映射与 SessionKey 到 DeliveryRoute 的回邮表，
-// 并经由 IMSessionStore 持久化到 adapters/im/im.db 的 sessions 表（刻意不落盘 ReplyToMsgID）。
+// 并经由 SessionStore 持久化到 adapters/im/im.db 的 sessions 表（刻意不落盘 ReplyToMsgID）。
 // 锁序约束：rotateMu -> persistMu -> mu；mu 为叶锁，绝不在持有 mu 时执行数据库 I/O 或调用 onRotate。
 type replyBindingStore struct {
-	store adapter.IMSessionStore
+	store SessionStore
 
 	rotateMu  sync.Mutex
 	persistMu sync.Mutex
@@ -24,7 +23,7 @@ type replyBindingStore struct {
 	deliveryRoutes map[api.SessionKey]DeliveryRoute
 }
 
-func newReplyBindingStore(store adapter.IMSessionStore) *replyBindingStore {
+func newReplyBindingStore(store SessionStore) *replyBindingStore {
 	return &replyBindingStore{
 		store:          store,
 		activeSessions: make(map[ConversationKey]string),
@@ -36,7 +35,7 @@ func (s *replyBindingStore) Load(canRoute func(agentID string, conv Conversation
 	if s == nil || s.store == nil {
 		return
 	}
-	entries, err := s.store.ListIMSessions()
+	entries, err := s.store.ListSessions()
 	if err != nil {
 		logx.Adapter().Warnf("im load persisted sessions failed: %v", err)
 		return
@@ -242,7 +241,7 @@ func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, o
 	return newKey, migrated, nil
 }
 
-// PersistConversation 将指定会话窗口当前的活跃 SessionKey 单行写入 IMSessionStore。
+// PersistConversation 将指定会话窗口当前的活跃 SessionKey 单行写入 SessionStore。
 func (s *replyBindingStore) PersistConversation(conv ConversationKey) error {
 	if s == nil || s.store == nil {
 		return nil
@@ -257,12 +256,12 @@ func (s *replyBindingStore) PersistConversation(conv ConversationKey) error {
 
 	s.mu.Lock()
 	sessionID := s.activeSessions[conv]
-	var rec adapter.IMSessionRecord
+	var rec SessionRecord
 	found := false
 	if sessionID != "" {
 		for k, r := range s.deliveryRoutes {
 			if k.SessionID == sessionID && r.Conversation == conv {
-				rec = adapter.IMSessionRecord{
+				rec = SessionRecord{
 					ChannelID: conv.ChannelID,
 					ChatType:  conv.ChatType,
 					PeerID:    conv.PeerID,
@@ -281,5 +280,5 @@ func (s *replyBindingStore) PersistConversation(conv ConversationKey) error {
 	if !found {
 		return nil
 	}
-	return s.store.UpsertIMSession(rec)
+	return s.store.UpsertSession(rec)
 }

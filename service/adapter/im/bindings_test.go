@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 	"HyperBot/service/layout"
 )
@@ -61,11 +60,11 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	_ = mgr1.Close()
 
 	// 向 im.db 额外写入一条已删除渠道的脏条目和一条 Agent 不匹配的条目，验证重启恢复会安全过滤。
-	seedStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
+	seedStore, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("OpenIMStore seed: %v", err)
 	}
-	if err := seedStore.UpsertIMSession(adapter.IMSessionRecord{
+	if err := seedStore.UpsertSession(SessionRecord{
 		AgentID:   "main",
 		UserID:    "qq:deleted:c2c:u2",
 		SessionID: "qq:deleted:c2c:u2:old",
@@ -76,7 +75,7 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedStore.UpsertIMSession(adapter.IMSessionRecord{
+	if err := seedStore.UpsertSession(SessionRecord{
 		AgentID:   "ops",
 		UserID:    "qq:102000099:c2c:u3",
 		SessionID: "qq:102000099:c2c:u3:old",
@@ -172,12 +171,12 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
 	// 预置无随机后缀但符合强不变量 UserID 的会话记录，验证重启复用与 /new 旋转。
-	store, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
+	store, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("OpenIMStore: %v", err)
 	}
 	legacyNew := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	if err := store.UpsertIMSession(adapter.IMSessionRecord{
+	if err := store.UpsertSession(SessionRecord{
 		AgentID:   "main",
 		UserID:    "qq:102000099:c2c:peer-u1",
 		SessionID: "qq:102000099:c2c:peer-u1",
@@ -323,7 +322,7 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	}
 
 	// 6. 检查 SQLite 仅保留新会话，且重启后直接恢复到新 SessionID。
-	rows, err := store.ListIMSessions()
+	rows, err := store.ListSessions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,12 +361,12 @@ func TestGroupChatSharedSessionAndInvalidUserIDSkip(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
 	// 预置不满足 UserID 强不变量的脏记录（缺少 :c2c:），验证加载时静默跳过。
-	store, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: dbPath})
+	store, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("OpenIMStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	if err := store.UpsertIMSession(adapter.IMSessionRecord{
+	if err := store.UpsertSession(SessionRecord{
 		AgentID:   "main",
 		UserID:    "qq:102000099:peer-legacy",
 		SessionID: "qq:102000099:peer-legacy:old",
@@ -511,20 +510,20 @@ func TestGroupChatSharedSessionAndInvalidUserIDSkip(t *testing.T) {
 type failingSessionStore struct {
 	mu       sync.Mutex
 	failLeft int
-	saved    map[string]adapter.IMSessionRecord
+	saved    map[string]SessionRecord
 }
 
-func (s *failingSessionStore) ListIMSessions() ([]adapter.IMSessionRecord, error) {
+func (s *failingSessionStore) ListSessions() ([]SessionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]adapter.IMSessionRecord, 0, len(s.saved))
+	out := make([]SessionRecord, 0, len(s.saved))
 	for _, r := range s.saved {
 		out = append(out, r)
 	}
 	return out, nil
 }
 
-func (s *failingSessionStore) UpsertIMSession(rec adapter.IMSessionRecord) error {
+func (s *failingSessionStore) UpsertSession(rec SessionRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failLeft > 0 {
@@ -532,7 +531,7 @@ func (s *failingSessionStore) UpsertIMSession(rec adapter.IMSessionRecord) error
 		return errors.New("simulated persist failure")
 	}
 	if s.saved == nil {
-		s.saved = make(map[string]adapter.IMSessionRecord)
+		s.saved = make(map[string]SessionRecord)
 	}
 	key := rec.ChannelID + ":" + rec.ChatType + ":" + rec.PeerID
 	s.saved[key] = rec
@@ -604,7 +603,7 @@ func TestReplyBindingStoreConcurrentRotate(t *testing.T) {
 		t.Fatalf("post-rotate invariant broken: routes=%d hasActive=%v sched=%+v activeID=%q",
 			routesCount, hasActiveRoute, sched, activeID)
 	}
-	recs, _ := ss.ListIMSessions()
+	recs, _ := ss.ListSessions()
 	if len(recs) != 1 || recs[0].SessionID != activeID {
 		t.Fatalf("persisted session = %+v, want SessionID=%q", recs, activeID)
 	}

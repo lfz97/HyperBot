@@ -21,8 +21,8 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
 	t.Setenv("TEST_BOOT_TG_TOKEN", "123456789:env-tg-secret")
 
-	cfg := &adapter.IMConfig{
-		Channels: map[string]adapter.IMChannelConfig{
+	cfg := &im.Config{
+		Channels: map[string]im.ChannelConfig{
 			"dt-shared": {
 				Type:    api.IMPlatformDingTalk,
 				Enabled: true,
@@ -58,7 +58,7 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 				},
 			},
 		},
-		Routes: []adapter.IMRouteConfig{
+		Routes: []im.RouteConfig{
 			{Channel: "dt-shared", ChatType: "c2c", AgentID: "main"},
 			{Channel: "dt-shared", ChatType: "group", AgentID: "ops"},
 			{Channel: "dt-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
@@ -110,7 +110,7 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 
 	// 未知渠道名报错
 	badRoute := cfg.Clone()
-	badRoute.Routes = append(badRoute.Routes, adapter.IMRouteConfig{Channel: "ghost", AgentID: "main"})
+	badRoute.Routes = append(badRoute.Routes, im.RouteConfig{Channel: "ghost", AgentID: "main"})
 	if _, _, err := buildIMRuntime(badRoute, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
 		t.Fatalf("expected unknown route channel error, got %v", err)
 	}
@@ -129,8 +129,8 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
 	t.Setenv("TEST_BOOT_DT_SECRET", "dt-env-secret-ok")
 
-	qqCfg := &adapter.IMConfig{
-		Channels: map[string]adapter.IMChannelConfig{
+	qqCfg := &im.Config{
+		Channels: map[string]im.ChannelConfig{
 			"qq-main": {
 				Type:    api.IMPlatformQQ,
 				Enabled: true,
@@ -140,14 +140,14 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 				},
 			},
 		},
-		Routes: []adapter.IMRouteConfig{{Channel: "qq-main", AgentID: "main"}},
+		Routes: []im.RouteConfig{{Channel: "qq-main", AgentID: "main"}},
 	}
 	if _, _, err := buildIMRuntime(qqCfg, nil); err == nil || !strings.Contains(err.Error(), "app_secret") {
 		t.Fatalf("expected empty app_secret error, got %v", err)
 	}
 
-	dtCfg := &adapter.IMConfig{
-		Channels: map[string]adapter.IMChannelConfig{
+	dtCfg := &im.Config{
+		Channels: map[string]im.ChannelConfig{
 			"dt-main": {
 				Type:    api.IMPlatformDingTalk,
 				Enabled: true,
@@ -158,7 +158,7 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 				},
 			},
 		},
-		Routes: []adapter.IMRouteConfig{{Channel: "dt-main", AgentID: "main"}},
+		Routes: []im.RouteConfig{{Channel: "dt-main", AgentID: "main"}},
 	}
 	bindings, _, err := buildIMRuntime(dtCfg, nil)
 	if err != nil || len(bindings) != 1 || bindings[0].Channel.ID() != "dingtalk:ding-app-1" {
@@ -250,14 +250,14 @@ func TestHeadlessServeSupportsUnconfiguredStartAndZeroIMAdapters(t *testing.T) {
 
 func TestResolveServeSettingsPrecedence(t *testing.T) {
 	cfgPath := layout.DefaultHome(t.TempDir()).HTTPConfig()
-	httpStore := adapter.NewHTTPConfigStore(cfgPath)
+	httpStore := httpapi.NewConfigStore(cfgPath)
 
 	// 1. 首次自动落盘 adapters/http/config.json 并复用同一固定端口与 token。
 	addr1, tok1, err := resolveServeSettings(httpStore, ServeOptions{})
 	if err != nil {
 		t.Fatalf("resolveServeSettings(1): %v", err)
 	}
-	if addr1 != adapter.DefaultHTTPAddr || len(tok1) != 64 {
+	if addr1 != httpapi.DefaultAddr || len(tok1) != 64 {
 		t.Fatalf("initial settings = (%q, len=%d)", addr1, len(tok1))
 	}
 	addr2, tok2, err := resolveServeSettings(httpStore, ServeOptions{})

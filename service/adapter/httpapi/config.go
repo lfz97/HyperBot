@@ -1,4 +1,4 @@
-package adapter
+package httpapi
 
 import (
 	"crypto/rand"
@@ -7,20 +7,19 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"HyperBot/service/adapter"
 )
 
 const (
-	// DefaultHTTPAddr 是 Gin HTTP/SSE 控制面适配器的默认监听地址。
-	DefaultHTTPAddr = "127.0.0.1:18789"
+	// DefaultAddr 是 Gin HTTP/SSE 控制面适配器的默认监听地址。
+	DefaultAddr = "127.0.0.1:18789"
 )
 
-var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// HTTPConfig 描述持久化于 adapters/http/config.json 的 Gin HTTP/SSE 控制面监听地址与鉴权令牌配置。
-type HTTPConfig struct {
+// Config 描述持久化于 adapters/http/config.json 的 Gin HTTP/SSE 控制面监听地址与鉴权令牌配置。
+type Config struct {
 	Addr  string `json:"addr"`
 	Token string `json:"token"`
 }
@@ -34,19 +33,10 @@ func GenerateToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// ResolveSecret 解析配置中的密钥值：支持字面量或 `${ENV_NAME}` 环境变量引用。
-func ResolveSecret(raw string) string {
+// ResolveToken 解析 HTTP 适配器鉴权令牌：支持字面量或 `${ENV_NAME}` 环境变量引用，不允许为空。
+func ResolveToken(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
-	if isSecretEnvRef(s) {
-		return strings.TrimSpace(os.Getenv(s[2 : len(s)-1]))
-	}
-	return s
-}
-
-// ResolveHTTPToken 解析 HTTP 适配器鉴权令牌：支持字面量或 `${ENV_NAME}` 环境变量引用，不允许为空。
-func ResolveHTTPToken(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if isSecretEnvRef(s) {
+	if adapter.IsSecretEnvRef(s) {
 		name := s[2 : len(s)-1]
 		val := strings.TrimSpace(os.Getenv(name))
 		if val == "" {
@@ -60,27 +50,22 @@ func ResolveHTTPToken(raw string) (string, error) {
 	return s, nil
 }
 
-func isSecretEnvRef(raw string) bool {
-	s := strings.TrimSpace(raw)
-	return strings.HasPrefix(s, "${") && strings.HasSuffix(s, "}") && envVarNamePattern.MatchString(s[2:len(s)-1])
-}
-
-// LoadHTTPConfigRaw 读取并归一化 adapters/http/config.json（不做完整语义校验）。
-func LoadHTTPConfigRaw(path string) (HTTPConfig, error) {
+// LoadConfigRaw 读取并归一化 adapters/http/config.json（不做完整语义校验）。
+func LoadConfigRaw(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return HTTPConfig{}, fmt.Errorf("failed to read http adapter config: %w", err)
+		return Config{}, fmt.Errorf("failed to read http adapter config: %w", err)
 	}
-	var cfg HTTPConfig
+	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return HTTPConfig{}, fmt.Errorf("failed to parse http adapter config: %w", err)
+		return Config{}, fmt.Errorf("failed to parse http adapter config: %w", err)
 	}
 	cfg.Normalize()
 	return cfg, nil
 }
 
 // Normalize 规范化 HTTP 适配器配置字段空白。
-func (c *HTTPConfig) Normalize() {
+func (c *Config) Normalize() {
 	if c == nil {
 		return
 	}
@@ -89,7 +74,7 @@ func (c *HTTPConfig) Normalize() {
 }
 
 // Validate 校验 HTTP 适配器配置：非空 addr 须为合法 host:port（端口 0-65535），非空 token 不得含空白字符。
-func (c HTTPConfig) Validate() error {
+func (c Config) Validate() error {
 	c.Normalize()
 	if c.Addr != "" {
 		host, portStr, err := net.SplitHostPort(c.Addr)

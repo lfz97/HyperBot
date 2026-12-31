@@ -108,7 +108,7 @@ type Manager struct {
 	channels         map[string]*boundChannel
 	router           *routeResolver
 	replyBindings    *replyBindingStore
-	ownedStore       *adapter.IMStore
+	ownedStore       *Store
 	inboxDir         string
 	httpClient       *http.Client
 	retryBase        time.Duration
@@ -156,7 +156,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 			}
 		}
 		if label == "" {
-			label = adapter.IMSenderIDLabel(b.Channel.Platform())
+			label = SenderIDLabel(b.Channel.Platform())
 		}
 		allow, allowAll := ParseAllowUsers(b.AllowUsers)
 		channels[chID] = &boundChannel{
@@ -180,10 +180,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		inboxDir = filepath.Join(os.TempDir(), "hyperbot-im-inbox")
 	}
 
-	var ownedStore *adapter.IMStore
+	var ownedStore *Store
 	sessionStore := opts.SessionStore
 	if sessionStore == nil && strings.TrimSpace(opts.DBPath) != "" {
-		st, err := adapter.OpenIMStore(adapter.IMStoreOptions{DBPath: opts.DBPath})
+		st, err := OpenStore(StoreOptions{DBPath: opts.DBPath})
 		if err != nil {
 			return nil, fmt.Errorf("open IM session store: %w", err)
 		}

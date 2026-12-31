@@ -133,12 +133,12 @@ func (s *Server) accessLogMiddleware() gin.HandlerFunc {
 	}
 }
 
-// Bind 在指定地址（默认 adapter.DefaultHTTPAddr）同步打开 TCP 监听，返回实际绑定地址（支持 :0 随机端口），
+// Bind 在指定地址（默认 DefaultAddr）同步打开 TCP 监听，返回实际绑定地址（支持 :0 随机端口），
 // 供启动编排在调用 adapter.RunAll 之前完成端口冲突检查与 daemon.json 落盘。
 func (s *Server) Bind(addr string) (string, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
-		addr = adapter.DefaultHTTPAddr
+		addr = DefaultAddr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,7 +180,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	if ln == nil {
 		if addr == "" {
-			addr = adapter.DefaultHTTPAddr
+			addr = DefaultAddr
 		}
 		var err error
 		ln, err = net.Listen("tcp", addr)

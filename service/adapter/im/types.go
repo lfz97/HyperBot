@@ -181,7 +181,7 @@ type ManagerOptions struct {
 	Port                    adapter.Port
 	Bindings                []Binding
 	Routes                  []RouteRule
-	SessionStore            adapter.IMSessionStore
+	SessionStore            SessionStore
 	DBPath                  string
 	InboxDir                string
 	HTTPClient              *http.Client

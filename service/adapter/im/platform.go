@@ -1,4 +1,4 @@
-package adapter
+package im
 
 import (
 	"fmt"
@@ -7,17 +7,18 @@ import (
 	"strings"
 	"sync"
 
+	"HyperBot/service/adapter"
 	"HyperBot/service/api"
 )
 
 const (
-	defaultIMSenderIDLabel         = "user_id"
-	defaultIMAllowUsersPlaceholder = "user_id1, user_id2 (empty=reply id, *=all)"
-	defaultIMAllowUsersPrompt      = "Allow users (comma-separated IDs, empty=deny all & reply sender ID, *=all)"
+	defaultSenderIDLabel         = "user_id"
+	defaultAllowUsersPlaceholder = "user_id1, user_id2 (empty=reply id, *=all)"
+	defaultAllowUsersPrompt      = "Allow users (comma-separated IDs, empty=deny all & reply sender ID, *=all)"
 )
 
-// IMPlatformDriver 描述单个 IM 平台的轻量声明式规格与纯配置校验/标识钩子（不依赖任何平台 SDK）。
-type IMPlatformDriver struct {
+// PlatformDriver 描述单个 IM 平台的轻量声明式规格与纯配置校验/标识钩子（不依赖任何平台 SDK）。
+type PlatformDriver struct {
 	Type                  string
 	DisplayName           string
 	SenderIDLabel         string
@@ -33,7 +34,7 @@ type IMPlatformDriver struct {
 }
 
 // SupportsChatType 判断该平台是否支持指定会话类型（"" 或未声明 SupportedChatTypes 时视为支持）。
-func (d IMPlatformDriver) SupportsChatType(chatType string) bool {
+func (d PlatformDriver) SupportsChatType(chatType string) bool {
 	ct := strings.ToLower(strings.TrimSpace(chatType))
 	if ct == "" || len(d.SupportedChatTypes) == 0 {
 		return true
@@ -47,7 +48,7 @@ func (d IMPlatformDriver) SupportsChatType(chatType string) bool {
 }
 
 // TypeSpec 生成供 TUI / CLI 向导消费的完整声明式渠道元数据（含通用 allow_users 与 enabled 字段）。
-func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
+func (d PlatformDriver) TypeSpec() api.IMTypeSpec {
 	t := strings.ToLower(strings.TrimSpace(d.Type))
 	displayName := strings.TrimSpace(d.DisplayName)
 	if displayName == "" {
@@ -55,11 +56,11 @@ func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
 	}
 	senderLabel := strings.TrimSpace(d.SenderIDLabel)
 	if senderLabel == "" {
-		senderLabel = defaultIMSenderIDLabel
+		senderLabel = defaultSenderIDLabel
 	}
 	allowPlaceholder := strings.TrimSpace(d.AllowUsersPlaceholder)
 	if allowPlaceholder == "" {
-		allowPlaceholder = defaultIMAllowUsersPlaceholder
+		allowPlaceholder = defaultAllowUsersPlaceholder
 	}
 
 	fields := make([]api.IMFieldSpec, 0, len(d.PlatformFields)+2)
@@ -73,7 +74,7 @@ func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
 			Key:         api.IMFieldAllowUsers,
 			Label:       "Allow Users",
 			Placeholder: allowPlaceholder,
-			Prompt:      defaultIMAllowUsersPrompt,
+			Prompt:      defaultAllowUsersPrompt,
 			Default:     "",
 			AppendPaste: true,
 		},
@@ -94,7 +95,7 @@ func (d IMPlatformDriver) TypeSpec() api.IMTypeSpec {
 	}
 }
 
-func cloneIMPlatformDriver(d IMPlatformDriver) IMPlatformDriver {
+func clonePlatformDriver(d PlatformDriver) PlatformDriver {
 	d.Type = strings.ToLower(strings.TrimSpace(d.Type))
 	d.DisplayName = strings.TrimSpace(d.DisplayName)
 	d.SenderIDLabel = strings.TrimSpace(d.SenderIDLabel)
@@ -122,23 +123,23 @@ func cloneIMPlatformDriver(d IMPlatformDriver) IMPlatformDriver {
 	return d
 }
 
-// IMPlatformRegistry 维护按注册顺序排列的线程安全 IM 平台规格注册表。
-type IMPlatformRegistry struct {
+// PlatformRegistry 维护按注册顺序排列的线程安全 IM 平台规格注册表。
+type PlatformRegistry struct {
 	mu      sync.RWMutex
 	order   []string
-	drivers map[string]IMPlatformDriver
+	drivers map[string]PlatformDriver
 }
 
-// NewIMPlatformRegistry 构造一个空的 IM 平台注册表。
-func NewIMPlatformRegistry() *IMPlatformRegistry {
-	return &IMPlatformRegistry{
-		drivers: make(map[string]IMPlatformDriver),
+// NewPlatformRegistry 构造一个空的 IM 平台注册表。
+func NewPlatformRegistry() *PlatformRegistry {
+	return &PlatformRegistry{
+		drivers: make(map[string]PlatformDriver),
 	}
 }
 
 // Register 向注册表登记或替换一个 IM 平台规格（拒绝空类型名）。
-func (r *IMPlatformRegistry) Register(driver IMPlatformDriver) error {
-	norm := cloneIMPlatformDriver(driver)
+func (r *PlatformRegistry) Register(driver PlatformDriver) error {
+	norm := clonePlatformDriver(driver)
 	if norm.Type == "" {
 		return fmt.Errorf("IM platform type is required")
 	}
@@ -152,54 +153,54 @@ func (r *IMPlatformRegistry) Register(driver IMPlatformDriver) error {
 }
 
 // Lookup 按类型名（大小写不敏感）查找已注册的 IM 平台规格。
-func (r *IMPlatformRegistry) Lookup(imType string) (IMPlatformDriver, bool) {
+func (r *PlatformRegistry) Lookup(imType string) (PlatformDriver, bool) {
 	key := strings.ToLower(strings.TrimSpace(imType))
 	if key == "" {
-		return IMPlatformDriver{}, false
+		return PlatformDriver{}, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	d, ok := r.drivers[key]
 	if !ok {
-		return IMPlatformDriver{}, false
+		return PlatformDriver{}, false
 	}
-	return cloneIMPlatformDriver(d), true
+	return clonePlatformDriver(d), true
 }
 
 // List 按注册顺序返回全部已注册的 IM 平台规格副本。
-func (r *IMPlatformRegistry) List() []IMPlatformDriver {
+func (r *PlatformRegistry) List() []PlatformDriver {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]IMPlatformDriver, 0, len(r.order))
+	out := make([]PlatformDriver, 0, len(r.order))
 	for _, key := range r.order {
-		out = append(out, cloneIMPlatformDriver(r.drivers[key]))
+		out = append(out, clonePlatformDriver(r.drivers[key]))
 	}
 	return out
 }
 
-var defaultIMRegistry = NewIMPlatformRegistry()
+var defaultPlatformRegistry = NewPlatformRegistry()
 
-// RegisterIMPlatform 向默认全局注册表登记一个 IM 平台规格。
-func RegisterIMPlatform(driver IMPlatformDriver) error {
-	return defaultIMRegistry.Register(driver)
+// RegisterPlatform 向默认全局注册表登记一个 IM 平台规格。
+func RegisterPlatform(driver PlatformDriver) error {
+	return defaultPlatformRegistry.Register(driver)
 }
 
-// LookupIMPlatform 从默认全局注册表按类型名查找 IM 平台规格。
-func LookupIMPlatform(imType string) (IMPlatformDriver, bool) {
-	return defaultIMRegistry.Lookup(imType)
+// LookupPlatform 从默认全局注册表按类型名查找 IM 平台规格。
+func LookupPlatform(imType string) (PlatformDriver, bool) {
+	return defaultPlatformRegistry.Lookup(imType)
 }
 
-// RegisteredIMPlatforms 按注册顺序返回默认全局注册表中的全部 IM 平台规格。
-func RegisteredIMPlatforms() []IMPlatformDriver {
-	return defaultIMRegistry.List()
+// RegisteredPlatforms 按注册顺序返回默认全局注册表中的全部 IM 平台规格。
+func RegisteredPlatforms() []PlatformDriver {
+	return defaultPlatformRegistry.List()
 }
 
-// IMSenderIDLabel 返回指定 IM 平台向未授权用户回显的身份标识标签（未注册或为空时回退 "user_id"）。
-func IMSenderIDLabel(imType string) string {
-	if d, ok := LookupIMPlatform(imType); ok && strings.TrimSpace(d.SenderIDLabel) != "" {
+// SenderIDLabel 返回指定 IM 平台向未授权用户回显的身份标识标签（未注册或为空时回退 "user_id"）。
+func SenderIDLabel(imType string) string {
+	if d, ok := LookupPlatform(imType); ok && strings.TrimSpace(d.SenderIDLabel) != "" {
 		return strings.TrimSpace(d.SenderIDLabel)
 	}
-	return defaultIMSenderIDLabel
+	return defaultSenderIDLabel
 }
 
 func extractTelegramBotID(token string) string {
@@ -241,22 +242,22 @@ func validateIMProxyURL(raw string) error {
 
 func telegramDisplayAccount(opts map[string]string) string {
 	token := strings.TrimSpace(opts[api.IMFieldBotToken])
-	if botID := extractTelegramBotID(ResolveSecret(token)); botID != "" {
+	if botID := extractTelegramBotID(adapter.ResolveSecret(token)); botID != "" {
 		return botID
 	}
-	if isSecretEnvRef(token) {
+	if adapter.IsSecretEnvRef(token) {
 		return token
 	}
 	return ""
 }
 
 func init() {
-	if err := RegisterIMPlatform(IMPlatformDriver{
+	if err := RegisterPlatform(PlatformDriver{
 		Type:               api.IMPlatformQQ,
 		DisplayName:        "QQ Bot",
 		SenderIDLabel:      "user_openid",
 		NamePrefix:         "qq",
-		SupportedChatTypes: []string{"c2c"},
+		SupportedChatTypes: []string{ChatTypeC2C},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldAppID,
@@ -304,12 +305,12 @@ func init() {
 		panic(err)
 	}
 
-	if err := RegisterIMPlatform(IMPlatformDriver{
+	if err := RegisterPlatform(PlatformDriver{
 		Type:               api.IMPlatformTelegram,
 		DisplayName:        "Telegram",
 		SenderIDLabel:      "user_id",
 		NamePrefix:         "tg",
-		SupportedChatTypes: []string{"c2c"},
+		SupportedChatTypes: []string{ChatTypeC2C},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldBotToken,
@@ -334,7 +335,7 @@ func init() {
 			if botToken != "" && strings.ContainsAny(botToken, " \t\r\n") {
 				return fmt.Errorf("bot_token must not contain whitespace")
 			}
-			if botToken != "" && !isSecretEnvRef(botToken) && extractTelegramBotID(botToken) == "" {
+			if botToken != "" && !adapter.IsSecretEnvRef(botToken) && extractTelegramBotID(botToken) == "" {
 				return fmt.Errorf("bot_token must be <bot_id>:<secret> or ${ENV_VAR}")
 			}
 			if err := validateIMProxyURL(proxy); err != nil {
@@ -346,7 +347,7 @@ func init() {
 			return nil
 		},
 		RuntimeAccount: func(opts map[string]string) string {
-			return extractTelegramBotID(ResolveSecret(opts[api.IMFieldBotToken]))
+			return extractTelegramBotID(adapter.ResolveSecret(opts[api.IMFieldBotToken]))
 		},
 		DisplayAccount: telegramDisplayAccount,
 		DuplicateError: func(opts map[string]string, prevChannel string) string {
@@ -356,12 +357,12 @@ func init() {
 		panic(err)
 	}
 
-	if err := RegisterIMPlatform(IMPlatformDriver{
+	if err := RegisterPlatform(PlatformDriver{
 		Type:               api.IMPlatformDingTalk,
 		DisplayName:        "DingTalk",
 		SenderIDLabel:      "staff_id",
 		NamePrefix:         "dt",
-		SupportedChatTypes: []string{"c2c", "group"},
+		SupportedChatTypes: []string{ChatTypeC2C, ChatTypeGroup},
 		PlatformFields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldClientID,

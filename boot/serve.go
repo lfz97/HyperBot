@@ -25,7 +25,7 @@ import (
 // 使 Gateway 与 Adapter 维持单向零依赖；同时用编译期断言确认 *gateway.Gateway 直接满足 adapter.Port。
 type daemonBackend struct {
 	*gateway.Gateway
-	*adapter.IMStore
+	*im.Store
 }
 
 var (
@@ -41,7 +41,7 @@ type ServeOptions struct {
 	WorkDir string
 }
 
-func resolveServeSettings(httpStore *adapter.HTTPConfigStore, opts ServeOptions) (addr, token string, err error) {
+func resolveServeSettings(httpStore *httpapi.ConfigStore, opts ServeOptions) (addr, token string, err error) {
 	httpCfg, err := httpStore.Ensure()
 	if err != nil {
 		return "", "", err
@@ -56,7 +56,7 @@ func resolveServeSettings(httpStore *adapter.HTTPConfigStore, opts ServeOptions)
 	if err := httpCfg.Validate(); err != nil {
 		return "", "", fmt.Errorf("invalid http adapter config: %w", err)
 	}
-	token, err = adapter.ResolveHTTPToken(httpCfg.Token)
+	token, err = httpapi.ResolveToken(httpCfg.Token)
 	if err != nil {
 		return "", "", err
 	}
@@ -145,13 +145,13 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		return err
 	}
 
-	httpStore := adapter.NewHTTPConfigStore(env.HTTPConfigPath)
+	httpStore := httpapi.NewConfigStore(env.HTTPConfigPath)
 	listenAddr, token, err := resolveServeSettings(httpStore, opts)
 	if err != nil {
 		return err
 	}
 
-	imStore, err := adapter.OpenIMStore(adapter.IMStoreOptions{
+	imStore, err := im.OpenStore(im.StoreOptions{
 		DBPath:   env.IMDBPath,
 		HasAgent: gw.HasAgent,
 		OnNotice: gw.PublishNotice,
@@ -185,7 +185,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	})
 
 	bs := gw.Bootstrap()
-	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, IMStore: imStore}, token)
+	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, Store: imStore}, token)
 	adapters := []adapter.Adapter{srv, schedMgr}
 
 	var bindings []im.Binding

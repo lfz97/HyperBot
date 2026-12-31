@@ -1,4 +1,4 @@
-package adapter
+package im
 
 import (
 	"encoding/json"
@@ -49,7 +49,7 @@ func openIMDB(dbPath string) (*gorm.DB, error) {
 	return sqlitex.Open(dbPath, &imChannelRow{}, &imRouteRow{}, &imSessionRow{})
 }
 
-func encodeIMChannelRow(name string, ch IMChannelConfig, now time.Time) (imChannelRow, error) {
+func encodeIMChannelRow(name string, ch ChannelConfig, now time.Time) (imChannelRow, error) {
 	ch.Normalize()
 	var opts any = map[string]string{}
 	if len(ch.Options) > 0 {
@@ -77,20 +77,20 @@ func encodeIMChannelRow(name string, ch IMChannelConfig, now time.Time) (imChann
 	}, nil
 }
 
-func decodeIMChannelRow(row imChannelRow) (IMChannelConfig, error) {
+func decodeIMChannelRow(row imChannelRow) (ChannelConfig, error) {
 	var opts map[string]string
 	if row.OptionsJSON != "" {
 		if err := json.Unmarshal([]byte(row.OptionsJSON), &opts); err != nil {
-			return IMChannelConfig{}, fmt.Errorf("parse options_json for channel %q: %w", row.Name, err)
+			return ChannelConfig{}, fmt.Errorf("parse options_json for channel %q: %w", row.Name, err)
 		}
 	}
 	var allow []string
 	if row.AllowUsersJSON != "" {
 		if err := json.Unmarshal([]byte(row.AllowUsersJSON), &allow); err != nil {
-			return IMChannelConfig{}, fmt.Errorf("parse allow_users_json for channel %q: %w", row.Name, err)
+			return ChannelConfig{}, fmt.Errorf("parse allow_users_json for channel %q: %w", row.Name, err)
 		}
 	}
-	ch := IMChannelConfig{
+	ch := ChannelConfig{
 		Type:       row.Type,
 		Enabled:    row.Enabled,
 		AllowUsers: allow,

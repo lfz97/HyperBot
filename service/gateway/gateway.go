@@ -23,7 +23,7 @@ const (
 	defaultRoomSweepInterval = 5 * time.Minute
 )
 
-// IMChannelLister 是可选的只读 IM 渠道摘要提供者（通常由 boot/serve.go 注入 adapter.IMStore.IMChannels），
+// IMChannelLister 是可选的只读 IM 渠道摘要提供者（通常由 boot/serve.go 注入 im.Store.IMChannels），
 // 供主 Agent 只读查询已配置的 IM 渠道与绑定关系（不含密钥），同时保持 gateway 零 adapter 依赖。
 type IMChannelLister func(agentID string) []api.IMChannelSummary
 

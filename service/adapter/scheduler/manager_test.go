@@ -93,7 +93,7 @@ func intPtr(i int) *int       { return &i }
 
 func TestStoreCRUDValidationAndPersistence(t *testing.T) {
 	baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 	port := newFakePort("main", "ops")
 
 	mgr, err := NewManager(Options{
@@ -104,6 +104,7 @@ func TestStoreCRUDValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = mgr.Close() })
 
 	target := api.SessionKey{AgentID: "main", UserID: "qq:u1", SessionID: "qq:u1"}
 
@@ -202,6 +203,7 @@ func TestStoreCRUDValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = reloaded.Close() })
 	if got := reloaded.List("main"); len(got) != 2 {
 		t.Fatalf("reloaded List(main) len = %d, want 2", len(got))
 	}
@@ -230,7 +232,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 		nowMu.Unlock()
 	}
 
-	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 	port := newFakePort("main")
 	mgr, err := NewManager(Options{
 		Port:            port,
@@ -243,6 +245,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = mgr.Close() })
 
 	target := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s1"}
 
@@ -342,6 +345,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = reloaded.Close() })
 	if gotJobs := reloaded.List("main"); len(gotJobs) != 0 {
 		t.Fatalf("expected 0 jobs on disk after completion, got %+v", gotJobs)
 	}
@@ -373,7 +377,7 @@ func TestCommandGateSilentOutputErrorAndCooldown(t *testing.T) {
 
 func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 	target := api.SessionKey{AgentID: "main", UserID: "u1", SessionID: "s1"}
 
 	// 预先落盘：1 个离线 2h 的 one_off（应补发）、1 个离线 30h 的 one_off（应标 expired）、1 个离线 cron（应跳到未来下一拍）
@@ -396,6 +400,7 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = mgr.Close() })
 
 	recentMissed := now.Add(-2 * time.Hour)
 	expiredMissed := now.Add(-30 * time.Hour)
@@ -473,7 +478,7 @@ func TestReconcileMisfireAndSubmitRetry(t *testing.T) {
 
 func TestRebindSessionAndLiveTarget(t *testing.T) {
 	baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
-	storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+	storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 	port := newFakePort("main", "ops")
 	mgr, err := NewManager(Options{
 		Port:      port,
@@ -483,6 +488,7 @@ func TestRebindSessionAndLiveTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = mgr.Close() })
 
 	oldKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u1", SessionID: "qq:1:u1:old"}
 	newKey := api.SessionKey{AgentID: "main", UserID: "qq:1:u1", SessionID: "qq:1:u1:new"}
@@ -560,6 +566,7 @@ func TestRebindSessionAndLiveTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager reload: %v", err)
 	}
+	t.Cleanup(func() { _ = mgr2.Close() })
 	byID := make(map[string]api.ScheduleJob)
 	for _, j := range mgr2.List("") {
 		byID[j.ID] = j
@@ -651,7 +658,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 	// 1. cron 正常执行与暂停态永不自动淘汰；one_off 完成即删（submitted 与 silent）；异常终态保留至超过 retention 后定时清理。
 	t.Run("runtime eviction and cron preservation", func(t *testing.T) {
 		setNow(time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC))
-		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 		port := newFakePort("main")
 		var failSubmits atomic.Bool
 		port.submitFn = func(key api.SessionKey, prompt string) (string, bool, bool) {
@@ -674,6 +681,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = mgr.Close() })
 
 		cronSilent, err := mgr.Upsert(api.SchedulePatch{
 			AgentID: "main", TargetKey: target, Name: strPtr("cron-silent"),
@@ -797,6 +805,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reload NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = reloaded.Close() })
 		diskByID := jobsByID(reloaded)
 		for _, keepID := range []string{cronSilent.ID, cronActive.ID, cronPaused.ID} {
 			if _, ok := diskByID[keepID]; !ok {
@@ -814,7 +823,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 	t.Run("in-flight reschedule or convert to cron is preserved", func(t *testing.T) {
 		baseNow := time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC)
 		setNow(baseNow)
-		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 		port := newFakePort("main")
 		mgr, err := NewManager(Options{
 			Port:              port,
@@ -826,6 +835,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = mgr.Close() })
 
 		rescheduled, err := mgr.Upsert(api.SchedulePatch{
 			AgentID: "main", TargetKey: target, Name: strPtr("rescheduled"),
@@ -879,7 +889,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 	t.Run("reconcileOnStart pruning", func(t *testing.T) {
 		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 		setNow(now)
-		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 		port := newFakePort("main")
 		mgr, err := NewManager(Options{
 			Port:              port,
@@ -891,6 +901,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = mgr.Close() })
 
 		oldTerminalAt := now.Add(-3 * time.Hour)
 		freshExpiredAt := now.Add(-45 * time.Minute)
@@ -937,7 +948,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 	t.Run("upsert ignores and prunes expired one-offs at quota", func(t *testing.T) {
 		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 		setNow(now)
-		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 		port := newFakePort("main")
 		mgr, err := NewManager(Options{
 			Port:              port,
@@ -949,6 +960,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = mgr.Close() })
 
 		expiredAt := now.Add(-retention - time.Minute)
 		mgr.mu.Lock()
@@ -979,7 +991,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 	t.Run("RebindSession skips terminal one-offs", func(t *testing.T) {
 		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 		setNow(now)
-		storePath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+		storePath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 		port := newFakePort("main")
 		mgr, err := NewManager(Options{
 			Port:              port,
@@ -991,6 +1003,7 @@ func TestOneOffEvictionLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
+		t.Cleanup(func() { _ = mgr.Close() })
 
 		past := now.Add(-30 * time.Minute)
 		future := now.Add(2 * time.Hour)

@@ -137,6 +137,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	if err != nil {
 		return fmt.Errorf("init scheduler adapter: %w", err)
 	}
+	defer func() { _ = schedMgr.Close() }()
 	gw.SetScheduleService(schedMgr)
 
 	if err := gw.Init(); err != nil {

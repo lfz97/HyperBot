@@ -159,16 +159,20 @@ func RunInitWithOptions(in io.Reader, out io.Writer, opts EnvOptions) error {
 
 func ensureInitDirectories(homeDir string) error {
 	home := layout.NewHome(homeDir)
-	dirs := []string{
-		home.Dir(),
-		home.SkillsDir(),
-		home.StateDir(),
-		home.CacheDir(),
-		home.LogsDir(),
+	dirs := []struct {
+		path string
+		perm os.FileMode
+	}{
+		{home.Dir(), 0o755},
+		{home.RunDir(), 0o700},
+		{home.AdaptersDir(), 0o700},
+		{home.StateDir(), 0o755},
+		{home.CacheDir(), 0o755},
+		{home.LogsDir(), 0o755},
 	}
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create directory %s: %w", dir, err)
+	for _, d := range dirs {
+		if err := os.MkdirAll(d.path, d.perm); err != nil {
+			return fmt.Errorf("create directory %s: %w", d.path, err)
 		}
 	}
 	return nil

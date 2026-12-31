@@ -1068,7 +1068,7 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	schedPath := filepath.Join(t.TempDir(), layout.SchedulesFile)
+	schedPath := filepath.Join(t.TempDir(), layout.SchedulerDBFile)
 	schedMgr, err := scheduler.NewManager(scheduler.Options{
 		Port:            gw,
 		StorePath:       schedPath,
@@ -1080,6 +1080,7 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scheduler.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = schedMgr.Close() })
 	gw.SetScheduleService(schedMgr)
 
 	ch := newFakeIMChannel("qq:102000777")

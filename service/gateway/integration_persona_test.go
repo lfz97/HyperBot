@@ -62,11 +62,12 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	}
 	write(filepath.Join(reviewerData, layout.SoulFile), "# Soul\nYou are a meticulous Go reviewer. Be blunt.\n")
 	write(filepath.Join(reviewerData, layout.WorkerRulesFile), "# Domain Consensus\nWrite raw output to files and open final reply with status paths.\n")
-	write(filepath.Join(cfgDir, layout.UserProfileFile), "# User\nThe maintainer prefers concise Chinese replies.\n")
-	// 私有技能覆盖同名共享技能
+	write(filepath.Join(reviewerData, layout.UserProfileFile), "# User\nThe maintainer prefers concise Chinese replies.\n")
+	write(filepath.Join(cfgDir, layout.UserProfileFile), "# User\nLEAKED GLOBAL PROFILE.\n")
+	// 仅加载 Agent 私有技能目录，根目录 skills/ 不得注入
 	write(filepath.Join(layout.NewAgentDir(reviewerData).SkillsDir(), "lint", "SKILL.md"),
 		"---\nname: lint\ndescription: private lint\n---\nprivate body\n")
-	write(filepath.Join(layout.NewHome(cfgDir).SkillsDir(), "lint", "SKILL.md"),
+	write(filepath.Join(cfgDir, layout.SkillsFolder, "lint", "SKILL.md"),
 		"---\nname: lint\ndescription: shared lint\n---\nshared body\n")
 
 	store := NewConfigStore(StoreOptions{
@@ -87,18 +88,20 @@ func TestRealEnginePersonaAndAgentPackages(t *testing.T) {
 	}
 	if !strings.Contains(mainCfg.AgentPrompt, "# Host Management Context") ||
 		!strings.Contains(mainCfg.AgentPrompt, layout.GatewayConfigFile) ||
-		!strings.Contains(mainCfg.AgentPrompt, personaBootstrapHeading) {
-		t.Fatal("uninitialized main must receive host management context and persona bootstrap signal")
+		!strings.Contains(mainCfg.AgentPrompt, personaBootstrapHeading) ||
+		strings.Contains(mainCfg.AgentPrompt, "LEAKED GLOBAL PROFILE") {
+		t.Fatal("uninitialized main must receive host management context and bootstrap signal without global USER.md leak")
 	}
 	if mainCfg.WorkerPrompt != "" {
 		t.Fatalf("uninitialized main WorkerPrompt = %q, want empty", mainCfg.WorkerPrompt)
 	}
 	if !strings.Contains(reviewerCfg.AgentPrompt, "meticulous Go reviewer") ||
 		!strings.Contains(reviewerCfg.AgentPrompt, "concise Chinese replies") ||
+		strings.Contains(reviewerCfg.AgentPrompt, "LEAKED GLOBAL PROFILE") ||
 		!strings.Contains(reviewerCfg.AgentPrompt, "# Host Management Context") ||
 		!strings.Contains(reviewerCfg.AgentPrompt, "- Agent identity: `Reviewer` (id: `reviewer`).") ||
 		strings.Contains(reviewerCfg.AgentPrompt, personaBootstrapHeading) {
-		t.Fatalf("reviewer must get its SOUL.md, global USER.md, identity line, and host management context without bootstrap signal:\n%s", reviewerCfg.AgentPrompt)
+		t.Fatalf("reviewer must get its SOUL.md, private USER.md, identity line, and host management context without global leak or bootstrap signal:\n%s", reviewerCfg.AgentPrompt)
 	}
 	if !strings.Contains(reviewerCfg.WorkerPrompt, "open final reply with status paths") {
 		t.Fatalf("reviewer must get WORKER.md in WorkerPrompt: %q", reviewerCfg.WorkerPrompt)

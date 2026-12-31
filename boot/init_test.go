@@ -38,10 +38,13 @@ func TestRunInitFreshInstallCreatesModelMainAgentAndAdaptersConfig(t *testing.T)
 	}
 
 	// 验证目录结构已建立
-	for _, sub := range []string{layout.SkillsFolder, layout.StateFolder, layout.CacheFolder, layout.LogsFolder} {
+	for _, sub := range []string{layout.RunFolder, layout.AdaptersFolder, layout.StateFolder, layout.CacheFolder, layout.LogsFolder} {
 		if info, err := os.Stat(filepath.Join(home, sub)); err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %s to exist, err=%v", sub, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, layout.SkillsFolder)); !os.IsNotExist(err) {
+		t.Fatalf("global skills dir must not be created, stat err=%v", err)
 	}
 
 	// 验证 gateway.json 内容与自动生成的 agents/main/agent.json

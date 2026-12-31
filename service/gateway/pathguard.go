@@ -19,7 +19,11 @@ type protectedPathSpec struct {
 }
 
 func (s protectedPathSpec) reason() string {
-	base := fmt.Sprintf("%s is %s. Direct modification or deletion is blocked", s.Label, s.Owner)
+	action := "Direct modification or deletion is blocked"
+	if s.Deny == guard.OpAll {
+		action = "Direct reading, modification, or deletion is blocked"
+	}
+	base := fmt.Sprintf("%s is %s. %s", s.Label, s.Owner, action)
 	if s.Guidance == "" {
 		return base + "."
 	}
@@ -56,16 +60,23 @@ var defaultProtectedPaths = []protectedPathSpec{
 		Guidance: "direct the user to /im or manual editing",
 	},
 	{
-		Label:   layout.TUIConfigFile,
-		Resolve: func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.TUIConfig()) },
-		Deny:    guard.OpMutate,
-		Owner:   "managed by the TUI client",
+		Label:    layout.AdaptersFolder + "/",
+		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.AdaptersDir()) },
+		Deny:     guard.OpAll,
+		Owner:    "managed by host adapters (scheduler, IM, HTTP)",
+		Guidance: fmt.Sprintf("use %s or %s for scheduled tasks", api.ScheduleUpsertToolName, api.ScheduleDeleteToolName),
+	},
+	{
+		Label:   layout.RunFolder + "/",
+		Resolve: func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.RunDir()) },
+		Deny:    guard.OpAll,
+		Owner:   "managed by the host runtime and TUI client (daemon discovery token, client state)",
 	},
 	{
 		Label:    layout.StateFolder + "/",
 		Resolve:  func(h layout.Home, _ layout.Agent) []string { return nonEmpty(h.StateDir()) },
 		Deny:     guard.OpMutate,
-		Owner:    "managed by the host runtime (schedules, IM reply bindings)",
+		Owner:    "managed by the host runtime (IM reply bindings)",
 		Guidance: fmt.Sprintf("use %s or %s for scheduled tasks", api.ScheduleUpsertToolName, api.ScheduleDeleteToolName),
 	},
 	{

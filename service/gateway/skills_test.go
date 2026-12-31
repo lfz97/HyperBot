@@ -67,7 +67,7 @@ func TestHostBuiltinSkillsLoadAndCoverGuideEssentials(t *testing.T) {
 		"account_id",
 		"bound_agent_id",
 		"bound_to_this_agent",
-		"schedules.json",
+		"scheduler.db",
 		"serve install",
 		"agent.json",
 		"mcp.json",

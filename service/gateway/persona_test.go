@@ -48,7 +48,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if !strings.HasPrefix(mainCfg.AgentPrompt, "# Agent\nYou are HyperBot, an autonomous agent.") {
 		t.Fatalf("main must lead with the default persona, got %q", mainCfg.AgentPrompt)
 	}
-	for _, want := range []string{"# Host Management Context", "- Config directory:", layout.GatewayConfigFile, layout.MCPConfigFile, layout.AdaptersConfigFile, layout.TUIConfigFile, layout.AgentConfigFile, layout.WorkerRulesFile, layout.LogsFolder + "/", layout.StateFolder + "/", layout.CacheFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.HomeDir, layout.NewHome(opts.HomeDir).Agent("main").Dir()} {
+	for _, want := range []string{"# Host Management Context", "- Config directory:", layout.GatewayConfigFile, layout.MCPConfigFile, layout.AdaptersConfigFile, layout.AdaptersFolder + "/", layout.RunFolder + "/", layout.StateFolder + "/", layout.CacheFolder + "/", layout.LogsFolder + "/", "agents/<agent-id>.log", "private `skills/`", "hyperbot-guide", opts.HomeDir, layout.NewHome(opts.HomeDir).Agent("main").Dir()} {
 		if !strings.Contains(mainCfg.AgentPrompt, want) {
 			t.Fatalf("main host context missing %q: %q", want, mainCfg.AgentPrompt)
 		}
@@ -69,7 +69,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		}
 	}
 
-	// 写齐三层人设 + 全局 USER.md：顺序为 SOUL → AGENTS → 私有 USER → Host Management Context（且不再注入未初始化信号）
+	// 写齐三层人设 + 根目录 USER.md：顺序为 SOUL → AGENTS → 私有 USER → Host Management Context（根目录 USER.md 绝不泄露）
 	writePersona(t, filepath.Join(opsData, layout.SoulFile), "# Soul\nBe terse.")
 	writePersona(t, filepath.Join(opsData, layout.AgentsRulesFile), "# Rules\nAlways cite files.")
 	writePersona(t, filepath.Join(opsData, layout.UserProfileFile), "# User\nPrivate profile.")
@@ -101,7 +101,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatalf("renamed AgentPrompt missing updated identity line:\n%s", renamedOps.AgentPrompt)
 	}
 	if strings.Contains(p, "Global profile.") {
-		t.Fatal("private USER.md must take precedence over the global one")
+		t.Fatal("global USER.md must not leak into agent prompt")
 	}
 	idxSoul := strings.Index(p, "Be terse.")
 	idxRules := strings.Index(p, "Always cite files.")
@@ -111,7 +111,7 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 		t.Fatalf("persona sections out of order: %q", p)
 	}
 
-	// 删掉私有 USER.md 后回落全局
+	// 删掉私有 USER.md 后不回落全局 USER.md
 	if err := os.Remove(filepath.Join(opsData, layout.UserProfileFile)); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +119,8 @@ func TestAssembleAgentPromptLayerOrderAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve ops after removing private user: %v", err)
 	}
-	if !strings.Contains(opsCfg.AgentPrompt, "Global profile.") {
-		t.Fatal("must fall back to the global USER.md")
+	if strings.Contains(opsCfg.AgentPrompt, "Global profile.") {
+		t.Fatal("must not fall back to global USER.md")
 	}
 }
 
@@ -226,7 +226,7 @@ func TestPersonaBootstrapSignalLifecycle(t *testing.T) {
 	soulPath := filepath.Join(opsData, layout.SoulFile)
 	rulesPath := filepath.Join(opsData, layout.AgentsRulesFile)
 
-	// 1. 全新白板（无 SOUL/AGENTS/USER）：注入未初始化引导信号，含路径、/reload 与可选 USER.md 提示
+	// 1. 全新白板（无 SOUL/AGENTS/USER）：注入未初始化引导信号，含路径、/reload 与可选私有 USER.md 提示
 	opsCfg, err := cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
 		t.Fatalf("resolve blank ops: %v", err)
@@ -238,27 +238,32 @@ func TestPersonaBootstrapSignalLifecycle(t *testing.T) {
 		"/reload",
 		"optional user preferences",
 		filepath.Join(opsData, layout.UserProfileFile),
-		filepath.Join(opts.HomeDir, layout.UserProfileFile),
 	} {
 		if !strings.Contains(opsCfg.AgentPrompt, want) {
 			t.Fatalf("blank agent prompt missing %q:\n%s", want, opsCfg.AgentPrompt)
 		}
 	}
+	if strings.Contains(opsCfg.AgentPrompt, filepath.Join(opts.HomeDir, layout.UserProfileFile)) {
+		t.Fatalf("bootstrap signal must not reference removed global USER.md:\n%s", opsCfg.AgentPrompt)
+	}
 	if strings.Index(opsCfg.AgentPrompt, personaBootstrapHeading) >= strings.Index(opsCfg.AgentPrompt, "# Host Management Context") {
 		t.Fatalf("bootstrap signal must precede host management context:\n%s", opsCfg.AgentPrompt)
 	}
 
-	// 2. 已有全局 USER.md 但仍无 SOUL/AGENTS：仍注入引导信号，但不再额外提示询问 USER.md
+	// 2. 根目录存在 USER.md 但无私有 USER.md 时，仍应提示询问私有 USER.md（不共享全局画像）
 	writePersona(t, filepath.Join(opts.HomeDir, layout.UserProfileFile), "# User\nPrefers concise Chinese.")
 	opsCfg, err = cfg.ResolveAgentConfig("ops", opts)
 	if err != nil {
 		t.Fatalf("resolve blank ops with global USER: %v", err)
 	}
 	if !strings.Contains(opsCfg.AgentPrompt, personaBootstrapHeading) {
-		t.Fatalf("agent without SOUL/AGENTS must still receive bootstrap signal even when global USER.md exists")
+		t.Fatalf("agent without SOUL/AGENTS must still receive bootstrap signal")
 	}
-	if strings.Contains(opsCfg.AgentPrompt, "optional user preferences") {
-		t.Fatalf("bootstrap signal must omit USER.md ask when global USER.md already exists:\n%s", opsCfg.AgentPrompt)
+	if !strings.Contains(opsCfg.AgentPrompt, "optional user preferences") {
+		t.Fatalf("global USER.md must not suppress private USER.md ask:\n%s", opsCfg.AgentPrompt)
+	}
+	if strings.Contains(opsCfg.AgentPrompt, "Prefers concise Chinese.") {
+		t.Fatalf("global USER.md content must not leak into blank agent prompt:\n%s", opsCfg.AgentPrompt)
 	}
 
 	// 3. 仅空白内容视为未初始化

@@ -274,7 +274,7 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 
 	root := t.TempDir()
 	cfgDir := layout.DefaultHome(root).Dir()
-	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	skillsDir := layout.NewHome(cfgDir).Agent("main").SkillsDir()
 	skillDir := filepath.Join(skillsDir, "ops-check")
 	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
@@ -387,7 +387,7 @@ func TestBuildGenerationConfigAnthropicThinking(t *testing.T) {
 func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := layout.DefaultHome(root).Dir()
-	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	skillsDir := layout.NewHome(cfgDir).Agent("main").SkillsDir()
 	demoSkillDir := filepath.Join(skillsDir, "demo")
 	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")

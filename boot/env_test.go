@@ -83,23 +83,29 @@ func TestPrepareProcessEnvDaemonLayoutAndContextLogRouting(t *testing.T) {
 	if env.AdaptersConfigPath != filepath.Join(home, layout.AdaptersConfigFile) {
 		t.Fatalf("AdaptersConfigPath = %q", env.AdaptersConfigPath)
 	}
-	if env.TUIConfigPath != filepath.Join(home, layout.TUIConfigFile) {
+	if env.TUIConfigPath != filepath.Join(home, layout.RunFolder, layout.TUIConfigFile) {
 		t.Fatalf("TUIConfigPath = %q", env.TUIConfigPath)
 	}
-	if env.DaemonInfoPath != filepath.Join(home, layout.StateFolder, layout.DaemonStateFile) {
+	if env.DaemonInfoPath != filepath.Join(home, layout.RunFolder, layout.DaemonStateFile) {
 		t.Fatalf("DaemonInfoPath = %q", env.DaemonInfoPath)
 	}
 	if env.IMBindingsPath != filepath.Join(home, layout.StateFolder, layout.IMBindingsFile) {
 		t.Fatalf("IMBindingsPath = %q", env.IMBindingsPath)
 	}
+	if env.SchedulesPath != filepath.Join(home, layout.AdaptersFolder, layout.SchedulerAdapterFolder, layout.SchedulerDBFile) {
+		t.Fatalf("SchedulesPath = %q", env.SchedulesPath)
+	}
 	if env.CacheDir != filepath.Join(home, layout.CacheFolder) {
 		t.Fatalf("CacheDir = %q", env.CacheDir)
 	}
-	for _, dir := range []string{env.SkillsDir, env.StateDir, env.CacheDir, env.LogsDir} {
+	for _, dir := range []string{env.RunDir, env.AdaptersDir, env.StateDir, env.CacheDir, env.LogsDir} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %q to exist (err=%v)", dir, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(home, layout.SkillsFolder)); !os.IsNotExist(err) {
+		t.Fatalf("global skills dir must not be created, stat err=%v", err)
 	}
 
 	// 验证框架全局日志进 daemon.log，而带 agentID 的上下文日志自动分流进 logs/agents/<id>.log。
@@ -153,8 +159,8 @@ func TestPrepareProcessEnvTUIModeIsolatesLogAndSkipsDaemonDirs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(env.LogsDir, layout.DaemonLogFile)); !os.IsNotExist(err) {
 		t.Fatalf("TUI mode must not create daemon.log, stat err=%v", err)
 	}
-	if _, err := os.Stat(env.SkillsDir); !os.IsNotExist(err) {
-		t.Fatalf("TUI mode must not create daemon skills dir, stat err=%v", err)
+	if _, err := os.Stat(env.AdaptersDir); !os.IsNotExist(err) {
+		t.Fatalf("TUI mode must not create daemon adapters dir, stat err=%v", err)
 	}
 }
 

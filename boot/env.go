@@ -49,12 +49,13 @@ type ProcessEnv struct {
 	GatewayConfigPath  string // <HomeDir>/gateway.json
 	MCPConfigPath      string // <HomeDir>/mcp.json
 	AdaptersConfigPath string // <HomeDir>/adapters.json
-	TUIConfigPath      string // <HomeDir>/tui.json
-	SkillsDir          string // <HomeDir>/skills
-	StateDir           string // <HomeDir>/state
-	DaemonInfoPath     string // <HomeDir>/state/daemon.json
-	IMBindingsPath     string // <HomeDir>/state/im-reply-bindings.json
-	SchedulesPath      string // <HomeDir>/state/schedules.json
+	TUIConfigPath      string // <HomeDir>/run/tui.json
+	RunDir             string // <HomeDir>/run
+	AdaptersDir        string // <HomeDir>/adapters
+	StateDir           string // <HomeDir>/state（过渡目录，待 Phase 2 移除）
+	DaemonInfoPath     string // <HomeDir>/run/daemon.json
+	IMBindingsPath     string // <HomeDir>/state/im-reply-bindings.json（过渡文件，待 Phase 2 移除）
+	SchedulesPath      string // <HomeDir>/adapters/scheduler/scheduler.db
 	CacheDir           string // <HomeDir>/cache（兼作 Engine/localexec 工具输出缓存目录）
 	LogsDir            string // <HomeDir>/logs
 	LogManager         *logx.Manager
@@ -145,11 +146,12 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	env.MCPConfigPath = home.MCPConfig()
 	env.AdaptersConfigPath = home.AdaptersConfig()
 	env.TUIConfigPath = home.TUIConfig()
-	env.SkillsDir = home.SkillsDir()
+	env.RunDir = home.RunDir()
+	env.AdaptersDir = home.AdaptersDir()
 	env.StateDir = home.StateDir()
 	env.DaemonInfoPath = home.DaemonState()
 	env.IMBindingsPath = home.IMBindings()
-	env.SchedulesPath = home.Schedules()
+	env.SchedulesPath = home.SchedulerDB()
 	env.CacheDir = home.CacheDir()
 	env.LogsDir = home.LogsDir()
 
@@ -173,20 +175,13 @@ func PrepareProcessEnvWithOptions(mode logx.Mode, opts EnvOptions) (*ProcessEnv,
 	env.redirectFrameworkLogWithLevel(mode, opts.LogLevel)
 
 	if mode == logx.ModeDaemon {
-		if _, err := os.Stat(env.SkillsDir); err != nil {
-			if !os.IsNotExist(err) {
-				env.Close()
-				return nil, fmt.Errorf("failed to check skills directory: %w", err)
-			}
-			if err := os.MkdirAll(env.SkillsDir, 0o755); err != nil {
-				env.Close()
-				return nil, fmt.Errorf("failed to create default skills directory: %w", err)
-			}
-			env.Notices = append(env.Notices, api.Notice{
-				Kind:  api.NoticeSuccess,
-				Code:  api.NoticeCodeBootSkillsFolderCreated,
-				SetAt: time.Now(),
-			})
+		if err := os.MkdirAll(env.RunDir, 0o700); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create run directory: %w", err)
+		}
+		if err := os.MkdirAll(env.AdaptersDir, 0o700); err != nil {
+			env.Close()
+			return nil, fmt.Errorf("failed to create adapters directory: %w", err)
 		}
 		if err := os.MkdirAll(env.StateDir, 0o755); err != nil {
 			env.Close()

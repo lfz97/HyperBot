@@ -36,7 +36,7 @@ func equalStrings(a, b []string) bool {
 func TestStartMountsBorrowedMCPAndLocalExecFromToolPool(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := layout.DefaultHome(root).Dir()
-	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	skillsDir := layout.NewHome(cfgDir).Agent("main").SkillsDir()
 	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	outDir := filepath.Join(root, "output")

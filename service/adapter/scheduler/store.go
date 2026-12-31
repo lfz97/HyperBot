@@ -1,15 +1,12 @@
 package scheduler
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"HyperBot/service/api"
-	"HyperBot/service/fsutil"
 	"HyperBot/service/logx"
 
 	"github.com/google/uuid"
@@ -24,10 +21,6 @@ const (
 )
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-
-type schedulesFile struct {
-	Jobs []api.ScheduleJob `json:"jobs"`
-}
 
 func cloneTimePtr(t *time.Time) *time.Time {
 	if t == nil {
@@ -130,26 +123,16 @@ func (m *Manager) nextFireTime(job *api.ScheduleJob, from time.Time) (*time.Time
 }
 
 func (m *Manager) loadPersisted() error {
-	if m.storePath == "" {
+	if m.dao == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(m.storePath)
+	items, err := m.dao.ListAll()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read %s: %w", m.storePath, err)
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil
-	}
-	var doc schedulesFile
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("parse %s: %w", m.storePath, err)
+		return err
 	}
 
-	loaded := make(map[string]*api.ScheduleJob, len(doc.Jobs))
-	for _, item := range doc.Jobs {
+	loaded := make(map[string]*api.ScheduleJob, len(items))
+	for _, item := range items {
 		j := cloneJob(item)
 		j.ID = strings.TrimSpace(j.ID)
 		j.Name = strings.TrimSpace(j.Name)
@@ -175,29 +158,22 @@ func (m *Manager) loadPersisted() error {
 	return nil
 }
 
-func (m *Manager) persistLocked() error {
-	if m.storePath == "" {
+func jobIDs(jobs []api.ScheduleJob) []string {
+	if len(jobs) == 0 {
 		return nil
 	}
-	m.mu.Lock()
-	snapshot := m.sortedJobsLocked("")
-	m.mu.Unlock()
-
-	raw, err := json.MarshalIndent(schedulesFile{Jobs: snapshot}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal schedules: %w", err)
+	ids := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		ids = append(ids, j.ID)
 	}
-	raw = append(raw, '\n')
-	if err := fsutil.WriteFileAtomic(m.storePath, raw, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", m.storePath, err)
-	}
-	return nil
+	return ids
 }
 
-func (m *Manager) persist() error {
-	m.persistMu.Lock()
-	defer m.persistMu.Unlock()
-	return m.persistLocked()
+func (m *Manager) applyPersistLocked(upserts []api.ScheduleJob, deleteIDs []string) error {
+	if m.dao == nil {
+		return nil
+	}
+	return m.dao.Apply(upserts, deleteIDs)
 }
 
 func (m *Manager) sortedJobsLocked(agentID string) []api.ScheduleJob {
@@ -407,7 +383,7 @@ func (m *Manager) Upsert(patch api.SchedulePatch) (api.ScheduleJob, error) {
 	m.jobs[saved.ID] = &saved
 	m.mu.Unlock()
 
-	if err := m.persistLocked(); err != nil {
+	if err := m.applyPersistLocked([]api.ScheduleJob{cloneJob(saved)}, jobIDs(pruned)); err != nil {
 		m.mu.Lock()
 		for _, p := range pruned {
 			restored := cloneJob(p)
@@ -456,7 +432,7 @@ func (m *Manager) Delete(agentID, id string) error {
 	delete(m.jobs, id)
 	m.mu.Unlock()
 
-	if err := m.persistLocked(); err != nil {
+	if err := m.applyPersistLocked(nil, []string{id}); err != nil {
 		m.mu.Lock()
 		restored := cloneJob(backup)
 		m.jobs[restored.ID] = &restored
@@ -487,9 +463,9 @@ func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 
-	var migratedIDs []string
+	var migratedJobs []api.ScheduleJob
 	m.mu.Lock()
-	for id, j := range m.jobs {
+	for _, j := range m.jobs {
 		if j.TargetKey != oldKey {
 			continue
 		}
@@ -497,17 +473,17 @@ func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
 			continue
 		}
 		j.TargetKey = newKey
-		migratedIDs = append(migratedIDs, id)
+		migratedJobs = append(migratedJobs, cloneJob(*j))
 	}
 	m.mu.Unlock()
-	if len(migratedIDs) == 0 {
+	if len(migratedJobs) == 0 {
 		return 0, nil
 	}
 
-	if err := m.persistLocked(); err != nil {
+	if err := m.applyPersistLocked(migratedJobs, nil); err != nil {
 		m.mu.Lock()
-		for _, id := range migratedIDs {
-			if j, ok := m.jobs[id]; ok && j.TargetKey == newKey {
+		for _, mj := range migratedJobs {
+			if j, ok := m.jobs[mj.ID]; ok && j.TargetKey == newKey {
 				j.TargetKey = oldKey
 			}
 		}
@@ -516,8 +492,8 @@ func (m *Manager) RebindSession(oldKey, newKey api.SessionKey) (int, error) {
 	}
 
 	logx.Adapter().Infof("scheduler rebind session: agent=%s old=%s new=%s count=%d",
-		newKey.AgentID, oldKey.SessionID, newKey.SessionID, len(migratedIDs))
-	return len(migratedIDs), nil
+		newKey.AgentID, oldKey.SessionID, newKey.SessionID, len(migratedJobs))
+	return len(migratedJobs), nil
 }
 
 func (m *Manager) newJobIDLocked() string {

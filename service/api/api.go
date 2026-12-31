@@ -104,7 +104,6 @@ const (
 	NoticeCodeSessionServiceFailed = "session_service_failed"
 
 	NoticeCodeBootConfigFolderCreated = "boot_config_folder_created"
-	NoticeCodeBootSkillsFolderCreated = "boot_skills_folder_created"
 	NoticeCodeBootLogUnwritable       = "boot_log_unwritable"
 
 	NoticeCodeCopied = "copied"

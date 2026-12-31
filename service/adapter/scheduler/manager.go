@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// ScheduleStatusSubmitted 等常量表示定时任务最近一次触发的执行结果状态（持久化于 schedules.json 的 last_status 字段）。
+	// ScheduleStatusSubmitted 等常量表示定时任务最近一次触发的执行结果状态（持久化于 scheduler.db 的 last_status 列）。
 	ScheduleStatusSubmitted       = "submitted"
 	ScheduleStatusSilent          = "silent"
 	ScheduleStatusSkippedCooldown = "skipped_cooldown"
@@ -48,6 +48,7 @@ type Options struct {
 type Manager struct {
 	port              adapter.Port
 	storePath         string
+	dao               *jobDAO
 	workDir           string
 	tickInterval      time.Duration
 	oneOffGraceWindow time.Duration
@@ -110,10 +111,34 @@ func NewManager(opts Options) (*Manager, error) {
 		jobs:              make(map[string]*api.ScheduleJob),
 		running:           make(map[string]bool),
 	}
+	if m.storePath != "" {
+		dao, err := openJobDAO(m.storePath)
+		if err != nil {
+			return nil, err
+		}
+		m.dao = dao
+	}
 	if err := m.loadPersisted(); err != nil {
+		_ = m.dao.Close()
+		m.dao = nil
 		return nil, err
 	}
 	return m, nil
+}
+
+// Close 安全关闭底层 scheduler.db 连接。
+func (m *Manager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.persistMu.Lock()
+	defer m.persistMu.Unlock()
+	if m.dao == nil {
+		return nil
+	}
+	err := m.dao.Close()
+	m.dao = nil
+	return err
 }
 
 // Name 返回适配器名称。
@@ -214,7 +239,7 @@ func (m *Manager) pruneExpiredOneOffLocked(now time.Time) []api.ScheduleJob {
 // - one_off：若在离线期间过期但在 graceWindow 内保留待立刻补发一次，超出则标 expired，超过 retention 则清理。
 func (m *Manager) reconcileOnStart() {
 	now := m.nowTime()
-	changed := false
+	var updatedJobs []api.ScheduleJob
 
 	m.persistMu.Lock()
 	m.mu.Lock()
@@ -222,7 +247,7 @@ func (m *Manager) reconcileOnStart() {
 		if !j.Enabled {
 			if j.NextRunAt != nil {
 				j.NextRunAt = nil
-				changed = true
+				updatedJobs = append(updatedJobs, cloneJob(*j))
 			}
 			continue
 		}
@@ -233,12 +258,12 @@ func (m *Manager) reconcileOnStart() {
 				j.NextRunAt = nil
 				j.LastStatus = ScheduleStatusError
 				j.LastError = err.Error()
-				changed = true
+				updatedJobs = append(updatedJobs, cloneJob(*j))
 				logx.Adapter().Warnf("scheduler disabling invalid cron job %s: %v", j.ID, err)
 				continue
 			}
 			j.NextRunAt = next
-			changed = true
+			updatedJobs = append(updatedJobs, cloneJob(*j))
 			continue
 		}
 		if j.RunAt != nil {
@@ -246,26 +271,34 @@ func (m *Manager) reconcileOnStart() {
 				j.Enabled = false
 				j.NextRunAt = nil
 				j.LastStatus = ScheduleStatusExpired
-				changed = true
+				updatedJobs = append(updatedJobs, cloneJob(*j))
 				logx.Adapter().Infof("scheduler expired missed one-off job: id=%s name=%q run_at=%s",
 					j.ID, j.Name, j.RunAt.Format(time.RFC3339))
 				continue
 			}
 			t := *j.RunAt
 			j.NextRunAt = &t
-			changed = true
+			updatedJobs = append(updatedJobs, cloneJob(*j))
 		}
 	}
 	pruned := m.pruneExpiredOneOffLocked(now)
-	if len(pruned) > 0 {
-		changed = true
-	}
 	m.mu.Unlock()
 	if len(pruned) > 0 {
 		logx.Adapter().Infof("scheduler pruned %d expired one-off job(s) on start", len(pruned))
 	}
-	if changed {
-		if err := m.persistLocked(); err != nil {
+	if len(updatedJobs) > 0 || len(pruned) > 0 {
+		prunedIDs := jobIDs(pruned)
+		prunedSet := make(map[string]struct{}, len(prunedIDs))
+		for _, id := range prunedIDs {
+			prunedSet[id] = struct{}{}
+		}
+		liveUpdates := make([]api.ScheduleJob, 0, len(updatedJobs))
+		for _, j := range updatedJobs {
+			if _, dropped := prunedSet[j.ID]; !dropped {
+				liveUpdates = append(liveUpdates, j)
+			}
+		}
+		if err := m.applyPersistLocked(liveUpdates, prunedIDs); err != nil {
 			logx.Adapter().Warnf("scheduler reconcile persist failed: %v", err)
 		}
 	}
@@ -297,14 +330,11 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 	}
 
 	var due []api.ScheduleJob
+	var changedJobs []api.ScheduleJob
 
 	m.persistMu.Lock()
 	m.mu.Lock()
-	changed := false
 	pruned := m.pruneExpiredOneOffLocked(now)
-	if len(pruned) > 0 {
-		changed = true
-	}
 	for _, j := range m.jobs {
 		if !j.Enabled || m.running[j.ID] || j.NextRunAt == nil || j.NextRunAt.After(now) {
 			continue
@@ -321,7 +351,7 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 				j.LastStatus = ScheduleStatusError
 				j.LastError = err.Error()
 				delete(m.running, j.ID)
-				changed = true
+				changedJobs = append(changedJobs, cloneJob(*j))
 				continue
 			}
 			j.NextRunAt = next
@@ -330,15 +360,16 @@ func (m *Manager) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			j.Enabled = false
 			j.NextRunAt = nil
 		}
-		changed = true
-		due = append(due, cloneJob(*j))
+		snap := cloneJob(*j)
+		changedJobs = append(changedJobs, snap)
+		due = append(due, snap)
 	}
 	m.mu.Unlock()
 	if len(pruned) > 0 {
 		logx.Adapter().Infof("scheduler pruned %d expired one-off job(s)", len(pruned))
 	}
-	if changed {
-		if err := m.persistLocked(); err != nil {
+	if len(changedJobs) > 0 || len(pruned) > 0 {
+		if err := m.applyPersistLocked(changedJobs, jobIDs(pruned)); err != nil {
 			logx.Adapter().Warnf("scheduler pre-dispatch persist failed: %v", err)
 		}
 	}
@@ -438,7 +469,7 @@ func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText 
 	m.persistMu.Lock()
 	defer m.persistMu.Unlock()
 
-	dirty := false
+	var updated *api.ScheduleJob
 	autoRemoved := false
 	removedAgent := ""
 	removedName := ""
@@ -446,7 +477,6 @@ func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText 
 	m.mu.Lock()
 	delete(m.running, id)
 	if j, ok := m.jobs[id]; ok {
-		dirty = true
 		if _, terminal := m.oneOffTerminalAtLocked(j, executedAt); terminal && isCleanOneOffCompletion(status) {
 			removedAgent = j.AgentID
 			removedName = j.Name
@@ -466,6 +496,8 @@ func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText 
 			} else {
 				j.ConsecutiveFailures = 0
 			}
+			snap := cloneJob(*j)
+			updated = &snap
 		}
 	}
 	m.mu.Unlock()
@@ -473,9 +505,11 @@ func (m *Manager) finishJobRun(id string, executedAt time.Time, status, errText 
 	if autoRemoved {
 		logx.Adapter().Infof("scheduler auto-removed completed one-off job: id=%s agent=%s name=%q status=%s",
 			id, removedAgent, removedName, status)
-	}
-	if dirty {
-		if err := m.persistLocked(); err != nil {
+		if err := m.applyPersistLocked(nil, []string{id}); err != nil {
+			logx.Adapter().Warnf("scheduler finish delete failed (id=%s): %v", id, err)
+		}
+	} else if updated != nil {
+		if err := m.applyPersistLocked([]api.ScheduleJob{*updated}, nil); err != nil {
 			logx.Adapter().Warnf("scheduler finish persist failed (id=%s): %v", id, err)
 		}
 	}

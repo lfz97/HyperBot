@@ -198,7 +198,7 @@ func skillEnumHas(tl tool.Tool, want string) bool {
 func TestMainAndWorkerSkillVisibility(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := layout.DefaultHome(root).Dir()
-	skillsDir := layout.NewHome(cfgDir).SkillsDir()
+	skillsDir := layout.NewHome(cfgDir).Agent("main").SkillsDir()
 	dataDir := layout.NewHome(cfgDir).Agent("main").Dir()
 	cwd := filepath.Join(root, "cwd")
 	for _, d := range []string{cfgDir, skillsDir, dataDir, cwd} {

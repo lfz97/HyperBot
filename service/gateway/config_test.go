@@ -180,10 +180,9 @@ func TestResolveAgentConfigHandlesPresetsAndDefaults(t *testing.T) {
 	}
 	wantMainSkills := []string{
 		filepath.Join(cfgDir, layout.AgentsFolder, "main", layout.SkillsFolder),
-		filepath.Join(cfgDir, layout.SkillsFolder),
 	}
 	if !reflect.DeepEqual(mainCfg.SkillDirs, wantMainSkills) {
-		t.Fatalf("main SkillDirs = %v, want private-then-global %v", mainCfg.SkillDirs, wantMainSkills)
+		t.Fatalf("main SkillDirs = %v, want private-only %v", mainCfg.SkillDirs, wantMainSkills)
 	}
 
 	opsCfg, err := gwCfg.ResolveAgentConfig("ops", opts)

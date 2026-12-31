@@ -14,8 +14,8 @@ import (
 	"HyperBot/service/tui"
 )
 
-func discoverHealthyDaemon(stateDir string, hc *http.Client) (httpapi.DaemonInfo, error) {
-	daemonPath := filepath.Join(stateDir, layout.DaemonStateFile)
+func discoverHealthyDaemon(runDir string, hc *http.Client) (httpapi.DaemonInfo, error) {
+	daemonPath := filepath.Join(runDir, layout.DaemonStateFile)
 	info, err := httpapi.ReadDaemonInfo(daemonPath)
 	if err != nil {
 		return httpapi.DaemonInfo{}, fmt.Errorf("HyperBot serve is not running (checked %s). Please start the daemon first with: HyperBot serve", daemonPath)
@@ -32,13 +32,13 @@ func formatDaemonVersion(info httpapi.DaemonInfo) string {
 	return (api.BuildInfo{Version: info.Version, Commit: info.Commit}).String()
 }
 
-// TUI 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/state/daemon.json 附着到常驻 HyperBot serve 进程。
+// TUI 以严格纯客户端模式启动 TUI，通过 <HYPERBOT_HOME>/run/daemon.json 附着到常驻 HyperBot serve 进程。
 func TUI(opts EnvOptions) error {
 	homeDir, err := ResolveHomeDirWith(opts.HomeDir)
 	if err != nil {
 		return err
 	}
-	info, err := discoverHealthyDaemon(layout.NewHome(homeDir).StateDir(), nil)
+	info, err := discoverHealthyDaemon(layout.NewHome(homeDir).RunDir(), nil)
 	if err != nil {
 		return err
 	}

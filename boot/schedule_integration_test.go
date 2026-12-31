@@ -31,7 +31,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	adaptersPath := filepath.Join(homeDir, layout.AdaptersConfigFile)
 	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, layout.StateFolder, layout.SchedulesFile)
+	schedPath := layout.NewHome(homeDir).SchedulerDB()
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scheduler.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = schedMgr.Close() })
 	gw.SetScheduleService(schedMgr)
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)
@@ -322,13 +323,13 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		t.Fatalf("adapter.RunAll shutdown error: %v", err)
 	}
 
-	// Verify schedules.json persisted with 0600 permissions, retaining only the 2 cron jobs.
+	// Verify scheduler.db persisted with 0600 permissions, retaining only the 2 cron jobs.
 	info, err := os.Stat(schedPath)
 	if err != nil {
-		t.Fatalf("stat schedules.json: %v", err)
+		t.Fatalf("stat scheduler.db: %v", err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("schedules.json perm = %o, want 0600", perm)
+		t.Fatalf("scheduler.db perm = %o, want 0600", perm)
 	}
 	reloaded, err := scheduler.NewManager(scheduler.Options{
 		Port:      gw,
@@ -338,6 +339,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload scheduler.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = reloaded.Close() })
 	jobs := reloaded.List("main")
 	if len(jobs) != 2 {
 		t.Fatalf("reloaded jobs count = %d, want 2 (cron ids: %s, %s; removed one-off: %s)", len(jobs), silentJobID, alertJobID, reminderJobID)
@@ -350,7 +352,7 @@ func TestSchedulerEndToEndWithGatewayAndIM(t *testing.T) {
 		case alertJobID:
 			foundAlert = true
 		case reminderJobID:
-			t.Fatalf("completed one-off reminder %s must not remain in schedules.json", reminderJobID)
+			t.Fatalf("completed one-off reminder %s must not remain in scheduler.db", reminderJobID)
 		}
 	}
 	if !foundSilent || !foundAlert {
@@ -364,7 +366,7 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	cfgPath := filepath.Join(homeDir, layout.GatewayConfigFile)
 	outDir := filepath.Join(homeDir, layout.CacheFolder)
 	workDir := filepath.Join(root, "ws")
-	schedPath := filepath.Join(root, layout.StateFolder, layout.SchedulesFile)
+	schedPath := layout.NewHome(homeDir).SchedulerDB()
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -443,6 +445,7 @@ func TestSchedulerDeferredDuringActiveTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scheduler.NewManager: %v", err)
 	}
+	t.Cleanup(func() { _ = schedMgr.Close() })
 	gw.SetScheduleService(schedMgr)
 	if err := gw.Init(); err != nil {
 		t.Fatalf("gw.Init: %v", err)

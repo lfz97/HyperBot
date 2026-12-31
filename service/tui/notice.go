@@ -142,8 +142,6 @@ func noticeText(code string, params map[string]string) string {
 		return "sqlite session service failed (" + p("err") + "), fallback to in-memory session service"
 	case api.NoticeCodeBootConfigFolderCreated:
 		return "config folder not found, created default"
-	case api.NoticeCodeBootSkillsFolderCreated:
-		return "skills folder not found, created default"
 	case api.NoticeCodeBootLogUnwritable:
 		return "log file not writable, framework logs discarded"
 	case api.NoticeCodeCopied:

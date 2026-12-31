@@ -12,26 +12,35 @@ const (
 	EnvHomeDir = "HYPERBOT_HOME"
 
 	// 目录名
-	HomeFolder        = ".hyperbot"
-	AgentsFolder      = "agents"
-	SkillsFolder      = "skills"
-	StateFolder       = "state"
-	CacheFolder       = "cache"
-	ToolOutputsFolder = "tool-outputs"
-	LogsFolder        = "logs"
-	IMInboxFolder     = "im_inbox"
-	LogAgentsDir      = "agents"
+	HomeFolder             = ".hyperbot"
+	GatewayFolder          = "gateway"
+	AgentsFolder           = "agents"
+	SkillsFolder           = "skills" // 仅用于 Agent 私有 skills/
+	AdaptersFolder         = "adapters"
+	HTTPAdapterFolder      = "http"
+	IMAdapterFolder        = "im"
+	SchedulerAdapterFolder = "scheduler"
+	RunFolder              = "run"
+	StateFolder            = "state" // 过渡目录，待 Phase 2 (im.db) 移除
+	CacheFolder            = "cache"
+	ToolOutputsFolder      = "tool-outputs"
+	LogsFolder             = "logs"
+	IMInboxFolder          = "im-inbox"
+	LogAgentsDir           = "agents"
 
-	// 根目录配置文件
+	// 根目录配置文件（过渡期保留，待 Phase 2/3 移除）
 	GatewayConfigFile  = "gateway.json"
 	MCPConfigFile      = "mcp.json"
 	AdaptersConfigFile = "adapters.json"
-	TUIConfigFile      = "tui.json"
 
-	// state/ 运行状态文件
+	// 各模块私有存储与运行态文件
+	GatewayDBFile   = "gateway.db"
+	HTTPConfigFile  = "config.json"
+	IMDBFile        = "im.db"
+	SchedulerDBFile = "scheduler.db"
 	DaemonStateFile = "daemon.json"
-	IMBindingsFile  = "im-reply-bindings.json"
-	SchedulesFile   = "schedules.json"
+	TUIConfigFile   = "tui.json"
+	IMBindingsFile  = "im-reply-bindings.json" // 过渡文件，待 Phase 2 (im.db) 移除
 
 	// logs/ 日志文件
 	DaemonLogFile  = "daemon.log"
@@ -87,14 +96,26 @@ func (h Home) Join(elem ...string) string {
 func (h Home) GatewayConfig() string  { return h.Join(GatewayConfigFile) }
 func (h Home) MCPConfig() string      { return h.Join(MCPConfigFile) }
 func (h Home) AdaptersConfig() string { return h.Join(AdaptersConfigFile) }
-func (h Home) TUIConfig() string      { return h.Join(TUIConfigFile) }
-func (h Home) UserProfile() string    { return h.Join(UserProfileFile) }
 
-func (h Home) SkillsDir() string   { return h.Join(SkillsFolder) }
-func (h Home) StateDir() string    { return h.Join(StateFolder) }
-func (h Home) DaemonState() string { return h.Join(StateFolder, DaemonStateFile) }
-func (h Home) IMBindings() string  { return h.Join(StateFolder, IMBindingsFile) }
-func (h Home) Schedules() string   { return h.Join(StateFolder, SchedulesFile) }
+func (h Home) GatewayDir() string { return h.Join(GatewayFolder) }
+func (h Home) GatewayDB() string  { return h.Join(GatewayFolder, GatewayDBFile) }
+
+func (h Home) AdaptersDir() string         { return h.Join(AdaptersFolder) }
+func (h Home) HTTPAdapterDir() string      { return h.Join(AdaptersFolder, HTTPAdapterFolder) }
+func (h Home) HTTPConfig() string          { return h.Join(AdaptersFolder, HTTPAdapterFolder, HTTPConfigFile) }
+func (h Home) IMAdapterDir() string        { return h.Join(AdaptersFolder, IMAdapterFolder) }
+func (h Home) IMDB() string                { return h.Join(AdaptersFolder, IMAdapterFolder, IMDBFile) }
+func (h Home) SchedulerAdapterDir() string { return h.Join(AdaptersFolder, SchedulerAdapterFolder) }
+func (h Home) SchedulerDB() string {
+	return h.Join(AdaptersFolder, SchedulerAdapterFolder, SchedulerDBFile)
+}
+
+func (h Home) RunDir() string      { return h.Join(RunFolder) }
+func (h Home) DaemonState() string { return h.Join(RunFolder, DaemonStateFile) }
+func (h Home) TUIConfig() string   { return h.Join(RunFolder, TUIConfigFile) }
+
+func (h Home) StateDir() string   { return h.Join(StateFolder) }
+func (h Home) IMBindings() string { return h.Join(StateFolder, IMBindingsFile) }
 
 func (h Home) CacheDir() string       { return h.Join(CacheFolder) }
 func (h Home) ToolOutputsDir() string { return h.Join(CacheFolder, ToolOutputsFolder) }

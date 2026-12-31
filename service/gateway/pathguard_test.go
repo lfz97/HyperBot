@@ -28,13 +28,36 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 	ag := home.Agent("main")
 	ops := home.Agent("ops")
 	newAg := home.Agent("new-agent")
+	blockedAll := []string{
+		home.TUIConfig(),
+		home.DaemonState(),
+		home.SchedulerDB(),
+		home.IMDB(),
+		home.HTTPConfig(),
+	}
+	for _, target := range blockedAll {
+		args := []byte(`{"Path":"` + strings.ReplaceAll(target, `\`, `\\`) + `"}`)
+		for _, opTool := range []string{
+			functions.ReadFileToolName,
+			functions.GrepToolName,
+			functions.ListDirToolName,
+			functions.WriteFileToolName,
+			functions.DeleteFileToolName,
+		} {
+			if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
+				ToolName:  opTool,
+				Arguments: args,
+			}); !blocked || reason == "" {
+				t.Errorf("%s on %s = (%q, %v), want blocked (OpAll)", opTool, target, reason, blocked)
+			}
+		}
+	}
+
 	blockedWrites := []string{
 		home.GatewayConfig(),
 		home.MCPConfig(),
 		home.AdaptersConfig(),
-		home.TUIConfig(),
-		home.Join(layout.StateFolder, layout.SchedulesFile),
-		home.Join(layout.StateFolder, layout.IMBindingsFile),
+		home.IMBindings(),
 		ag.Config(),
 		ag.SessionDB(),
 		ag.SessionDBWAL(),
@@ -62,7 +85,7 @@ func TestBuildAgentPathGuardDefaults(t *testing.T) {
 		}); !blocked || reason == "" {
 			t.Errorf("delete of %s = (%q, %v), want blocked", target, reason, blocked)
 		}
-		// Read operations remain allowed.
+		// Read operations remain allowed for transitional/OpMutate paths.
 		for _, readTool := range []string{functions.ReadFileToolName, functions.GrepToolName, functions.ListDirToolName} {
 			if reason, blocked := pg.CheckTool(ws, &tool.BeforeToolArgs{
 				ToolName:  readTool,

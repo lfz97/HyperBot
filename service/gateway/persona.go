@@ -36,12 +36,9 @@ func resolveAgentPaths(agentID string, opts StoreOptions) agentPaths {
 	ag := home.Agent(agentID)
 	workDir := strings.TrimSpace(opts.WorkDir)
 
-	// 私有技能目录优先于全局共享技能目录
+	// 严格按 Agent 隔离，仅加载当前 Agent 私有技能目录
 	var skillDirs []string
 	if dir := ag.SkillsDir(); dir != "" {
-		skillDirs = appendUniquePath(skillDirs, dir)
-	}
-	if dir := home.SkillsDir(); dir != "" {
 		skillDirs = appendUniquePath(skillDirs, dir)
 	}
 
@@ -83,16 +80,10 @@ func assembleAgentPrompt(agentID, name string, p agentPaths) (string, error) {
 			sections = append(sections, rules)
 		}
 
-		// 用户画像：Agent 私有优先，否则回落全局
+		// 用户画像严格按 Agent 隔离，不再回落全局 USER.md
 		user, err = readPersonaFile(p.agent.UserProfile())
 		if err != nil {
 			return "", fmt.Errorf("agent %q read private %s: %w", agentID, layout.UserProfileFile, err)
-		}
-	}
-	if user == "" && p.home.Dir() != "" {
-		user, err = readPersonaFile(p.home.UserProfile())
-		if err != nil {
-			return "", fmt.Errorf("read global %s: %w", layout.UserProfileFile, err)
 		}
 	}
 	if user != "" {
@@ -168,12 +159,7 @@ func personaBootstrapSignal(p agentPaths, missingUser bool) string {
 	sb.WriteString("- If the user starts with a concrete task, fulfill the task first and add only a brief note at the end offering to customize your persona. If they decline or prefer defaults, stop asking.\n")
 	sb.WriteString("- Once they describe what they want, save persona/tone to `" + soulPath + "` and rules/boundaries to `" + rulesPath + "`")
 	if missingUser {
-		privateUser := p.agent.UserProfile()
-		if globalUser := p.home.UserProfile(); globalUser != "" {
-			sb.WriteString(" (and optional user preferences to `" + privateUser + "` or shared `" + globalUser + "`)")
-		} else {
-			sb.WriteString(" (and optional user preferences to `" + privateUser + "`)")
-		}
+		sb.WriteString(" (and optional user preferences to `" + p.agent.UserProfile() + "`)")
 	}
 	sb.WriteString(", then tell the user to run `/reload` so the new persona takes effect.\n")
 	return sb.String()
@@ -192,7 +178,7 @@ func hostContext(agentID, name string, p agentPaths) string {
 	} else if agentID != "" {
 		sb.WriteString("- Agent identity: id `" + agentID + "`.\n")
 	}
-	hostFiles := "`" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, `" + layout.AdaptersConfigFile + "`, `" + layout.TUIConfigFile + "`, shared `" + layout.SkillsFolder + "/`, global `" + layout.UserProfileFile + "`, `" + layout.StateFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/" + layout.AgentConfigFile + "`"
+	hostFiles := "`" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, `" + layout.AdaptersConfigFile + "`, `" + layout.AdaptersFolder + "/`, `" + layout.RunFolder + "/`, `" + layout.StateFolder + "/`, `" + layout.CacheFolder + "/`, `" + layout.LogsFolder + "/` (`" + layout.DaemonLogFile + "`, `" + layout.AdapterLogFile + "`, `" + layout.TUILogFile + "`, `" + layout.LogAgentsDir + "/<agent-id>.log`), `" + layout.AgentsFolder + "/<agent-id>/" + layout.AgentConfigFile + "`"
 	if homeDir := p.home.Dir(); homeDir != "" {
 		sb.WriteString("- Config directory: `" + homeDir + "` (" + hostFiles + ").\n")
 	} else {
@@ -201,6 +187,6 @@ func hostContext(agentID, name string, p agentPaths) string {
 	if dataDir := p.agent.Dir(); dataDir != "" {
 		sb.WriteString("- Your data directory: `" + dataDir + "` (`" + layout.AgentConfigFile + "`, `" + layout.SoulFile + "`, `" + layout.AgentsRulesFile + "`, `" + layout.UserProfileFile + "`, `" + layout.WorkerRulesFile + "`, private `" + layout.SkillsFolder + "/`).\n")
 	}
-	sb.WriteString("\nNew or self-authored skills belong in your private `" + layout.SkillsFolder + "/` directory; do not create, modify, or delete skills in the shared directory unless the user explicitly asks to share them across all agents. Never edit `" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, or `" + layout.AdaptersConfigFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents and managing MCP servers, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
+	sb.WriteString("\nNew or self-authored skills belong solely in your private `" + layout.SkillsFolder + "/` directory; there is no shared global skills directory or global `" + layout.UserProfileFile + "`. Never access `" + layout.AdaptersFolder + "/` or `" + layout.RunFolder + "/`, and never edit `" + layout.GatewayConfigFile + "`, `" + layout.MCPConfigFile + "`, or `" + layout.AdaptersConfigFile + "` directly with file or shell tools. Use the provided host tools for adding/updating agents, managing MCP servers, and scheduling tasks, and direct the user to `/model`, `/im`, or manual editing for human-only settings (models, API keys, HTTP/IM adapter settings, `observability`, or deleting agents).\n")
 	return sb.String()
 }

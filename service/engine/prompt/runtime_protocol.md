@@ -18,9 +18,9 @@ A session goal — started by the user with `/goal <objective>`, or created with
 - While a goal is active, do not produce a final answer; keep working or call `update_goal` (at most one goal tool per response).
 
 # Background Task Runs
-`start_task_run` delegates one self-contained task to a Worker in a separate session. Async runs return a run id immediately and their status appears in the status block's `[IN-FLIGHT]` line; sync runs block until the result is available.
+`start_task_run` delegates one self-contained task to a Worker in a separate, fresh session with its own clean context window. Each Worker runs with the same model, skills, file/shell tools, and MCP servers as the main agent, without memory, `view_image`, `todo_write`, host tools, or further delegation, and with an isolated command job table.
 
-Async runs proactively notify and wake this session when they finish — you may reply to the user and end the turn if your current response does not depend on the Worker's deliverables. Only call `wait_task_run` (or `mode="sync"`) when you need the result immediately in the current turn.
+Multiple async runs execute concurrently alongside the main session without consuming or polluting the main session's context window. Async runs return a run id immediately, appear in the status block's `[IN-FLIGHT]` line, and proactively notify and wake this session when they finish — you may continue other work or reply to the user and end the turn if your current response does not depend on the Worker's deliverables. Only call `wait_task_run` (or `mode="sync"`) when you need the result immediately in the current turn.
 
 Completion notifications carry only the run status (not the Worker's output); call `get_task_run` (or `read_task_run_transcript`) to read the full deliverable before reporting.
 

@@ -237,6 +237,12 @@ func (t *TUI) mouseClickHandler(m tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if m.Button != tea.MouseLeft || t.hasVisibleModal() {
 		return t, nil
 	}
+	if t.hitScrollBottomButton(m.X, m.Y) {
+		t.sel.clear()
+		t.anchor = nil
+		t.vp.GotoBottom()
+		return t, nil
+	}
 	if m.Y < 0 || m.Y >= t.vp.Height() || t.vp.TotalLineCount() == 0 {
 		t.sel.clear()
 		return t, nil

@@ -43,8 +43,8 @@ func TestRecalcComponentSizeShrinksToContentAndCapsAtAvailable(t *testing.T) {
 
 	tu.applyViewText("\nline1\nline2\nline3\nline4\nline5")
 	tu.recalcComponentSize()
-	if got := tu.vp.Height(); got != 7 {
-		t.Fatalf("banner viewport height = %d, want 7 (6 content lines + 1 gap)", got)
+	if got := tu.vp.Height(); got != 6 {
+		t.Fatalf("banner viewport height = %d, want 6 (footer provides the 1 gap row)", got)
 	}
 	if !tu.vp.AtBottom() || tu.vp.YOffset() != 0 {
 		t.Fatalf("banner state broken: atBottom=%v yOffset=%d", tu.vp.AtBottom(), tu.vp.YOffset())
@@ -52,11 +52,14 @@ func TestRecalcComponentSizeShrinksToContentAndCapsAtAvailable(t *testing.T) {
 
 	tu.applyViewText(strings.Repeat("msg\n", 40))
 	tu.recalcComponentSize()
-	if got := tu.vp.Height(); got != 26 {
-		t.Fatalf("full viewport height = %d, want 26", got)
+	if got := tu.vp.Height(); got != 25 {
+		t.Fatalf("full viewport height = %d, want 25 (30 - 3 ta - 1 bottom - 1 footer)", got)
 	}
 	if !tu.vp.AtBottom() {
 		t.Fatalf("full viewport lost bottom follow (offset=%d)", tu.vp.YOffset())
+	}
+	if screenH := strings.Count(tu.draw(), "\n") + 1; screenH != 30 {
+		t.Fatalf("full rendered frame height = %d, want 30", screenH)
 	}
 
 	tu.applyViewText("")

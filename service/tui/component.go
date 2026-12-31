@@ -74,12 +74,12 @@ func (t *TUI) recalcComponentSize() {
 	if t.queuedText != "" {
 		queuedHeight = lipgloss.Height(t.queuedText)
 	}
-	maxHeight := t.height - lipgloss.Height(t.ta.View()) - bottomHeight - todoHeight - queuedHeight
+	maxHeight := t.height - lipgloss.Height(t.ta.View()) - bottomHeight - todoHeight - queuedHeight - vpFooterHeight
 	if maxHeight < 1 {
 		maxHeight = 1
 	}
-	viewportHeight := min(maxHeight, max(1, t.vp.TotalLineCount()+1)) // 未满屏时按内容高度+1行收缩
-	wasBottom := t.vp.AtBottom()                                      // 须在 SetHeight 前记录，防止 todo 栏压矮视口后丢失贴底跟随
+	viewportHeight := min(maxHeight, max(1, t.vp.TotalLineCount())) // 未满屏时按内容精确行数收缩，下方常驻 1 行 footer 提供留白
+	wasBottom := t.vp.AtBottom()                                    // 须在 SetHeight 前记录，防止 todo 栏压矮视口后丢失贴底跟随
 	t.vp.SetHeight(viewportHeight)
 	if wasBottom && !t.sel.isDragging() {
 		t.vp.GotoBottom()
@@ -97,7 +97,7 @@ func (t *TUI) draw() string {
 	leftPaddingView := lipgloss.NewStyle().Width(t.leftPadding).Height(t.height).Render("")
 	rightPaddingView := lipgloss.NewStyle().Width(t.rightPadding).Height(t.height).Render("")
 
-	blocks := []string{messageView}
+	blocks := []string{messageView, t.renderViewportFooter()}
 	if t.todoText != "" {
 		blocks = append(blocks, t.todoText)
 	}

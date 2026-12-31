@@ -90,6 +90,13 @@ var agentBadgeStyle = lipgloss.NewStyle().
 	Foreground(cSuccess).
 	Bold(true)
 
+var scrollBottomPillStyle = lipgloss.NewStyle().
+	Foreground(cFgSubtle)
+
+var scrollBottomPillActiveStyle = lipgloss.NewStyle().
+	Foreground(cInfo).
+	Bold(true)
+
 // agentBadge 渲染底部状态栏中当前 Agent 的绿色高亮名称。
 func agentBadge(name string) string {
 	return agentBadgeStyle.Render(name)

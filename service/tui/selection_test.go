@@ -19,7 +19,7 @@ func newSelectionTestTUI(content string, w, h int) (*TUI, *[]string) {
 	}
 	tu.ta, _ = newMainTextArea(w, 1, 0)
 	tu.width = w + tu.leftPadding + tu.rightPadding
-	tu.height = h + lipgloss.Height(tu.ta.View()) + lipgloss.Height(tu.bottom.View())
+	tu.height = h + vpFooterHeight + lipgloss.Height(tu.ta.View()) + lipgloss.Height(tu.bottom.View())
 	tu.vp.SetWidth(w)
 	tu.vp.SetHeight(h)
 	tu.applyViewText(content)

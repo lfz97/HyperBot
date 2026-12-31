@@ -279,7 +279,7 @@ func TestResolveServeSettingsPrecedence(t *testing.T) {
 		t.Fatalf("CLI override must not mutate http config: got (%q, %q, %v), want (%q, %q)", afterAddr, afterTok, err, addr1, tok1)
 	}
 
-	// 3. 非法 CLI --addr 或含空白 --token 应由 HTTPConfig.Validate 提前拦截。
+	// 3. 非法 CLI --addr 或含空白 --token 应由 httpapi.Config.Validate 提前拦截。
 	if _, _, err := resolveServeSettings(httpStore, ServeOptions{Addr: "invalid-addr"}); err == nil {
 		t.Fatal("expected invalid CLI --addr to fail validation")
 	}

@@ -780,7 +780,7 @@ func TestAdapterIMSteerAllowUsersGoalAndQuoteFlows(t *testing.T) {
 		t.Fatalf("qDone exit: %v", err)
 	}
 
-	// 3. 验证经 IMStore.SaveIMChannel 推送的 allow_users 热更新无需重启即可立即放行。
+	// 3. 验证经 im.Store.SaveIMChannel 推送的 allow_users 热更新无需重启即可立即放行。
 	hotEng := newStubGatewayEngine()
 	hotPrompts := make(chan string, 2)
 	hotEng.runHandler = func(_ context.Context, req engine.TurnRequest, sink engine.EngineSink) engine.TurnOutcome {

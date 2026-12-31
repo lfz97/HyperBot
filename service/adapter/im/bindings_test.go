@@ -62,7 +62,7 @@ func TestReplyBindingsPersistenceAndProactiveDeliveryAfterRestart(t *testing.T) 
 	// 向 im.db 额外写入一条已删除渠道的脏条目和一条 Agent 不匹配的条目，验证重启恢复会安全过滤。
 	seedStore, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatalf("OpenIMStore seed: %v", err)
+		t.Fatalf("OpenStore seed: %v", err)
 	}
 	if err := seedStore.UpsertSession(SessionRecord{
 		AgentID:   "main",
@@ -173,7 +173,7 @@ func TestLegacyBindingReuseAndNewSessionRotation(t *testing.T) {
 	// 预置无随机后缀但符合强不变量 UserID 的会话记录，验证重启复用与 /new 旋转。
 	store, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	legacyNew := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	if err := store.UpsertSession(SessionRecord{
@@ -363,7 +363,7 @@ func TestGroupChatSharedSessionAndInvalidUserIDSkip(t *testing.T) {
 	// 预置不满足 UserID 强不变量的脏记录（缺少 :c2c:），验证加载时静默跳过。
 	store, err := OpenStore(StoreOptions{DBPath: dbPath})
 	if err != nil {
-		t.Fatalf("OpenIMStore: %v", err)
+		t.Fatalf("OpenStore: %v", err)
 	}
 	defer func() { _ = store.Close() }()
 	if err := store.UpsertSession(SessionRecord{

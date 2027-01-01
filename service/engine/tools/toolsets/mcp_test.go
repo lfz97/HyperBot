@@ -46,14 +46,14 @@ func TestMCPBrokerToolsEmptyAndRegistration(t *testing.T) {
 	if got := MCPBrokerTools(nil); got != nil {
 		t.Fatalf("MCPBrokerTools(nil) = %v, want nil", got)
 	}
-	if got := MCPBrokerTools([]NamedMCP{
+	if got := MCPBrokerTools([]config.NamedMCP{
 		{ID: "off", Config: config.MCPServer{Enabled: false, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:8080/mcp"}},
 		{ID: "   ", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:8080/mcp"}},
 	}); got != nil {
 		t.Fatalf("MCPBrokerTools with only disabled/empty-id entries = %v, want nil", got)
 	}
 
-	tools := MCPBrokerTools([]NamedMCP{
+	tools := MCPBrokerTools([]config.NamedMCP{
 		{
 			ID: "  docs  ",
 			Config: config.MCPServer{
@@ -257,85 +257,33 @@ func TestFriendlyBrokerToolTimeoutAndCancelHandling(t *testing.T) {
 	}
 }
 
-func TestMCPFingerprintAndResolveEnabledMCPs(t *testing.T) {
-	// Equivalent normalized timeout (0 vs 120) produces the same fingerprint; args/headers/type/desc differ.
-	baseHTTP := config.MCPServer{
-		Enabled:     true,
-		Type:        config.MCPTypeStreamableHTTP,
-		Endpoint:    "http://127.0.0.1:8080/mcp",
-		Description: "docs",
+func TestResolveEnabledMCPsAndServers(t *testing.T) {
+	if got := EnabledMCPServers(nil); got != nil {
+		t.Fatalf("EnabledMCPServers(nil) = %v, want nil", got)
 	}
-	equivHTTP := baseHTTP
-	equivHTTP.Timeout = 120
-	if mcpFingerprint("docs", baseHTTP) != mcpFingerprint("docs", equivHTTP) {
-		t.Fatal("default timeout 0 and 120 must share fingerprint")
-	}
-	sseHTTP := baseHTTP
-	sseHTTP.Type = config.MCPTypeSSE
-	if mcpFingerprint("docs", baseHTTP) == mcpFingerprint("docs", sseHTTP) {
-		t.Fatal("type change must change fingerprint")
-	}
-	descHTTP := baseHTTP
-	descHTTP.Description = "changed"
-	if mcpFingerprint("docs", baseHTTP) == mcpFingerprint("docs", descHTTP) {
-		t.Fatal("description change must change fingerprint")
-	}
-	baseStdin := config.MCPServer{
-		Enabled: true,
-		Type:    config.MCPTypeStdin,
-		Command: "uvx",
-		Args:    []string{"mcp-server-fetch"},
-	}
-	argsStdin := baseStdin
-	argsStdin.Args = []string{"mcp-server-fetch", "--debug"}
-	if mcpFingerprint("fetch", baseStdin) == mcpFingerprint("fetch", argsStdin) {
-		t.Fatal("stdin args change must change fingerprint")
-	}
-
-	h1 := baseHTTP
-	h1.Headers = map[string]string{"Authorization": "Bearer super-secret-token", "X-Env": "prod"}
-	h2 := baseHTTP
-	h2.Headers = map[string]string{"authorization": "Bearer super-secret-token", "x-env": "prod"}
-	fp1 := mcpFingerprint("docs", h1)
-	fp2 := mcpFingerprint("docs", h2)
-	if fp1 != fp2 {
-		t.Fatalf("header key casing must not change fingerprint: %q vs %q", fp1, fp2)
-	}
-	if len(fp1) != 64 {
-		t.Fatalf("fingerprint should be SHA-256 hex (64 chars), got len=%d (%q)", len(fp1), fp1)
-	}
-	if strings.Contains(fp1, "super-secret-token") {
-		t.Fatalf("fingerprint leaked raw secret header value: %q", fp1)
-	}
-
-	enabledEmpty, fpEmpty := resolveEnabledMCPs([]NamedMCP{
+	disabledOnly := []config.NamedMCP{
 		{ID: "off", Config: config.MCPServer{Enabled: false, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"}},
-	})
-	if len(enabledEmpty) != 0 || fpEmpty != "" {
-		t.Fatalf("expected empty enabled list and empty fingerprint, got (%+v, %q)", enabledEmpty, fpEmpty)
+		{ID: "   ", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:2/mcp"}},
+	}
+	if enabled := resolveEnabledMCPs(disabledOnly); len(enabled) != 0 {
+		t.Fatalf("expected empty enabled list, got %+v", enabled)
+	}
+	if servers := EnabledMCPServers(disabledOnly); servers != nil {
+		t.Fatalf("EnabledMCPServers(disabledOnly) = %v, want nil", servers)
 	}
 
-	enabledA, fpA := resolveEnabledMCPs([]NamedMCP{
-		{ID: "  docs  ", Config: h1},
-		{ID: "fetch", Config: baseStdin},
-		{ID: "docs", Config: sseHTTP},
-	})
-	enabledB, fpB := resolveEnabledMCPs([]NamedMCP{
-		{ID: "docs", Config: h2},
-		{ID: "fetch", Config: baseStdin},
-	})
-	if len(enabledA) != 2 || enabledA[0].ID != "docs" || enabledA[1].ID != "fetch" {
-		t.Fatalf("unexpected resolved order/dedup: %+v", enabledA)
+	input := []config.NamedMCP{
+		{ID: "  docs  ", Config: config.MCPServer{Enabled: true, Type: "stdio", Command: "uvx"}},
+		{ID: "off", Config: config.MCPServer{Enabled: false, Type: config.MCPTypeSSE, Endpoint: "http://127.0.0.1:3/sse"}},
+		{ID: "fetch", Config: config.MCPServer{Enabled: true, Command: "npx"}},
+		{ID: "docs", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeSSE, Endpoint: "http://127.0.0.1:4/sse"}},
 	}
-	if fpA != fpB || len(fpA) != 64 || strings.Contains(fpA, "super-secret-token") {
-		t.Fatalf("combined fingerprint determinism/safety failed: fpA=%q fpB=%q", fpA, fpB)
+	enabled := resolveEnabledMCPs(input)
+	if len(enabled) != 2 || enabled[0].ID != "docs" || enabled[0].Config.Type != config.MCPTypeStdin ||
+		enabled[1].ID != "fetch" || enabled[1].Config.Type != config.MCPTypeStdin {
+		t.Fatalf("unexpected resolved MCPs: %+v", enabled)
 	}
-	_, fpReordered := resolveEnabledMCPs([]NamedMCP{
-		{ID: "fetch", Config: baseStdin},
-		{ID: "docs", Config: h2},
-	})
-	if fpReordered == fpA {
-		t.Fatal("combined fingerprint must reflect server ordering")
+	if got := EnabledMCPServers(input); !slices.Equal(got, []string{"docs", "fetch"}) {
+		t.Fatalf("EnabledMCPServers = %v, want [docs fetch]", got)
 	}
-	_ = enabledB
 }

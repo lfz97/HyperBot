@@ -46,3 +46,29 @@ func CloneMCPServers(in map[string]MCPServer) map[string]MCPServer {
 	}
 	return out
 }
+
+// NamedMCP 将宿主 gateway/gateway.db 中的稳定服务 ID 与其统一配置绑定。
+type NamedMCP struct {
+	ID     string
+	Config MCPServer
+}
+
+// Clone 返回 NamedMCP 的深拷贝。
+func (m NamedMCP) Clone() NamedMCP {
+	return NamedMCP{
+		ID:     m.ID,
+		Config: m.Config.Clone(),
+	}
+}
+
+// CloneNamedMCPs 返回 NamedMCP 切片的深拷贝（保留 nil 与空切片语义）。
+func CloneNamedMCPs(in []NamedMCP) []NamedMCP {
+	if in == nil {
+		return nil
+	}
+	out := make([]NamedMCP, len(in))
+	for i, m := range in {
+		out[i] = m.Clone()
+	}
+	return out
+}

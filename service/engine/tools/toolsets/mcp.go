@@ -2,13 +2,10 @@ package toolsets
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"sort"
 	"strings"
 	"time"
 
@@ -28,12 +25,6 @@ const (
 
 // defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在配置中通过 timeout（秒）覆盖。
 const defaultMCPTimeout = 2 * time.Minute
-
-// NamedMCP 将宿主 gateway/gateway.db 中的稳定服务 ID 与其统一配置绑定传给 ToolPool。
-type NamedMCP struct {
-	ID     string
-	Config config.MCPServer
-}
 
 func mcpTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
@@ -61,10 +52,6 @@ func normalizedMCPType(cfg config.MCPServer) config.MCPType {
 	}
 }
 
-func effectiveMCPTimeoutSeconds(seconds int) int {
-	return int(mcpTimeout(seconds) / time.Second)
-}
-
 func namedMCPToConnectionConfig(cfg config.MCPServer) mcpcfg.ConnectionConfig {
 	t := normalizedMCPType(cfg)
 	timeout := mcpTimeout(cfg.Timeout)
@@ -86,59 +73,9 @@ func namedMCPToConnectionConfig(cfg config.MCPServer) mcpcfg.ConnectionConfig {
 	}
 }
 
-func mcpFingerprint(id string, cfg config.MCPServer) string {
-	type headerKV struct {
-		Key   string `json:"k"`
-		Value string `json:"v"`
-	}
-	t := normalizedMCPType(cfg)
-	payload := struct {
-		ID          string         `json:"id"`
-		Type        config.MCPType `json:"type"`
-		Endpoint    string         `json:"endpoint,omitempty"`
-		Headers     []headerKV     `json:"headers,omitempty"`
-		Command     string         `json:"command,omitempty"`
-		Args        []string       `json:"args,omitempty"`
-		Description string         `json:"description,omitempty"`
-		Timeout     int            `json:"timeout"`
-	}{
-		ID:          id,
-		Type:        t,
-		Description: cfg.Description,
-		Timeout:     effectiveMCPTimeoutSeconds(cfg.Timeout),
-	}
-	if t == config.MCPTypeStdin {
-		payload.Command = cfg.Command
-		if len(cfg.Args) > 0 {
-			payload.Args = cfg.Args
-		}
-	} else {
-		payload.Endpoint = cfg.Endpoint
-		if len(cfg.Headers) > 0 {
-			hs := make([]headerKV, 0, len(cfg.Headers))
-			for k, v := range cfg.Headers {
-				hs = append(hs, headerKV{
-					Key:   strings.ToLower(strings.TrimSpace(k)),
-					Value: v,
-				})
-			}
-			sort.Slice(hs, func(i, j int) bool {
-				if hs[i].Key != hs[j].Key {
-					return hs[i].Key < hs[j].Key
-				}
-				return hs[i].Value < hs[j].Value
-			})
-			payload.Headers = hs
-		}
-	}
-	b, _ := json.Marshal(payload)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-// resolveEnabledMCPs 过滤启用项、按首见顺序去重并计算组合配置指纹。
-func resolveEnabledMCPs(mcps []NamedMCP) ([]NamedMCP, string) {
-	var out []NamedMCP
+// resolveEnabledMCPs 过滤启用项并按首见顺序去重，返回规范化副本。
+func resolveEnabledMCPs(mcps []config.NamedMCP) []config.NamedMCP {
+	var out []config.NamedMCP
 	seen := make(map[string]bool, len(mcps))
 	for _, m := range mcps {
 		if !m.Config.Enabled {
@@ -151,25 +88,30 @@ func resolveEnabledMCPs(mcps []NamedMCP) ([]NamedMCP, string) {
 		seen[id] = true
 		c := m.Config.Clone()
 		c.Type = normalizedMCPType(c)
-		out = append(out, NamedMCP{
+		out = append(out, config.NamedMCP{
 			ID:     id,
 			Config: c,
 		})
 	}
-	if len(out) == 0 {
-		return nil, ""
+	return out
+}
+
+// EnabledMCPServers 返回按首见顺序去重后的已启用 MCP 服务 ID 列表；无启用项时返回 nil。
+func EnabledMCPServers(mcps []config.NamedMCP) []string {
+	enabled := resolveEnabledMCPs(mcps)
+	if len(enabled) == 0 {
+		return nil
 	}
-	h := sha256.New()
-	for _, m := range out {
-		_, _ = h.Write([]byte(mcpFingerprint(m.ID, m.Config)))
-		_, _ = h.Write([]byte{'\n'})
+	servers := make([]string, len(enabled))
+	for i, m := range enabled {
+		servers[i] = m.ID
 	}
-	return out, hex.EncodeToString(h.Sum(nil))
+	return servers
 }
 
 // MCPBrokerTools 为已启用的 MCP 服务构造按需发现与调用的 broker 工具集；无启用服务时返回 nil。
-func MCPBrokerTools(mcps []NamedMCP) []tool.Tool {
-	enabled, _ := resolveEnabledMCPs(mcps)
+func MCPBrokerTools(mcps []config.NamedMCP) []tool.Tool {
+	enabled := resolveEnabledMCPs(mcps)
 	if len(enabled) == 0 {
 		return nil
 	}

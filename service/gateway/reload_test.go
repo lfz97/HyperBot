@@ -505,16 +505,10 @@ func unwrapTracked(ts tool.ToolSet) *trackedToolSet {
 	return nil
 }
 
-type trackedBrokerBuild struct {
-	servers []string
-	tools   []tool.Tool
-}
-
 type poolTracker struct {
-	mu      sync.Mutex
-	pool    *toolsets.ToolPool
-	execs   []*trackedToolSet
-	brokers []trackedBrokerBuild
+	mu    sync.Mutex
+	pool  *toolsets.ToolPool
+	execs []*trackedToolSet
 }
 
 func newPoolTracker() *poolTracker {
@@ -527,25 +521,8 @@ func newPoolTracker() *poolTracker {
 			pt.mu.Unlock()
 			return ts
 		},
-		NewMCPBroker: func(mcps []toolsets.NamedMCP) []tool.Tool {
-			tools := toolsets.MCPBrokerTools(mcps)
-			ids := make([]string, len(mcps))
-			for i, m := range mcps {
-				ids[i] = m.ID
-			}
-			pt.mu.Lock()
-			pt.brokers = append(pt.brokers, trackedBrokerBuild{servers: ids, tools: tools})
-			pt.mu.Unlock()
-			return tools
-		},
 	})
 	return pt
-}
-
-func (pt *poolTracker) brokerCount() int {
-	pt.mu.Lock()
-	defer pt.mu.Unlock()
-	return len(pt.brokers)
 }
 
 func (pt *poolTracker) totalCloses(list []*trackedToolSet) int {
@@ -650,17 +627,28 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	mainBt1 := borrowed["main"]
 	opsBt1 := borrowed["ops"]
 	mu.Unlock()
-	if len(mainBt1.MCPTools) != 4 || !slices.Equal(mainBt1.MCPServers, []string{"docs"}) ||
-		len(opsBt1.MCPTools) != 4 || !slices.Equal(opsBt1.MCPServers, []string{"fs"}) {
-		t.Fatalf("expected borrowed MCP broker tools, got main=%+v ops=%+v", mainBt1, opsBt1)
+	engMCPIDs := func(fe *fakeEngine) []string {
+		fe.mu.Lock()
+		defer fe.mu.Unlock()
+		if len(fe.startedCfgs) == 0 {
+			return nil
+		}
+		mcps := fe.startedCfgs[len(fe.startedCfgs)-1].MCPs
+		ids := make([]string, len(mcps))
+		for i, m := range mcps {
+			ids[i] = m.ID
+		}
+		return ids
+	}
+	if !slices.Equal(engMCPIDs(mainEng1), []string{"docs"}) || !slices.Equal(engMCPIDs(opsEng1), []string{"fs"}) {
+		t.Fatalf("expected MCPs in config.Config.MCPs, got main=%v ops=%v", engMCPIDs(mainEng1), engMCPIDs(opsEng1))
 	}
 	mainExec1 := unwrapTracked(mainBt1.MainLocalExec)
 	mainWorker1 := unwrapTracked(mainBt1.WorkerLocalExec)
 	opsExec1 := unwrapTracked(opsBt1.MainLocalExec)
 	opsWorker1 := unwrapTracked(opsBt1.WorkerLocalExec)
-	brokersBeforeHotSwap := tracker.brokerCount()
 
-	// 3. SwitchModel(main -> claude)：写回 gateway.db，驱逐旧轻壳并在重建时复用同一组池化工具（0 close，0 broker 重建）。
+	// 3. SwitchModel(main -> claude)：写回 gateway.db，驱逐旧轻壳并在重建时复用同一组池化 localexec 工具（0 close）且保留 MCP 配置。
 	if err := gw.SwitchModel("main", "claude"); err != nil {
 		t.Fatalf("SwitchModel(main, claude): %v", err)
 	}
@@ -682,12 +670,12 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatal("SwitchModel must rebuild a new Engine shell")
 	}
 	if unwrapTracked(mainBt2.MainLocalExec) != mainExec1 || unwrapTracked(mainBt2.WorkerLocalExec) != mainWorker1 ||
-		!slices.Equal(mainBt2.MCPTools, mainBt1.MCPTools) || !slices.Equal(mainBt2.MCPServers, mainBt1.MCPServers) {
-		t.Fatal("SwitchModel must reuse pooled localexec and MCP broker tools")
+		!slices.Equal(engMCPIDs(mainEng2), []string{"docs"}) {
+		t.Fatal("SwitchModel must reuse pooled localexec and preserve docs MCP config")
 	}
-	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 || tracker.brokerCount() != brokersBeforeHotSwap {
-		t.Fatalf("SwitchModel must not close localexec or rebuild broker: main=%d worker=%d brokers=%d->%d",
-			mainExec1.closeCount(), mainWorker1.closeCount(), brokersBeforeHotSwap, tracker.brokerCount())
+	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 {
+		t.Fatalf("SwitchModel must not close localexec: main=%d worker=%d",
+			mainExec1.closeCount(), mainWorker1.closeCount())
 	}
 
 	// 未知预设必须报错并推 model_unknown 警告。
@@ -698,7 +686,7 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatalf("notice after unknown preset = %+v", n)
 	}
 
-	// 4. 编辑共享预设 claude（同时被 main 和 ops 使用）：两个轻壳均驱逐重建，保留 auth_header 与全部池化工具。
+	// 4. 编辑共享预设 claude（同时被 main 和 ops 使用）：两个轻壳均驱逐重建，保留 auth_header 与全部池化 localexec 工具。
 	if err := gw.SaveModelPreset("main", "claude", map[string]string{
 		"model":            "claude-opus-4-6",
 		"baseurl":          "https://api.anthropic.com",
@@ -727,15 +715,15 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 	}
 	mu.Lock()
 	mainEng3 := engines["main"]
+	opsEng2 := engines["ops"]
 	opsBt2 := borrowed["ops"]
 	mu.Unlock()
 	if unwrapTracked(opsBt2.MainLocalExec) != opsExec1 || unwrapTracked(opsBt2.WorkerLocalExec) != opsWorker1 ||
-		!slices.Equal(opsBt2.MCPTools, opsBt1.MCPTools) || !slices.Equal(opsBt2.MCPServers, opsBt1.MCPServers) {
-		t.Fatal("shared preset edit must reuse ops pooled localexec and MCP broker tools")
+		!slices.Equal(engMCPIDs(opsEng2), []string{"fs"}) {
+		t.Fatal("shared preset edit must reuse ops pooled localexec and preserve fs MCP config")
 	}
-	if tracker.totalCloses(tracker.execs) != 0 || tracker.brokerCount() != brokersBeforeHotSwap {
-		t.Fatalf("shared preset edit must close 0 localexec and rebuild 0 brokers, got exec=%d brokers=%d->%d",
-			tracker.totalCloses(tracker.execs), brokersBeforeHotSwap, tracker.brokerCount())
+	if tracker.totalCloses(tracker.execs) != 0 {
+		t.Fatalf("shared preset edit must close 0 localexec, got exec=%d", tracker.totalCloses(tracker.execs))
 	}
 
 	// 5. 新增预设（禁止重名，合法名落盘 gateway.db + 自动切换当前 Agent main + 重建轻壳并复用工具）。
@@ -768,15 +756,15 @@ func TestGatewayModelsSwitchAddEditHotSwap(t *testing.T) {
 		t.Fatalf("StartupInfo after add+auto-switch = (%+v, %v)", info, ok)
 	}
 	mu.Lock()
+	mainEng4 := engines["main"]
 	mainBt4 := borrowed["main"]
 	mu.Unlock()
 	if unwrapTracked(mainBt4.MainLocalExec) != mainExec1 || unwrapTracked(mainBt4.WorkerLocalExec) != mainWorker1 ||
-		!slices.Equal(mainBt4.MCPTools, mainBt1.MCPTools) || !slices.Equal(mainBt4.MCPServers, mainBt1.MCPServers) {
-		t.Fatal("add+auto-switch must reuse main pooled tools")
+		!slices.Equal(engMCPIDs(mainEng4), []string{"docs"}) {
+		t.Fatal("add+auto-switch must reuse main pooled localexec and preserve docs MCP config")
 	}
-	if tracker.totalCloses(tracker.execs) != 0 || tracker.brokerCount() != brokersBeforeHotSwap {
-		t.Fatalf("add+auto-switch must close 0 localexec and rebuild 0 brokers, got exec=%d brokers=%d->%d",
-			tracker.totalCloses(tracker.execs), brokersBeforeHotSwap, tracker.brokerCount())
+	if tracker.totalCloses(tracker.execs) != 0 {
+		t.Fatalf("add+auto-switch must close 0 localexec, got exec=%d", tracker.totalCloses(tracker.execs))
 	}
 
 	// 6. main 运行中拒绝 SwitchModel 与 SaveModelPreset(isNew=true / edit gpt4o)，不污染磁盘。
@@ -832,6 +820,7 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	tracker := newPoolTracker()
 	var mu sync.Mutex
 	borrowed := map[string]toolsets.AgentTools{}
+	lastEng := map[string]*fakeEngine{}
 	tempEntered := make(chan struct{})
 	tempRelease := make(chan struct{})
 
@@ -849,12 +838,32 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 			}
 			mu.Lock()
 			borrowed[agentID] = eo.BorrowedTools
+			lastEng[agentID] = fe
 			mu.Unlock()
 			return fe
 		},
 	})
 	if err := gw.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
+	}
+
+	lastMCPs := func(agentID string) []config.NamedMCP {
+		mu.Lock()
+		fe := lastEng[agentID]
+		mu.Unlock()
+		fe.mu.Lock()
+		defer fe.mu.Unlock()
+		if len(fe.startedCfgs) == 0 {
+			return nil
+		}
+		return fe.startedCfgs[len(fe.startedCfgs)-1].MCPs
+	}
+	mcpIDs := func(list []config.NamedMCP) []string {
+		ids := make([]string, len(list))
+		for i, m := range list {
+			ids[i] = m.ID
+		}
+		return ids
 	}
 
 	mustEnsureAgent(t, gw, "main")
@@ -869,20 +878,19 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	tempExec1 := unwrapTracked(tempBt1.MainLocalExec)
 	tempWorker1 := unwrapTracked(tempBt1.WorkerLocalExec)
 
-	// 0. 两个 Agent 引用同一个 mcp_servers ID "keep-http"，各自拥有完全独立的池（localexec + MCP broker）。
-	if mainExec1 == tempExec1 || mainWorker1 == tempWorker1 ||
-		len(mainBt1.MCPTools) != 4 || len(tempBt1.MCPTools) != 4 || mainBt1.MCPTools[0] == tempBt1.MCPTools[0] {
-		t.Fatal("distinct agents referencing the same MCP ID must have isolated pool instances")
+	// 0. 两个 Agent 引用同一个 mcp_servers ID "keep-http"，各自拥有完全独立的 localexec 池与独立启动配置。
+	if mainExec1 == tempExec1 || mainWorker1 == tempWorker1 {
+		t.Fatal("distinct agents must have isolated localexec pool instances")
 	}
-	if !slices.Equal(mainBt1.MCPServers, []string{"keep-http", "drop-http", "edit-stdin"}) ||
-		!slices.Equal(tempBt1.MCPServers, []string{"keep-http", "temp-http"}) {
-		t.Fatalf("unexpected initial MCPServers: main=%v temp=%v", mainBt1.MCPServers, tempBt1.MCPServers)
+	if !slices.Equal(mcpIDs(lastMCPs("main")), []string{"keep-http", "drop-http", "edit-stdin"}) ||
+		!slices.Equal(mcpIDs(lastMCPs("temp")), []string{"keep-http", "temp-http"}) {
+		t.Fatalf("unexpected initial config.MCPs: main=%v temp=%v", mcpIDs(lastMCPs("main")), mcpIDs(lastMCPs("temp")))
 	}
 
 	extStore := NewConfigStore(StoreOptions{DBPath: store.DBPath(), HomeDir: homeDir})
 	t.Cleanup(func() { _ = extStore.Close() })
 
-	// 1. 仅改显示名并在 mcp_servers 新增 1 个 MCP 挂到 main：Reload 复用 localexec 且不提前重建 broker，直到再次启动。
+	// 1. 仅改显示名并在 mcp_servers 新增 1 个 MCP 挂到 main：Reload 复用 localexec，下次 Start 携带最新 MCP 列表。
 	if _, err := extStore.UpsertMCPServer("added-http", func(_ *config.MCPServer, _ bool) (config.MCPServer, error) {
 		return config.MCPServer{Type: config.MCPTypeStreamableHTTP, Endpoint: "https://added.example.com", Enabled: true}, nil
 	}); err != nil {
@@ -895,12 +903,11 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	beforeReload1Brokers := tracker.brokerCount()
 	if err := gw.Reload("main"); err != nil {
 		t.Fatalf("Reload(main add mcp): %v", err)
 	}
-	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 || tracker.brokerCount() != beforeReload1Brokers {
-		t.Fatal("Reload adding MCP must keep localexec alive and not eagerly rebuild MCP broker")
+	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 {
+		t.Fatal("Reload adding MCP must keep localexec alive")
 	}
 
 	mustEnsureAgent(t, gw, "main")
@@ -908,12 +915,11 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	mainBt2 := borrowed["main"]
 	mu.Unlock()
 	if unwrapTracked(mainBt2.MainLocalExec) != mainExec1 || unwrapTracked(mainBt2.WorkerLocalExec) != mainWorker1 ||
-		len(mainBt2.MCPTools) != 4 || mainBt2.MCPTools[0] == mainBt1.MCPTools[0] ||
-		!slices.Equal(mainBt2.MCPServers, []string{"keep-http", "drop-http", "edit-stdin", "added-http"}) {
-		t.Fatalf("Reload adding MCP must reuse localexec and rebuild broker with added server: %+v", mainBt2)
+		!slices.Equal(mcpIDs(lastMCPs("main")), []string{"keep-http", "drop-http", "edit-stdin", "added-http"}) {
+		t.Fatalf("Reload adding MCP must reuse localexec and start with added server: %+v", mcpIDs(lastMCPs("main")))
 	}
 
-	// 2. 在 mcp_servers 改 1 个 MCP 参数、禁用 1 个 MCP 并修改 keep-http：Reload("main") 仅失效 main 缓存，temp 不受影响。
+	// 2. 在 mcp_servers 改 1 个 MCP 参数、禁用 1 个 MCP 并修改 keep-http：Reload("main") 保留双方 localexec，下次 Start 收到更新后的 config.MCPs。
 	if _, err := extStore.UpsertMCPServer("drop-http", func(cur *config.MCPServer, _ bool) (config.MCPServer, error) {
 		next := *cur
 		next.Enabled = false
@@ -935,13 +941,8 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	beforeReload2Brokers := tracker.brokerCount()
 	if err := gw.Reload("main"); err != nil {
 		t.Fatalf("Reload(main modify/disable mcp): %v", err)
-	}
-	if tracker.brokerCount() != beforeReload2Brokers {
-		t.Fatalf("Reload(main) SyncExisting must invalidate without eager rebuild: %d -> %d",
-			beforeReload2Brokers, tracker.brokerCount())
 	}
 	if mainExec1.closeCount() != 0 || mainWorker1.closeCount() != 0 ||
 		tempExec1.closeCount() != 0 || tempWorker1.closeCount() != 0 {
@@ -949,12 +950,19 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	}
 
 	mustEnsureAgent(t, gw, "main")
-	mu.Lock()
-	mainBt3 := borrowed["main"]
-	mu.Unlock()
-	if len(mainBt3.MCPTools) != 4 || mainBt3.MCPTools[0] == mainBt2.MCPTools[0] ||
-		!slices.Equal(mainBt3.MCPServers, []string{"keep-http", "edit-stdin", "added-http"}) {
-		t.Fatalf("unexpected MCP broker after rebuild: %+v", mainBt3)
+	mainMCPs3 := lastMCPs("main")
+	if !slices.Equal(mcpIDs(mainMCPs3), []string{"keep-http", "drop-http", "edit-stdin", "added-http"}) {
+		t.Fatalf("unexpected MCP list after reload: %+v", mcpIDs(mainMCPs3))
+	}
+	byID := make(map[string]config.MCPServer, len(mainMCPs3))
+	for _, item := range mainMCPs3 {
+		byID[item.ID] = item.Config
+	}
+	if byID["keep-http"].Description != "updated for reload" ||
+		byID["drop-http"].Enabled ||
+		!slices.Equal(byID["edit-stdin"].Args, []string{"--v2"}) ||
+		!byID["added-http"].Enabled {
+		t.Fatalf("unexpected MCP configs after reload: %+v", byID)
 	}
 
 	// 3. 外部删除正在运行中的 temp 并执行 Reload：必须拒绝、不关 temp 池化工具、且 store.Snapshot() 不发生漂移。
@@ -1017,7 +1025,6 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	mu.Unlock()
 	ghostExec := unwrapTracked(ghostBt.MainLocalExec)
 	ghostWorker := unwrapTracked(ghostBt.WorkerLocalExec)
-	beforeGhostBrokers := tracker.brokerCount()
 	if err := gw.Reload("ghost"); err != nil {
 		t.Fatal(err)
 	}
@@ -1028,8 +1035,8 @@ func TestGatewayToolPoolLifecycleAcrossReloadAndDelete(t *testing.T) {
 	mu.Lock()
 	ghostBt2 := borrowed["ghost"]
 	mu.Unlock()
-	if tracker.brokerCount() != beforeGhostBrokers || !slices.Equal(ghostBt2.MCPTools, ghostBt.MCPTools) {
-		t.Fatal("unchanged Reload(ghost) must reuse cached MCP broker tools")
+	if unwrapTracked(ghostBt2.MainLocalExec) != ghostExec || unwrapTracked(ghostBt2.WorkerLocalExec) != ghostWorker {
+		t.Fatal("unchanged Reload(ghost) must reuse pooled localexec tools")
 	}
 	if _, err := extStore.DeleteAgent("ghost"); err != nil {
 		t.Fatal(err)

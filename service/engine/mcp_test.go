@@ -24,7 +24,7 @@ func findEngineTool(tools []tool.Tool, name string) tool.Tool {
 	return nil
 }
 
-func newTestMCPConfig(cwd, dataDir, skillsDir, outDir string) *config.Config {
+func newTestMCPConfig(cwd, dataDir, skillsDir, outDir string, mcps []config.NamedMCP) *config.Config {
 	return &config.Config{
 		AgentID:   "main",
 		AgentName: "HyperBot",
@@ -32,6 +32,7 @@ func newTestMCPConfig(cwd, dataDir, skillsDir, outDir string) *config.Config {
 		DataDir:   dataDir,
 		SkillDirs: []string{skillsDir},
 		OutputDir: outDir,
+		MCPs:      mcps,
 		Model: config.Model{
 			Model:         "deepseek-chat",
 			BaseURL:       "https://api.deepseek.com",
@@ -43,7 +44,7 @@ func newTestMCPConfig(cwd, dataDir, skillsDir, outDir string) *config.Config {
 	}
 }
 
-func TestStartMountsBorrowedMCPBrokerAndLocalExecFromToolPool(t *testing.T) {
+func TestStartMountsMCPBrokerFromConfigAndLocalExecFromToolPool(t *testing.T) {
 	root := t.TempDir()
 	cfgDir := layout.DefaultHome(root).Dir()
 	skillsDir := layout.NewHome(cfgDir).Agent("main").SkillsDir()
@@ -59,7 +60,12 @@ func TestStartMountsBorrowedMCPBrokerAndLocalExecFromToolPool(t *testing.T) {
 	pool := toolsets.NewPool()
 	t.Cleanup(pool.Close)
 
-	leased, err := pool.Acquire(1, "main", cwd, outDir, []toolsets.NamedMCP{
+	leased, err := pool.Acquire(1, "main", cwd, outDir)
+	if err != nil {
+		t.Fatalf("pool.Acquire: %v", err)
+	}
+
+	cfg := newTestMCPConfig(cwd, dataDir, skillsDir, outDir, []config.NamedMCP{
 		{
 			ID: "http1",
 			Config: config.MCPServer{
@@ -86,12 +92,9 @@ func TestStartMountsBorrowedMCPBrokerAndLocalExecFromToolPool(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("pool.Acquire: %v", err)
-	}
 
 	e := New(WithBorrowedTools(leased))
-	if _, _, err := e.Start(context.Background(), newTestMCPConfig(cwd, dataDir, skillsDir, outDir)); err != nil {
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })
@@ -170,7 +173,12 @@ func TestStartWithoutEnabledMCPMountsZeroBrokerTools(t *testing.T) {
 	pool := toolsets.NewPool()
 	t.Cleanup(pool.Close)
 
-	leased, err := pool.Acquire(1, "main", cwd, outDir, []toolsets.NamedMCP{
+	leased, err := pool.Acquire(1, "main", cwd, outDir)
+	if err != nil {
+		t.Fatalf("pool.Acquire: %v", err)
+	}
+
+	cfg := newTestMCPConfig(cwd, dataDir, skillsDir, outDir, []config.NamedMCP{
 		{
 			ID: "http_off",
 			Config: config.MCPServer{
@@ -180,12 +188,9 @@ func TestStartWithoutEnabledMCPMountsZeroBrokerTools(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("pool.Acquire: %v", err)
-	}
 
 	e := New(WithBorrowedTools(leased))
-	if _, _, err := e.Start(context.Background(), newTestMCPConfig(cwd, dataDir, skillsDir, outDir)); err != nil {
+	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
 	t.Cleanup(func() { e.Shutdown() })

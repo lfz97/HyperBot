@@ -15,6 +15,7 @@ type Config struct {
 	AgentPrompt  string
 	WorkerPrompt string
 	Model        Model
+	MCPs         []NamedMCP
 }
 
 // Clone 返回 Config 的深拷贝，防止调用方后续修改底层切片/map/指针影响已发布的快照。
@@ -25,6 +26,7 @@ func (c *Config) Clone() *Config {
 	cp := *c
 	cp.SkillDirs = slices.Clone(c.SkillDirs)
 	cp.Model = c.Model.Clone()
+	cp.MCPs = CloneNamedMCPs(c.MCPs)
 	return &cp
 }
 

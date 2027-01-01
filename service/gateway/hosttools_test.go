@@ -206,8 +206,18 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 7 || revOpts.BuiltinSkills == nil || len(revOpts.BorrowedTools.MCPTools) != 4 || !slices.Equal(revOpts.BorrowedTools.MCPServers, []string{"rea"}) {
-		t.Fatalf("new agent engine must receive host tools, builtin skills, and borrowed MCP broker: %+v", revOpts)
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 7 || revOpts.BuiltinSkills == nil {
+		t.Fatalf("new agent engine must receive host tools and builtin skills: %+v", revOpts)
+	}
+	revEng := engines["reviewer"]
+	revEng.mu.Lock()
+	var revMCPs []config.NamedMCP
+	if len(revEng.startedCfgs) == 1 {
+		revMCPs = revEng.startedCfgs[0].MCPs
+	}
+	revEng.mu.Unlock()
+	if len(revMCPs) != 1 || revMCPs[0].ID != "rea" {
+		t.Fatalf("new agent engine must start with rea MCP in config.Config.MCPs, got %+v", revMCPs)
 	}
 
 	// 验证 invalid addAgent (如引用不存在的 MCP ID) 先校验失败，绝不留下孤儿 SOUL.md 目录
@@ -337,15 +347,13 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 	cfg.Agents[testAgentID] = AgentConfig{Name: "HyperBot", Model: DefaultModelPreset}
 	store, _ := newTestConfigStore(t, cfg)
 	var factoryCalls int
-	var newBorrowed toolsets.AgentTools
 	gw := New(Options{
 		Store: store,
-		EngineFactory: func(_ string, eo EngineOptions) Engine {
+		EngineFactory: func(_ string, _ EngineOptions) Engine {
 			factoryCalls++
 			if factoryCalls == 1 {
 				return oldEng
 			}
-			newBorrowed = eo.BorrowedTools
 			return newEng
 		},
 	})
@@ -410,7 +418,7 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 		t.Fatalf("mid-turn %s must keep oldEng active", MCPUpsertToolName)
 	}
 
-	// 3. 轮次结束空闲后执行 /reload：立即关闭 oldEng，下次使用按最新 MCP 配置借用工具启动 newEng
+	// 3. 轮次结束空闲后执行 /reload：立即关闭 oldEng，下次使用按最新 MCP 配置启动 newEng
 	close(release)
 	waitKeyIdle(t, gw, key)
 
@@ -421,8 +429,14 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 		t.Fatalf("idle Reload must shut down oldEng once, shutdowns=%d", sh)
 	}
 	mustEnsureAgent(t, gw, testAgentID)
-	if st, _ := fakeStats(newEng); st != 1 || len(newBorrowed.MCPTools) != 4 || !slices.Equal(newBorrowed.MCPServers, []string{"docs"}) {
-		t.Fatalf("newEng must lazily start with borrowed docs MCP broker, startCalls=%d tools=%d servers=%v", st, len(newBorrowed.MCPTools), newBorrowed.MCPServers)
+	newEng.mu.Lock()
+	var newMCPs []config.NamedMCP
+	if len(newEng.startedCfgs) == 1 {
+		newMCPs = newEng.startedCfgs[0].MCPs
+	}
+	newEng.mu.Unlock()
+	if st, _ := fakeStats(newEng); st != 1 || len(newMCPs) != 1 || newMCPs[0].ID != "docs" {
+		t.Fatalf("newEng must lazily start with docs MCP in config.Config.MCPs, startCalls=%d mcps=%+v", st, newMCPs)
 	}
 }
 

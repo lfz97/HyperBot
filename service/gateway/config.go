@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"HyperBot/service/engine/config"
-	"HyperBot/service/engine/tools/toolsets"
 )
 
 // modelPresetPattern 约束通过 UI 新增的模型预设别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
@@ -264,7 +263,7 @@ func (c *GatewayConfig) AgentDisplayName(agentID string) string {
 }
 
 // ResolveAgentMCPs 按 Agent 的 mcps 引用顺序从网关配置映射解析出完整的 NamedMCP 列表。
-func (c *GatewayConfig) ResolveAgentMCPs(agentID string) []toolsets.NamedMCP {
+func (c *GatewayConfig) ResolveAgentMCPs(agentID string) []config.NamedMCP {
 	if c == nil {
 		return nil
 	}
@@ -272,13 +271,13 @@ func (c *GatewayConfig) ResolveAgentMCPs(agentID string) []toolsets.NamedMCP {
 	if !ok || len(ag.MCPs) == 0 {
 		return nil
 	}
-	out := make([]toolsets.NamedMCP, 0, len(ag.MCPs))
+	out := make([]config.NamedMCP, 0, len(ag.MCPs))
 	for _, id := range ag.MCPs {
 		srv, exists := c.MCPs[id]
 		if !exists {
 			continue
 		}
-		out = append(out, toolsets.NamedMCP{ID: id, Config: srv.Clone()})
+		out = append(out, config.NamedMCP{ID: id, Config: srv.Clone()})
 	}
 	return out
 }
@@ -326,6 +325,7 @@ func (c *GatewayConfig) ResolveAgentConfig(agentID string, opts StoreOptions) (*
 		AgentPrompt:  agentPrompt,
 		WorkerPrompt: workerPrompt,
 		Model:        modelCfg,
+		MCPs:         c.ResolveAgentMCPs(agentID),
 	}, nil
 }
 

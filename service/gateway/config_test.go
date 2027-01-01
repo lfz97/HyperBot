@@ -386,8 +386,12 @@ func TestAgentMCPValidation(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if _, err := cfg.ResolveAgentConfig(testAgentID, StoreOptions{WorkDir: "/ws"}); err != nil {
+	resolvedCfg, err := cfg.ResolveAgentConfig(testAgentID, StoreOptions{WorkDir: "/ws"})
+	if err != nil {
 		t.Fatalf("ResolveAgentConfig: %v", err)
+	}
+	if len(resolvedCfg.MCPs) != 2 || resolvedCfg.MCPs[0].ID != "docs" || resolvedCfg.MCPs[1].ID != "fetch" {
+		t.Fatalf("ResolveAgentConfig MCPs = %+v, want [docs fetch]", resolvedCfg.MCPs)
 	}
 	if resolved := cfg.ResolveAgentMCPs(testAgentID); len(resolved) != 2 || resolved[0].ID != "docs" || resolved[1].ID != "fetch" {
 		t.Fatalf("ResolveAgentMCPs = %+v, want [docs fetch]", resolved)

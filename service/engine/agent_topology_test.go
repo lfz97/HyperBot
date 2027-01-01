@@ -133,7 +133,7 @@ func TestMainAndWorkerUseIsolatedLocalExecJobTables(t *testing.T) {
 	e := newAgentTopologyEngine(t)
 	pool := toolsets.NewPool()
 	t.Cleanup(pool.Close)
-	leased, err := pool.Acquire(1, "main", t.TempDir(), t.TempDir(), nil)
+	leased, err := pool.Acquire(1, "main", t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatalf("pool.Acquire: %v", err)
 	}

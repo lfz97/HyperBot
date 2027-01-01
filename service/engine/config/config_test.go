@@ -128,4 +128,21 @@ func TestConfigCloneDeepCopyIsolation(t *testing.T) {
 	if clonedMCPs["stdio1"].Args[0] != "-y" {
 		t.Fatalf("cloned Args mutated: %v", clonedMCPs["stdio1"].Args)
 	}
+
+	orig.MCPs = []NamedMCP{
+		{ID: "http1", Config: MCPServer{Enabled: true, Type: MCPTypeStreamableHTTP, Headers: map[string]string{"Authorization": "Bearer orig"}}},
+		{ID: "stdio1", Config: MCPServer{Enabled: true, Type: MCPTypeStdin, Command: "npx", Args: []string{"-y", "pkg"}}},
+	}
+	clonedWithMCPs := orig.Clone()
+	orig.MCPs[0].Config.Headers["Authorization"] = "mutated"
+	orig.MCPs[1].Config.Args[0] = "mutated-arg"
+	if got := clonedWithMCPs.MCPs[0].Config.Headers["Authorization"]; got != "Bearer orig" {
+		t.Fatalf("cloned Config.MCPs Headers mutated: %q", got)
+	}
+	if clonedWithMCPs.MCPs[1].Config.Args[0] != "-y" {
+		t.Fatalf("cloned Config.MCPs Args mutated: %v", clonedWithMCPs.MCPs[1].Config.Args)
+	}
+	if got := CloneNamedMCPs(nil); got != nil {
+		t.Fatalf("CloneNamedMCPs(nil) = %v, want nil", got)
+	}
 }

@@ -261,17 +261,7 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 }
 
 func TestStartLifecycleAndImmutableConfig(t *testing.T) {
-	servers := []string{"http1"}
-	brokerTools := toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
-		ID:     "http1",
-		Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
-	}})
-	e := New(WithBorrowedTools(toolsets.AgentTools{
-		MCPTools:   brokerTools,
-		MCPServers: servers,
-	}))
-	servers[0] = "mutated"
-	brokerTools[0] = nil
+	e := New()
 	if _, _, err := e.Start(context.Background(), nil); err == nil {
 		t.Fatal("Start with nil config must fail")
 	}
@@ -315,6 +305,10 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 			ReasoningEffort: "high",
 			Vision:          true,
 		},
+		MCPs: []config.NamedMCP{{
+			ID:     "http1",
+			Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
+		}},
 	}
 
 	t.Cleanup(e.Shutdown)
@@ -325,6 +319,7 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	// 注入后修改调用方配置不应污染引擎内部快照
 	initialCfg.Model.Model = "mutated-by-caller"
 	initialCfg.SkillDirs[0] = "mutated-dir"
+	initialCfg.MCPs[0].ID = "mutated"
 
 	if info.Model != "claude-opus-4-6" || info.ContextWindow != 200000 || !strings.Contains(info.Endpoint, "api.example.com") || info.MCP != 1 || info.Skills != 1 || info.WorkDir != cwd {
 		t.Fatalf("unexpected RuntimeInfo: %+v", info)
@@ -334,6 +329,9 @@ func TestStartLifecycleAndImmutableConfig(t *testing.T) {
 	}
 	if snap := e.runtime.config.Load(); len(snap.SkillDirs) != 1 || snap.SkillDirs[0] != skillsDir {
 		t.Fatalf("Start did not deep-clone SkillDirs: %+v", snap.SkillDirs)
+	}
+	if snap := e.runtime.config.Load(); len(snap.MCPs) != 1 || snap.MCPs[0].ID != "http1" {
+		t.Fatalf("Start did not deep-clone MCPs: %+v", snap.MCPs)
 	}
 	if e.runtime.mainAgent.Load() == nil || e.runtime.worker.Load() == nil {
 		t.Fatalf("Start must initialize both mainAgent (%v) and worker (%v)", e.runtime.mainAgent.Load(), e.runtime.worker.Load())
@@ -423,15 +421,13 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 			ContextWindow: 64000,
 			MaxTokens:     16384,
 		},
-	}
-
-	e := New(WithBorrowedTools(toolsets.AgentTools{
-		MCPTools: toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+		MCPs: []config.NamedMCP{{
 			ID:     "http1",
 			Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
-		}}),
-		MCPServers: []string{"http1"},
-	}))
+		}},
+	}
+
+	e := New()
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -491,15 +487,9 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 
 	mainLE := &countingToolSet{name: ""}
 	workerLE := &countingToolSet{name: ""}
-	mcpTools := toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
-		ID:     "http1",
-		Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
-	}})
 	borrowed := toolsets.AgentTools{
 		MainLocalExec:   mainLE,
 		WorkerLocalExec: workerLE,
-		MCPTools:        mcpTools,
-		MCPServers:      []string{"http1"},
 	}
 
 	initialCfg := &config.Config{
@@ -517,6 +507,10 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 			MaxTokens:     25600,
 			Vision:        false,
 		},
+		MCPs: []config.NamedMCP{{
+			ID:     "http1",
+			Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
+		}},
 	}
 
 	e1 := New(WithBorrowedTools(borrowed))
@@ -528,8 +522,8 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 		t.Fatalf("e1 StartupInfo.MCP = %d, want 1", info1.MCP)
 	}
 	if e1.runtime.mainToolSets[0] != mainLE || e1.runtime.workerToolSets[0] != workerLE ||
-		!slices.Equal(e1.runtime.mcpTools, mcpTools) || !slices.Equal(e1.runtime.mcpServers, []string{"http1"}) {
-		t.Fatal("e1 must mount exact borrowed toolsets and MCP broker tools")
+		len(e1.runtime.mcpTools) != 4 || !slices.Equal(e1.runtime.mcpServers, []string{"http1"}) {
+		t.Fatal("e1 must mount exact borrowed localexec toolsets and MCP broker tools from config")
 	}
 
 	e1.Shutdown()
@@ -564,8 +558,8 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 		t.Fatalf("e2 StartupInfo = %+v", info2)
 	}
 	if e2.runtime.mainToolSets[0] != mainLE || e2.runtime.workerToolSets[0] != workerLE ||
-		!slices.Equal(e2.runtime.mcpTools, mcpTools) || !slices.Equal(e2.runtime.mcpServers, []string{"http1"}) {
-		t.Fatal("rebuilt Engine must reuse exact borrowed toolsets and MCP broker tools")
+		len(e2.runtime.mcpTools) != 4 || !slices.Equal(e2.runtime.mcpServers, []string{"http1"}) {
+		t.Fatal("rebuilt Engine must reuse exact borrowed localexec toolsets and build MCP broker tools from config")
 	}
 	if got := e2.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {
 		t.Fatalf("MaxViewImagesLimit after rebuild = %d, want 42 (deep-cloned)", got)

@@ -173,7 +173,7 @@ func realTools(t *testing.T) []tool.Tool {
 	tools = append(tools, functions.GetTodoTools()...)
 	tools = append(tools, functions.GetViewImageTools()...)
 	tools = append(tools, localexec.LocalExec().Tools(context.Background())...)
-	tools = append(tools, toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+	tools = append(tools, toolsets.MCPBrokerTools([]config.NamedMCP{{
 		ID: "contract_mcp",
 		Config: config.MCPServer{
 			Enabled:  true,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,14 +189,11 @@ func WithBuiltinSkills(repos ...skill.Repository) Option {
 	}
 }
 
-// WithBorrowedTools 注入由外部 ToolPool 托管的有状态工具集（主/Worker localexec）与按需 MCP broker 工具。
+// WithBorrowedTools 注入由外部 ToolPool 托管的有状态工具集（主/Worker localexec）。
 // 借用工具集的关闭生命周期归 ToolPool 管理，Engine.Shutdown() 不会关闭它们。
 func WithBorrowedTools(tools toolsets.AgentTools) Option {
 	return func(e *Engine) {
-		cp := tools
-		cp.MCPTools = slices.Clone(tools.MCPTools)
-		cp.MCPServers = slices.Clone(tools.MCPServers)
-		e.runtime.borrowedTools = cp
+		e.runtime.borrowedTools = tools
 	}
 }
 
@@ -291,8 +287,8 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	}
 	r.buildBuiltinAssets()
 	r.loadSkills()
-	r.mcpTools = slices.Clone(r.borrowedTools.MCPTools)
-	r.mcpServers = slices.Clone(r.borrowedTools.MCPServers)
+	r.mcpTools = toolsets.MCPBrokerTools(cfg.MCPs)
+	r.mcpServers = toolsets.EnabledMCPServers(cfg.MCPs)
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
@@ -324,7 +320,7 @@ func (r *runtimeState) initAgents(m config.Model) error {
 // close 按依赖逆序关闭当前运行时资产，但不置空字段。
 // 退出路径使用：框架的 flow goroutine 可能晚于事件通道退出并继续执行回调，
 // 回调会无锁读取 tasks/agentRunner，此处置 nil 会与其形成数据竞争。
-// 有状态工具集（localexec / MCP）统一由外部 ToolPool 托管，Engine 不负责关闭。
+// 有状态工具集（localexec）统一由外部 ToolPool 托管，Engine 不负责关闭。
 func (r *runtimeState) close() {
 	// 先停 tasks 等待 Worker 退出，再关闭 runner 与存储服务
 	if r.tasks != nil {

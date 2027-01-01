@@ -174,7 +174,7 @@ func (g *Gateway) setCatalogLocked(cfg *GatewayConfig) error {
 }
 
 // evictAgentsLocked 校验目标与被删除 Agent 均空闲后，推进目录代次、删除对应运行槽位并立即关闭其 Engine 轻壳，
-// 然后在锁外释放已删除 Agent 的池化资源并对仍在目录中的目标 Agent 做增量清理（保留未变 MCP 与 localexec）。
+// 然后在锁外释放已删除 Agent 的池化资源并对仍在目录中的目标 Agent 做增量清理（保留未变 localexec；无状态 MCP broker 下次 Start 按最新 config.Config.MCPs 重建）。
 // 调用方须持 reloadMu。
 func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evictAll bool) error {
 	evict := make(map[string]bool, len(evictIDs))
@@ -255,7 +255,7 @@ func (g *Gateway) evictAgentsLocked(cfg *GatewayConfig, evictIDs []string, evict
 		opts := g.store.Options()
 		for _, id := range syncedIDs {
 			p := resolveAgentPaths(id, opts)
-			g.tools.SyncExisting(newGen, id, p.workDir, strings.TrimSpace(opts.OutputDir), cfg.ResolveAgentMCPs(id))
+			g.tools.SyncExisting(newGen, id, p.workDir, strings.TrimSpace(opts.OutputDir))
 		}
 	}
 	if dispatch != nil {

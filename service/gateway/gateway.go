@@ -581,7 +581,7 @@ func (g *Gateway) startAgentAsync(agentID string, slot *agentSlot, done chan str
 	} else {
 		var leased toolsets.AgentTools
 		if g.tools != nil {
-			leased, err = g.tools.Acquire(startGen, agentID, engCfg.WorkDir, engCfg.OutputDir, cfg.ResolveAgentMCPs(agentID))
+			leased, err = g.tools.Acquire(startGen, agentID, engCfg.WorkDir, engCfg.OutputDir)
 			if err != nil {
 				if errors.Is(err, toolsets.ErrStaleGeneration) || errors.Is(err, toolsets.ErrPoolClosed) {
 					staleAcquire = true

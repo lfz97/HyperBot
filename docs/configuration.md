@@ -17,7 +17,7 @@ HyperBot 采用纯 7 目录单根目录组织，默认位于 `~/.hyperbot/`（�
 │   └── config.json                      # 监听地址与鉴权 Token（0600）
 ├── adapters/                            # 业务适配器配置与状态（0700，Agent 工具完全禁止读写）
 │   ├── im/
-│   │   └── im.db                        # SQLite（0600）：IM channels / unified routes / auto-managed sessions
+│   │   └── im.db                        # SQLite（0600）：IM channels（含 agent_id 绑定）/ auto-managed sessions
 │   └── scheduler/
 │       └── scheduler.db                 # SQLite（0600）：定时自主任务持久化存储
 ├── agents/
@@ -45,7 +45,7 @@ HyperBot 采用纯 7 目录单根目录组织，默认位于 `~/.hyperbot/`（�
 
 > Agent 工具侧受严格路径隔离保护：`gateway/`、`http/`、`adapters/`、`run/`、其他 Agent 的 `agents/<other>/` 以及本 Agent 的 `session.db` / `memory.db` 均禁止直接读写与删除；仅允许维护自身目录下的 `SOUL.md` / `AGENTS.md` / `USER.md` / `WORKER.md` / `skills/`，以及通过宿主工具或 TUI 管理库表数据。
 
-跨机器迁移只需拷贝 `~/.hyperbot/` 整个目录，所有模型、MCP、Agent、记忆、历史会话、IM 路由与定时任务即可完整保留：
+跨机器迁移只需拷贝 `~/.hyperbot/` 整个目录，所有模型、MCP、Agent、记忆、历史会话、IM 渠道绑定与定时任务即可完整保留：
 
 ```bash
 scp -r ~/.hyperbot user@host:~/
@@ -121,7 +121,7 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 运行时每个 Agent 仍各自拥有**独立**的 MCP 实例与 `localexec` 工具池，互不串扰：
 
-- **Agent 增删查**：TUI `/agent` 支持 `Enter` 切换、`+ Add agent` 新建、双击 `d` 删除（拒绝删除最后一个 Agent、运行中 Agent，以及仍被 IM 路由或计划任务引用的 Agent；删除仅移除数据库记录并**保留磁盘 `agents/<id>/` 文件**）。
+- **Agent 增删查**：TUI `/agent` 支持 `Enter` 切换、`+ Add agent` 新建、双击 `d` 删除（拒绝删除最后一个 Agent、运行中 Agent，以及仍被 IM 渠道或计划任务引用的 Agent；删除仅移除数据库记录并**保留磁盘 `agents/<id>/` 文件**）。
 - **宿主工具**：主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `gateway_update_agent` / `gateway_list_im_channels` / `mcp_list` / `mcp_upsert` / `mcp_remove`，直接事务写入 `gateway.db`（被任一 Agent 引用的 MCP 或模型均受外键保护拒绝删除）；变更后执行 `/reload` 或 `/reload all` 生效。
 
 ---

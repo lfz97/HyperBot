@@ -112,7 +112,6 @@ type fakeBackend struct {
 	imTypes      []api.IMTypeSpec
 	imChannels   []api.IMChannelSummary
 	imFields     map[string]map[string]string
-	imRoutes     []api.IMRoute
 	resumeItems  []api.ResumeItem
 	globalNotice api.Notice
 	rooms        map[api.SessionKey]*fakeRoom
@@ -517,10 +516,14 @@ func (b *fakeBackend) BindIMChannel(agentID, name string) error {
 	return nil
 }
 
-func (b *fakeBackend) UnbindIMChannel(agentID string) error {
+func (b *fakeBackend) UnbindIMChannel(agentID, name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: map[string]string{api.NoticeParamAgentID: agentID}, SetAt: time.Now()}
+	params := map[string]string{api.NoticeParamAgentID: agentID}
+	if name != "" {
+		params["name"] = name
+	}
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: params, SetAt: time.Now()}
 	return nil
 }
 
@@ -535,37 +538,6 @@ func (b *fakeBackend) DeleteIMChannel(name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.imFields, name)
-	return nil
-}
-
-func (b *fakeBackend) IMRoutes() []api.IMRoute {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]api.IMRoute(nil), b.imRoutes...)
-}
-
-func (b *fakeBackend) SaveIMRoute(route api.IMRoute) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for i, existing := range b.imRoutes {
-		if existing.Channel == route.Channel && existing.ChatType == route.ChatType && existing.PeerID == route.PeerID {
-			b.imRoutes[i] = route
-			return nil
-		}
-	}
-	b.imRoutes = append(b.imRoutes, route)
-	return nil
-}
-
-func (b *fakeBackend) DeleteIMRoute(channel, chatType, peerID string) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for i, existing := range b.imRoutes {
-		if existing.Channel == channel && existing.ChatType == chatType && existing.PeerID == peerID {
-			b.imRoutes = append(b.imRoutes[:i], b.imRoutes[i+1:]...)
-			return nil
-		}
-	}
 	return nil
 }
 
@@ -829,26 +801,17 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	if err := c1.BindIMChannel("main", "qq-main"); err != nil {
 		t.Fatalf("BindIMChannel: %v", err)
 	}
-	if err := c1.UnbindIMChannel("main"); err != nil {
-		t.Fatalf("UnbindIMChannel: %v", err)
+	if err := c1.UnbindIMChannel("main", "qq-main"); err != nil {
+		t.Fatalf("UnbindIMChannel(single): %v", err)
+	}
+	if err := c1.UnbindIMChannel("main", ""); err != nil {
+		t.Fatalf("UnbindIMChannel(bulk): %v", err)
 	}
 	if err := c1.SaveIMChannel("main", "qq-new", map[string]string{api.IMFieldAppID: "1002"}, true); err != nil {
 		t.Fatalf("SaveIMChannel: %v", err)
 	}
 	if err := c1.DeleteIMChannel("qq-new"); err != nil {
 		t.Fatalf("DeleteIMChannel: %v", err)
-	}
-	if err := c1.SaveIMRoute(api.IMRoute{Channel: "qq-main", ChatType: "c2c", PeerID: "u1", AgentID: "main"}); err != nil {
-		t.Fatalf("SaveIMRoute: %v", err)
-	}
-	if routes := c1.IMRoutes(); len(routes) != 1 || routes[0].Channel != "qq-main" || routes[0].PeerID != "u1" || routes[0].AgentID != "main" {
-		t.Fatalf("IMRoutes = %+v", routes)
-	}
-	if err := c1.DeleteIMRoute("qq-main", "c2c", "u1"); err != nil {
-		t.Fatalf("DeleteIMRoute: %v", err)
-	}
-	if routes := c1.IMRoutes(); len(routes) != 0 {
-		t.Fatalf("IMRoutes after delete = %+v, want empty", routes)
 	}
 	if err := c1.StartGoal(key, "watch logs"); err != nil {
 		t.Fatalf("StartGoal: %v", err)

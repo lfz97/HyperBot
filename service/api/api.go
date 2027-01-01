@@ -66,15 +66,13 @@ const (
 	NoticeCodeModelSwitchFailed = "model_switch_failed"
 	NoticeCodeNoModelConfigured = "no_model_configured"
 
-	NoticeCodeIMBound        = "im_bound"
-	NoticeCodeIMUnbound      = "im_unbound"
-	NoticeCodeIMAdded        = "im_added"
-	NoticeCodeIMUpdated      = "im_updated"
-	NoticeCodeIMDeleted      = "im_deleted"
-	NoticeCodeIMRouteSaved   = "im_route_saved"
-	NoticeCodeIMRouteDeleted = "im_route_deleted"
-	NoticeCodeIMUnknown      = "im_unknown"
-	NoticeCodeIMSaveFailed   = "im_save_failed"
+	NoticeCodeIMBound      = "im_bound"
+	NoticeCodeIMUnbound    = "im_unbound"
+	NoticeCodeIMAdded      = "im_added"
+	NoticeCodeIMUpdated    = "im_updated"
+	NoticeCodeIMDeleted    = "im_deleted"
+	NoticeCodeIMUnknown    = "im_unknown"
+	NoticeCodeIMSaveFailed = "im_save_failed"
 
 	NoticeCodeQueueFull = "queue_full"
 
@@ -249,11 +247,10 @@ type IMFieldSpec struct {
 
 // IMTypeSpec 描述网关支持的单个 IM 渠道类型元数据。
 type IMTypeSpec struct {
-	Type               string        `json:"type"`
-	DisplayName        string        `json:"displayName"`
-	SenderIDLabel      string        `json:"senderIdLabel,omitempty"`
-	SupportedChatTypes []string      `json:"supportedChatTypes,omitempty"`
-	Fields             []IMFieldSpec `json:"fields,omitempty"`
+	Type          string        `json:"type"`
+	DisplayName   string        `json:"displayName"`
+	SenderIDLabel string        `json:"senderIdLabel,omitempty"`
+	Fields        []IMFieldSpec `json:"fields,omitempty"`
 }
 
 // IMChannelSummary 描述 /im 选择浮层中的单个脱敏命名 IM 渠道摘要（不含密钥）。
@@ -265,16 +262,7 @@ type IMChannelSummary struct {
 	AllowUsersCount int    `json:"allowUsersCount,omitempty"`
 	AllowAll        bool   `json:"allowAll,omitempty"`
 	BoundAgent      string `json:"boundAgent,omitempty"`
-	RouteCount      int    `json:"routeCount,omitempty"`
 	Current         bool   `json:"current,omitempty"`
-}
-
-// IMRoute 描述单条入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
-type IMRoute struct {
-	Channel  string `json:"channel"`
-	ChatType string `json:"chatType,omitempty"`
-	PeerID   string `json:"peerId,omitempty"`
-	AgentID  string `json:"agentId"`
 }
 
 // SkillItem 表示斜杠命令或技能帮助列表中的单个条目。
@@ -555,18 +543,15 @@ type GatewayClient interface {
 	DeleteAgent(agentID string) error
 }
 
-// IMConfigClient 定义外围 IM 适配器存储（adapters/im/im.db）的渠道与路由查询及增删改绑契约。
+// IMConfigClient 定义外围 IM 适配器存储（adapters/im/im.db）的渠道查询及增删改绑契约。
 type IMConfigClient interface {
 	IMTypes() []IMTypeSpec
 	IMChannels(agentID string) []IMChannelSummary
 	IMChannelFields(name string) (map[string]string, bool)
 	BindIMChannel(agentID, name string) error
-	UnbindIMChannel(agentID string) error
+	UnbindIMChannel(agentID, name string) error
 	SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error
 	DeleteIMChannel(name string) error
-	IMRoutes() []IMRoute
-	SaveIMRoute(route IMRoute) error
-	DeleteIMRoute(channel, chatType, peerID string) error
 }
 
 // Client 定义 UI 客户端消费网关与外围适配器管理能力的完整纯 Go 契约。

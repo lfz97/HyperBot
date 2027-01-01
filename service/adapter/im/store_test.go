@@ -1,7 +1,6 @@
 package im
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,9 +10,6 @@ import (
 
 	"HyperBot/service/api"
 	"HyperBot/service/layout"
-
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 func TestConfigNormalizeValidateClone(t *testing.T) {
@@ -28,12 +24,14 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 			"qq-main": {
 				Type:       " QQ ",
 				Enabled:    true,
+				AgentID:    " main ",
 				Options:    map[string]string{api.IMFieldAppID: " 102000001 ", api.IMFieldAppSecret: " ${TEST_QQ_SECRET} "},
 				AllowUsers: []string{" user-a ", "", "  ", "user-b"},
 			},
-			"dt-shared": {
+			"dt-ops": {
 				Type:    "dingtalk",
 				Enabled: true,
+				AgentID: " ops ",
 				Options: map[string]string{
 					api.IMFieldClientID:     "ding-1",
 					api.IMFieldClientSecret: "sec-dt",
@@ -41,20 +39,13 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 				},
 			},
 		},
-		Routes: []RouteConfig{
-			{Channel: " dt-shared ", ChatType: " GROUP ", PeerID: " grp-1 ", AgentID: " ops "},
-			{Channel: " qq-main ", AgentID: " main "},
-		},
 	}
 	cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if cfg.Routes[0].Channel != "dt-shared" || cfg.Routes[0].ChatType != "group" || cfg.Routes[0].PeerID != "grp-1" || cfg.Routes[0].AgentID != "ops" {
-		t.Fatalf("normalized routes[0] = %+v", cfg.Routes[0])
-	}
-	if cfg.Routes[1].Channel != "qq-main" || cfg.Routes[1].AgentID != "main" {
-		t.Fatalf("normalized routes[1] = %+v", cfg.Routes[1])
+	if cfg.Channels["qq-main"].AgentID != "main" || cfg.Channels["dt-ops"].AgentID != "ops" {
+		t.Fatalf("normalized AgentIDs = qq:%q dt:%q", cfg.Channels["qq-main"].AgentID, cfg.Channels["dt-ops"].AgentID)
 	}
 
 	// Clone 深拷贝
@@ -62,11 +53,12 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 	clonedCh := cloned.Channels["qq-main"]
 	clonedCh.AllowUsers[0] = "mutated"
 	clonedCh.Options[api.IMFieldAppID] = "mutated"
-	cloned.Routes[0].AgentID = "mutated"
+	clonedCh.AgentID = "mutated"
+	cloned.Channels["qq-main"] = clonedCh
 	if cfg.Channels["qq-main"].AllowUsers[0] != "user-a" ||
 		cfg.Channels["qq-main"].Option(api.IMFieldAppID) != "102000001" ||
-		cfg.Routes[0].AgentID != "ops" {
-		t.Fatal("Clone must deep-copy channels AllowUsers, Options, and Routes")
+		cfg.Channels["qq-main"].AgentID != "main" {
+		t.Fatal("Clone must deep-copy channels AllowUsers, Options, and AgentID")
 	}
 
 	// 非法场景校验
@@ -79,6 +71,11 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 		}},
 		{"unsupported type", func(c *Config) {
 			c.Channels["other"] = ChannelConfig{Type: "irc", Enabled: false}
+		}},
+		{"invalid agent id", func(c *Config) {
+			x := c.Channels["dt-ops"]
+			x.AgentID = "../bad"
+			c.Channels["dt-ops"] = x
 		}},
 		{"duplicate app_id", func(c *Config) {
 			c.Channels["qq-dup"] = ChannelConfig{
@@ -102,24 +99,6 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 			x.SetOption(api.IMFieldAppSecret, "")
 			c.Channels["qq-main"] = x
 		}},
-		{"route unknown channel", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "missing", AgentID: "ops"})
-		}},
-		{"route invalid agent id", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", AgentID: "../bad"})
-		}},
-		{"route unsupported chat_type", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", ChatType: "channel", AgentID: "ops"})
-		}},
-		{"route peer without chat_type", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", PeerID: "grp-1", AgentID: "ops"})
-		}},
-		{"route unsupported platform chat_type", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "qq-main", ChatType: "group", AgentID: "ops"})
-		}},
-		{"duplicate route selector", func(c *Config) {
-			c.Routes = append(c.Routes, RouteConfig{Channel: "dt-shared", ChatType: "group", PeerID: "grp-1", AgentID: "main"})
-		}},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,7 +112,7 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 	}
 }
 
-func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
+func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	dbPath := layout.DefaultHome(t.TempDir()).IMDB()
 	agents := map[string]bool{"main": true, "ops": true}
 	var lastNotice api.Notice
@@ -163,14 +142,10 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		t.Fatalf("im.db stat err=%v perm=%o, want 0600", statErr, st.Mode().Perm())
 	}
 
-	// 1. IMTypes 包含 SupportedChatTypes；初始池与路由为空。
+	// 1. 初始平台列表与空渠道池。
 	types := store.IMTypes()
 	if len(types) != 3 || types[0].Type != api.IMPlatformQQ || types[1].Type != api.IMPlatformTelegram || types[2].Type != api.IMPlatformDingTalk {
 		t.Fatalf("IMTypes() = %+v", types)
-	}
-	if !reflect.DeepEqual(types[0].SupportedChatTypes, []string{"c2c"}) ||
-		!reflect.DeepEqual(types[2].SupportedChatTypes, []string{"c2c", "group"}) {
-		t.Fatalf("unexpected SupportedChatTypes: qq=%v dt=%v", types[0].SupportedChatTypes, types[2].SupportedChatTypes)
 	}
 	if list := store.IMChannels("main"); len(list) != 0 {
 		t.Fatalf("initial IMChannels = %+v, want empty", list)
@@ -196,7 +171,7 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		}
 	}
 
-	// 3. 新增 QQ 渠道（空名自动生成 qq-<app_id>），自动写入默认路由并触发 allow_users 热更新回调。
+	// 3. 新增 QQ 渠道（空名自动生成 qq-<app_id>），直接写入 agent_id 并触发 allow_users 热更新回调。
 	if err := store.SaveIMChannel("main", "", map[string]string{
 		"type":        "qq",
 		"enabled":     "true",
@@ -207,7 +182,7 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		t.Fatalf("SaveIMChannel(auto): %v", err)
 	}
 	list := store.IMChannels("main")
-	if len(list) != 1 || list[0].Name != "qq-102000001" || !list[0].Current || list[0].BoundAgent != "main" || list[0].AllowUsersCount != 4 || list[0].RouteCount != 0 {
+	if len(list) != 1 || list[0].Name != "qq-102000001" || !list[0].Current || list[0].BoundAgent != "main" || list[0].AllowUsersCount != 4 {
 		t.Fatalf("IMChannels(main) = %+v", list)
 	}
 	if lastNotice.Code != api.NoticeCodeIMAdded || lastNotice.Params["name"] != "qq-102000001" {
@@ -233,6 +208,11 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("SaveIMChannel(ops-qq): %v", err)
 	}
+	boundMain, err := store.BoundChannelsE("main")
+	if err != nil || !reflect.DeepEqual(boundMain, []string{"dt-shared", "qq-102000001"}) {
+		t.Fatalf("BoundChannelsE(main) = (%v, %v), want [dt-shared qq-102000001]", boundMain, err)
+	}
+
 	// 重复渠道名与重复 runtime_id 均被拒绝。
 	if err := store.SaveIMChannel("ops", "qq-102000001", map[string]string{
 		"type": "qq", "enabled": "true", "app_id": "102000099", "app_secret": "s2",
@@ -245,59 +225,8 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 		t.Fatalf("duplicate app_id error = %v", err)
 	}
 
-	// 5. 细粒度路由 CRUD & 外键保护 & 绝不误插空渠道行。
-	if err := store.SaveIMRoute(api.IMRoute{Channel: "dt-shared", ChatType: "GROUP", PeerID: "vip-g1", AgentID: "ops"}); err != nil {
-		t.Fatalf("SaveIMRoute(group peer): %v", err)
-	}
-	if lastNotice.Code != api.NoticeCodeIMRouteSaved {
-		t.Fatalf("notice after SaveIMRoute = %+v", lastNotice)
-	}
-	if err := store.SaveIMRoute(api.IMRoute{Channel: "dt-shared", ChatType: "group", AgentID: "ops"}); err != nil {
-		t.Fatalf("SaveIMRoute(group): %v", err)
-	}
-	// 不支持的 chat_type 与未知渠道被拒绝
-	if err := store.SaveIMRoute(api.IMRoute{Channel: "qq-102000001", ChatType: "group", AgentID: "ops"}); err == nil {
-		t.Fatal("qq channel must reject group route")
-	}
-	if err := store.SaveIMRoute(api.IMRoute{Channel: "ghost", ChatType: "c2c", AgentID: "ops"}); err == nil {
-		t.Fatal("unknown channel route must fail")
-	}
-	if err := store.SaveIMRoute(api.IMRoute{Channel: "dt-shared", PeerID: "p1", AgentID: "ops"}); err == nil {
-		t.Fatal("peer_id without chat_type must fail")
-	}
-	// 编辑渠道为不支持既有 group 路由的类型时必须拒绝。
-	if err := store.SaveIMChannel("main", "dt-shared", map[string]string{
-		api.IMFieldType: api.IMPlatformQQ, api.IMFieldEnabled: "true", api.IMFieldAppID: "102000777", api.IMFieldAppSecret: "sec",
-	}, false); err == nil || !strings.Contains(err.Error(), "existing route") {
-		t.Fatalf("expected incompatible existing route error on type switch, got %v", err)
-	}
-
-	// 检查 IMChannels 中 dt-shared 的 RouteCount=2 且 channels 表无空 name 脏行。
-	var emptyCount int64
-	if err := store.db.Model(&imChannelRow{}).Where("name = ''").Count(&emptyCount).Error; err != nil {
-		t.Fatal(err)
-	}
-	if emptyCount != 0 {
-		t.Fatalf("Omit(clause.Associations) failed: found %d empty channel rows", emptyCount)
-	}
-	for _, ch := range store.IMChannels("main") {
-		if ch.Name == "dt-shared" && (ch.RouteCount != 2 || ch.BoundAgent != "main" || !ch.Current) {
-			t.Fatalf("dt-shared summary = %+v, want BoundAgent=main RouteCount=2 Current=true", ch)
-		}
-	}
-
-	// 验证底层 SQLite 外键 ON DELETE RESTRICT 真实生效（GORM Delete 不一定翻译 FK 错误，同时兼容原始 SQLite 错误文案）。
-	if err := store.db.Where("name = ?", "dt-shared").Delete(&imChannelRow{}).Error; err == nil || (!errors.Is(err, gorm.ErrForeignKeyViolated) && !strings.Contains(err.Error(), "FOREIGN KEY")) {
-		t.Fatalf("raw delete of referenced channel err = %v, want foreign key violation", err)
-	}
-	// 直接插入指向不存在渠道的路由也被外键拒绝。
-	badRow := imRouteRow{ChannelName: "no-such-channel", ChatType: "c2c", PeerID: "p", AgentID: "main", UpdatedAt: time.Now().UTC()}
-	if err := store.db.Omit(clause.Associations).Create(&badRow).Error; !errors.Is(err, gorm.ErrForeignKeyViolated) {
-		t.Fatalf("raw insert orphan route err = %v, want ErrForeignKeyViolated", err)
-	}
-
-	// 6. 编辑渠道白名单推送热更新；抢绑失败；解绑与删除护栏。
-	if err := store.SaveIMChannel("main", "qq-102000001", map[string]string{
+	// 5. 编辑已绑定渠道必须保留其原有 agent_id（即使调用方传入其他 agentID），通知省略 agent_id，并推送白名单热更新。
+	if err := store.SaveIMChannel("ops", "qq-102000001", map[string]string{
 		"type": "qq", "enabled": "true", "app_id": "102000001", "app_secret": "s1-v2", "allow_users": "u9",
 	}, false); err != nil {
 		t.Fatalf("SaveIMChannel(edit): %v", err)
@@ -305,6 +234,14 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 	if last := allowEvents[len(allowEvents)-1]; last.rid != "qq:102000001" || !reflect.DeepEqual(last.users, []string{"u9"}) {
 		t.Fatalf("allowEvents after edit = %+v", allowEvents)
 	}
+	if snap := store.Snapshot(); snap.Channels["qq-102000001"].AgentID != "main" {
+		t.Fatalf("edit must preserve agent_id=main, got %q", snap.Channels["qq-102000001"].AgentID)
+	}
+	if _, hasAgent := lastNotice.Params[api.NoticeParamAgentID]; lastNotice.Code != api.NoticeCodeIMUpdated || hasAgent {
+		t.Fatalf("edit notice must be im_updated without agent_id, got %+v", lastNotice)
+	}
+
+	// 6. 抢绑失败、未知渠道绑定失败、删除已绑定渠道失败、跨 Agent 解绑失败。
 	if err := store.BindIMChannel("main", "ops-qq"); err == nil || !strings.Contains(err.Error(), "ops") {
 		t.Fatalf("binding occupied channel must fail, got %v", err)
 	}
@@ -314,27 +251,39 @@ func TestStoreCRUDRoutesFKAndSessions(t *testing.T) {
 	if err := store.DeleteIMChannel("dt-shared"); err == nil || !strings.Contains(err.Error(), "unbind") {
 		t.Fatalf("deleting bound channel must fail, got %v", err)
 	}
-	// Unbind main 会同时移除其全部默认路由（qq-102000001 与 dt-shared），但保留细粒度路由。
-	if err := store.UnbindIMChannel("main"); err != nil {
-		t.Fatalf("UnbindIMChannel(main): %v", err)
+	if err := store.UnbindIMChannel("main", "ops-qq"); err == nil || !strings.Contains(err.Error(), "ops") {
+		t.Fatalf("cross-agent unbind must fail mentioning ops, got %v", err)
 	}
-	if err := store.DeleteIMChannel("dt-shared"); err == nil || !strings.Contains(err.Error(), "routes") {
-		t.Fatalf("deleting channel with fine-grained routes must fail, got %v", err)
+	if snap := store.Snapshot(); snap.Channels["ops-qq"].AgentID != "ops" {
+		t.Fatalf("cross-agent unbind must leave ops-qq bound to ops, got %q", snap.Channels["ops-qq"].AgentID)
 	}
-	if err := store.DeleteIMRoute("dt-shared", "group", "vip-g1"); err != nil {
-		t.Fatalf("DeleteIMRoute(vip-g1): %v", err)
+
+	// 单渠道解绑仅解绑 dt-shared，保留 qq-102000001 归属 main。
+	if err := store.UnbindIMChannel("main", "dt-shared"); err != nil {
+		t.Fatalf("UnbindIMChannel(single): %v", err)
 	}
-	if lastNotice.Code != api.NoticeCodeIMRouteDeleted {
-		t.Fatalf("notice after DeleteIMRoute = %+v", lastNotice)
+	if lastNotice.Code != api.NoticeCodeIMUnbound || lastNotice.Params["name"] != "dt-shared" || lastNotice.Params[api.NoticeParamAgentID] != "main" {
+		t.Fatalf("notice after single unbind = %+v", lastNotice)
 	}
-	if err := store.DeleteIMRoute("dt-shared", "group", ""); err != nil {
-		t.Fatalf("DeleteIMRoute(group): %v", err)
+	if boundMain, err := store.BoundChannelsE("main"); err != nil || !reflect.DeepEqual(boundMain, []string{"qq-102000001"}) {
+		t.Fatalf("BoundChannelsE(main) after single unbind = (%v, %v), want [qq-102000001]", boundMain, err)
 	}
-	if err := store.DeleteIMRoute("dt-shared", "group", ""); err == nil {
-		t.Fatal("deleting missing route must fail")
+	if err := store.UnbindIMChannel("main", "missing-ch"); err == nil || lastNotice.Code != api.NoticeCodeIMUnknown {
+		t.Fatalf("unbinding unknown channel got err=%v notice=%+v", err, lastNotice)
 	}
 	if err := store.DeleteIMChannel("dt-shared"); err != nil {
 		t.Fatalf("DeleteIMChannel(dt-shared): %v", err)
+	}
+
+	// 按 Agent 批量解绑清空 main 剩余渠道。
+	if err := store.UnbindIMChannel("main", ""); err != nil {
+		t.Fatalf("UnbindIMChannel(bulk): %v", err)
+	}
+	if boundMain, err := store.BoundChannelsE("main"); err != nil || len(boundMain) != 0 {
+		t.Fatalf("BoundChannelsE(main) after bulk unbind = (%v, %v), want empty", boundMain, err)
+	}
+	if err := store.DeleteIMChannel("qq-102000001"); err != nil {
+		t.Fatalf("DeleteIMChannel(qq-102000001): %v", err)
 	}
 
 	// 7. Sessions 连接跟踪表读写与更新。
@@ -430,11 +379,10 @@ func TestPlatformRegistryThirdPlatform(t *testing.T) {
 		t.Fatal("empty platform type must fail registration")
 	}
 	err := reg.Register(PlatformDriver{
-		Type:               "feishu",
-		DisplayName:        "Feishu",
-		SenderIDLabel:      "open_id",
-		NamePrefix:         "fs",
-		SupportedChatTypes: []string{"c2c", "group"},
+		Type:          "feishu",
+		DisplayName:   "Feishu",
+		SenderIDLabel: "open_id",
+		NamePrefix:    "fs",
 		PlatformFields: []api.IMFieldSpec{
 			{Key: "app_id", Label: "App ID", Required: true},
 			{Key: "app_secret", Label: "App Secret", Required: true, Secret: true},
@@ -456,7 +404,7 @@ func TestPlatformRegistryThirdPlatform(t *testing.T) {
 		t.Fatal("expected case-insensitive lookup hit for feishu")
 	}
 	spec := drv.TypeSpec()
-	if spec.Type != "feishu" || spec.SenderIDLabel != "open_id" || len(spec.Fields) != 4 || !reflect.DeepEqual(spec.SupportedChatTypes, []string{"c2c", "group"}) {
+	if spec.Type != "feishu" || spec.SenderIDLabel != "open_id" || len(spec.Fields) != 4 {
 		t.Fatalf("unexpected feishu TypeSpec: %+v", spec)
 	}
 	if err := drv.ValidateOptions(map[string]string{}, true); err == nil {
@@ -470,7 +418,7 @@ func TestPlatformRegistryThirdPlatform(t *testing.T) {
 	}
 }
 
-func TestStoreSnapshotEAndRoutesEFailClosed(t *testing.T) {
+func TestStoreSnapshotEAndBoundChannelsEFailClosed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 	store, err := OpenStore(StoreOptions{
 		DBPath:   dbPath,
@@ -504,8 +452,8 @@ func TestStoreSnapshotEAndRoutesEFailClosed(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.IMRoutesE(); err == nil {
-		t.Fatal("IMRoutesE must return error on closed store")
+	if _, err := store.BoundChannelsE("main"); err == nil {
+		t.Fatal("BoundChannelsE must return error on closed store")
 	}
 	if _, err := store.SnapshotE(); err == nil {
 		t.Fatal("SnapshotE must return error on closed store")

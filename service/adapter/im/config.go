@@ -13,32 +13,23 @@ import (
 // channelNamePattern 约束 IM 渠道池别名：字母或数字开头，仅含字母/数字/点/下划线/短横，最长 64。
 var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-// ChannelConfig 描述单个命名 IM 渠道的配置（通用信封 + 平台专属 Options 映射）。
+// ChannelConfig 描述单个命名 IM 渠道的配置（通用信封 + 归属 AgentID + 平台专属 Options 映射）。
 type ChannelConfig struct {
 	Type       string
 	Enabled    bool
+	AgentID    string
 	AllowUsers []string
 	Options    map[string]string
 }
 
-// RouteConfig 描述单条声明式入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
-// ChatType 与 PeerID 均为空时表示该渠道的默认归属路由。
-type RouteConfig struct {
-	Channel  string
-	ChatType string
-	PeerID   string
-	AgentID  string
-}
-
-// Config 描述 adapters/im/im.db 中的命名渠道池与统一入站路由表。
+// Config 描述 adapters/im/im.db 中的命名渠道池配置。
 type Config struct {
 	Channels map[string]ChannelConfig
-	Routes   []RouteConfig
 }
 
 func isReservedIMChannelKey(key string) bool {
 	switch key {
-	case api.IMFieldType, api.IMFieldEnabled, api.IMFieldAllowUsers, "options":
+	case api.IMFieldType, api.IMFieldEnabled, api.IMFieldAllowUsers, "agent_id", "options":
 		return true
 	default:
 		return false
@@ -112,12 +103,13 @@ func (c ChannelConfig) DisplayAccount() string {
 	return strings.TrimSpace(driver.DisplayAccount(c.Options))
 }
 
-// Normalize 规范化单个 IM 渠道配置的空白、类型大小写、平台 Options 与白名单条目。
+// Normalize 规范化单个 IM 渠道配置的空白、类型大小写、归属 AgentID、平台 Options 与白名单条目。
 func (c *ChannelConfig) Normalize() {
 	if c == nil {
 		return
 	}
 	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
+	c.AgentID = strings.TrimSpace(c.AgentID)
 	if len(c.Options) > 0 {
 		cleaned := make(map[string]string, len(c.Options))
 		for k, v := range c.Options {
@@ -157,9 +149,14 @@ func (c *ChannelConfig) Normalize() {
 	}
 }
 
-// Validate 校验单个 IM 渠道的平台类型与平台注册规格字段合法性。
+// Validate 校验单个 IM 渠道的归属 AgentID（非空时）、平台类型与平台注册规格字段合法性。
 func (c ChannelConfig) Validate() error {
 	c.Normalize()
+	if c.AgentID != "" {
+		if err := api.ValidateAgentID(c.AgentID); err != nil {
+			return err
+		}
+	}
 	driver, ok := LookupPlatform(c.Type)
 	if !ok {
 		return fmt.Errorf("unsupported type %q", c.Type)
@@ -179,7 +176,7 @@ func (c ChannelConfig) Clone() ChannelConfig {
 	return c
 }
 
-// Normalize 规范化 IM 配置中的所有渠道与路由规则，按 (Channel, ChatType, PeerID) 稳定排序路由，并清理空集合。
+// Normalize 规范化 IM 配置中的所有渠道，并清理空集合。
 func (c *Config) Normalize() {
 	if c == nil {
 		return
@@ -188,32 +185,12 @@ func (c *Config) Normalize() {
 		ch.Normalize()
 		c.Channels[name] = ch
 	}
-	for i := range c.Routes {
-		c.Routes[i].Channel = strings.TrimSpace(c.Routes[i].Channel)
-		c.Routes[i].ChatType = strings.ToLower(strings.TrimSpace(c.Routes[i].ChatType))
-		c.Routes[i].PeerID = strings.TrimSpace(c.Routes[i].PeerID)
-		c.Routes[i].AgentID = strings.TrimSpace(c.Routes[i].AgentID)
-	}
-	if len(c.Routes) > 1 {
-		slices.SortFunc(c.Routes, func(a, b RouteConfig) int {
-			if a.Channel != b.Channel {
-				return strings.Compare(a.Channel, b.Channel)
-			}
-			if a.ChatType != b.ChatType {
-				return strings.Compare(a.ChatType, b.ChatType)
-			}
-			return strings.Compare(a.PeerID, b.PeerID)
-		})
-	}
 	if len(c.Channels) == 0 {
 		c.Channels = nil
 	}
-	if len(c.Routes) == 0 {
-		c.Routes = nil
-	}
 }
 
-// Validate 校验 IM 配置的渠道字段、唯一运行时标识与统一路由规则。
+// Validate 校验 IM 配置的渠道字段与唯一运行时标识。
 func (c *Config) Validate() error {
 	if c == nil {
 		return nil
@@ -238,48 +215,6 @@ func (c *Config) Validate() error {
 			seenRuntimeID[rid] = name
 		}
 	}
-
-	type routeSelector struct {
-		channel  string
-		chatType string
-		peerID   string
-	}
-	seenRoutes := make(map[routeSelector]int, len(c.Routes))
-	for i, r := range c.Routes {
-		chName := strings.TrimSpace(r.Channel)
-		chatType := strings.ToLower(strings.TrimSpace(r.ChatType))
-		peerID := strings.TrimSpace(r.PeerID)
-		agentID := strings.TrimSpace(r.AgentID)
-
-		if chName == "" {
-			return fmt.Errorf("im.routes[%d]: channel name is required", i)
-		}
-		ch, ok := c.Channels[chName]
-		if !ok {
-			return fmt.Errorf("im.routes[%d]: unknown channel %q", i, chName)
-		}
-		if err := api.ValidateAgentID(agentID); err != nil {
-			return fmt.Errorf("im.routes[%d]: %w", i, err)
-		}
-		switch chatType {
-		case "", ChatTypeC2C, ChatTypeGroup:
-		default:
-			return fmt.Errorf("im.routes[%d]: unsupported chat_type %q (want %s or %s)", i, chatType, ChatTypeC2C, ChatTypeGroup)
-		}
-		if chatType != "" {
-			if driver, ok := LookupPlatform(ch.Type); ok && !driver.SupportsChatType(chatType) {
-				return fmt.Errorf("im.routes[%d]: channel %q (type %q) does not support chat_type %q", i, chName, ch.Type, chatType)
-			}
-		}
-		if peerID != "" && chatType == "" {
-			return fmt.Errorf("im.routes[%d]: chat_type is required when peer_id is set", i)
-		}
-		sel := routeSelector{channel: chName, chatType: chatType, peerID: peerID}
-		if prevIdx, dup := seenRoutes[sel]; dup {
-			return fmt.Errorf("im.routes[%d]: duplicate route selector (already defined at im.routes[%d])", i, prevIdx)
-		}
-		seenRoutes[sel] = i
-	}
 	return nil
 }
 
@@ -294,9 +229,6 @@ func (c *Config) Clone() *Config {
 		for name, ch := range c.Channels {
 			imCopy.Channels[name] = ch.Clone()
 		}
-	}
-	if c.Routes != nil {
-		imCopy.Routes = slices.Clone(c.Routes)
 	}
 	return imCopy
 }

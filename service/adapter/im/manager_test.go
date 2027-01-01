@@ -266,14 +266,14 @@ type labeledFakeChannel struct {
 
 func (l *labeledFakeChannel) SenderIDLabel() string { return l.label }
 
-func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
+func TestManagerMultiChannelPerAgentBindingsAndLabels(t *testing.T) {
 	inboxDir := t.TempDir()
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
 	port := &fakePort{submitted: make(chan string, 8)}
 	qqDefault := newFakeChannel("qq:102000001", api.IMPlatformQQ)
 	tgExtra := newFakeChannel("telegram:999001", api.IMPlatformTelegram)
-	dtRouted := &labeledFakeChannel{
+	dtOps := &labeledFakeChannel{
 		fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"),
 		label:            "open_id",
 	}
@@ -281,16 +281,10 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	mgr, err := NewManager(ManagerOptions{
 		Port: port,
 		Bindings: []Binding{
-			// 1 Agent ("main") 同时绑定 QQ 和 Telegram 两个渠道。
+			// 1 Agent ("main") 同时绑定 QQ 和 Telegram 两个渠道；DingTalk 渠道归属 "ops"。
 			{Channel: qqDefault, AgentID: "main", AllowUsers: []string{"*"}},
 			{Channel: tgExtra, AgentID: "main", AllowUsers: []string{"*"}, SenderIDLabel: "custom_tg_id"},
-			// 仅靠 Routes 分流的渠道，默认无绑定 AgentID。
-			{Channel: dtRouted, AllowUsers: []string{"allowed-u"}},
-		},
-		Routes: []RouteRule{
-			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
-			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
-			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
+			{Channel: dtOps, AgentID: "ops", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
 		InboxDir: inboxDir,
@@ -304,13 +298,13 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	go func() { done <- mgr.Run(ctx) }()
 
 	// 1. SenderIDLabeler 接口生效（未传 Binding.SenderIDLabel 时回退到接口返回值）。
-	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", PeerID: "u-bad", SenderID: "u-bad", MessageID: "dt-0", Text: "hi"})
-	reject := waitMsg(t, dtRouted.fakeChannel)
+	dtOps.push(InboundMessage{ChannelID: "dingtalk:ding-1", PeerID: "u-bad", SenderID: "u-bad", MessageID: "dt-0", Text: "hi"})
+	reject := waitMsg(t, dtOps.fakeChannel)
 	if !strings.Contains(reject.Text, "open_id") || !strings.Contains(reject.Text, "u-bad") {
 		t.Fatalf("SenderIDLabeler reject text = %q, want open_id and u-bad", reject.Text)
 	}
 
-	// 2. 同一 Agent ("main") 收下 QQ 与 Telegram 两个渠道的消息。
+	// 2. 同一 Agent ("main") 收下 QQ 与 Telegram 两个渠道的消息，且 UserID 彼此隔离。
 	qqDefault.push(InboundMessage{ChannelID: "qq:102000001", PeerID: "q1", SenderID: "q1", MessageID: "q-m1", Text: "from qq"})
 	<-port.submitted
 	qqKey := port.lastKey()
@@ -321,20 +315,16 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		t.Fatalf("multi-channel per agent keys = qq:%+v tg:%+v", qqKey, tgKey)
 	}
 
-	// 3. 路由优先级：精确 peer > chat_type > channel 默认。
-	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeC2C, PeerID: "p-c2c", SenderID: "allowed-u", MessageID: "dt-1", Text: "c2c default"})
+	// 3. DingTalk 渠道的单聊与群聊全部归属 "ops"，且按 chat_type + peer 隔离 UserID。
+	dtOps.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeC2C, PeerID: "p-c2c", SenderID: "allowed-u", MessageID: "dt-1", Text: "c2c ops"})
 	<-port.submitted
 	c2cKey := port.lastKey()
-	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "g-normal", SenderID: "allowed-u", MessageID: "dt-2", Text: "group ops"})
+	dtOps.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "g-team", SenderID: "allowed-u", MessageID: "dt-2", Text: "group ops"})
 	<-port.submitted
-	groupOpsKey := port.lastKey()
-	dtRouted.push(InboundMessage{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", SenderID: "allowed-u", MessageID: "dt-3", Text: "vip group main"})
-	<-port.submitted
-	vipKey := port.lastKey()
+	groupKey := port.lastKey()
 
-	if c2cKey.AgentID != "main" || groupOpsKey.AgentID != "ops" || vipKey.AgentID != "main" {
-		t.Fatalf("route precedence mismatch: c2c=%q group=%q vip=%q, want main/ops/main",
-			c2cKey.AgentID, groupOpsKey.AgentID, vipKey.AgentID)
+	if c2cKey.AgentID != "ops" || groupKey.AgentID != "ops" || c2cKey.UserID == groupKey.UserID {
+		t.Fatalf("dingtalk ops keys mismatch: c2c=%+v group=%+v", c2cKey, groupKey)
 	}
 
 	// 4. Binding.SenderIDLabel 优先级高于平台默认。
@@ -348,18 +338,13 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 	}
 	_ = mgr.Close()
 
-	// 5. 重启恢复时 router.Allows 校验保留合法的多 Agent 分流绑定，拒绝篡改后的路由。
+	// 5. 重启恢复：绑定一致时保留会话。
 	mgr2, err := NewManager(ManagerOptions{
 		Port: &fakePort{submitted: make(chan string, 2)},
 		Bindings: []Binding{
 			{Channel: newFakeChannel("qq:102000001", api.IMPlatformQQ), AgentID: "main", AllowUsers: []string{"*"}},
 			{Channel: newFakeChannel("telegram:999001", api.IMPlatformTelegram), AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
-		},
-		Routes: []RouteRule{
-			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
-			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, AgentID: "ops"},
-			{ChannelID: "dingtalk:ding-1", ChatType: ChatTypeGroup, PeerID: "vip-g1", AgentID: "main"},
+			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AgentID: "ops", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
 		InboxDir: inboxDir,
@@ -368,36 +353,34 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		t.Fatalf("NewManager restart: %v", err)
 	}
 	defer func() { _ = mgr2.Close() }()
-	if !mgr2.CanDeliver(c2cKey) || !mgr2.CanDeliver(groupOpsKey) || !mgr2.CanDeliver(vipKey) {
-		t.Fatalf("restart delivery check failed: c2c=%v ops=%v vip=%v",
-			mgr2.CanDeliver(c2cKey), mgr2.CanDeliver(groupOpsKey), mgr2.CanDeliver(vipKey))
+	if !mgr2.CanDeliver(qqKey) || !mgr2.CanDeliver(tgKey) || !mgr2.CanDeliver(c2cKey) || !mgr2.CanDeliver(groupKey) {
+		t.Fatalf("restart delivery check failed: qq=%v tg=%v c2c=%v group=%v",
+			mgr2.CanDeliver(qqKey), mgr2.CanDeliver(tgKey), mgr2.CanDeliver(c2cKey), mgr2.CanDeliver(groupKey))
 	}
 
-	// 若路由表变更（g-normal 改为 main），旧 ops 绑定重启后不得恢复。
+	// 若渠道改绑到 main，重启后旧 ops 绑定不得恢复。
 	mgr3, err := NewManager(ManagerOptions{
 		Port: &fakePort{submitted: make(chan string, 2)},
 		Bindings: []Binding{
-			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AllowUsers: []string{"allowed-u"}},
-		},
-		Routes: []RouteRule{
-			{ChannelID: "dingtalk:ding-1", AgentID: "main"},
+			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AgentID: "main", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
 		InboxDir: inboxDir,
 	})
 	if err != nil {
-		t.Fatalf("NewManager rerouted: %v", err)
+		t.Fatalf("NewManager rebound: %v", err)
 	}
 	defer func() { _ = mgr3.Close() }()
-	if mgr3.CanDeliver(groupOpsKey) {
-		t.Fatal("stale groupOpsKey must not be restored after route rule changed from ops to main")
+	if mgr3.CanDeliver(c2cKey) || mgr3.CanDeliver(groupKey) {
+		t.Fatalf("stale ops keys must not be restored after channel rebound to main: c2c=%v group=%v",
+			mgr3.CanDeliver(c2cKey), mgr3.CanDeliver(groupKey))
 	}
 
 	// 若渠道降级为仅支持单聊（未实现 GroupChannel），重启后历史群聊绑定不得恢复。
 	mgr4, err := NewManager(ManagerOptions{
 		Port: &fakePort{submitted: make(chan string, 2)},
 		Bindings: []Binding{
-			{Channel: newFakeChannel("dingtalk:ding-1", "dingtalk"), AgentID: "main", AllowUsers: []string{"allowed-u"}},
+			{Channel: newFakeChannel("dingtalk:ding-1", "dingtalk"), AgentID: "ops", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
 		InboxDir: inboxDir,
@@ -406,9 +389,9 @@ func TestManagerMultiChannelPerAgentRoutePrecedenceAndLabels(t *testing.T) {
 		t.Fatalf("NewManager c2c-only downgrade: %v", err)
 	}
 	defer func() { _ = mgr4.Close() }()
-	if !mgr4.CanDeliver(c2cKey) || mgr4.CanDeliver(vipKey) {
+	if !mgr4.CanDeliver(c2cKey) || mgr4.CanDeliver(groupKey) {
 		t.Fatalf("downgraded c2c-only channel delivery = (c2c:%v group:%v), want (true, false)",
-			mgr4.CanDeliver(c2cKey), mgr4.CanDeliver(vipKey))
+			mgr4.CanDeliver(c2cKey), mgr4.CanDeliver(groupKey))
 	}
 }
 
@@ -424,24 +407,22 @@ func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
 		t.Fatalf("expected missing capability interface error, got %v", err)
 	}
 
-	// 2. 仅实现 DirectChannel 的渠道拒绝 group 路由规则。
+	// 2. 缺失 AgentID 的绑定启动即拒绝。
 	if _, err := NewManager(ManagerOptions{
 		Port:     port,
 		Bindings: []Binding{{Channel: newFakeChannel("qq:1", api.IMPlatformQQ), AllowUsers: []string{"*"}}},
-		Routes:   []RouteRule{{ChannelID: "qq:1", ChatType: ChatTypeGroup, AgentID: "ops"}},
 		InboxDir: t.TempDir(),
-	}); err == nil || !strings.Contains(err.Error(), `does not support chat_type "group"`) {
-		t.Fatalf("expected unsupported group route error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "agent id is required") {
+		t.Fatalf("expected missing agent id error, got %v", err)
 	}
 
-	// 3. 仅实现 GroupChannel 的渠道拒绝 c2c 路由规则。
+	// 3. 引用未知 AgentID 的绑定启动即拒绝。
 	if _, err := NewManager(ManagerOptions{
 		Port:     port,
-		Bindings: []Binding{{Channel: newFakeGroupOnlyChannel("grp:1", "groupbot"), AllowUsers: []string{"*"}}},
-		Routes:   []RouteRule{{ChannelID: "grp:1", ChatType: ChatTypeC2C, AgentID: "main"}},
+		Bindings: []Binding{{Channel: newFakeChannel("qq:2", api.IMPlatformQQ), AgentID: "ghost", AllowUsers: []string{"*"}}},
 		InboxDir: t.TempDir(),
-	}); err == nil || !strings.Contains(err.Error(), `does not support chat_type "c2c"`) {
-		t.Fatalf("expected unsupported c2c route error, got %v", err)
+	}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected unknown agent error, got %v", err)
 	}
 
 	// 4. 验证双能力渠道按会话类型精准分发至 SendC2C / SendGroup，纯群渠道经 SendGroup 投递，单聊渠道静默丢弃意外入站的 group 消息。
@@ -454,10 +435,7 @@ func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
 		Bindings: []Binding{
 			{Channel: c2cOnly, AgentID: "main", AllowUsers: []string{"*"}},
 			{Channel: dual, AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: groupOnly, AllowUsers: []string{"*"}},
-		},
-		Routes: []RouteRule{
-			{ChannelID: "grp:only", ChatType: ChatTypeGroup, AgentID: "ops"},
+			{Channel: groupOnly, AgentID: "ops", AllowUsers: []string{"*"}},
 		},
 		InboxDir: t.TempDir(),
 	})

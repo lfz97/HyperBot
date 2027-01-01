@@ -46,7 +46,7 @@ type StoreOptions struct {
 	OnNotice func(api.Notice)
 }
 
-// Store 封装 adapters/im/im.db（channels、routes、sessions 三张表），
+// Store 封装 adapters/im/im.db（channels、sessions 两张表），
 // 同时实现 api.IMConfigClient 与 SessionStore。
 type Store struct {
 	dbPath   string
@@ -63,7 +63,7 @@ var (
 	_ SessionStore       = (*Store)(nil)
 )
 
-// OpenStore 打开或创建 adapters/im/im.db 并自动迁移 channels、routes 与 sessions 表。
+// OpenStore 打开或创建 adapters/im/im.db 并自动迁移 channels 与 sessions 表。
 func OpenStore(opts StoreOptions) (*Store, error) {
 	dbPath := strings.TrimSpace(opts.DBPath)
 	db, err := openIMDB(dbPath)
@@ -156,7 +156,7 @@ func (s *Store) checkAgentExists(agentID string) error {
 	return nil
 }
 
-// SnapshotE 在只读事务中读取全部渠道与统一路由规则，DB 或 JSON 解码失败时显式返回错误。
+// SnapshotE 在只读事务中读取全部渠道配置，DB 或 JSON 解码失败时显式返回错误。
 func (s *Store) SnapshotE() (*Config, error) {
 	db, err := s.getDB()
 	if err != nil {
@@ -178,21 +178,6 @@ func (s *Store) SnapshotE() (*Config, error) {
 				cfg.Channels[row.Name] = ch
 			}
 		}
-		var routeRows []imRouteRow
-		if err := tx.Order("channel_name ASC, chat_type ASC, peer_id ASC").Find(&routeRows).Error; err != nil {
-			return err
-		}
-		if len(routeRows) > 0 {
-			cfg.Routes = make([]RouteConfig, 0, len(routeRows))
-			for _, r := range routeRows {
-				cfg.Routes = append(cfg.Routes, RouteConfig{
-					Channel:  r.ChannelName,
-					ChatType: r.ChatType,
-					PeerID:   r.PeerID,
-					AgentID:  r.AgentID,
-				})
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -202,7 +187,7 @@ func (s *Store) SnapshotE() (*Config, error) {
 	return cfg, nil
 }
 
-// Snapshot 在只读事务中读取全部渠道与统一路由规则，返回归一化且排序稳定的 Config 副本；失败时记录告警并返回空配置。
+// Snapshot 读取全部渠道配置，返回归一化副本；失败时记录告警并返回空配置。
 func (s *Store) Snapshot() *Config {
 	cfg, err := s.SnapshotE()
 	if err != nil {
@@ -210,6 +195,23 @@ func (s *Store) Snapshot() *Config {
 		return &Config{}
 	}
 	return cfg
+}
+
+// BoundChannelsE 返回当前绑定到 agentID 的全部命名渠道（按名称升序），DB 读取失败时显式返回错误。
+func (s *Store) BoundChannelsE(agentID string) ([]string, error) {
+	db, err := s.getDB()
+	if err != nil {
+		return nil, err
+	}
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := db.Model(&imChannelRow{}).Where("agent_id = ?", agentID).Order("name ASC").Pluck("name", &names).Error; err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // IMTypes 返回当前已注册的 IM 渠道类型及声明式表单元数据列表。
@@ -222,22 +224,12 @@ func (s *Store) IMTypes() []api.IMTypeSpec {
 	return out
 }
 
-// IMChannels 返回 im.db 中全部命名 IM 渠道的脱敏摘要，并标注默认归属方及细粒度路由数量。
+// IMChannels 返回 im.db 中全部命名 IM 渠道的脱敏摘要，并标注归属 AgentID。
 func (s *Store) IMChannels(agentID string) []api.IMChannelSummary {
 	agentID = strings.TrimSpace(agentID)
 	cfg := s.Snapshot()
 	if cfg == nil || len(cfg.Channels) == 0 {
 		return nil
-	}
-
-	defaultOwner := make(map[string]string)
-	routeCount := make(map[string]int)
-	for _, r := range cfg.Routes {
-		if r.ChatType == "" && r.PeerID == "" {
-			defaultOwner[r.Channel] = r.AgentID
-		} else if r.ChatType != "" {
-			routeCount[r.Channel]++
-		}
 	}
 
 	names := make([]string, 0, len(cfg.Channels))
@@ -250,7 +242,7 @@ func (s *Store) IMChannels(agentID string) []api.IMChannelSummary {
 	for _, name := range names {
 		ch := cfg.Channels[name]
 		allowCount, allowAll := countAllowUsers(ch.AllowUsers)
-		boundAgent := defaultOwner[name]
+		boundAgent := ch.AgentID
 		out = append(out, api.IMChannelSummary{
 			Name:            name,
 			Type:            ch.Type,
@@ -259,7 +251,6 @@ func (s *Store) IMChannels(agentID string) []api.IMChannelSummary {
 			AllowUsersCount: allowCount,
 			AllowAll:        allowAll,
 			BoundAgent:      boundAgent,
-			RouteCount:      routeCount[name],
 			Current:         agentID != "" && boundAgent == agentID,
 		})
 	}
@@ -292,21 +283,24 @@ func (s *Store) IMChannelFields(name string) (map[string]string, bool) {
 	return formatIMChannelFields(ch), true
 }
 
-// SaveIMChannel 在 im.db 中新增（isNew=true 时支持空名自动生成并写入默认路由绑定 agentID）或编辑命名 IM 渠道。
+// SaveIMChannel 在 im.db 中新增（isNew=true 时支持空名自动生成并写入 agent_id）或编辑命名 IM 渠道。
 func (s *Store) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
 	savedName, savedType, err := s.SaveIMChannelDetail(agentID, name, fields, isNew)
 	if err != nil {
 		return err
 	}
 	code := api.NoticeCodeIMUpdated
+	params := map[string]string{
+		"name": savedName,
+		"type": savedType,
+	}
 	if isNew {
 		code = api.NoticeCodeIMAdded
+		if ag := strings.TrimSpace(agentID); ag != "" {
+			params[api.NoticeParamAgentID] = ag
+		}
 	}
-	s.emitNotice(api.NoticeSuccess, code, map[string]string{
-		"name":                 savedName,
-		"type":                 savedType,
-		api.NoticeParamAgentID: strings.TrimSpace(agentID),
-	})
+	s.emitNotice(api.NoticeSuccess, code, params)
 	return nil
 }
 
@@ -349,6 +343,7 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 					return err
 				}
 			}
+			next.AgentID = agentID
 			if name == "" {
 				name = deriveIMChannelName(next, existing)
 			} else {
@@ -363,19 +358,11 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 			if name == "" {
 				return fmt.Errorf("channel name is required")
 			}
-			if _, exists := existing[name]; !exists {
+			old, exists := existing[name]
+			if !exists {
 				return fmt.Errorf("%w: %q", errIMChannelNotFound, name)
 			}
-			var existingRoutes []imRouteRow
-			if err := tx.Where("channel_name = ?", name).Find(&existingRoutes).Error; err != nil {
-				return fmt.Errorf("check routes for channel %q: %w", name, err)
-			}
-			driver, _ := LookupPlatform(next.Type)
-			for _, r := range existingRoutes {
-				if r.ChatType != "" && !driver.SupportsChatType(r.ChatType) {
-					return fmt.Errorf("channel %q (type %q) does not support existing route %s", name, next.Type, formatIMRouteScope(r.ChatType, r.PeerID))
-				}
-			}
+			next.AgentID = old.AgentID
 		}
 
 		if rid := next.RuntimeID(); rid != "" {
@@ -399,18 +386,6 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&chRow).Error; err != nil {
 			return fmt.Errorf("save im channel %q: %w", name, err)
 		}
-		if isNew && agentID != "" {
-			routeRow := imRouteRow{
-				ChannelName: name,
-				ChatType:    "",
-				PeerID:      "",
-				AgentID:     agentID,
-				UpdatedAt:   now,
-			}
-			if err := tx.Omit(clause.Associations).Clauses(clause.OnConflict{UpdateAll: true}).Create(&routeRow).Error; err != nil {
-				return fmt.Errorf("save default route for channel %q: %w", name, err)
-			}
-		}
 		savedName = name
 		return nil
 	})
@@ -424,7 +399,7 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 	return savedName, next.Type, nil
 }
 
-// BindIMChannel 将指定渠道的默认路由 (channel_name, "", "") 绑定到 agentID（允许多渠道指向同一 Agent，拒绝抢占他人已绑渠道）。
+// BindIMChannel 将指定渠道的 agent_id 绑定到 agentID（允许多渠道指向同一 Agent，拒绝抢占他人已绑渠道）。
 func (s *Store) BindIMChannel(agentID, name string) error {
 	db, err := s.getDB()
 	if err != nil {
@@ -449,25 +424,16 @@ func (s *Store) BindIMChannel(agentID, name string) error {
 				}
 				return err
 			}
-			var existing imRouteRow
-			findErr := tx.Where("channel_name = ? AND chat_type = '' AND peer_id = ''", name).First(&existing).Error
-			if findErr == nil {
-				if existing.AgentID == agentID {
-					return nil
-				}
-				return fmt.Errorf("channel %q is already bound to agent %q", name, existing.AgentID)
+			if ch.AgentID == agentID {
+				return nil
 			}
-			if !errors.Is(findErr, gorm.ErrRecordNotFound) {
-				return findErr
+			if ch.AgentID != "" {
+				return fmt.Errorf("channel %q is already bound to agent %q", name, ch.AgentID)
 			}
-			row := imRouteRow{
-				ChannelName: name,
-				ChatType:    "",
-				PeerID:      "",
-				AgentID:     agentID,
-				UpdatedAt:   time.Now().UTC(),
-			}
-			return tx.Omit(clause.Associations).Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
+			return tx.Model(&imChannelRow{}).Where("name = ?", name).Updates(map[string]any{
+				"agent_id":   agentID,
+				"updated_at": time.Now().UTC(),
+			}).Error
 		})
 	}()
 	if err != nil {
@@ -482,21 +448,70 @@ func (s *Store) BindIMChannel(agentID, name string) error {
 	return nil
 }
 
-// UnbindIMChannel 解除指定 Agent 的全部默认渠道路由绑定（幂等，保留渠道本身与细粒度路由）。
-func (s *Store) UnbindIMChannel(agentID string) error {
+// UnbindIMChannel 解除单个渠道（name 非空时；若同时传入非空 agentID 则在事务内校验归属一致）或指定 Agent 全部渠道（name 为空时）的绑定（幂等，保留渠道配置本身）。
+func (s *Store) UnbindIMChannel(agentID, name string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
 		return err
 	}
 	agentID = strings.TrimSpace(agentID)
+	name = strings.TrimSpace(name)
+
+	if name != "" {
+		var prevAgent string
+		var changed bool
+		err = db.Transaction(func(tx *gorm.DB) error {
+			var ch imChannelRow
+			if err := tx.Where("name = ?", name).First(&ch).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return fmt.Errorf("%w: %q", errIMChannelNotFound, name)
+				}
+				return err
+			}
+			prevAgent = strings.TrimSpace(ch.AgentID)
+			if prevAgent == "" {
+				return nil
+			}
+			if agentID != "" && prevAgent != agentID {
+				return fmt.Errorf("channel %q is bound to agent %q, not %q", name, prevAgent, agentID)
+			}
+			if err := tx.Model(&imChannelRow{}).Where("name = ?", name).Updates(map[string]any{
+				"agent_id":   "",
+				"updated_at": time.Now().UTC(),
+			}).Error; err != nil {
+				return err
+			}
+			changed = true
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, errIMChannelNotFound) {
+				s.emitNotice(api.NoticeWarning, api.NoticeCodeIMUnknown, map[string]string{"name": name})
+			} else {
+				s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
+			}
+			return err
+		}
+		if changed {
+			s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMUnbound, map[string]string{
+				api.NoticeParamAgentID: prevAgent,
+				"name":                 name,
+			})
+		}
+		return nil
+	}
+
 	if agentID == "" {
-		err := fmt.Errorf("agent id is required")
+		err := fmt.Errorf("agent id or channel name is required")
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
 		return err
 	}
 
-	res := db.Where("chat_type = '' AND peer_id = '' AND agent_id = ?", agentID).Delete(&imRouteRow{})
+	res := db.Model(&imChannelRow{}).Where("agent_id = ?", agentID).Updates(map[string]any{
+		"agent_id":   "",
+		"updated_at": time.Now().UTC(),
+	})
 	if res.Error != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": res.Error.Error()})
 		return res.Error
@@ -507,7 +522,7 @@ func (s *Store) UnbindIMChannel(agentID string) error {
 	return nil
 }
 
-// DeleteIMChannel 删除未被任何默认路由或细粒度路由引用的 IM 渠道（同时受 SQLite 外键 ON DELETE RESTRICT 保护）。
+// DeleteIMChannel 删除未绑定到任何 Agent 的 IM 渠道。
 func (s *Store) DeleteIMChannel(name string) error {
 	db, err := s.getDB()
 	if err != nil {
@@ -528,17 +543,8 @@ func (s *Store) DeleteIMChannel(name string) error {
 				}
 				return err
 			}
-			var routes []imRouteRow
-			if err := tx.Where("channel_name = ?", name).Order("chat_type ASC, peer_id ASC").Find(&routes).Error; err != nil {
-				return err
-			}
-			for _, r := range routes {
-				if r.ChatType == "" && r.PeerID == "" {
-					return fmt.Errorf("channel %q is bound to agent %q; unbind it first", name, r.AgentID)
-				}
-			}
-			if len(routes) > 0 {
-				return fmt.Errorf("channel %q is referenced by routes; remove the routes first", name)
+			if strings.TrimSpace(ch.AgentID) != "" {
+				return fmt.Errorf("channel %q is bound to agent %q; unbind it first", name, ch.AgentID)
 			}
 			return tx.Where("name = ?", name).Delete(&imChannelRow{}).Error
 		})
@@ -548,129 +554,6 @@ func (s *Store) DeleteIMChannel(name string) error {
 		return err
 	}
 	s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMDeleted, map[string]string{"name": name})
-	return nil
-}
-
-// IMRoutesE 返回 im.db 中的全部路由规则，DB 读取失败时显式返回错误。
-func (s *Store) IMRoutesE() ([]api.IMRoute, error) {
-	db, err := s.getDB()
-	if err != nil {
-		return nil, err
-	}
-	var rows []imRouteRow
-	if err := db.Order("channel_name ASC, chat_type ASC, peer_id ASC").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]api.IMRoute, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, api.IMRoute{
-			Channel:  r.ChannelName,
-			ChatType: r.ChatType,
-			PeerID:   r.PeerID,
-			AgentID:  r.AgentID,
-		})
-	}
-	return out, nil
-}
-
-// IMRoutes 返回 im.db 中的全部路由规则，按 (channel, chat_type, peer_id) 升序排列；失败时记录告警并返回 nil。
-func (s *Store) IMRoutes() []api.IMRoute {
-	routes, err := s.IMRoutesE()
-	if err != nil {
-		logx.Adapter().Warnf("im store list routes failed: %v", err)
-		return nil
-	}
-	return routes
-}
-
-// SaveIMRoute 新增或更新单条统一路由规则（主键为 channel_name + chat_type + peer_id）。
-func (s *Store) SaveIMRoute(route api.IMRoute) error {
-	db, err := s.getDB()
-	if err != nil {
-		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
-		return err
-	}
-	route.Channel = strings.TrimSpace(route.Channel)
-	route.ChatType = strings.ToLower(strings.TrimSpace(route.ChatType))
-	route.PeerID = strings.TrimSpace(route.PeerID)
-	route.AgentID = strings.TrimSpace(route.AgentID)
-
-	err = func() error {
-		if route.Channel == "" {
-			return fmt.Errorf("channel name is required")
-		}
-		if err := s.checkAgentExists(route.AgentID); err != nil {
-			return err
-		}
-		switch route.ChatType {
-		case "", ChatTypeC2C, ChatTypeGroup:
-		default:
-			return fmt.Errorf("unsupported chat_type %q (want %s or %s)", route.ChatType, ChatTypeC2C, ChatTypeGroup)
-		}
-		if route.PeerID != "" && route.ChatType == "" {
-			return fmt.Errorf("chat_type is required when peer_id is set")
-		}
-
-		return db.Transaction(func(tx *gorm.DB) error {
-			var ch imChannelRow
-			if err := tx.Where("name = ?", route.Channel).First(&ch).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return fmt.Errorf("unknown channel %q", route.Channel)
-				}
-				return err
-			}
-			if route.ChatType != "" {
-				if driver, ok := LookupPlatform(ch.Type); ok && !driver.SupportsChatType(route.ChatType) {
-					return fmt.Errorf("channel %q (type %q) does not support chat_type %q", route.Channel, ch.Type, route.ChatType)
-				}
-			}
-			row := imRouteRow{
-				ChannelName: route.Channel,
-				ChatType:    route.ChatType,
-				PeerID:      route.PeerID,
-				AgentID:     route.AgentID,
-				UpdatedAt:   time.Now().UTC(),
-			}
-			return tx.Omit(clause.Associations).Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
-		})
-	}()
-	if err != nil {
-		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
-		return err
-	}
-	s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMRouteSaved, map[string]string{
-		"channel":              route.Channel,
-		"scope":                formatIMRouteScope(route.ChatType, route.PeerID),
-		api.NoticeParamAgentID: route.AgentID,
-	})
-	return nil
-}
-
-// DeleteIMRoute 删除指定选择器对应的单条路由规则。
-func (s *Store) DeleteIMRoute(channel, chatType, peerID string) error {
-	db, err := s.getDB()
-	if err != nil {
-		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
-		return err
-	}
-	channel = strings.TrimSpace(channel)
-	chatType = strings.ToLower(strings.TrimSpace(chatType))
-	peerID = strings.TrimSpace(peerID)
-
-	res := db.Where("channel_name = ? AND chat_type = ? AND peer_id = ?", channel, chatType, peerID).Delete(&imRouteRow{})
-	if res.Error != nil {
-		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": res.Error.Error()})
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		err := fmt.Errorf("IM route %s [%s] not found", channel, formatIMRouteScope(chatType, peerID))
-		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
-		return err
-	}
-	s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMRouteDeleted, map[string]string{
-		"channel": channel,
-		"scope":   formatIMRouteScope(chatType, peerID),
-	})
 	return nil
 }
 
@@ -727,17 +610,6 @@ func (s *Store) UpsertSession(rec SessionRecord) error {
 		return fmt.Errorf("upsert im session: %w", err)
 	}
 	return nil
-}
-
-func formatIMRouteScope(chatType, peerID string) string {
-	switch {
-	case chatType == "":
-		return "*"
-	case peerID != "":
-		return chatType + ":" + peerID
-	default:
-		return chatType
-	}
 }
 
 func parseIMAllowUsersInput(raw string) []string {

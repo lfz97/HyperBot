@@ -14,23 +14,13 @@ type imChannelRow struct {
 	Name           string    `gorm:"primaryKey"`
 	Type           string    `gorm:"not null"`
 	Enabled        bool      `gorm:"not null"`
+	AgentID        string    `gorm:"column:agent_id;not null;default:'';index:idx_channels_agent"`
 	OptionsJSON    string    `gorm:"column:options_json;not null"`
 	AllowUsersJSON string    `gorm:"column:allow_users_json;not null"`
 	UpdatedAt      time.Time `gorm:"not null"`
 }
 
 func (imChannelRow) TableName() string { return "channels" }
-
-type imRouteRow struct {
-	ChannelName string       `gorm:"primaryKey;column:channel_name;not null"`
-	ChatType    string       `gorm:"primaryKey;column:chat_type;not null"`
-	PeerID      string       `gorm:"primaryKey;column:peer_id;not null"`
-	AgentID     string       `gorm:"column:agent_id;not null;index:idx_routes_agent"`
-	UpdatedAt   time.Time    `gorm:"not null"`
-	Channel     imChannelRow `gorm:"foreignKey:ChannelName;references:Name;constraint:OnUpdate:CASCADE,OnDelete:RESTRICT;"`
-}
-
-func (imRouteRow) TableName() string { return "routes" }
 
 type imSessionRow struct {
 	ChannelID string    `gorm:"primaryKey;column:channel_id;not null"`
@@ -45,8 +35,7 @@ type imSessionRow struct {
 func (imSessionRow) TableName() string { return "sessions" }
 
 func openIMDB(dbPath string) (*gorm.DB, error) {
-	// 按父表 -> 子表顺序注册，保证 SQLite 外键约束迁移顺序确定。
-	return sqlitex.Open(dbPath, &imChannelRow{}, &imRouteRow{}, &imSessionRow{})
+	return sqlitex.Open(dbPath, &imChannelRow{}, &imSessionRow{})
 }
 
 func encodeIMChannelRow(name string, ch ChannelConfig, now time.Time) (imChannelRow, error) {
@@ -71,6 +60,7 @@ func encodeIMChannelRow(name string, ch ChannelConfig, now time.Time) (imChannel
 		Name:           name,
 		Type:           ch.Type,
 		Enabled:        ch.Enabled,
+		AgentID:        ch.AgentID,
 		OptionsJSON:    string(optsBytes),
 		AllowUsersJSON: string(allowBytes),
 		UpdatedAt:      now.UTC(),
@@ -93,6 +83,7 @@ func decodeIMChannelRow(row imChannelRow) (ChannelConfig, error) {
 	ch := ChannelConfig{
 		Type:       row.Type,
 		Enabled:    row.Enabled,
+		AgentID:    row.AgentID,
 		AllowUsers: allow,
 		Options:    opts,
 	}

@@ -146,7 +146,7 @@ func (m *imList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.isUnbindSelected() {
 			m.busy = true
 			m.errText = ""
-			return t, t.unbindIMChannelCmd(m.agentID)
+			return t, t.unbindIMChannelCmd(m.agentID, "", false)
 		}
 		if sel, ok := m.selectedChannel(); ok {
 			m.busy = true
@@ -156,14 +156,12 @@ func (m *imList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return t, nil
 	case "e", "E":
 		return m.openSelectedEdit(t)
-	case "r", "R":
-		defaultCh := ""
-		if sel, ok := m.selectedChannel(); ok {
-			defaultCh = sel.Name
+	case "u", "U":
+		if sel, ok := m.selectedChannel(); ok && strings.TrimSpace(sel.BoundAgent) != "" {
+			m.busy = true
+			m.errText = ""
+			return t, t.unbindIMChannelCmd(m.agentID, sel.Name, true)
 		}
-		m.visible = false
-		m.errText = ""
-		t.openIMRoutes(m.agentID, defaultCh)
 		return t, nil
 	case "d", "D":
 		if sel, ok := m.selectedChannel(); ok {
@@ -181,7 +179,7 @@ func (m *imList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *imList) title() string {
-	return fmt.Sprintf("IM · %s  (↑/↓ · enter bind · e edit · r routes · d del · esc)", m.agentID)
+	return fmt.Sprintf("IM · %s  (↑/↓ · enter bind · u unbind · e edit · d del · esc)", m.agentID)
 }
 
 // View 按动态列对齐样式渲染 /im 渠道池选择浮层。
@@ -238,19 +236,10 @@ func imAllowLabel(it api.IMChannelSummary) string {
 }
 
 func imOwnerLabel(it api.IMChannelSummary) string {
-	owner := strings.TrimSpace(it.BoundAgent)
-	switch {
-	case owner != "" && it.RouteCount > 0:
-		return fmt.Sprintf("-> %s (+%d)", owner, it.RouteCount)
-	case owner != "":
+	if owner := strings.TrimSpace(it.BoundAgent); owner != "" {
 		return "-> " + owner
-	case it.RouteCount == 1:
-		return "1 route"
-	case it.RouteCount > 1:
-		return fmt.Sprintf("%d routes", it.RouteCount)
-	default:
-		return ""
 	}
+	return ""
 }
 
 type imColumns struct {

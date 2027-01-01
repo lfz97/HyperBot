@@ -15,20 +15,19 @@
 }
 ```
 
-2. **`adapters/im/im.db`**（`~/.hyperbot/adapters/im/`，SQLite，`0600`，开启 WAL 与外键约束，Agent 工具禁止读写）：统一保存 IM 渠道、路由表与运行时会话映射：
-   - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`）；
-   - **`routes`**：统一的入站/回邮路由表，按最长前缀优先级 **`精确 peer > chat_type > channel 默认`** 匹配（`chat_type: "group"` 仅允许配置在支持群聊的渠道上，如 `dingtalk`）；
+2. **`adapters/im/im.db`**（`~/.hyperbot/adapters/im/`，SQLite，`0600`，开启 WAL 与外键约束，Agent 工具禁止读写）：统一保存 IM 渠道绑定与运行时会话映射：
+   - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`），通过 `agent_id` 直接绑定目标 Agent（**1 个 Agent 可绑定多个渠道，1 个渠道最多绑定 1 个 Agent**，空串表示未绑定）；
    - **`sessions`**：自动托管的会话 ID 与回邮上下文（无需人工修改，无手动管理入口）。
 
 ### 在 TUI 中可视化配置 `/im`
 
-在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可可视化管理渠道与统一路由表：
-- `Enter`：为当前 Agent 绑定 / 切换默认 IM 渠道
-- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持 `qq` / `telegram` / `dingtalk`）
-- `d`：删除未被路由引用的渠道
-- `r`：打开统一路由表浮层（查看、新增、编辑或删除 `channel + chat_type + peer_id -> agent_id` 规则）
+在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可可视化管理渠道与绑定关系：
+- `Enter`：为当前 Agent 绑定 / 切换选中 IM 渠道（同一 Agent 可绑定多个渠道）
+- `u`：解绑当前选中的单个渠道（不删渠道配置）
+- `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持 `qq` / `telegram` / `dingtalk`，编辑保留既有 `agent_id` 绑定）
+- `d`：删除未被 Agent 绑定的渠道
 - `+ Add channel`：新增命名渠道
-- `× Unbind IM channel`：解绑当前 Agent 的默认路由（不删渠道配置）
+- `× Unbind IM channel`：批量解绑当前 Agent 下的全部渠道（不删渠道配置）
 
 ### 鉴权白名单与推送式热生效
 
@@ -47,7 +46,7 @@
 | **会话隔离** | 仅支持单聊（`c2c`），使用 `<channelId>:c2c:<peerId>` 作为 `UserID`（如 `qq:<app_id>:c2c:<peer>`）；`/new` 生成 `<channelId>:c2c:<peerId>:<短UUID>` 新会话并自动迁移该聊天的计划任务 | 仅支持单聊（`c2c`），规则同左（如 `telegram:<bot_id>:c2c:<chat_id>`） | 支持单聊/群聊（`c2c` / `group`），如 `dingtalk:<client_id>:c2c:<staff_id>`、`dingtalk:<client_id>:group:<conversation_id>`；群内消息自动附带 `from: <sender>` 发送者标识 |
 | **内置私聊指令** | `/new`（空闲时开启新会话，保留长期记忆并迁移计划任务）、`/status`（查看当前会话状态）、`/goal <目标>`、`/stop`、`/reload`、`/help`（自动同步指令面板） | 同左（自动注册 `setMyCommands`） | 同左（群聊需 `@机器人` 触发） |
 
-> 仅绑定或命中路由的已启用 IM 渠道会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
+> 仅绑定了已启用 IM 渠道的 Agent 会话才会动态暴露 `send_message` 工具；TUI 会话与未绑定 Agent 保持完全干净。
 
 ### 钉钉开发者后台准备
 

@@ -67,14 +67,6 @@ type DeliveryRoute struct {
 	UpdatedAt    time.Time
 }
 
-// RouteRule 描述一条静态入站路由规则（优先级：精确 peer > chat_type > channel 默认）。
-type RouteRule struct {
-	ChannelID string
-	ChatType  string
-	PeerID    string
-	AgentID   string
-}
-
 // InboundAttachment 描述入站 IM 消息携带的单个附件元数据。
 type InboundAttachment struct {
 	URL          string
@@ -168,7 +160,7 @@ type AttachmentFetcher interface {
 	FetchAttachment(ctx context.Context, att InboundAttachment) (body io.ReadCloser, contentLength int64, err error)
 }
 
-// Binding 描述单个 IM 渠道实例的默认归属 Agent（可选，亦可仅由 ManagerOptions.Routes 路由）、白名单与身份标签。
+// Binding 描述单个 IM 渠道实例的归属 Agent（必填）、白名单与身份标签。
 type Binding struct {
 	Channel       Channel
 	AgentID       string
@@ -180,7 +172,6 @@ type Binding struct {
 type ManagerOptions struct {
 	Port                    adapter.Port
 	Bindings                []Binding
-	Routes                  []RouteRule
 	SessionStore            SessionStore
 	DBPath                  string
 	InboxDir                string

@@ -63,11 +63,11 @@ HyperBot ships with built-in IM adapters — no public webhook domain required t
 | Capability | Details |
 |---|---|
 | **Supported Platforms** | **QQ Official Bot** (WebSocket), **Telegram Bot** (HTTP long-polling with optional HTTP / SOCKS5 proxy), and **DingTalk Enterprise Bot** (Stream WebSocket for DM &amp; group chats) |
-| **Flexible Routing** | Unified routing table in `adapters/im/im.db` (`exact peer > chat_type > channel default`), supporting multiple channels per agent and per-chat routing across shared personas, memory, workspace, and MCP tools |
+| **Channel Binding & Shared Memory** | Stored in `adapters/im/im.db` `channels` table (`agent_id` direct binding: 1 agent can bind multiple channels, 1 channel binds at most 1 agent) across shared personas, memory, workspace, and MCP tools |
 | **Rich Media & Proactive Push** | Handles inbound images, attachments, and quoted messages; bound sessions dynamically gain `send_message` so scheduled task results reach your phone |
 | **Fail-Closed Auth & Commands** | `allow_users` blocks unknown senders by default and **push-updates live without restarting**; supports `/new` (keeps memory & migrates scheduled tasks), `/status`, `/goal`, `/stop`, `/reload`, `/help` with auto-synced bot command menus |
 
-> Configure channels, bindings, and unified routes (`r`) via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for details on `http/config.json` and `adapters/im/im.db`.
+> Configure channels, bindings, and single-channel unbind (`u`) via `HyperBot init` or `/im` right inside the TUI. See [IM & Scheduled Tasks Guide (ZH)](docs/im-and-scheduler.md) for details on `http/config.json` and `adapters/im/im.db`.
 
 ---
 
@@ -122,7 +122,7 @@ cd HyperBot
 | `/` | Command & skill palette (`Enter` completes, second `Enter` executes) |
 | `/agent [id]` | Switch, create, or press `d` twice to delete agents (files on disk are preserved) |
 | `/model [preset]` | Switch, edit (`e`), add, or delete (`d`) model presets (hot-swaps in-place without restarting MCP) |
-| `/im [channel]` | Manage QQ / Telegram / DingTalk channels and unified routes (`r`) |
+| `/im [channel]` | Manage QQ / Telegram / DingTalk channels and agent bindings (`u` unbinds one channel) |
 | `/goal <objective>` | Activate goal mode until the objective is explicitly satisfied |
 | `/resume [all]` | Resume past sessions (workspace-scoped by default; `Tab` toggles all workspaces) |
 | `/reload [all]` | Reload SQLite configs, personas, skills, and MCP servers |
@@ -135,7 +135,7 @@ cd HyperBot
 Detailed references live under `docs/` to keep this page scannable:
 
 - **[Configuration & Deployment Reference](docs/configuration.md)** — pure 7-dir `~/.hyperbot/` modular SQLite layout, `gateway/gateway.db`, optional `gateway/observability.json`, `http/config.json`, CLI & `HYPERBOT_*` precedence, native OS service tips, and upgrade notes
-- **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ, Telegram & DingTalk setup, `adapters/im/im.db` unified routes, live `allow_users` push updates, natural-language Cron / one-off tasks (`adapters/scheduler/scheduler.db`), and optional zero-token shell pre-check hooks
+- **[IM Adapters & Scheduled Tasks](docs/im-and-scheduler.md)** — QQ, Telegram & DingTalk setup, `adapters/im/im.db` channel bindings (1 agent ↔ multiple channels), live `allow_users` push updates, natural-language Cron / one-off tasks (`adapters/scheduler/scheduler.db`), and optional zero-token shell pre-check hooks
 
 ---
 

@@ -68,7 +68,7 @@ var slashRegistry = []slashCmd{
 		}
 		return slashResult{handled: true, cmd: t.switchModelCmd(t.currentTarget().AgentID, args)}
 	}},
-	{"/im", "manage IM channels and routes (/im [name])", true, func(t *TUI, args string) slashResult {
+	{"/im", "manage and bind IM channels (/im [name])", true, func(t *TUI, args string) slashResult {
 		if args == "" {
 			t.openIMPicker()
 			return slashResult{handled: true}

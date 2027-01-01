@@ -68,58 +68,35 @@ var imChannelFactories = map[string]imChannelFactory{
 	},
 }
 
-// buildIMRuntime 将 adapters/im/im.db 中的渠道与统一路由表编译为运行时渠道实例及路由规则。
-// 每个被路由引用且启用的渠道仅实例化一次，支持单 Agent 多渠道与单渠道多 Agent 分流。
-func buildIMRuntime(cfg *im.Config, logf func(string, ...any)) ([]im.Binding, []im.RouteRule, error) {
-	if cfg == nil {
-		return nil, nil, nil
-	}
-
-	referenced := make(map[string]bool)
-	for i, rule := range cfg.Routes {
-		chName := strings.TrimSpace(rule.Channel)
-		if _, ok := cfg.Channels[chName]; !ok {
-			return nil, nil, fmt.Errorf("im.routes[%d]: unknown channel %q", i, chName)
-		}
-		referenced[chName] = true
+// buildIMRuntime 将 adapters/im/im.db 中已启用且已绑定 Agent 的渠道编译为运行时实例。
+// 单 Agent 可绑定多渠道，单渠道仅归属单个 Agent。
+func buildIMRuntime(cfg *im.Config, logf func(string, ...any)) ([]im.Binding, error) {
+	if cfg == nil || len(cfg.Channels) == 0 {
+		return nil, nil
 	}
 
 	var bindings []im.Binding
-	runtimeIDByName := make(map[string]string, len(referenced))
-	for _, chName := range slices.Sorted(maps.Keys(referenced)) {
+	for _, chName := range slices.Sorted(maps.Keys(cfg.Channels)) {
 		chCfg := cfg.Channels[chName]
-		if !chCfg.Enabled {
+		agentID := strings.TrimSpace(chCfg.AgentID)
+		if !chCfg.Enabled || agentID == "" {
 			continue
 		}
 		factory, ok := imChannelFactories[chCfg.Type]
 		if !ok {
-			return nil, nil, fmt.Errorf("im.channels[%q]: unsupported type %q", chName, chCfg.Type)
+			return nil, fmt.Errorf("im.channels[%q]: unsupported type %q", chName, chCfg.Type)
 		}
 		ch, err := factory(chCfg, logf)
 		if err != nil {
-			return nil, nil, fmt.Errorf("im.channels[%q]: %w", chName, err)
+			return nil, fmt.Errorf("im.channels[%q]: %w", chName, err)
 		}
-		runtimeIDByName[chName] = ch.ID()
 		bindings = append(bindings, im.Binding{
 			Channel:       ch,
+			AgentID:       agentID,
 			AllowUsers:    chCfg.AllowUsers,
 			SenderIDLabel: im.SenderIDLabel(chCfg.Type),
 		})
 	}
 
-	var routes []im.RouteRule
-	for _, rule := range cfg.Routes {
-		runtimeID := runtimeIDByName[strings.TrimSpace(rule.Channel)]
-		if runtimeID == "" {
-			continue
-		}
-		routes = append(routes, im.RouteRule{
-			ChannelID: runtimeID,
-			ChatType:  strings.TrimSpace(rule.ChatType),
-			PeerID:    strings.TrimSpace(rule.PeerID),
-			AgentID:   strings.TrimSpace(rule.AgentID),
-		})
-	}
-
-	return bindings, routes, nil
+	return bindings, nil
 }

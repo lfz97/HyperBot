@@ -78,16 +78,6 @@ type imListActionMsg struct {
 	keepOpen bool
 }
 
-// imRouteSavedMsg 携带 IM 路由新增或编辑的执行结果。
-type imRouteSavedMsg struct {
-	err error
-}
-
-// imRouteDeletedMsg 携带 IM 路由删除的执行结果。
-type imRouteDeletedMsg struct {
-	err error
-}
-
 // roomStatusLoadedMsg 携带异步拉取的 /status 会话缓冲区快照。
 type roomStatusLoadedMsg struct {
 	status api.RoomBufferStatus

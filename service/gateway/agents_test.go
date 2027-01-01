@@ -52,7 +52,7 @@ func TestGatewayDeleteAgentGuardsEvictionAndRoomCleanup(t *testing.T) {
 		},
 		BeforeAgentDelete: func(agentID string) error {
 			if hookBlocked && agentID == "ops" {
-				return errors.New("agent ops is referenced by IM route")
+				return errors.New("agent ops is bound to IM channel")
 			}
 			return nil
 		},
@@ -99,7 +99,7 @@ func TestGatewayDeleteAgentGuardsEvictionAndRoomCleanup(t *testing.T) {
 
 	// Hook blocks deletion cleanly without evicting engine or room.
 	hookBlocked = true
-	if err := gw.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM route") {
+	if err := gw.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM channel") {
 		t.Fatalf("DeleteAgent(ops) with blocking hook = %v", err)
 	}
 	if _, sh := fakeStats(opsEng); sh != 0 {

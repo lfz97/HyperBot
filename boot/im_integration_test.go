@@ -1087,22 +1087,21 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		t.Fatal("expected global EventNotice from im.Store on filtered SSE stream")
 	}
 
-	// 端到端验证 SaveIMRoute -> IMRoutes -> DeleteIMRoute -> UnbindIMChannel -> DeleteIMChannel。
-	if err := term1.SaveIMRoute(api.IMRoute{Channel: "qq_main", ChatType: "c2c", PeerID: "vip-u1", AgentID: "ops"}); err != nil {
-		t.Fatalf("term1.SaveIMRoute: %v", err)
+	// 端到端验证 BindIMChannel / UnbindIMChannel(单渠道与批量) / DeleteIMChannel。
+	if err := term1.UnbindIMChannel("main", "qq_main"); err != nil {
+		t.Fatalf("term1.UnbindIMChannel(single): %v", err)
 	}
-	routes := term2.IMRoutes()
-	if len(routes) != 2 {
-		t.Fatalf("term2.IMRoutes = %+v, want 2 routes (default + c2c:vip-u1)", routes)
+	if chans := term2.IMChannels("main"); len(chans) != 1 || chans[0].BoundAgent != "" {
+		t.Fatalf("term2.IMChannels after single unbind = %+v, want unbound qq_main", chans)
 	}
-	if err := term1.DeleteIMRoute("qq_main", "c2c", "vip-u1"); err != nil {
-		t.Fatalf("term1.DeleteIMRoute: %v", err)
+	if err := term1.BindIMChannel("ops", "qq_main"); err != nil {
+		t.Fatalf("term1.BindIMChannel(ops): %v", err)
 	}
-	if routes := term2.IMRoutes(); len(routes) != 1 {
-		t.Fatalf("term2.IMRoutes after delete = %+v, want 1 default route", routes)
+	if chans := term2.IMChannels("ops"); len(chans) != 1 || chans[0].BoundAgent != "ops" || !chans[0].Current {
+		t.Fatalf("term2.IMChannels(ops) after rebind = %+v, want qq_main bound to ops", chans)
 	}
-	if err := term1.UnbindIMChannel("main"); err != nil {
-		t.Fatalf("term1.UnbindIMChannel: %v", err)
+	if err := term1.UnbindIMChannel("ops", ""); err != nil {
+		t.Fatalf("term1.UnbindIMChannel(bulk): %v", err)
 	}
 	if err := term1.DeleteIMChannel("qq_main"); err != nil {
 		t.Fatalf("term1.DeleteIMChannel: %v", err)
@@ -1294,17 +1293,15 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 	}
 }
 
-func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
+func TestRemoteClientDeleteModelAndAgentWithIMChannelHook(t *testing.T) {
 	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		routeCount := 0
-		for _, r := range imStore.IMRoutes() {
-			if r.AgentID == agentID {
-				routeCount++
-			}
+		bound, err := imStore.BoundChannelsE(agentID)
+		if err != nil {
+			return err
 		}
-		if routeCount > 0 {
-			return errors.New("agent is referenced by active IM route")
+		if len(bound) > 0 {
+			return errors.New("agent is referenced by active IM channel")
 		}
 		return nil
 	})
@@ -1338,30 +1335,22 @@ func TestRemoteClientDeleteModelAndAgentWithIMRouteHook(t *testing.T) {
 		t.Fatal("expected spare model preset to be deleted")
 	}
 
-	// 2. Agent 删除：有 IM 路由指向 ops 时被 BeforeAgentDelete 拦截；删除路由后可删除 ops。
-	if err := imStore.SaveIMChannel("", "qq-ops", map[string]string{
+	// 2. Agent 删除：有 IM 渠道绑定到 ops 时被 BeforeAgentDelete 拦截；解绑后可删除 ops。
+	if err := imStore.SaveIMChannel("ops", "qq-ops", map[string]string{
 		api.IMFieldType:      api.IMPlatformQQ,
 		api.IMFieldAppID:     "102000999",
 		api.IMFieldAppSecret: "sec-ops",
 	}, true); err != nil {
 		t.Fatalf("SaveIMChannel(qq-ops): %v", err)
 	}
-	if err := imStore.SaveIMRoute(api.IMRoute{
-		Channel:  "qq-ops",
-		ChatType: "c2c",
-		PeerID:   "u-ops",
-		AgentID:  "ops",
-	}); err != nil {
-		t.Fatalf("SaveIMRoute: %v", err)
+	if err := client.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM channel") {
+		t.Fatalf("expected DeleteAgent(ops) blocked by IM channel hook, got %v", err)
 	}
-	if err := client.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM route") {
-		t.Fatalf("expected DeleteAgent(ops) blocked by IM route hook, got %v", err)
-	}
-	if err := client.DeleteIMRoute("qq-ops", "c2c", "u-ops"); err != nil {
-		t.Fatalf("DeleteIMRoute: %v", err)
+	if err := client.UnbindIMChannel("ops", "qq-ops"); err != nil {
+		t.Fatalf("UnbindIMChannel: %v", err)
 	}
 	if err := client.DeleteAgent("ops"); err != nil {
-		t.Fatalf("DeleteAgent(ops) after route removal: %v", err)
+		t.Fatalf("DeleteAgent(ops) after channel unbind: %v", err)
 	}
 	if bs := client.Bootstrap(); len(bs.Agents) != 1 || bs.Agents[0].ID != "main" {
 		t.Fatalf("agents after DeleteAgent(ops) = %+v, want [main]", bs.Agents)
@@ -1415,14 +1404,12 @@ func TestServeFailsOnCorruptIMDBJSON(t *testing.T) {
 func TestBeforeAgentDeleteFailsClosedOnIMStoreError(t *testing.T) {
 	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		routes, err := imStore.IMRoutesE()
+		bound, err := imStore.BoundChannelsE(agentID)
 		if err != nil {
 			return errors.New("im store error: " + err.Error())
 		}
-		for _, r := range routes {
-			if r.AgentID == agentID {
-				return errors.New("referenced")
-			}
+		if len(bound) > 0 {
+			return errors.New("referenced")
 		}
 		return nil
 	})

@@ -174,7 +174,27 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 		t.Fatalf("bindIMCalls = %+v", fv.bindIMCalls)
 	}
 
-	// 打开列表 -> Down 到 + Add channel -> Down 到 × Unbind IM channel -> Enter 解绑
+	// u 解绑当前 Agent 自己的渠道 qq-main（keepOpen=true 刷新列表）
+	tu.openIMPicker() // 默认选中 index 1 = qq-main (Current: true)
+	_, singleUnbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m, _ = tu.Update(singleUnbindCmd())
+	tu = m.(*TUI)
+	if !tu.imList.isVisible() || tu.imList.errText != "" || len(fv.unbindIMCalls) != 1 || fv.unbindIMCalls[0] != [2]string{"main", "qq-main"} {
+		t.Fatalf("single unbind unexpected: visible=%v err=%q calls=%+v", tu.imList.isVisible(), tu.imList.errText, fv.unbindIMCalls)
+	}
+
+	// u 解绑他人渠道 qq-ops 时传当前 Agent 并展示后端拒绝错误
+	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp}) // -> qq-ops (bound to ops)
+	fv.unbindIMErr = errors.New(`channel "qq-ops" is bound to agent "ops", not "main"`)
+	_, crossUnbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	m, _ = tu.Update(crossUnbindCmd())
+	tu = m.(*TUI)
+	if !tu.imList.isVisible() || !strings.Contains(tu.imList.errText, "bound to agent") || len(fv.unbindIMCalls) != 2 || fv.unbindIMCalls[1] != [2]string{"main", "qq-ops"} {
+		t.Fatalf("cross-agent unbind unexpected: visible=%v err=%q calls=%+v", tu.imList.isVisible(), tu.imList.errText, fv.unbindIMCalls)
+	}
+	fv.unbindIMErr = nil
+
+	// 打开列表 -> Down 到 + Add channel -> Down 到 × Unbind IM channel -> Enter 解绑当前 Agent 全部渠道
 	tu.openIMPicker()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> + Add channel
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> × Unbind IM channel
@@ -184,7 +204,7 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 	_, unbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = tu.Update(unbindCmd())
 	tu = m.(*TUI)
-	if len(fv.unbindIMCalls) != 1 || fv.unbindIMCalls[0] != "main" {
+	if len(fv.unbindIMCalls) != 3 || fv.unbindIMCalls[2] != [2]string{"main", ""} {
 		t.Fatalf("unbindIMCalls = %+v", fv.unbindIMCalls)
 	}
 
@@ -329,7 +349,7 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 	}
 	tu.openIMPicker()
 	normal := ansi.Strip(tu.imList.View(tu.width, tu.height))
-	for _, want := range []string{"dt-main", "dingtalk", "ding-app-1", "allow: 2", "-> main"} {
+	for _, want := range []string{"dt-main", "dingtalk", "ding-app-1", "allow: 2", "-> main", "u unbind"} {
 		if !strings.Contains(normal, want) {
 			t.Fatalf("normal imList View missing %q:\n%s", want, normal)
 		}
@@ -463,11 +483,10 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 	}{
 		{api.NoticeCodeIMBound, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main"}, "bound agent main to IM channel qq-main (restart serve to apply)"},
 		{api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: "main"}, "unbound IM channel for agent main (restart serve to apply)"},
+		{api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main"}, "unbound IM channel qq-main from agent main (restart serve to apply)"},
 		{api.NoticeCodeIMAdded, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main", "type": "qq"}, "added IM channel qq-main (qq) and bound to main (restart serve to apply)"},
 		{api.NoticeCodeIMUpdated, map[string]string{"name": "qq-main", "type": "qq"}, "updated IM channel qq-main (qq) (restart serve to apply)"},
 		{api.NoticeCodeIMDeleted, map[string]string{"name": "qq-main"}, "deleted IM channel qq-main (restart serve to apply)"},
-		{api.NoticeCodeIMRouteSaved, map[string]string{"channel": "dt-main", "scope": "group:g1", api.NoticeParamAgentID: "ops"}, "saved IM route dt-main [group:g1] -> ops (restart serve to apply)"},
-		{api.NoticeCodeIMRouteDeleted, map[string]string{"channel": "dt-main", "scope": "group:g1"}, "deleted IM route dt-main [group:g1] (restart serve to apply)"},
 		{api.NoticeCodeIMUnknown, map[string]string{"name": "missing"}, "unknown IM channel missing, use /im to list them"},
 		{api.NoticeCodeIMSaveFailed, map[string]string{"err": "boom"}, "failed to update IM channel: boom"},
 	}
@@ -475,172 +494,5 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 		if got := noticeText(tc.code, tc.params); got != tc.want {
 			t.Errorf("noticeText(%s) = %q, want %q", tc.code, got, tc.want)
 		}
-	}
-}
-
-func TestIMRoutesModalCRUDAndNarrowRender(t *testing.T) {
-	fv := &fakeView{
-		imTypes: []api.IMTypeSpec{
-			defaultTestQQIMTypeSpec(),
-			defaultTestDingTalkIMTypeSpec(),
-		},
-		imChannels: []api.IMChannelSummary{
-			{Name: "qq-main", Type: api.IMPlatformQQ, Enabled: true, Account: "102000001", BoundAgent: "main", Current: true},
-			{Name: "dt-shared", Type: api.IMPlatformDingTalk, Enabled: true, Account: "ding-1", RouteCount: 2},
-		},
-		imRoutes: []api.IMRoute{
-			{Channel: "dt-shared", ChatType: "group", AgentID: "ops"},
-			{Channel: "dt-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
-		},
-		bootstrap: &api.BootstrapState{
-			Ready:     true,
-			HasModels: true,
-			Agents: []api.AgentSummary{
-				{ID: "main", Name: "Main"},
-				{ID: "ops", Name: "Ops"},
-			},
-		},
-	}
-
-	tu := NewTUI(fv, WithUserID("uid-test"))
-	tu.ta, _ = newMainTextArea(90, 1, 0)
-	tu.width, tu.height = 100, 32
-	tu.syncBootstrapMeta()
-	tu.setTarget(api.SessionKey{AgentID: "main", UserID: "uid-test", SessionID: "sess-1"})
-
-	// 1. imOwnerLabel 展示默认绑定 + 细粒度路由数；按 r 打开 imRouteList。
-	tu.openIMPicker()
-	poolView := ansi.Strip(tu.imList.View(tu.width, tu.height))
-	if !strings.Contains(poolView, "2 routes") || !strings.Contains(poolView, "r routes") {
-		t.Fatalf("imList missing route count or hint:\n%s", poolView)
-	}
-	if got := imOwnerLabel(api.IMChannelSummary{BoundAgent: "main", RouteCount: 1}); got != "-> main (+1)" {
-		t.Fatalf("imOwnerLabel(bound+1) = %q", got)
-	}
-	if got := imOwnerLabel(api.IMChannelSummary{RouteCount: 1}); got != "1 route" {
-		t.Fatalf("imOwnerLabel(1 route) = %q", got)
-	}
-
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if tu.imList.isVisible() || !tu.imRouteList.isVisible() {
-		t.Fatalf("pressing r must switch from imList to imRouteList")
-	}
-	routeView := ansi.Strip(tu.imRouteList.View(tu.width, tu.height))
-	for _, want := range []string{"dt-shared", "group", "group:vip-g1", "-> ops", "-> main", imRouteAddLabel} {
-		if !strings.Contains(routeView, want) {
-			t.Fatalf("imRouteList View missing %q:\n%s", want, routeView)
-		}
-	}
-
-	// 2. 窄终端（34 列）渲染不越界。
-	narrow := ansi.Strip(tu.imRouteList.View(34, 16))
-	assertNoWideLine(t, narrow, 34)
-
-	// 3. e 编辑第一条路由（仅改 Agent：ops -> main）。
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: 'e', Text: "e"})
-	if !tu.imRoutePage.isVisible() || tu.imRoutePage.isNew || len(tu.imRoutePage.fields) != 1 {
-		t.Fatalf("expected 1-field edit imRoutePage, visible=%v isNew=%v fields=%d",
-			tu.imRoutePage.isVisible(), tu.imRoutePage.isNew, len(tu.imRoutePage.fields))
-	}
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyLeft}) // ops -> main
-	_, editCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ := tu.Update(editCmd())
-	tu = m.(*TUI)
-	if tu.imRoutePage.isVisible() || !tu.imRouteList.isVisible() {
-		t.Fatal("successful route save must return to imRouteList")
-	}
-	if len(fv.saveIMRouteCalls) != 1 || fv.saveIMRouteCalls[0] != (api.IMRoute{Channel: "dt-shared", ChatType: "group", AgentID: "main"}) {
-		t.Fatalf("saveIMRouteCalls = %+v", fv.saveIMRouteCalls)
-	}
-
-	// 4. d 删除路由（先失败保留错误，再成功刷新）。
-	fv.deleteIMRouteErr = errors.New("db busy")
-	_, delFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
-	m, _ = tu.Update(delFailCmd())
-	tu = m.(*TUI)
-	if !strings.Contains(tu.imRouteList.errText, "db busy") {
-		t.Fatalf("failed delete must keep error, got %q", tu.imRouteList.errText)
-	}
-	fv.deleteIMRouteErr = nil
-	fv.imRoutes = fv.imRoutes[1:]
-	_, delOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'd', Text: "d"})
-	m, _ = tu.Update(delOKCmd())
-	tu = m.(*TUI)
-	if len(fv.deleteIMRouteCalls) != 2 || len(tu.imRouteList.items) != 1 {
-		t.Fatalf("after delete: calls=%+v items=%+v", fv.deleteIMRouteCalls, tu.imRouteList.items)
-	}
-
-	// 5. 新增路由：切换到 + Add route -> Enter -> 切换 Channel qq-main -> dt-shared 动态解锁 group。
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> + Add route
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !tu.imRoutePage.isVisible() || !tu.imRoutePage.isNew || len(tu.imRoutePage.fields) != 4 {
-		t.Fatalf("expected 4-field add imRoutePage")
-	}
-	// 默认选中 qq-main，仅支持 ["*", "c2c"]
-	if gotChoices := tu.imRoutePage.fields[1].choices; len(gotChoices) != 2 || gotChoices[1] != "c2c" {
-		t.Fatalf("qq-main chat_type choices = %v, want [* c2c]", gotChoices)
-	}
-	// 切到 dt-shared，应动态变为 ["*", "c2c", "group"]
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight})
-	if gotChoices := tu.imRoutePage.fields[1].choices; len(gotChoices) != 3 || gotChoices[2] != "group" {
-		t.Fatalf("dt-shared chat_type choices = %v, want [* c2c group]", gotChoices)
-	}
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})   // -> Chat Type
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // * -> c2c
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // c2c -> group
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})   // -> Peer ID
-	for _, r := range "grp-99" {
-		tu.keyMsgHandler(tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyTab})   // -> Agent
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // main -> ops
-
-	fv.saveIMRouteErr = errors.New("route error")
-	_, addFailCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ = tu.Update(addFailCmd())
-	tu = m.(*TUI)
-	if !tu.imRoutePage.isVisible() || !strings.Contains(tu.imRoutePage.errText, "route error") {
-		t.Fatalf("failed add route must stay on form with error, visible=%v err=%q", tu.imRoutePage.isVisible(), tu.imRoutePage.errText)
-	}
-	fv.saveIMRouteErr = nil
-	_, addOKCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m, _ = tu.Update(addOKCmd())
-	tu = m.(*TUI)
-	if got := fv.saveIMRouteCalls[len(fv.saveIMRouteCalls)-1]; got != (api.IMRoute{Channel: "dt-shared", ChatType: "group", PeerID: "grp-99", AgentID: "ops"}) {
-		t.Fatalf("added route = %+v", got)
-	}
-
-	// 6. Esc 从 imRouteList 返回 imList。
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if tu.imRouteList.isVisible() || !tu.imList.isVisible() {
-		t.Fatal("Esc from imRouteList must return to imList")
-	}
-
-	// 7. 新增路由：dt-shared(group, peer_id=cid-1) -> 切到仅支持 c2c 的 qq-main 时清空不兼容的 peer_id；
-	//    若 chat_type=c2c 且填了 peer_id，切到 qq-main 则保留二者。
-	channels := []api.IMChannelSummary{
-		{Name: "dt-shared", Type: api.IMPlatformDingTalk},
-		{Name: "qq-main", Type: api.IMPlatformQQ},
-	}
-	types := []api.IMTypeSpec{
-		defaultTestDingTalkIMTypeSpec(),
-		defaultTestQQIMTypeSpec(),
-	}
-	tu.imList.visible = false
-	tu.imRouteList.visible = false
-	tu.imRoutePage.openAdd("main", "dt-shared", channels, types, []string{"main"})
-	tu.imRoutePage.buildAddFields("dt-shared", "group", "cid-1", "main")
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // dt-shared -> qq-main
-	gotGroupSwitch := tu.imRoutePage.buildRoute()
-	if gotGroupSwitch.Channel != "qq-main" || gotGroupSwitch.ChatType != "" || gotGroupSwitch.PeerID != "" {
-		t.Fatalf("switching group+peer_id to c2c-only qq = %+v, want channel=qq-main chat_type=\"\" peer_id=\"\"", gotGroupSwitch)
-	}
-
-	tu.imRoutePage.openAdd("main", "dt-shared", channels, types, []string{"main"})
-	tu.imRoutePage.buildAddFields("dt-shared", "c2c", "u-1", "main")
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyRight}) // dt-shared -> qq-main
-	gotC2CSwitch := tu.imRoutePage.buildRoute()
-	if gotC2CSwitch.Channel != "qq-main" || gotC2CSwitch.ChatType != "c2c" || gotC2CSwitch.PeerID != "u-1" {
-		t.Fatalf("switching c2c+peer_id to qq = %+v, want channel=qq-main chat_type=c2c peer_id=u-1", gotC2CSwitch)
 	}
 }

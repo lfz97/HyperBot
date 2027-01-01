@@ -88,11 +88,7 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 		return
 	}
 
-	agentID, ok := m.router.Resolve(conv)
-	if !ok {
-		logx.Adapter().Warnf("im inbound dropped: no route matched channel=%s chat_type=%s peer=%s", conv.ChannelID, conv.ChatType, conv.PeerID)
-		return
-	}
+	agentID := bc.agentID
 
 	logx.Adapter().Infof("im inbound: channel=%s chat_type=%s peer=%s agent=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
 		conv.ChannelID, conv.ChatType, conv.PeerID, agentID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))

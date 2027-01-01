@@ -42,17 +42,12 @@ type fakeView struct {
 	imFields            map[string]map[string]string
 	bindIMCalls         [][2]string
 	bindIMErr           error
-	unbindIMCalls       []string
+	unbindIMCalls       [][2]string
 	unbindIMErr         error
 	saveIMCalls         []fakeSaveIMCall
 	saveIMErr           error
 	deleteIMCalls       []string
 	deleteIMErr         error
-	imRoutes            []api.IMRoute
-	saveIMRouteCalls    []api.IMRoute
-	saveIMRouteErr      error
-	deleteIMRouteCalls  [][3]string
-	deleteIMRouteErr    error
 	denyNew             bool
 	denyClear           bool
 	newCalls            int
@@ -236,10 +231,9 @@ type fakeSaveIMCall struct {
 
 func defaultTestQQIMTypeSpec() api.IMTypeSpec {
 	return api.IMTypeSpec{
-		Type:               api.IMPlatformQQ,
-		DisplayName:        "QQ Bot",
-		SenderIDLabel:      "user_openid",
-		SupportedChatTypes: []string{"c2c"},
+		Type:          api.IMPlatformQQ,
+		DisplayName:   "QQ Bot",
+		SenderIDLabel: "user_openid",
 		Fields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldAppID,
@@ -276,10 +270,9 @@ func defaultTestQQIMTypeSpec() api.IMTypeSpec {
 
 func defaultTestTelegramIMTypeSpec() api.IMTypeSpec {
 	return api.IMTypeSpec{
-		Type:               api.IMPlatformTelegram,
-		DisplayName:        "Telegram",
-		SenderIDLabel:      "user_id",
-		SupportedChatTypes: []string{"c2c"},
+		Type:          api.IMPlatformTelegram,
+		DisplayName:   "Telegram",
+		SenderIDLabel: "user_id",
 		Fields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldBotToken,
@@ -315,10 +308,9 @@ func defaultTestTelegramIMTypeSpec() api.IMTypeSpec {
 
 func defaultTestDingTalkIMTypeSpec() api.IMTypeSpec {
 	return api.IMTypeSpec{
-		Type:               api.IMPlatformDingTalk,
-		DisplayName:        "DingTalk",
-		SenderIDLabel:      "staff_id",
-		SupportedChatTypes: []string{"c2c", "group"},
+		Type:          api.IMPlatformDingTalk,
+		DisplayName:   "DingTalk",
+		SenderIDLabel: "staff_id",
 		Fields: []api.IMFieldSpec{
 			{
 				Key:         api.IMFieldClientID,
@@ -385,8 +377,8 @@ func (f *fakeView) BindIMChannel(agentID, name string) error {
 	f.bindIMCalls = append(f.bindIMCalls, [2]string{agentID, name})
 	return f.bindIMErr
 }
-func (f *fakeView) UnbindIMChannel(agentID string) error {
-	f.unbindIMCalls = append(f.unbindIMCalls, agentID)
+func (f *fakeView) UnbindIMChannel(agentID, name string) error {
+	f.unbindIMCalls = append(f.unbindIMCalls, [2]string{agentID, name})
 	return f.unbindIMErr
 }
 func (f *fakeView) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {
@@ -401,17 +393,6 @@ func (f *fakeView) SaveIMChannel(agentID, name string, fields map[string]string,
 func (f *fakeView) DeleteIMChannel(name string) error {
 	f.deleteIMCalls = append(f.deleteIMCalls, name)
 	return f.deleteIMErr
-}
-func (f *fakeView) IMRoutes() []api.IMRoute {
-	return append([]api.IMRoute(nil), f.imRoutes...)
-}
-func (f *fakeView) SaveIMRoute(route api.IMRoute) error {
-	f.saveIMRouteCalls = append(f.saveIMRouteCalls, route)
-	return f.saveIMRouteErr
-}
-func (f *fakeView) DeleteIMRoute(channel, chatType, peerID string) error {
-	f.deleteIMRouteCalls = append(f.deleteIMRouteCalls, [3]string{channel, chatType, peerID})
-	return f.deleteIMRouteErr
 }
 
 func (f *fakeView) Reload(agentID string) error {

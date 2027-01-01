@@ -100,7 +100,6 @@ type hostIMChannelSummary struct {
 	AllowUsersCount  int    `json:"allow_users_count,omitempty"`
 	AllowAll         bool   `json:"allow_all,omitempty"`
 	BoundAgentID     string `json:"bound_agent_id,omitempty"`
-	RouteCount       int    `json:"route_count,omitempty"`
 	BoundToThisAgent bool   `json:"bound_to_this_agent,omitempty"`
 }
 
@@ -221,7 +220,7 @@ func (h *hostToolset) tools(agentID string) []tool.Tool {
 				return h.listIMChannels(agentID, req.AgentID)
 			},
 			function.WithName(GatewayListIMChannelsToolName),
-			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, bound_agent_id, and route_count. Secrets are never returned; modifying IM channels or routes is human-only via /im."),
+			function.WithDescription("Read-only: list all configured IM channels (QQ / Telegram / DingTalk) on this host, including platform type, enabled state, redacted account_id, allow_users_count, and bound_agent_id. Secrets are never returned; modifying IM channels is human-only via /im."),
 		))
 	}
 	return tools
@@ -374,7 +373,6 @@ func (h *hostToolset) listIMChannels(caller, requested string) (listIMChannelsRe
 			AllowUsersCount:  ch.AllowUsersCount,
 			AllowAll:         ch.AllowAll,
 			BoundAgentID:     ch.BoundAgent,
-			RouteCount:       ch.RouteCount,
 			BoundToThisAgent: ch.Current,
 		})
 	}

@@ -160,10 +160,10 @@ func (t *TUI) bindIMChannelCmd(agentID, name string) tea.Cmd {
 	}
 }
 
-// unbindIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
-func (t *TUI) unbindIMChannelCmd(agentID string) tea.Cmd {
+// unbindIMChannelCmd 异步解除指定渠道（name 非空时）或当前 Agent 全部渠道（name 为空时）的绑定。
+func (t *TUI) unbindIMChannelCmd(agentID, name string, keepOpen bool) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.client.UnbindIMChannel(agentID)}
+		return imListActionMsg{err: t.client.UnbindIMChannel(agentID, name), keepOpen: keepOpen}
 	}
 }
 
@@ -178,20 +178,6 @@ func (t *TUI) saveIMChannelCmd(agentID, name string, fields map[string]string, i
 func (t *TUI) deleteIMChannelCmd(name string) tea.Cmd {
 	return func() tea.Msg {
 		return imListActionMsg{err: t.client.DeleteIMChannel(name), keepOpen: true}
-	}
-}
-
-// saveIMRouteCmd 异步保存单条 IM 入站路由规则。
-func (t *TUI) saveIMRouteCmd(route api.IMRoute) tea.Cmd {
-	return func() tea.Msg {
-		return imRouteSavedMsg{err: t.client.SaveIMRoute(route)}
-	}
-}
-
-// deleteIMRouteCmd 异步删除单条 IM 入站路由规则。
-func (t *TUI) deleteIMRouteCmd(channel, chatType, peerID string) tea.Cmd {
-	return func() tea.Msg {
-		return imRouteDeletedMsg{err: t.client.DeleteIMRoute(channel, chatType, peerID)}
 	}
 }
 

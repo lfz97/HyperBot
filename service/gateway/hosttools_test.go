@@ -624,7 +624,7 @@ func TestHostToolListIMChannelsReadOnly(t *testing.T) {
 			t.Fatalf("%s JSON missing %s: %s", GatewayListIMChannelsToolName, want, resJSON)
 		}
 	}
-	for _, forbid := range []string{`"allowUsersCount"`, `"allowAll"`, `"boundAgent"`, `"current"`, `"account":`} {
+	for _, forbid := range []string{`"allowUsersCount"`, `"allowAll"`, `"boundAgent"`, `"current"`, `"account":`, `"route_count"`} {
 		if strings.Contains(string(resJSON), forbid) {
 			t.Fatalf("%s JSON leaked camelCase key %s: %s", GatewayListIMChannelsToolName, forbid, resJSON)
 		}

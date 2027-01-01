@@ -42,6 +42,7 @@ var builtinCommands = []Command{
 
 type boundChannel struct {
 	ch            Channel
+	agentID       string
 	direct        DirectChannel
 	group         GroupChannel
 	senderIDLabel string
@@ -101,12 +102,11 @@ type turnTracker struct {
 	Events     []turnEvent
 }
 
-// Manager 管理监听模式下挂载的 IM 渠道、静态入站路由、动态会话回邮表、入站去重与兜底回复状态。
+// Manager 管理监听模式下挂载的 IM 渠道（单 Agent 可绑多渠道，单渠道仅归属单个 Agent）、动态会话回邮表、入站去重与兜底回复状态。
 // 锁序约束：replyBindings 自有独立锁序（persistMu -> replyBindings.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、replyBindings、网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
 	port             adapter.Port
 	channels         map[string]*boundChannel
-	router           *routeResolver
 	replyBindings    *replyBindingStore
 	ownedStore       *Store
 	inboxDir         string
@@ -144,6 +144,13 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if _, dup := channels[chID]; dup {
 			return nil, fmt.Errorf("duplicate IM channel ID %q", chID)
 		}
+		agentID := strings.TrimSpace(b.AgentID)
+		if agentID == "" {
+			return nil, fmt.Errorf("IM channel %q: agent id is required", chID)
+		}
+		if !opts.Port.HasAgent(agentID) {
+			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
+		}
 		direct, _ := b.Channel.(DirectChannel)
 		group, _ := b.Channel.(GroupChannel)
 		if direct == nil && group == nil {
@@ -161,17 +168,13 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		allow, allowAll := ParseAllowUsers(b.AllowUsers)
 		channels[chID] = &boundChannel{
 			ch:            b.Channel,
+			agentID:       agentID,
 			direct:        direct,
 			group:         group,
 			senderIDLabel: label,
 			allowUsers:    allow,
 			allowAll:      allowAll,
 		}
-	}
-
-	router, err := newRouteResolver(channels, opts.Bindings, opts.Routes, opts.Port.HasAgent)
-	if err != nil {
-		return nil, err
 	}
 
 	rawInboxDir := strings.TrimSpace(opts.InboxDir)
@@ -222,7 +225,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	replyBindings := newReplyBindingStore(sessionStore)
 	replyBindings.Load(func(agentID string, conv ConversationKey) bool {
 		bc := channels[conv.ChannelID]
-		return bc != nil && bc.supportsChatType(conv.ChatType) && router.Allows(agentID, conv)
+		return bc != nil && bc.agentID == strings.TrimSpace(agentID) && bc.supportsChatType(conv.ChatType)
 	})
 
 	dedupe, err := lru.New[string, struct{}](maxMessageDedupeEntries)
@@ -236,7 +239,6 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	return &Manager{
 		port:             opts.Port,
 		channels:         channels,
-		router:           router,
 		replyBindings:    replyBindings,
 		ownedStore:       ownedStore,
 		inboxDir:         inboxDir,

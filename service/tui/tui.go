@@ -61,8 +61,6 @@ type TUI struct {
 	modelList   *modelList
 	imList      *imList
 	imPage      *imPage
-	imRouteList *imRouteList
-	imRoutePage *imRoutePage
 	modelPage   *modelPage
 	statusModal *statusModal
 	modals      []modalOverlay
@@ -120,8 +118,6 @@ func NewTUI(client api.Client, opts ...Option) *TUI {
 		modelList:      newModelList(),
 		imList:         newIMList(),
 		imPage:         newIMPage(),
-		imRouteList:    newIMRouteList(),
-		imRoutePage:    newIMRoutePage(),
 		modelPage:      newModelPage(),
 		statusModal:    newStatusModal(),
 		pull:           newPullState(),
@@ -129,7 +125,7 @@ func NewTUI(client api.Client, opts ...Option) *TUI {
 		toolRenderer:   newToolRenderer(paramMappers),
 		clipboardWrite: writeLocalClipboard,
 	}
-	t.modals = []modalOverlay{t.modelPage, t.imPage, t.imRoutePage, t.imRouteList, t.agentCreate, t.modelList, t.imList, t.agentList, t.statusModal, t.slashPopup, t.resume}
+	t.modals = []modalOverlay{t.modelPage, t.imPage, t.agentCreate, t.modelList, t.imList, t.agentList, t.statusModal, t.slashPopup, t.resume}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -291,35 +287,6 @@ func (t *TUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			il.visible = false
 		}
-		t.recalcComponentSize()
-		return t, nil
-
-	case imRouteSavedMsg:
-		p := t.imRoutePage
-		p.busy = false
-		if m.err != nil {
-			if p.isVisible() {
-				p.errText = m.err.Error()
-			}
-			return t, nil
-		}
-		p.visible = false
-		p.errText = ""
-		t.openIMRoutes(p.returnAgentID, p.defaultChannel)
-		t.recalcComponentSize()
-		return t, nil
-
-	case imRouteDeletedMsg:
-		rl := t.imRouteList
-		rl.busy = false
-		if m.err != nil {
-			if rl.isVisible() {
-				rl.errText = m.err.Error()
-			}
-			return t, nil
-		}
-		rl.errText = ""
-		rl.setItems(t.client.IMRoutes())
 		t.recalcComponentSize()
 		return t, nil
 

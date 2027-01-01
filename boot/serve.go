@@ -166,18 +166,12 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	defer gw.Close()
 	gw.SetIMChannelLister(imStore.IMChannels)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		routes, err := imStore.IMRoutesE()
+		boundChannels, err := imStore.BoundChannelsE(agentID)
 		if err != nil {
-			return fmt.Errorf("check IM routes for agent %q: %w", agentID, err)
+			return fmt.Errorf("check IM channels for agent %q: %w", agentID, err)
 		}
-		routeCount := 0
-		for _, r := range routes {
-			if r.AgentID == agentID {
-				routeCount++
-			}
-		}
-		if routeCount > 0 {
-			return fmt.Errorf("agent %q is referenced by %d IM route(s); delete them in /im first", agentID, routeCount)
+		if len(boundChannels) > 0 {
+			return fmt.Errorf("agent %q is bound to %d IM channel(s) (%s); unbind in /im first", agentID, len(boundChannels), strings.Join(boundChannels, ", "))
 		}
 		if jobs := schedMgr.List(agentID); len(jobs) > 0 {
 			return fmt.Errorf("agent %q has %d scheduled job(s); delete them first", agentID, len(jobs))
@@ -189,39 +183,34 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	srv := httpapi.NewServer(&daemonBackend{Gateway: gw, Store: imStore}, token)
 	adapters := []adapter.Adapter{schedMgr}
 
-	var bindings []im.Binding
-	var routes []im.RouteRule
 	imCfg, err := imStore.SnapshotE()
 	if err != nil {
 		return fmt.Errorf("load IM config from %s: %w", env.IMDBPath, err)
 	}
-	if imCfg != nil && len(imCfg.Routes) > 0 {
-		bindings, routes, err = buildIMRuntime(imCfg, func(format string, args ...any) {
-			logx.Adapter().Infof(format, args...)
+	bindings, err := buildIMRuntime(imCfg, func(format string, args ...any) {
+		logx.Adapter().Infof(format, args...)
+	})
+	if err != nil {
+		return err
+	}
+	if len(bindings) > 0 {
+		inboxDir := env.Layout.IMInboxDir()
+		if inboxDir == "" || env.CacheDir != env.Layout.CacheDir() {
+			inboxDir = filepath.Join(env.CacheDir, layout.IMInboxFolder)
+		}
+		mgr, err := im.NewManager(im.ManagerOptions{
+			Port:            gw,
+			Bindings:        bindings,
+			SessionStore:    imStore,
+			InboxDir:        inboxDir,
+			OnSessionRotate: schedMgr.RebindSession,
 		})
 		if err != nil {
 			return err
 		}
-		if len(bindings) > 0 {
-			inboxDir := env.Layout.IMInboxDir()
-			if inboxDir == "" || env.CacheDir != env.Layout.CacheDir() {
-				inboxDir = filepath.Join(env.CacheDir, layout.IMInboxFolder)
-			}
-			mgr, err := im.NewManager(im.ManagerOptions{
-				Port:            gw,
-				Bindings:        bindings,
-				Routes:          routes,
-				SessionStore:    imStore,
-				InboxDir:        inboxDir,
-				OnSessionRotate: schedMgr.RebindSession,
-			})
-			if err != nil {
-				return err
-			}
-			defer func() { _ = mgr.Close() }()
-			imStore.SetOnAllowUsersChanged(mgr.UpdateAllowUsers)
-			adapters = append(adapters, mgr)
-		}
+		defer func() { _ = mgr.Close() }()
+		imStore.SetOnAllowUsersChanged(mgr.UpdateAllowUsers)
+		adapters = append(adapters, mgr)
 	}
 
 	boundAddr, err := srv.Bind(listenAddr)
@@ -248,8 +237,8 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 		_ = httpapi.RemoveDaemonInfoIfMatch(daemonPath, pid, token)
 	}()
 
-	logx.Daemon().Infof("daemon started: pid=%d version=%s has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_channels=%d im_routes=%d",
-		pid, bi.String(), bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings), len(routes))
+	logx.Daemon().Infof("daemon started: pid=%d version=%s has_models=%t agents=%d listen=%s local=%s home=%s adapters=%d im_channels=%d",
+		pid, bi.String(), bs.HasModels, len(bs.Agents), boundAddr, localAddr, env.HomeDir, len(adapters), len(bindings))
 
 	if localAddr != boundAddr {
 		fmt.Fprintf(os.Stderr, "HyperBot daemon started (version=%s, listen=%s, local=%s, agents=%d)\n", bi.Version, boundAddr, localAddr, len(bs.Agents))
@@ -267,17 +256,7 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	if len(bindings) > 0 {
 		fmt.Fprintf(os.Stderr, "IM adapters (%d):\n", len(bindings))
 		for _, b := range bindings {
-			fmt.Fprintf(os.Stderr, "  - %s (%s)\n", b.Channel.ID(), b.Channel.Platform())
-		}
-		for _, r := range routes {
-			scope := r.ChatType
-			if scope == "" {
-				scope = "*"
-			}
-			if r.PeerID != "" {
-				scope += ":" + r.PeerID
-			}
-			fmt.Fprintf(os.Stderr, "    route %s [%s] -> agent %q\n", r.ChannelID, scope, r.AgentID)
+			fmt.Fprintf(os.Stderr, "  - %s (%s) -> agent %q\n", b.Channel.ID(), b.Channel.Platform(), b.AgentID)
 		}
 	} else {
 		fmt.Fprintln(os.Stderr, "IM adapters: none (headless daemon ready for TUI clients)")

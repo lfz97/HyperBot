@@ -17,15 +17,16 @@ import (
 	"HyperBot/service/layout"
 )
 
-func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
+func TestBuildIMRuntimeMultiChannelBindings(t *testing.T) {
 	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
 	t.Setenv("TEST_BOOT_TG_TOKEN", "123456789:env-tg-secret")
 
 	cfg := &im.Config{
 		Channels: map[string]im.ChannelConfig{
-			"dt-shared": {
+			"dt-ops": {
 				Type:    api.IMPlatformDingTalk,
 				Enabled: true,
+				AgentID: "ops",
 				Options: map[string]string{
 					api.IMFieldClientID:     "ding-app-10",
 					api.IMFieldClientSecret: "${TEST_BOOT_QQ_SECRET}",
@@ -35,6 +36,7 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 			"tg-extra": {
 				Type:    api.IMPlatformTelegram,
 				Enabled: true,
+				AgentID: "main",
 				Options: map[string]string{
 					api.IMFieldBotToken: "${TEST_BOOT_TG_TOKEN}",
 					api.IMFieldProxy:    "http://127.0.0.1:8080",
@@ -44,12 +46,13 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 			"qq-off": {
 				Type:    api.IMPlatformQQ,
 				Enabled: false,
+				AgentID: "ops",
 				Options: map[string]string{
 					api.IMFieldAppID:     "102000011",
 					api.IMFieldAppSecret: "ignored",
 				},
 			},
-			"qq-unrouted": {
+			"qq-unbound": {
 				Type:    api.IMPlatformQQ,
 				Enabled: true,
 				Options: map[string]string{
@@ -58,23 +61,16 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 				},
 			},
 		},
-		Routes: []im.RouteConfig{
-			{Channel: "dt-shared", ChatType: "c2c", AgentID: "main"},
-			{Channel: "dt-shared", ChatType: "group", AgentID: "ops"},
-			{Channel: "dt-shared", ChatType: "group", PeerID: "vip-g1", AgentID: "main"},
-			{Channel: "tg-extra", AgentID: "main"},
-			{Channel: "qq-off", ChatType: "c2c", AgentID: "ops"},
-		},
 	}
 
-	bindings, routes, err := buildIMRuntime(cfg, nil)
+	bindings, err := buildIMRuntime(cfg, nil)
 	if err != nil {
 		t.Fatalf("buildIMRuntime: %v", err)
 	}
 	if len(bindings) != 2 {
-		t.Fatalf("bindings len = %d, want 2 (dt-shared instantiated once + tg-extra)", len(bindings))
+		t.Fatalf("bindings len = %d, want 2 (dt-ops + tg-extra; disabled/unbound skipped)", len(bindings))
 	}
-	if bindings[0].Channel.ID() != "dingtalk:ding-app-10" || bindings[0].AgentID != "" || bindings[0].SenderIDLabel != "staff_id" {
+	if bindings[0].Channel.ID() != "dingtalk:ding-app-10" || bindings[0].AgentID != "ops" || bindings[0].SenderIDLabel != "staff_id" {
 		t.Fatalf("bindings[0] = (id=%q, agent=%q, label=%q)", bindings[0].Channel.ID(), bindings[0].AgentID, bindings[0].SenderIDLabel)
 	}
 	if _, ok := bindings[0].Channel.(im.DirectChannel); !ok {
@@ -83,7 +79,7 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 	if _, ok := bindings[0].Channel.(im.GroupChannel); !ok {
 		t.Fatal("dingtalk channel must implement im.GroupChannel")
 	}
-	if bindings[1].Channel.ID() != "telegram:123456789" || bindings[1].AgentID != "" || bindings[1].SenderIDLabel != "user_id" {
+	if bindings[1].Channel.ID() != "telegram:123456789" || bindings[1].AgentID != "main" || bindings[1].SenderIDLabel != "user_id" {
 		t.Fatalf("bindings[1] = (id=%q, agent=%q, label=%q)", bindings[1].Channel.ID(), bindings[1].AgentID, bindings[1].SenderIDLabel)
 	}
 	if _, ok := bindings[1].Channel.(im.DirectChannel); !ok {
@@ -92,35 +88,13 @@ func TestBuildIMRuntimeUnifiedRoutes(t *testing.T) {
 	if _, ok := bindings[1].Channel.(im.GroupChannel); ok {
 		t.Fatal("telegram channel must not implement im.GroupChannel yet")
 	}
-	if len(routes) != 4 {
-		t.Fatalf("routes len = %d, want 4 (disabled qq-off skipped): %+v", len(routes), routes)
-	}
-	if routes[0].ChannelID != "dingtalk:ding-app-10" || routes[0].ChatType != "c2c" || routes[0].AgentID != "main" {
-		t.Fatalf("routes[0] = %+v", routes[0])
-	}
-	if routes[1].ChatType != "group" || routes[1].AgentID != "ops" {
-		t.Fatalf("routes[1] = %+v", routes[1])
-	}
-	if routes[2].PeerID != "vip-g1" || routes[2].AgentID != "main" {
-		t.Fatalf("routes[2] = %+v", routes[2])
-	}
-	if routes[3].ChannelID != "telegram:123456789" || routes[3].ChatType != "" || routes[3].AgentID != "main" {
-		t.Fatalf("routes[3] = %+v", routes[3])
-	}
-
-	// 未知渠道名报错
-	badRoute := cfg.Clone()
-	badRoute.Routes = append(badRoute.Routes, im.RouteConfig{Channel: "ghost", AgentID: "main"})
-	if _, _, err := buildIMRuntime(badRoute, nil); err == nil || !strings.Contains(err.Error(), "unknown channel") {
-		t.Fatalf("expected unknown route channel error, got %v", err)
-	}
 
 	// 环境变量未设置导致密钥解析为空时报错
 	badSecret := cfg.Clone()
 	tgCh := badSecret.Channels["tg-extra"]
 	tgCh.SetOption(api.IMFieldBotToken, "${MISSING_BOOT_TG_TOKEN}")
 	badSecret.Channels["tg-extra"] = tgCh
-	if _, _, err := buildIMRuntime(badSecret, nil); err == nil || !strings.Contains(err.Error(), "bot_token") {
+	if _, err := buildIMRuntime(badSecret, nil); err == nil || !strings.Contains(err.Error(), "bot_token") {
 		t.Fatalf("expected empty bot_token error, got %v", err)
 	}
 }
@@ -134,15 +108,15 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 			"qq-main": {
 				Type:    api.IMPlatformQQ,
 				Enabled: true,
+				AgentID: "main",
 				Options: map[string]string{
 					api.IMFieldAppID:     "102000001",
 					api.IMFieldAppSecret: "${MISSING_BOOT_QQ_SECRET}",
 				},
 			},
 		},
-		Routes: []im.RouteConfig{{Channel: "qq-main", AgentID: "main"}},
 	}
-	if _, _, err := buildIMRuntime(qqCfg, nil); err == nil || !strings.Contains(err.Error(), "app_secret") {
+	if _, err := buildIMRuntime(qqCfg, nil); err == nil || !strings.Contains(err.Error(), "app_secret") {
 		t.Fatalf("expected empty app_secret error, got %v", err)
 	}
 
@@ -151,6 +125,7 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 			"dt-main": {
 				Type:    api.IMPlatformDingTalk,
 				Enabled: true,
+				AgentID: "main",
 				Options: map[string]string{
 					api.IMFieldClientID:     "ding-app-1",
 					api.IMFieldClientSecret: "${TEST_BOOT_DT_SECRET}",
@@ -158,16 +133,15 @@ func TestBuildIMRuntimeQQAndDingTalkSecretValidation(t *testing.T) {
 				},
 			},
 		},
-		Routes: []im.RouteConfig{{Channel: "dt-main", AgentID: "main"}},
 	}
-	bindings, _, err := buildIMRuntime(dtCfg, nil)
-	if err != nil || len(bindings) != 1 || bindings[0].Channel.ID() != "dingtalk:ding-app-1" {
+	bindings, err := buildIMRuntime(dtCfg, nil)
+	if err != nil || len(bindings) != 1 || bindings[0].Channel.ID() != "dingtalk:ding-app-1" || bindings[0].AgentID != "main" {
 		t.Fatalf("buildIMRuntime(dingtalk) = (%+v, %v)", bindings, err)
 	}
 	ch := dtCfg.Channels["dt-main"]
 	ch.SetOption(api.IMFieldRobotCode, "")
 	dtCfg.Channels["dt-main"] = ch
-	if _, _, err := buildIMRuntime(dtCfg, nil); err == nil || !strings.Contains(err.Error(), "robot_code") {
+	if _, err := buildIMRuntime(dtCfg, nil); err == nil || !strings.Contains(err.Error(), "robot_code") {
 		t.Fatalf("expected empty robot_code error, got %v", err)
 	}
 }

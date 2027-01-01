@@ -166,11 +166,8 @@ func TestRunInitWithIMChannelWritesIMDB(t *testing.T) {
 	defer func() { _ = imStore.Close() }()
 	snap := imStore.Snapshot()
 	ch, ok := snap.Channels["my-qq"]
-	if !ok || ch.Type != api.IMPlatformQQ || ch.Option(api.IMFieldAppID) != "1024001" || ch.Option(api.IMFieldAppSecret) != "${QQBOT_APP_SECRET}" || !ch.Enabled {
+	if !ok || ch.Type != api.IMPlatformQQ || ch.AgentID != gateway.DefaultAgentID || ch.Option(api.IMFieldAppID) != "1024001" || ch.Option(api.IMFieldAppSecret) != "${QQBOT_APP_SECRET}" || !ch.Enabled {
 		t.Fatalf("unexpected saved QQ channel: %+v", ch)
-	}
-	if len(snap.Routes) != 1 || snap.Routes[0] != (im.RouteConfig{Channel: "my-qq", AgentID: gateway.DefaultAgentID}) {
-		t.Fatalf("expected default route my-qq -> main, got %+v", snap.Routes)
 	}
 }
 
@@ -341,13 +338,11 @@ func TestRunInitWithDingTalkChannelWritesIMDB(t *testing.T) {
 	snap := imStore.Snapshot()
 	ch, ok := snap.Channels["my-dt"]
 	if !ok || ch.Type != api.IMPlatformDingTalk || !ch.Enabled ||
+		ch.AgentID != gateway.DefaultAgentID ||
 		ch.Option(api.IMFieldClientID) != "ding-app-99" ||
 		ch.Option(api.IMFieldClientSecret) != "${DINGTALK_CLIENT_SECRET}" ||
 		ch.Option(api.IMFieldRobotCode) != "robot-99" {
 		t.Fatalf("unexpected saved DingTalk channel: %+v", ch)
-	}
-	if len(snap.Routes) != 1 || snap.Routes[0] != (im.RouteConfig{Channel: "my-dt", AgentID: gateway.DefaultAgentID}) {
-		t.Fatalf("expected IM route my-dt -> main, got %+v", snap.Routes)
 	}
 }
 

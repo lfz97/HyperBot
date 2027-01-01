@@ -166,12 +166,12 @@ func serveWithContext(ctx context.Context, opts ServeOptions, onReady func()) er
 	defer gw.Close()
 	gw.SetIMChannelLister(imStore.IMChannels)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		boundChannels, err := imStore.BoundChannelsE(agentID)
+		boundChannel, err := imStore.BoundChannelE(agentID)
 		if err != nil {
-			return fmt.Errorf("check IM channels for agent %q: %w", agentID, err)
+			return fmt.Errorf("check IM channel for agent %q: %w", agentID, err)
 		}
-		if len(boundChannels) > 0 {
-			return fmt.Errorf("agent %q is bound to %d IM channel(s) (%s); unbind in /im first", agentID, len(boundChannels), strings.Join(boundChannels, ", "))
+		if boundChannel != "" {
+			return fmt.Errorf("agent %q is bound to IM channel %q; unbind in /im first", agentID, boundChannel)
 		}
 		if jobs := schedMgr.List(agentID); len(jobs) > 0 {
 			return fmt.Errorf("agent %q has %d scheduled job(s); delete them first", agentID, len(jobs))

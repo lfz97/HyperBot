@@ -14,7 +14,7 @@ type imChannelRow struct {
 	Name           string    `gorm:"primaryKey"`
 	Type           string    `gorm:"not null"`
 	Enabled        bool      `gorm:"not null"`
-	AgentID        string    `gorm:"column:agent_id;not null;default:'';index:idx_channels_agent"`
+	AgentID        string    `gorm:"column:agent_id;not null;default:'';uniqueIndex:ux_channels_agent,where:agent_id != ''"`
 	OptionsJSON    string    `gorm:"column:options_json;not null"`
 	AllowUsersJSON string    `gorm:"column:allow_users_json;not null"`
 	UpdatedAt      time.Time `gorm:"not null"`

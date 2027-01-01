@@ -1087,12 +1087,12 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 		t.Fatal("expected global EventNotice from im.Store on filtered SSE stream")
 	}
 
-	// 端到端验证 BindIMChannel / UnbindIMChannel(单渠道与批量) / DeleteIMChannel。
-	if err := term1.UnbindIMChannel("main", "qq_main"); err != nil {
-		t.Fatalf("term1.UnbindIMChannel(single): %v", err)
+	// 端到端验证 BindIMChannel / UnbindIMChannel / DeleteIMChannel（严格 1:1）。
+	if err := term1.UnbindIMChannel("main"); err != nil {
+		t.Fatalf("term1.UnbindIMChannel(main): %v", err)
 	}
 	if chans := term2.IMChannels("main"); len(chans) != 1 || chans[0].BoundAgent != "" {
-		t.Fatalf("term2.IMChannels after single unbind = %+v, want unbound qq_main", chans)
+		t.Fatalf("term2.IMChannels after unbind = %+v, want unbound qq_main", chans)
 	}
 	if err := term1.BindIMChannel("ops", "qq_main"); err != nil {
 		t.Fatalf("term1.BindIMChannel(ops): %v", err)
@@ -1100,8 +1100,8 @@ func TestDaemonGatewayEndToEndMultiTerminalAndOutbound(t *testing.T) {
 	if chans := term2.IMChannels("ops"); len(chans) != 1 || chans[0].BoundAgent != "ops" || !chans[0].Current {
 		t.Fatalf("term2.IMChannels(ops) after rebind = %+v, want qq_main bound to ops", chans)
 	}
-	if err := term1.UnbindIMChannel("ops", ""); err != nil {
-		t.Fatalf("term1.UnbindIMChannel(bulk): %v", err)
+	if err := term1.UnbindIMChannel("ops"); err != nil {
+		t.Fatalf("term1.UnbindIMChannel(ops): %v", err)
 	}
 	if err := term1.DeleteIMChannel("qq_main"); err != nil {
 		t.Fatalf("term1.DeleteIMChannel: %v", err)
@@ -1296,11 +1296,11 @@ func TestIMNewSessionRotatesAndMigratesSchedules(t *testing.T) {
 func TestRemoteClientDeleteModelAndAgentWithIMChannelHook(t *testing.T) {
 	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		bound, err := imStore.BoundChannelsE(agentID)
+		bound, err := imStore.BoundChannelE(agentID)
 		if err != nil {
 			return err
 		}
-		if len(bound) > 0 {
+		if bound != "" {
 			return errors.New("agent is referenced by active IM channel")
 		}
 		return nil
@@ -1346,7 +1346,7 @@ func TestRemoteClientDeleteModelAndAgentWithIMChannelHook(t *testing.T) {
 	if err := client.DeleteAgent("ops"); err == nil || !strings.Contains(err.Error(), "IM channel") {
 		t.Fatalf("expected DeleteAgent(ops) blocked by IM channel hook, got %v", err)
 	}
-	if err := client.UnbindIMChannel("ops", "qq-ops"); err != nil {
+	if err := client.UnbindIMChannel("ops"); err != nil {
 		t.Fatalf("UnbindIMChannel: %v", err)
 	}
 	if err := client.DeleteAgent("ops"); err != nil {
@@ -1404,11 +1404,11 @@ func TestServeFailsOnCorruptIMDBJSON(t *testing.T) {
 func TestBeforeAgentDeleteFailsClosedOnIMStoreError(t *testing.T) {
 	gw, imStore, _, _, _, _ := newIntegrationGateway(t, nil, nil, nil)
 	gw.SetBeforeAgentDelete(func(agentID string) error {
-		bound, err := imStore.BoundChannelsE(agentID)
+		bound, err := imStore.BoundChannelE(agentID)
 		if err != nil {
 			return errors.New("im store error: " + err.Error())
 		}
-		if len(bound) > 0 {
+		if bound != "" {
 			return errors.New("referenced")
 		}
 		return nil

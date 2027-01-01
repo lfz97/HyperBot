@@ -146,7 +146,7 @@ func (m *imList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.isUnbindSelected() {
 			m.busy = true
 			m.errText = ""
-			return t, t.unbindIMChannelCmd(m.agentID, "", false)
+			return t, t.unbindIMChannelCmd(m.agentID)
 		}
 		if sel, ok := m.selectedChannel(); ok {
 			m.busy = true
@@ -156,13 +156,6 @@ func (m *imList) handleKey(t *TUI, msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return t, nil
 	case "e", "E":
 		return m.openSelectedEdit(t)
-	case "u", "U":
-		if sel, ok := m.selectedChannel(); ok && strings.TrimSpace(sel.BoundAgent) != "" {
-			m.busy = true
-			m.errText = ""
-			return t, t.unbindIMChannelCmd(m.agentID, sel.Name, true)
-		}
-		return t, nil
 	case "d", "D":
 		if sel, ok := m.selectedChannel(); ok {
 			m.busy = true
@@ -179,7 +172,7 @@ func (m *imList) handlePaste(t *TUI, _ tea.PasteMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *imList) title() string {
-	return fmt.Sprintf("IM · %s  (↑/↓ · enter bind · u unbind · e edit · d del · esc)", m.agentID)
+	return fmt.Sprintf("IM · %s  (↑/↓ · enter bind · e edit · d del · esc)", m.agentID)
 }
 
 // View 按动态列对齐样式渲染 /im 渠道池选择浮层。

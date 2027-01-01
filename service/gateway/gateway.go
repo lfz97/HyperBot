@@ -68,6 +68,7 @@ type Gateway struct {
 	catalog        *GatewayConfig // 发布后只读的不可变目录快照，仅整指针替换
 	agents         map[string]*agentSlot
 	mutatingAgents map[string]int // 正在执行 DB 写入/驱逐/删除的 Agent 计数，阻止并发启动新 turn
+	deletingAgents map[string]int // 正在执行删除流程的 Agent 计数，阻止并发绑定 IM 渠道
 
 	rooms map[api.SessionKey]*sessionRoom
 
@@ -169,6 +170,7 @@ func New(opts Options) *Gateway {
 		cancel:            cancel,
 		agents:            make(map[string]*agentSlot),
 		mutatingAgents:    make(map[string]int),
+		deletingAgents:    make(map[string]int),
 		rooms:             make(map[api.SessionKey]*sessionRoom),
 		globalNotice:      noticeSlot{current: engine.Notice{Kind: engine.NoticeNone}},
 		bus:               newEventBus(),
@@ -185,9 +187,12 @@ func (g *Gateway) enqueueEventLocked(ev api.GatewayEvent) func() {
 	return dispatch
 }
 
-// HasAgent 判断指定 Agent 是否已在当前目录配置中注册。
+// HasAgent 判断指定 Agent 是否已在当前目录配置中注册且未处于删除流程中。
 func (g *Gateway) HasAgent(agentID string) bool {
-	return g.hasConfiguredAgent(strings.TrimSpace(agentID))
+	agentID = strings.TrimSpace(agentID)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hasConfiguredAgentLocked(agentID) && g.deletingAgents[agentID] == 0
 }
 
 // SubscribeEvents 注册统一网关事件监听器，返回幂等注销函数。

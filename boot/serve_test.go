@@ -17,7 +17,7 @@ import (
 	"HyperBot/service/layout"
 )
 
-func TestBuildIMRuntimeMultiChannelBindings(t *testing.T) {
+func TestBuildIMRuntimeOneToOneBindings(t *testing.T) {
 	t.Setenv("TEST_BOOT_QQ_SECRET", "env-secret-ok")
 	t.Setenv("TEST_BOOT_TG_TOKEN", "123456789:env-tg-secret")
 
@@ -46,7 +46,7 @@ func TestBuildIMRuntimeMultiChannelBindings(t *testing.T) {
 			"qq-off": {
 				Type:    api.IMPlatformQQ,
 				Enabled: false,
-				AgentID: "ops",
+				AgentID: "dev",
 				Options: map[string]string{
 					api.IMFieldAppID:     "102000011",
 					api.IMFieldAppSecret: "ignored",
@@ -87,6 +87,15 @@ func TestBuildIMRuntimeMultiChannelBindings(t *testing.T) {
 	}
 	if _, ok := bindings[1].Channel.(im.GroupChannel); ok {
 		t.Fatal("telegram channel must not implement im.GroupChannel yet")
+	}
+
+	// 严格 1:1：同一 Agent 绑定两个渠道（含已禁用渠道）必须报错。
+	dupCfg := cfg.Clone()
+	offCh := dupCfg.Channels["qq-off"]
+	offCh.AgentID = "ops"
+	dupCfg.Channels["qq-off"] = offCh
+	if _, err := buildIMRuntime(dupCfg, nil); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("expected duplicate agent binding error, got %v", err)
 	}
 
 	// 环境变量未设置导致密钥解析为空时报错

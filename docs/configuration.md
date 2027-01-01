@@ -17,7 +17,7 @@ HyperBot 采用纯 7 目录单根目录组织，默认位于 `~/.hyperbot/`（�
 │   └── config.json                      # 监听地址与鉴权 Token（0600）
 ├── adapters/                            # 业务适配器配置与状态（0700，Agent 工具完全禁止读写）
 │   ├── im/
-│   │   └── im.db                        # SQLite（0600）：IM channels（含 agent_id 绑定）/ auto-managed sessions
+│   │   └── im.db                        # SQLite（0600）：IM channels（含 1:1 agent_id 绑定）/ auto-managed sessions
 │   └── scheduler/
 │       └── scheduler.db                 # SQLite（0600）：定时自主任务持久化存储
 ├── agents/

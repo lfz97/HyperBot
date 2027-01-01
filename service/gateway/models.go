@@ -298,9 +298,25 @@ func (g *Gateway) DeleteAgent(agentID string) error {
 		agentCount = len(cfg.Agents)
 	}
 	var release func()
+	var releaseDelete func()
 	var busy []string
 	if exists && agentCount > 1 {
 		release, busy = g.acquireAgentMutationLocked([]string{agentID})
+		if len(busy) == 0 {
+			if g.deletingAgents == nil {
+				g.deletingAgents = make(map[string]int)
+			}
+			g.deletingAgents[agentID]++
+			releaseDelete = func() {
+				g.mu.Lock()
+				if g.deletingAgents[agentID] <= 1 {
+					delete(g.deletingAgents, agentID)
+				} else {
+					g.deletingAgents[agentID]--
+				}
+				g.mu.Unlock()
+			}
+		}
 	}
 	g.mu.Unlock()
 
@@ -319,6 +335,7 @@ func (g *Gateway) DeleteAgent(agentID string) error {
 		return g.rejectBusyAgents(api.NoticeCodeBusyAgent, "/agent", busy)
 	}
 	defer release()
+	defer releaseDelete()
 	if hook := g.beforeAgentDeleteHook(); hook != nil {
 		if err := hook(agentID); err != nil {
 			return err

@@ -549,7 +549,7 @@ type IMConfigClient interface {
 	IMChannels(agentID string) []IMChannelSummary
 	IMChannelFields(name string) (map[string]string, bool)
 	BindIMChannel(agentID, name string) error
-	UnbindIMChannel(agentID, name string) error
+	UnbindIMChannel(agentID string) error
 	SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error
 	DeleteIMChannel(name string) error
 }

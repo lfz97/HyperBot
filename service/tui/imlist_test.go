@@ -174,27 +174,7 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 		t.Fatalf("bindIMCalls = %+v", fv.bindIMCalls)
 	}
 
-	// u 解绑当前 Agent 自己的渠道 qq-main（keepOpen=true 刷新列表）
-	tu.openIMPicker() // 默认选中 index 1 = qq-main (Current: true)
-	_, singleUnbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'u', Text: "u"})
-	m, _ = tu.Update(singleUnbindCmd())
-	tu = m.(*TUI)
-	if !tu.imList.isVisible() || tu.imList.errText != "" || len(fv.unbindIMCalls) != 1 || fv.unbindIMCalls[0] != [2]string{"main", "qq-main"} {
-		t.Fatalf("single unbind unexpected: visible=%v err=%q calls=%+v", tu.imList.isVisible(), tu.imList.errText, fv.unbindIMCalls)
-	}
-
-	// u 解绑他人渠道 qq-ops 时传当前 Agent 并展示后端拒绝错误
-	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyUp}) // -> qq-ops (bound to ops)
-	fv.unbindIMErr = errors.New(`channel "qq-ops" is bound to agent "ops", not "main"`)
-	_, crossUnbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: 'u', Text: "u"})
-	m, _ = tu.Update(crossUnbindCmd())
-	tu = m.(*TUI)
-	if !tu.imList.isVisible() || !strings.Contains(tu.imList.errText, "bound to agent") || len(fv.unbindIMCalls) != 2 || fv.unbindIMCalls[1] != [2]string{"main", "qq-ops"} {
-		t.Fatalf("cross-agent unbind unexpected: visible=%v err=%q calls=%+v", tu.imList.isVisible(), tu.imList.errText, fv.unbindIMCalls)
-	}
-	fv.unbindIMErr = nil
-
-	// 打开列表 -> Down 到 + Add channel -> Down 到 × Unbind IM channel -> Enter 解绑当前 Agent 全部渠道
+	// 打开列表 -> Down 到 + Add channel -> Down 到 × Unbind IM channel -> Enter 解绑当前 Agent 渠道
 	tu.openIMPicker()
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> + Add channel
 	tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyDown}) // -> × Unbind IM channel
@@ -204,8 +184,8 @@ func TestIMListPoolCRUDFlows(t *testing.T) {
 	_, unbindCmd := tu.keyMsgHandler(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m, _ = tu.Update(unbindCmd())
 	tu = m.(*TUI)
-	if len(fv.unbindIMCalls) != 3 || fv.unbindIMCalls[2] != [2]string{"main", ""} {
-		t.Fatalf("unbindIMCalls = %+v", fv.unbindIMCalls)
+	if len(fv.unbindIMCalls) != 1 || fv.unbindIMCalls[0] != "main" {
+		t.Fatalf("unbindIMCalls = %+v, want [main]", fv.unbindIMCalls)
 	}
 
 	// 窄终端渲染不崩溃且保留 name / type / add / unbind
@@ -349,7 +329,7 @@ func TestIMPageDingTalkAddEditAndNarrowRender(t *testing.T) {
 	}
 	tu.openIMPicker()
 	normal := ansi.Strip(tu.imList.View(tu.width, tu.height))
-	for _, want := range []string{"dt-main", "dingtalk", "ding-app-1", "allow: 2", "-> main", "u unbind"} {
+	for _, want := range []string{"dt-main", "dingtalk", "ding-app-1", "allow: 2", "-> main"} {
 		if !strings.Contains(normal, want) {
 			t.Fatalf("normal imList View missing %q:\n%s", want, normal)
 		}
@@ -483,7 +463,6 @@ func TestIMModalPasteAndNotices(t *testing.T) {
 	}{
 		{api.NoticeCodeIMBound, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main"}, "bound agent main to IM channel qq-main (restart serve to apply)"},
 		{api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: "main"}, "unbound IM channel for agent main (restart serve to apply)"},
-		{api.NoticeCodeIMUnbound, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main"}, "unbound IM channel qq-main from agent main (restart serve to apply)"},
 		{api.NoticeCodeIMAdded, map[string]string{api.NoticeParamAgentID: "main", "name": "qq-main", "type": "qq"}, "added IM channel qq-main (qq) and bound to main (restart serve to apply)"},
 		{api.NoticeCodeIMUpdated, map[string]string{"name": "qq-main", "type": "qq"}, "updated IM channel qq-main (qq) (restart serve to apply)"},
 		{api.NoticeCodeIMDeleted, map[string]string{"name": "qq-main"}, "deleted IM channel qq-main (restart serve to apply)"},

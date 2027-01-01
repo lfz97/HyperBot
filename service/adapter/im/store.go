@@ -55,7 +55,7 @@ type Store struct {
 
 	mu                  sync.Mutex
 	db                  *gorm.DB
-	onAllowUsersChanged func(runtimeID string, allowUsers []string)
+	onAllowUsersChanged func(runtimeID, agentID string, allowUsers []string)
 }
 
 var (
@@ -100,7 +100,7 @@ func (s *Store) Close() error {
 }
 
 // SetOnAllowUsersChanged 注册渠道 allow_users 变更后的运行期热更新回调（在事务提交且释放锁后触发）。
-func (s *Store) SetOnAllowUsersChanged(fn func(runtimeID string, allowUsers []string)) {
+func (s *Store) SetOnAllowUsersChanged(fn func(runtimeID, agentID string, allowUsers []string)) {
 	if s == nil {
 		return
 	}
@@ -122,15 +122,15 @@ func (s *Store) getDB() (*gorm.DB, error) {
 	return db, nil
 }
 
-func (s *Store) notifyAllowUsersChanged(runtimeID string, allowUsers []string) {
-	if s == nil || runtimeID == "" {
+func (s *Store) notifyAllowUsersChanged(runtimeID, agentID string, allowUsers []string) {
+	if s == nil || runtimeID == "" || agentID == "" {
 		return
 	}
 	s.mu.Lock()
 	fn := s.onAllowUsersChanged
 	s.mu.Unlock()
 	if fn != nil {
-		fn(runtimeID, slices.Clone(allowUsers))
+		fn(runtimeID, agentID, slices.Clone(allowUsers))
 	}
 }
 
@@ -197,21 +197,24 @@ func (s *Store) Snapshot() *Config {
 	return cfg
 }
 
-// BoundChannelsE 返回当前绑定到 agentID 的全部命名渠道（按名称升序），DB 读取失败时显式返回错误。
-func (s *Store) BoundChannelsE(agentID string) ([]string, error) {
+// BoundChannelE 返回当前绑定到 agentID 的命名渠道名（无绑定返回空串），DB 读取失败时显式返回错误。
+func (s *Store) BoundChannelE(agentID string) (string, error) {
 	db, err := s.getDB()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
-		return nil, nil
+		return "", nil
 	}
-	var names []string
-	if err := db.Model(&imChannelRow{}).Where("agent_id = ?", agentID).Order("name ASC").Pluck("name", &names).Error; err != nil {
-		return nil, err
+	var row imChannelRow
+	if err := db.Select("name").Where("agent_id = ?", agentID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
 	}
-	return names, nil
+	return row.Name, nil
 }
 
 // IMTypes 返回当前已注册的 IM 渠道类型及声明式表单元数据列表。
@@ -323,6 +326,8 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 
 	now := time.Now().UTC()
 	var savedName string
+	var oldRuntimeID string
+	var oldAllowUsers []string
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var rows []imChannelRow
 		if err := tx.Find(&rows).Error; err != nil {
@@ -362,6 +367,8 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 			if !exists {
 				return fmt.Errorf("%w: %q", errIMChannelNotFound, name)
 			}
+			oldRuntimeID = old.RuntimeID()
+			oldAllowUsers = slices.Clone(old.AllowUsers)
 			next.AgentID = old.AgentID
 		}
 
@@ -379,12 +386,33 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 			}
 		}
 
+		if isNew && agentID != "" {
+			if err := tx.Model(&imChannelRow{}).Where("agent_id = ?", agentID).Updates(map[string]any{
+				"agent_id":   "",
+				"updated_at": now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+
 		chRow, err := encodeIMChannelRow(name, next, now)
 		if err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&chRow).Error; err != nil {
-			return fmt.Errorf("save im channel %q: %w", name, err)
+		if isNew {
+			if err := tx.Create(&chRow).Error; err != nil {
+				return fmt.Errorf("save im channel %q: %w", name, err)
+			}
+		} else {
+			if err := tx.Model(&imChannelRow{}).Where("name = ?", name).Updates(map[string]any{
+				"type":             chRow.Type,
+				"enabled":          chRow.Enabled,
+				"options_json":     chRow.OptionsJSON,
+				"allow_users_json": chRow.AllowUsersJSON,
+				"updated_at":       chRow.UpdatedAt,
+			}).Error; err != nil {
+				return fmt.Errorf("save im channel %q: %w", name, err)
+			}
 		}
 		savedName = name
 		return nil
@@ -393,13 +421,13 @@ func (s *Store) SaveIMChannelDetail(agentID, name string, fields map[string]stri
 		return "", "", err
 	}
 
-	if rid := next.RuntimeID(); rid != "" {
-		s.notifyAllowUsersChanged(rid, next.AllowUsers)
+	if rid := next.RuntimeID(); !isNew && next.Enabled && next.AgentID != "" && rid != "" && oldRuntimeID == rid && !slices.Equal(oldAllowUsers, next.AllowUsers) {
+		s.notifyAllowUsersChanged(rid, next.AgentID, next.AllowUsers)
 	}
 	return savedName, next.Type, nil
 }
 
-// BindIMChannel 将指定渠道的 agent_id 绑定到 agentID（允许多渠道指向同一 Agent，拒绝抢占他人已绑渠道）。
+// BindIMChannel 将指定 Agent 绑定（或切换）到已有命名 IM 渠道，保证 1-to-1 独占关系：自动解绑该 Agent 原有渠道，拒绝抢占他人已绑渠道。
 func (s *Store) BindIMChannel(agentID, name string) error {
 	db, err := s.getDB()
 	if err != nil {
@@ -410,13 +438,13 @@ func (s *Store) BindIMChannel(agentID, name string) error {
 	name = strings.TrimSpace(name)
 
 	err = func() error {
-		if err := s.checkAgentExists(agentID); err != nil {
-			return err
-		}
 		if name == "" {
 			return fmt.Errorf("channel name is required")
 		}
 		return db.Transaction(func(tx *gorm.DB) error {
+			if err := s.checkAgentExists(agentID); err != nil {
+				return err
+			}
 			var ch imChannelRow
 			if err := tx.Where("name = ?", name).First(&ch).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -430,9 +458,16 @@ func (s *Store) BindIMChannel(agentID, name string) error {
 			if ch.AgentID != "" {
 				return fmt.Errorf("channel %q is already bound to agent %q", name, ch.AgentID)
 			}
+			now := time.Now().UTC()
+			if err := tx.Model(&imChannelRow{}).Where("agent_id = ?", agentID).Updates(map[string]any{
+				"agent_id":   "",
+				"updated_at": now,
+			}).Error; err != nil {
+				return err
+			}
 			return tx.Model(&imChannelRow{}).Where("name = ?", name).Updates(map[string]any{
 				"agent_id":   agentID,
-				"updated_at": time.Now().UTC(),
+				"updated_at": now,
 			}).Error
 		})
 	}()
@@ -448,62 +483,16 @@ func (s *Store) BindIMChannel(agentID, name string) error {
 	return nil
 }
 
-// UnbindIMChannel 解除单个渠道（name 非空时；若同时传入非空 agentID 则在事务内校验归属一致）或指定 Agent 全部渠道（name 为空时）的绑定（幂等，保留渠道配置本身）。
-func (s *Store) UnbindIMChannel(agentID, name string) error {
+// UnbindIMChannel 解除指定 Agent 的 IM 渠道绑定（幂等，保留渠道配置本身）。
+func (s *Store) UnbindIMChannel(agentID string) error {
 	db, err := s.getDB()
 	if err != nil {
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
 		return err
 	}
 	agentID = strings.TrimSpace(agentID)
-	name = strings.TrimSpace(name)
-
-	if name != "" {
-		var prevAgent string
-		var changed bool
-		err = db.Transaction(func(tx *gorm.DB) error {
-			var ch imChannelRow
-			if err := tx.Where("name = ?", name).First(&ch).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return fmt.Errorf("%w: %q", errIMChannelNotFound, name)
-				}
-				return err
-			}
-			prevAgent = strings.TrimSpace(ch.AgentID)
-			if prevAgent == "" {
-				return nil
-			}
-			if agentID != "" && prevAgent != agentID {
-				return fmt.Errorf("channel %q is bound to agent %q, not %q", name, prevAgent, agentID)
-			}
-			if err := tx.Model(&imChannelRow{}).Where("name = ?", name).Updates(map[string]any{
-				"agent_id":   "",
-				"updated_at": time.Now().UTC(),
-			}).Error; err != nil {
-				return err
-			}
-			changed = true
-			return nil
-		})
-		if err != nil {
-			if errors.Is(err, errIMChannelNotFound) {
-				s.emitNotice(api.NoticeWarning, api.NoticeCodeIMUnknown, map[string]string{"name": name})
-			} else {
-				s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
-			}
-			return err
-		}
-		if changed {
-			s.emitNotice(api.NoticeSuccess, api.NoticeCodeIMUnbound, map[string]string{
-				api.NoticeParamAgentID: prevAgent,
-				"name":                 name,
-			})
-		}
-		return nil
-	}
-
 	if agentID == "" {
-		err := fmt.Errorf("agent id or channel name is required")
+		err := fmt.Errorf("agent id is required")
 		s.emitNotice(api.NoticeWarning, api.NoticeCodeIMSaveFailed, map[string]string{"err": err.Error()})
 		return err
 	}

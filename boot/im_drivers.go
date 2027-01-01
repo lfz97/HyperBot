@@ -69,16 +69,23 @@ var imChannelFactories = map[string]imChannelFactory{
 }
 
 // buildIMRuntime 将 adapters/im/im.db 中已启用且已绑定 Agent 的渠道编译为运行时实例。
-// 单 Agent 可绑定多渠道，单渠道仅归属单个 Agent。
+// 严格 1:1：1 Agent 最多绑定 1 个渠道，1 渠道最多归属 1 个 Agent。
 func buildIMRuntime(cfg *im.Config, logf func(string, ...any)) ([]im.Binding, error) {
 	if cfg == nil || len(cfg.Channels) == 0 {
 		return nil, nil
 	}
 
 	var bindings []im.Binding
+	seenAgent := make(map[string]string, len(cfg.Channels))
 	for _, chName := range slices.Sorted(maps.Keys(cfg.Channels)) {
 		chCfg := cfg.Channels[chName]
 		agentID := strings.TrimSpace(chCfg.AgentID)
+		if agentID != "" {
+			if prev, dup := seenAgent[agentID]; dup {
+				return nil, fmt.Errorf("im.channels[%q]: agent %q is already bound to channel %q", chName, agentID, prev)
+			}
+			seenAgent[agentID] = chName
+		}
 		if !chCfg.Enabled || agentID == "" {
 			continue
 		}

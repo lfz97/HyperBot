@@ -16,18 +16,17 @@
 ```
 
 2. **`adapters/im/im.db`**（`~/.hyperbot/adapters/im/`，SQLite，`0600`，开启 WAL 与外键约束，Agent 工具禁止读写）：统一保存 IM 渠道绑定与运行时会话映射：
-   - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`），通过 `agent_id` 直接绑定目标 Agent（**1 个 Agent 可绑定多个渠道，1 个渠道最多绑定 1 个 Agent**，空串表示未绑定）；
+   - **`channels`**：命名渠道配置（`qq` / `telegram` / `dingtalk` 等，凭证支持字面量或 `${ENV_VAR}`），通过 `agent_id` 直接绑定目标 Agent（严格 **1:1**：**1 Agent 最多绑定 1 个渠道，1 渠道最多绑定 1 个 Agent**，空串表示未绑定，由局部唯一索引 `ux_channels_agent WHERE agent_id != ''` 强约束）；
    - **`sessions`**：自动托管的会话 ID 与回邮上下文（无需人工修改，无手动管理入口）。
 
 ### 在 TUI 中可视化配置 `/im`
 
-在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可可视化管理渠道与绑定关系：
-- `Enter`：为当前 Agent 绑定 / 切换选中 IM 渠道（同一 Agent 可绑定多个渠道）
-- `u`：解绑当前选中的单个渠道（不删渠道配置）
+在附着后的 TUI 中直接输入 `/im`（或 `/im <channel-name>`）即可可视化管理渠道与 1:1 绑定关系：
+- `Enter`：为当前 Agent 绑定 / 切换选中 IM 渠道（自动解绑该 Agent 原有渠道；拒绝抢占其他 Agent 已绑渠道）
 - `e`：编辑选中渠道（表单字段由平台注册元数据 `IMTypeSpec.Fields` 动态驱动，支持 `qq` / `telegram` / `dingtalk`，编辑保留既有 `agent_id` 绑定）
 - `d`：删除未被 Agent 绑定的渠道
-- `+ Add channel`：新增命名渠道
-- `× Unbind IM channel`：批量解绑当前 Agent 下的全部渠道（不删渠道配置）
+- `+ Add channel`：新增命名渠道（若当前 Agent 已绑其他渠道则自动切换至新渠道）
+- `× Unbind IM channel`：解绑当前 Agent 的 IM 渠道（不删渠道配置）
 
 ### 鉴权白名单与推送式热生效
 

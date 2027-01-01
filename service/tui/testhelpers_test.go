@@ -42,7 +42,7 @@ type fakeView struct {
 	imFields            map[string]map[string]string
 	bindIMCalls         [][2]string
 	bindIMErr           error
-	unbindIMCalls       [][2]string
+	unbindIMCalls       []string
 	unbindIMErr         error
 	saveIMCalls         []fakeSaveIMCall
 	saveIMErr           error
@@ -377,8 +377,8 @@ func (f *fakeView) BindIMChannel(agentID, name string) error {
 	f.bindIMCalls = append(f.bindIMCalls, [2]string{agentID, name})
 	return f.bindIMErr
 }
-func (f *fakeView) UnbindIMChannel(agentID, name string) error {
-	f.unbindIMCalls = append(f.unbindIMCalls, [2]string{agentID, name})
+func (f *fakeView) UnbindIMChannel(agentID string) error {
+	f.unbindIMCalls = append(f.unbindIMCalls, agentID)
 	return f.unbindIMErr
 }
 func (f *fakeView) SaveIMChannel(agentID, name string, fields map[string]string, isNew bool) error {

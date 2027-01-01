@@ -89,6 +89,11 @@ func (m *Manager) handleInbound(ctx context.Context, msg InboundMessage) {
 	}
 
 	agentID := bc.agentID
+	if !m.port.HasAgent(agentID) {
+		logx.Adapter().Warnf("im inbound dropped: channel=%s bound agent %q is unavailable", conv.ChannelID, agentID)
+		m.sendText(ctx, bc, rejectRoute, "当前机器人绑定的 Agent 已不可用，请重启 HyperBot serve 后重试。")
+		return
+	}
 
 	logx.Adapter().Infof("im inbound: channel=%s chat_type=%s peer=%s agent=%s msg_id=%s ref_id=%s has_quote=%t text_runes=%d attachments=%d",
 		conv.ChannelID, conv.ChatType, conv.PeerID, agentID, msg.MessageID, msg.RefID, msg.Quote != nil, len([]rune(msg.Text)), len(msg.Attachments))

@@ -190,20 +190,28 @@ func (c *Config) Normalize() {
 	}
 }
 
-// Validate 校验 IM 配置的渠道字段与唯一运行时标识。
+// Validate 校验 IM 配置的渠道字段、唯一运行时标识与 AgentID 1:1 绑定唯一性。
 func (c *Config) Validate() error {
 	if c == nil {
 		return nil
 	}
 
 	seenRuntimeID := make(map[string]string, len(c.Channels))
+	seenAgentID := make(map[string]string, len(c.Channels))
 	for _, name := range slices.Sorted(maps.Keys(c.Channels)) {
 		if err := ValidateChannelName(name); err != nil {
 			return fmt.Errorf("im.channels[%q]: %w", name, err)
 		}
 		ch := c.Channels[name]
+		ch.Normalize()
 		if err := ch.Validate(); err != nil {
 			return fmt.Errorf("im.channels[%q]: %w", name, err)
+		}
+		if ch.AgentID != "" {
+			if prev, dup := seenAgentID[ch.AgentID]; dup {
+				return fmt.Errorf("im.channels[%q]: agent %q is already bound to channel %q", name, ch.AgentID, prev)
+			}
+			seenAgentID[ch.AgentID] = name
 		}
 		if rid := ch.RuntimeID(); rid != "" {
 			if prev, dup := seenRuntimeID[rid]; dup {

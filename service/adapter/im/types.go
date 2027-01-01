@@ -160,7 +160,7 @@ type AttachmentFetcher interface {
 	FetchAttachment(ctx context.Context, att InboundAttachment) (body io.ReadCloser, contentLength int64, err error)
 }
 
-// Binding 描述单个 IM 渠道实例的归属 Agent（必填）、白名单与身份标签。
+// Binding 描述单个 IM 渠道实例与目标 Agent 的严格 1:1 绑定（AgentID 必填且不可重复）、白名单与身份标签。
 type Binding struct {
 	Channel       Channel
 	AgentID       string

@@ -179,6 +179,39 @@ func TestGatewayReloadRefusesCorruptObservabilityAndEmptyAgents(t *testing.T) {
 	}
 }
 
+func TestGatewayHasAgentFalseDuringDelete(t *testing.T) {
+	cfg := newTestGatewayConfig()
+	m := cfg.Models[DefaultModelPreset]
+	m.APIKey = "sk-del-race"
+	cfg.Models[DefaultModelPreset] = m
+	cfg.Agents["ops"] = AgentConfig{Name: "Ops", Model: DefaultModelPreset}
+	store, _ := newTestConfigStore(t, cfg)
+
+	gw := New(Options{
+		Store:         store,
+		EngineFactory: func(string, EngineOptions) Engine { return newFakeEngine() },
+	})
+	defer gw.Close()
+	if err := gw.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	var hasDuringHook bool
+	gw.SetBeforeAgentDelete(func(agentID string) error {
+		hasDuringHook = gw.HasAgent(agentID)
+		return errors.New("blocked by IM channel")
+	})
+	if err := gw.DeleteAgent("ops"); err == nil {
+		t.Fatal("expected DeleteAgent(ops) to fail from BeforeAgentDelete hook")
+	}
+	if hasDuringHook {
+		t.Fatal("HasAgent(ops) must return false while BeforeAgentDelete is executing")
+	}
+	if !gw.HasAgent("ops") {
+		t.Fatal("HasAgent(ops) must return true again after DeleteAgent aborts")
+	}
+}
+
 func containsString(list []string, target string) bool {
 	for _, s := range list {
 		if s == target {

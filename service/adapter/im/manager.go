@@ -102,7 +102,7 @@ type turnTracker struct {
 	Events     []turnEvent
 }
 
-// Manager 管理监听模式下挂载的 IM 渠道（单 Agent 可绑多渠道，单渠道仅归属单个 Agent）、动态会话回邮表、入站去重与兜底回复状态。
+// Manager 管理监听模式下挂载的 IM 渠道（严格 1 Agent ↔ 1 Channel）、动态会话回邮表、入站去重与兜底回复状态。
 // 锁序约束：replyBindings 自有独立锁序（persistMu -> replyBindings.mu）；mu 为叶锁，绝不在持有 mu 时调用 Port、onSessionRotate、replyBindings、网络发送、HTTP 下载或触盘 I/O。
 type Manager struct {
 	port             adapter.Port
@@ -133,6 +133,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	channels := make(map[string]*boundChannel, len(opts.Bindings))
+	seenAgent := make(map[string]string, len(opts.Bindings))
 	for _, b := range opts.Bindings {
 		if b.Channel == nil {
 			return nil, fmt.Errorf("IM channel binding has nil channel")
@@ -151,6 +152,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if !opts.Port.HasAgent(agentID) {
 			return nil, fmt.Errorf("IM channel %q: agent %q not found", chID, agentID)
 		}
+		if prevCh, dup := seenAgent[agentID]; dup {
+			return nil, fmt.Errorf("IM channel %q: agent %q is already bound to channel %q", chID, agentID, prevCh)
+		}
+		seenAgent[agentID] = chID
 		direct, _ := b.Channel.(DirectChannel)
 		group, _ := b.Channel.(GroupChannel)
 		if direct == nil && group == nil {
@@ -388,25 +393,28 @@ func (m *Manager) Close() error {
 	return owned.Close()
 }
 
-// UpdateAllowUsers 推送式热更新指定运行时渠道的 allow_users 白名单（线程安全，立即生效）。
-func (m *Manager) UpdateAllowUsers(channelID string, allowUsers []string) {
+// UpdateAllowUsers 推送式热更新指定运行时渠道的 allow_users 白名单（仅在归属 agentID 一致时立即生效，线程安全）。
+func (m *Manager) UpdateAllowUsers(channelID, agentID string, allowUsers []string) {
 	if m == nil {
 		return
 	}
 	channelID = strings.TrimSpace(channelID)
-	if channelID == "" {
+	agentID = strings.TrimSpace(agentID)
+	if channelID == "" || agentID == "" {
 		return
 	}
 	allow, allowAll := ParseAllowUsers(allowUsers)
+	var updated bool
 	m.mu.Lock()
 	bc := m.channels[channelID]
-	if bc != nil {
+	if bc != nil && bc.agentID == agentID {
 		bc.allowUsers = allow
 		bc.allowAll = allowAll
+		updated = true
 	}
 	m.mu.Unlock()
-	if bc != nil {
-		logx.Adapter().Infof("im allow_users hot-reloaded: channel=%s count=%d allow_all=%t", channelID, len(allow), allowAll)
+	if updated {
+		logx.Adapter().Infof("im allow_users hot-reloaded: channel=%s agent=%s count=%d allow_all=%t", channelID, agentID, len(allow), allowAll)
 	}
 }
 

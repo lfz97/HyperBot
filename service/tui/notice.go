@@ -79,9 +79,6 @@ func noticeText(code string, params map[string]string) string {
 	case api.NoticeCodeIMBound:
 		return "bound agent " + p(api.NoticeParamAgentID) + " to IM channel " + p("name") + " (restart serve to apply)"
 	case api.NoticeCodeIMUnbound:
-		if name := p("name"); name != "" {
-			return "unbound IM channel " + name + " from agent " + p(api.NoticeParamAgentID) + " (restart serve to apply)"
-		}
 		return "unbound IM channel for agent " + p(api.NoticeParamAgentID) + " (restart serve to apply)"
 	case api.NoticeCodeIMAdded:
 		if ag := p(api.NoticeParamAgentID); ag != "" {

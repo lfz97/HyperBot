@@ -77,6 +77,11 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 			x.AgentID = "../bad"
 			c.Channels["dt-ops"] = x
 		}},
+		{"duplicate agent_id", func(c *Config) {
+			x := c.Channels["dt-ops"]
+			x.AgentID = "main"
+			c.Channels["dt-ops"] = x
+		}},
 		{"duplicate app_id", func(c *Config) {
 			c.Channels["qq-dup"] = ChannelConfig{
 				Type:    "qq",
@@ -110,6 +115,15 @@ func TestConfigNormalizeValidateClone(t *testing.T) {
 			}
 		})
 	}
+
+	// 未先调用 Normalize() 时直接 Validate() 也必须拦截去空白后重复的 AgentID。
+	rawDup := cfg.Clone()
+	dt := rawDup.Channels["dt-ops"]
+	dt.AgentID = " main "
+	rawDup.Channels["dt-ops"] = dt
+	if err := rawDup.Validate(); err == nil {
+		t.Fatal("Validate without prior Normalize must reject whitespace-padded duplicate agent_id")
+	}
 }
 
 func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
@@ -117,8 +131,9 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	agents := map[string]bool{"main": true, "ops": true}
 	var lastNotice api.Notice
 	var allowEvents []struct {
-		rid   string
-		users []string
+		rid     string
+		agentID string
+		users   []string
 	}
 	store, err := OpenStore(StoreOptions{
 		DBPath:   dbPath,
@@ -130,11 +145,12 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	store.SetOnAllowUsersChanged(func(rid string, allowUsers []string) {
+	store.SetOnAllowUsersChanged(func(rid, agentID string, allowUsers []string) {
 		allowEvents = append(allowEvents, struct {
-			rid   string
-			users []string
-		}{rid: rid, users: allowUsers})
+			rid     string
+			agentID string
+			users   []string
+		}{rid: rid, agentID: agentID, users: allowUsers})
 	})
 
 	// 文件权限 0600
@@ -171,7 +187,7 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 		}
 	}
 
-	// 3. 新增 QQ 渠道（空名自动生成 qq-<app_id>），直接写入 agent_id 并触发 allow_users 热更新回调。
+	// 3. 新增 QQ 渠道（空名自动生成 qq-<app_id>），直接写入 agent_id；新建阶段不推送 allow_users 热更新。
 	if err := store.SaveIMChannel("main", "", map[string]string{
 		"type":        "qq",
 		"enabled":     "true",
@@ -188,11 +204,11 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	if lastNotice.Code != api.NoticeCodeIMAdded || lastNotice.Params["name"] != "qq-102000001" {
 		t.Fatalf("notice after add = %+v", lastNotice)
 	}
-	if len(allowEvents) != 1 || allowEvents[0].rid != "qq:102000001" || !reflect.DeepEqual(allowEvents[0].users, []string{"u1", "u2", "u3", "u4"}) {
-		t.Fatalf("allowEvents after add = %+v", allowEvents)
+	if len(allowEvents) != 0 {
+		t.Fatalf("create must not emit allow_users hot-reload, got %+v", allowEvents)
 	}
 
-	// 4. 支持同一 Agent 绑定多渠道（main 同时绑定 qq-102000001 与 dt-shared）。
+	// 4. 严格 1:1：为 main 新增 dt-shared 时自动解绑其原渠道 qq-102000001；允许多个未绑定渠道共存。
 	if err := store.SaveIMChannel("main", "dt-shared", map[string]string{
 		api.IMFieldType:         api.IMPlatformDingTalk,
 		api.IMFieldEnabled:      "true",
@@ -208,9 +224,35 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("SaveIMChannel(ops-qq): %v", err)
 	}
-	boundMain, err := store.BoundChannelsE("main")
-	if err != nil || !reflect.DeepEqual(boundMain, []string{"dt-shared", "qq-102000001"}) {
-		t.Fatalf("BoundChannelsE(main) = (%v, %v), want [dt-shared qq-102000001]", boundMain, err)
+	if snap := store.Snapshot(); snap.Channels["qq-102000001"].AgentID != "" || snap.Channels["dt-shared"].AgentID != "main" {
+		t.Fatalf("1:1 switch on add failed: qq=%q dt=%q", snap.Channels["qq-102000001"].AgentID, snap.Channels["dt-shared"].AgentID)
+	}
+	if boundMain, err := store.BoundChannelE("main"); err != nil || boundMain != "dt-shared" {
+		t.Fatalf("BoundChannelE(main) = (%q, %v), want dt-shared", boundMain, err)
+	}
+
+	// 验证底层 SQLite 局部唯一索引 ux_channels_agent：禁止第二个非空同 agent_id，但允许多个空串未绑定渠道。
+	rawDB, err := store.getDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := rawDB.Create(&imChannelRow{
+		Name: "dup-agent-ch", Type: "qq", Enabled: false, AgentID: "main",
+		OptionsJSON: "{}", AllowUsersJSON: "[]", UpdatedAt: now,
+	}).Error; err == nil {
+		t.Fatal("ux_channels_agent must reject duplicate non-empty agent_id")
+	}
+	for _, uname := range []string{"unbound-a", "unbound-b"} {
+		if err := rawDB.Create(&imChannelRow{
+			Name: uname, Type: "qq", Enabled: false, AgentID: "",
+			OptionsJSON: "{}", AllowUsersJSON: "[]", UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatalf("multiple unbound channels must succeed, %s err=%v", uname, err)
+		}
+	}
+	if err := rawDB.Where("name IN ?", []string{"unbound-a", "unbound-b"}).Delete(&imChannelRow{}).Error; err != nil {
+		t.Fatal(err)
 	}
 
 	// 重复渠道名与重复 runtime_id 均被拒绝。
@@ -225,23 +267,47 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 		t.Fatalf("duplicate app_id error = %v", err)
 	}
 
-	// 5. 编辑已绑定渠道必须保留其原有 agent_id（即使调用方传入其他 agentID），通知省略 agent_id，并推送白名单热更新。
-	if err := store.SaveIMChannel("ops", "qq-102000001", map[string]string{
-		"type": "qq", "enabled": "true", "app_id": "102000001", "app_secret": "s1-v2", "allow_users": "u9",
+	// 5. 编辑已绑定渠道必须原地更新保留其原有 agent_id（即使调用方传入其他 agentID），通知省略 agent_id，并推送带真实归属的白名单热更新。
+	if err := store.SaveIMChannel("ops", "dt-shared", map[string]string{
+		api.IMFieldType:         api.IMPlatformDingTalk,
+		api.IMFieldEnabled:      "true",
+		api.IMFieldClientID:     "ding-100",
+		api.IMFieldClientSecret: "sec-dt-v2",
+		api.IMFieldRobotCode:    "robot-100",
+		api.IMFieldAllowUsers:   "staff-9",
 	}, false); err != nil {
 		t.Fatalf("SaveIMChannel(edit): %v", err)
 	}
-	if last := allowEvents[len(allowEvents)-1]; last.rid != "qq:102000001" || !reflect.DeepEqual(last.users, []string{"u9"}) {
+	if len(allowEvents) != 1 || allowEvents[0].rid != "dingtalk:ding-100" || allowEvents[0].agentID != "main" || !reflect.DeepEqual(allowEvents[0].users, []string{"staff-9"}) {
 		t.Fatalf("allowEvents after edit = %+v", allowEvents)
 	}
-	if snap := store.Snapshot(); snap.Channels["qq-102000001"].AgentID != "main" {
-		t.Fatalf("edit must preserve agent_id=main, got %q", snap.Channels["qq-102000001"].AgentID)
+	// 白名单未变更或编辑禁用渠道时不得触发热更新。
+	if err := store.SaveIMChannel("main", "dt-shared", map[string]string{
+		api.IMFieldType:         api.IMPlatformDingTalk,
+		api.IMFieldEnabled:      "true",
+		api.IMFieldClientID:     "ding-100",
+		api.IMFieldClientSecret: "sec-dt-v3",
+		api.IMFieldRobotCode:    "robot-100",
+		api.IMFieldAllowUsers:   "staff-9",
+	}, false); err != nil {
+		t.Fatalf("SaveIMChannel(edit unchanged allow_users): %v", err)
+	}
+	if err := store.SaveIMChannel("ops", "ops-qq", map[string]string{
+		"type": "qq", "enabled": "false", "app_id": "102000002", "app_secret": "s2", "allow_users": "x",
+	}, false); err != nil {
+		t.Fatalf("SaveIMChannel(edit disabled): %v", err)
+	}
+	if len(allowEvents) != 1 {
+		t.Fatalf("unchanged/disabled edits must not emit allow_users hot-reload, got %+v", allowEvents)
+	}
+	if snap := store.Snapshot(); snap.Channels["dt-shared"].AgentID != "main" {
+		t.Fatalf("edit must preserve agent_id=main, got %q", snap.Channels["dt-shared"].AgentID)
 	}
 	if _, hasAgent := lastNotice.Params[api.NoticeParamAgentID]; lastNotice.Code != api.NoticeCodeIMUpdated || hasAgent {
 		t.Fatalf("edit notice must be im_updated without agent_id, got %+v", lastNotice)
 	}
 
-	// 6. 抢绑失败、未知渠道绑定失败、删除已绑定渠道失败、跨 Agent 解绑失败。
+	// 6. 抢绑失败、未知渠道绑定失败、删除已绑定渠道失败、BindIMChannel 1:1 切换与 UnbindIMChannel。
 	if err := store.BindIMChannel("main", "ops-qq"); err == nil || !strings.Contains(err.Error(), "ops") {
 		t.Fatalf("binding occupied channel must fail, got %v", err)
 	}
@@ -251,43 +317,38 @@ func TestStoreCRUDChannelBindingsAndSessions(t *testing.T) {
 	if err := store.DeleteIMChannel("dt-shared"); err == nil || !strings.Contains(err.Error(), "unbind") {
 		t.Fatalf("deleting bound channel must fail, got %v", err)
 	}
-	if err := store.UnbindIMChannel("main", "ops-qq"); err == nil || !strings.Contains(err.Error(), "ops") {
-		t.Fatalf("cross-agent unbind must fail mentioning ops, got %v", err)
-	}
-	if snap := store.Snapshot(); snap.Channels["ops-qq"].AgentID != "ops" {
-		t.Fatalf("cross-agent unbind must leave ops-qq bound to ops, got %q", snap.Channels["ops-qq"].AgentID)
-	}
 
-	// 单渠道解绑仅解绑 dt-shared，保留 qq-102000001 归属 main。
-	if err := store.UnbindIMChannel("main", "dt-shared"); err != nil {
-		t.Fatalf("UnbindIMChannel(single): %v", err)
+	// BindIMChannel 切换 main 回 qq-102000001 -> dt-shared 自动解绑并可删除。
+	if err := store.BindIMChannel("main", "qq-102000001"); err != nil {
+		t.Fatalf("BindIMChannel(switch): %v", err)
 	}
-	if lastNotice.Code != api.NoticeCodeIMUnbound || lastNotice.Params["name"] != "dt-shared" || lastNotice.Params[api.NoticeParamAgentID] != "main" {
-		t.Fatalf("notice after single unbind = %+v", lastNotice)
-	}
-	if boundMain, err := store.BoundChannelsE("main"); err != nil || !reflect.DeepEqual(boundMain, []string{"qq-102000001"}) {
-		t.Fatalf("BoundChannelsE(main) after single unbind = (%v, %v), want [qq-102000001]", boundMain, err)
-	}
-	if err := store.UnbindIMChannel("main", "missing-ch"); err == nil || lastNotice.Code != api.NoticeCodeIMUnknown {
-		t.Fatalf("unbinding unknown channel got err=%v notice=%+v", err, lastNotice)
+	if snap := store.Snapshot(); snap.Channels["qq-102000001"].AgentID != "main" || snap.Channels["dt-shared"].AgentID != "" {
+		t.Fatalf("1:1 switch on BindIMChannel failed: qq=%q dt=%q", snap.Channels["qq-102000001"].AgentID, snap.Channels["dt-shared"].AgentID)
 	}
 	if err := store.DeleteIMChannel("dt-shared"); err != nil {
 		t.Fatalf("DeleteIMChannel(dt-shared): %v", err)
 	}
-
-	// 按 Agent 批量解绑清空 main 剩余渠道。
-	if err := store.UnbindIMChannel("main", ""); err != nil {
-		t.Fatalf("UnbindIMChannel(bulk): %v", err)
+	if err := store.UnbindIMChannel(""); err == nil {
+		t.Fatal("UnbindIMChannel empty agentID must fail")
 	}
-	if boundMain, err := store.BoundChannelsE("main"); err != nil || len(boundMain) != 0 {
-		t.Fatalf("BoundChannelsE(main) after bulk unbind = (%v, %v), want empty", boundMain, err)
+	if err := store.DeleteIMChannel("qq-102000001"); err == nil || !strings.Contains(err.Error(), "unbind") {
+		t.Fatalf("deleting bound qq-102000001 must fail, got %v", err)
+	}
+	if err := store.UnbindIMChannel("main"); err != nil {
+		t.Fatalf("UnbindIMChannel(main): %v", err)
+	}
+	if lastNotice.Code != api.NoticeCodeIMUnbound || lastNotice.Params[api.NoticeParamAgentID] != "main" {
+		t.Fatalf("notice after unbind = %+v", lastNotice)
+	}
+	if boundMain, err := store.BoundChannelE("main"); err != nil || boundMain != "" {
+		t.Fatalf("BoundChannelE(main) after unbind = (%q, %v), want empty", boundMain, err)
 	}
 	if err := store.DeleteIMChannel("qq-102000001"); err != nil {
 		t.Fatalf("DeleteIMChannel(qq-102000001): %v", err)
 	}
 
 	// 7. Sessions 连接跟踪表读写与更新。
-	now := time.Now().UTC().Truncate(time.Second)
+	now = time.Now().UTC().Truncate(time.Second)
 	rec1 := SessionRecord{
 		ChannelID: "qq:102000001",
 		ChatType:  "c2c",
@@ -418,7 +479,7 @@ func TestPlatformRegistryThirdPlatform(t *testing.T) {
 	}
 }
 
-func TestStoreSnapshotEAndBoundChannelsEFailClosed(t *testing.T) {
+func TestStoreSnapshotEAndBoundChannelEFailClosed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 	store, err := OpenStore(StoreOptions{
 		DBPath:   dbPath,
@@ -433,6 +494,9 @@ func TestStoreSnapshotEAndBoundChannelsEFailClosed(t *testing.T) {
 		api.IMFieldAppSecret: "sec",
 	}, true); err != nil {
 		t.Fatalf("SaveIMChannel: %v", err)
+	}
+	if ch, err := store.BoundChannelE(""); err != nil || ch != "" {
+		t.Fatalf("BoundChannelE(\"\") = (%q, %v), want empty", ch, err)
 	}
 
 	// Corrupt options_json directly in SQLite and verify SnapshotE fails loud.
@@ -452,8 +516,8 @@ func TestStoreSnapshotEAndBoundChannelsEFailClosed(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BoundChannelsE("main"); err == nil {
-		t.Fatal("BoundChannelsE must return error on closed store")
+	if _, err := store.BoundChannelE("main"); err == nil {
+		t.Fatal("BoundChannelE must return error on closed store")
 	}
 	if _, err := store.SnapshotE(); err == nil {
 		t.Fatal("SnapshotE must return error on closed store")

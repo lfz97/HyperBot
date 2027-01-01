@@ -160,10 +160,10 @@ func (t *TUI) bindIMChannelCmd(agentID, name string) tea.Cmd {
 	}
 }
 
-// unbindIMChannelCmd 异步解除指定渠道（name 非空时）或当前 Agent 全部渠道（name 为空时）的绑定。
-func (t *TUI) unbindIMChannelCmd(agentID, name string, keepOpen bool) tea.Cmd {
+// unbindIMChannelCmd 异步解除当前 Agent 的 IM 渠道绑定。
+func (t *TUI) unbindIMChannelCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
-		return imListActionMsg{err: t.client.UnbindIMChannel(agentID, name), keepOpen: keepOpen}
+		return imListActionMsg{err: t.client.UnbindIMChannel(agentID)}
 	}
 }
 

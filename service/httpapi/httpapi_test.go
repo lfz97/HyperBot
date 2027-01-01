@@ -516,14 +516,10 @@ func (b *fakeBackend) BindIMChannel(agentID, name string) error {
 	return nil
 }
 
-func (b *fakeBackend) UnbindIMChannel(agentID, name string) error {
+func (b *fakeBackend) UnbindIMChannel(agentID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	params := map[string]string{api.NoticeParamAgentID: agentID}
-	if name != "" {
-		params["name"] = name
-	}
-	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: params, SetAt: time.Now()}
+	b.globalNotice = api.Notice{Kind: api.NoticeSuccess, Code: api.NoticeCodeIMUnbound, Params: map[string]string{api.NoticeParamAgentID: agentID}, SetAt: time.Now()}
 	return nil
 }
 
@@ -801,11 +797,8 @@ func TestDaemonServerAuthAndDualRemoteClientSSESync(t *testing.T) {
 	if err := c1.BindIMChannel("main", "qq-main"); err != nil {
 		t.Fatalf("BindIMChannel: %v", err)
 	}
-	if err := c1.UnbindIMChannel("main", "qq-main"); err != nil {
-		t.Fatalf("UnbindIMChannel(single): %v", err)
-	}
-	if err := c1.UnbindIMChannel("main", ""); err != nil {
-		t.Fatalf("UnbindIMChannel(bulk): %v", err)
+	if err := c1.UnbindIMChannel("main"); err != nil {
+		t.Fatalf("UnbindIMChannel: %v", err)
 	}
 	if err := c1.SaveIMChannel("main", "qq-new", map[string]string{api.IMFieldAppID: "1002"}, true); err != nil {
 		t.Fatalf("SaveIMChannel: %v", err)

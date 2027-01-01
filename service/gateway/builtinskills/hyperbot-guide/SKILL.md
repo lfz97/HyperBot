@@ -26,7 +26,7 @@ Always use the resolved paths under `# Host Management Context` (`<config_dir>`,
 ### Agent Directories (`agents/<agent-id>/`)
 Each agent's registry entry (`name`, `model_preset`, ordered `mcps`) lives in `<config_dir>/gateway/gateway.db`, while its private runtime files live under `<config_dir>/agents/<agent-id>/`:
 - `<data_dir>/session.db` & `memory.db` — auto-created by the runtime keyed by stable `<agent-id>` (never written into the business working directory), so changing display `name` never loses history.
-- Deleting an agent via `/agent` removes its registry row from `gateway/gateway.db` (refused while running, bound to IM channels or scheduled jobs, or if it is the last agent) and **preserves** `<data_dir>/` on disk.
+- Deleting an agent via `/agent` removes its registry row from `gateway/gateway.db` (refused while running, bound to an IM channel or scheduled jobs, or if it is the last agent) and **preserves** `<data_dir>/` on disk.
 
 ### Creating & Maintaining Skills
 - **Scope & safety**: Skills are strictly isolated per agent. Create or update your own skills inside `<data_dir>/skills/<skill-name>/SKILL.md`, and ask for confirmation before deleting any existing skill.
@@ -68,7 +68,7 @@ Keep each file single-purpose (do not mix operating rules into `SOUL.md` or user
   - `HyperBot serve status|start|stop|restart|uninstall [--system]` — inspect or control the registered OS service.
 - **TUI slash commands** (for answering user questions):
   - `/model` / `/model <preset>` — switch the current agent's model preset (hot-swaps in memory without restarting MCP), press `e` to edit a preset, press `d` to delete an unused preset, or choose `+ Add model` to create and switch to a new preset.
-  - `/im` / `/im <name>` — bind, unbind (`u` for a single channel), edit, delete, or add named IM channels in `adapters/im/im.db` (`channels`, where one agent can bind multiple channels and each channel binds to at most one agent) without manual editing; supports selecting the IM type when adding/editing.
+  - `/im` / `/im <name>` — bind/switch, unbind, edit, delete, or add named IM channels in `adapters/im/im.db` (`channels`, strict 1:1 binding between one agent and one IM channel) without manual editing; supports selecting the IM type when adding/editing.
   - `/reload` / `/reload all` — reload `gateway/gateway.db`, `gateway/observability.json`, MCP, skills, and personas once the targeted agent(s) are idle.
   - `/agent` / `/agent <id>` — live agent picker / direct switch without interrupting background turns, press `d` twice to delete an agent (keeps its `agents/<id>/` files), or choose `+ Add agent` to create and switch to a new agent.
   - `/resume` / `/resume all` — switch/restore sessions (`Tab` toggles current vs. all workspaces).

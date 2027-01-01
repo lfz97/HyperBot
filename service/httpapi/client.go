@@ -469,8 +469,8 @@ func (c *RemoteClient) BindIMChannel(agentID, name string) error {
 	return err
 }
 
-func (c *RemoteClient) UnbindIMChannel(agentID, name string) error {
-	err := c.doJSON(http.MethodPost, "/v1/im/unbind", agentNameRequest{AgentID: agentID, Name: name}, nil)
+func (c *RemoteClient) UnbindIMChannel(agentID string) error {
+	err := c.doJSON(http.MethodPost, "/v1/im/unbind", agentRequest{AgentID: agentID}, nil)
 	c.invalidateBootstrap()
 	c.refreshGlobalNotice()
 	return err

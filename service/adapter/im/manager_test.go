@@ -151,12 +151,16 @@ type fakePort struct {
 	submitted     chan string
 	mu            sync.Mutex
 	submittedKeys []api.SessionKey
+	hasAgentFn    func(string) bool
 	runningFn     func(api.SessionKey) bool
 	roomStatusFn  func(api.SessionKey) api.RoomBufferStatus
 }
 
 func (p *fakePort) HasAgent(agentID string) bool {
-	return agentID == "main" || agentID == "ops"
+	if p.hasAgentFn != nil {
+		return p.hasAgentFn(agentID)
+	}
+	return agentID == "main" || agentID == "ops" || agentID == "dev"
 }
 
 func (p *fakePort) Submit(key api.SessionKey, prompt string) (string, bool, bool) {
@@ -240,8 +244,15 @@ func TestManagerMultiPlatformRejectLabelAndGenericAllowUsersHotReload(t *testing
 		t.Fatalf("qq reject text = %q, want user_openid and qq-open-1", qqReject.Text)
 	}
 
-	// 3. 推送式热更新 Telegram allow_users 后下一条消息立即放行。
-	mgr.UpdateAllowUsers("telegram:999001", []string{"tg-42"})
+	// 3. 推送式热更新：归属 agentID 不一致时拒绝覆盖；一致时下一条消息立即放行。
+	mgr.UpdateAllowUsers("telegram:999001", "ops", []string{"tg-42"})
+	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m1b", Text: "still blocked"})
+	tgReject2 := waitMsg(t, tg)
+	if !strings.Contains(tgReject2.Text, "allow_users") {
+		t.Fatalf("mismatched agentID UpdateAllowUsers must not allow tg-42, got %q", tgReject2.Text)
+	}
+
+	mgr.UpdateAllowUsers("telegram:999001", "main", []string{"tg-42"})
 
 	tg.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "tg-42", SenderID: "tg-42", MessageID: "tg-m2", Text: "hi again"})
 	select {
@@ -266,7 +277,7 @@ type labeledFakeChannel struct {
 
 func (l *labeledFakeChannel) SenderIDLabel() string { return l.label }
 
-func TestManagerMultiChannelPerAgentBindingsAndLabels(t *testing.T) {
+func TestManagerOneToOneBindingsAndLabels(t *testing.T) {
 	inboxDir := t.TempDir()
 	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
 
@@ -281,9 +292,9 @@ func TestManagerMultiChannelPerAgentBindingsAndLabels(t *testing.T) {
 	mgr, err := NewManager(ManagerOptions{
 		Port: port,
 		Bindings: []Binding{
-			// 1 Agent ("main") 同时绑定 QQ 和 Telegram 两个渠道；DingTalk 渠道归属 "ops"。
+			// 严格 1:1：main -> QQ，dev -> Telegram，ops -> DingTalk。
 			{Channel: qqDefault, AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: tgExtra, AgentID: "main", AllowUsers: []string{"*"}, SenderIDLabel: "custom_tg_id"},
+			{Channel: tgExtra, AgentID: "dev", AllowUsers: []string{"*"}, SenderIDLabel: "custom_tg_id"},
 			{Channel: dtOps, AgentID: "ops", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
@@ -304,15 +315,15 @@ func TestManagerMultiChannelPerAgentBindingsAndLabels(t *testing.T) {
 		t.Fatalf("SenderIDLabeler reject text = %q, want open_id and u-bad", reject.Text)
 	}
 
-	// 2. 同一 Agent ("main") 收下 QQ 与 Telegram 两个渠道的消息，且 UserID 彼此隔离。
+	// 2. QQ 路由到 main，Telegram 路由到 dev，且 UserID 彼此隔离。
 	qqDefault.push(InboundMessage{ChannelID: "qq:102000001", PeerID: "q1", SenderID: "q1", MessageID: "q-m1", Text: "from qq"})
 	<-port.submitted
 	qqKey := port.lastKey()
 	tgExtra.push(InboundMessage{ChannelID: "telegram:999001", PeerID: "t1", SenderID: "t1", MessageID: "t-m1", Text: "from tg"})
 	<-port.submitted
 	tgKey := port.lastKey()
-	if qqKey.AgentID != "main" || tgKey.AgentID != "main" || qqKey.UserID == tgKey.UserID {
-		t.Fatalf("multi-channel per agent keys = qq:%+v tg:%+v", qqKey, tgKey)
+	if qqKey.AgentID != "main" || tgKey.AgentID != "dev" || qqKey.UserID == tgKey.UserID {
+		t.Fatalf("1:1 channel keys = qq:%+v tg:%+v", qqKey, tgKey)
 	}
 
 	// 3. DingTalk 渠道的单聊与群聊全部归属 "ops"，且按 chat_type + peer 隔离 UserID。
@@ -343,7 +354,7 @@ func TestManagerMultiChannelPerAgentBindingsAndLabels(t *testing.T) {
 		Port: &fakePort{submitted: make(chan string, 2)},
 		Bindings: []Binding{
 			{Channel: newFakeChannel("qq:102000001", api.IMPlatformQQ), AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: newFakeChannel("telegram:999001", api.IMPlatformTelegram), AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: newFakeChannel("telegram:999001", api.IMPlatformTelegram), AgentID: "dev", AllowUsers: []string{"*"}},
 			{Channel: &labeledFakeChannel{fakeGroupChannel: newFakeGroupChannel("dingtalk:ding-1", "dingtalk"), label: "open_id"}, AgentID: "ops", AllowUsers: []string{"allowed-u"}},
 		},
 		DBPath:   dbPath,
@@ -425,6 +436,18 @@ func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
 		t.Fatalf("expected unknown agent error, got %v", err)
 	}
 
+	// 3b. 严格 1:1：两个渠道绑定到同一个 Agent 启动即拒绝。
+	if _, err := NewManager(ManagerOptions{
+		Port: port,
+		Bindings: []Binding{
+			{Channel: newFakeChannel("qq:dup1", api.IMPlatformQQ), AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: newFakeChannel("telegram:dup2", api.IMPlatformTelegram), AgentID: "main", AllowUsers: []string{"*"}},
+		},
+		InboxDir: t.TempDir(),
+	}); err == nil || !strings.Contains(err.Error(), "already bound") {
+		t.Fatalf("expected duplicate agent binding error, got %v", err)
+	}
+
 	// 4. 验证双能力渠道按会话类型精准分发至 SendC2C / SendGroup，纯群渠道经 SendGroup 投递，单聊渠道静默丢弃意外入站的 group 消息。
 	c2cOnly := newFakeChannel("qq:c2c", api.IMPlatformQQ)
 	dual := newFakeGroupChannel("dingtalk:dual", api.IMPlatformDingTalk)
@@ -434,7 +457,7 @@ func TestManagerChatTypeCapabilitiesAndDispatch(t *testing.T) {
 		Port: port,
 		Bindings: []Binding{
 			{Channel: c2cOnly, AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: dual, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: dual, AgentID: "dev", AllowUsers: []string{"*"}},
 			{Channel: groupOnly, AgentID: "ops", AllowUsers: []string{"*"}},
 		},
 		InboxDir: t.TempDir(),
@@ -624,7 +647,7 @@ func TestManagerIsolatesChannelFailureAndAutoRecovers(t *testing.T) {
 		Port: port,
 		Bindings: []Binding{
 			{Channel: bad, AgentID: "main", AllowUsers: []string{"*"}},
-			{Channel: healthy, AgentID: "main", AllowUsers: []string{"*"}},
+			{Channel: healthy, AgentID: "ops", AllowUsers: []string{"*"}},
 		},
 		InboxDir:                t.TempDir(),
 		ChannelRestartInitDelay: 5 * time.Millisecond,
@@ -684,5 +707,67 @@ func TestManagerIsolatesChannelFailureAndAutoRecovers(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("RunAll did not shut down cleanly after cancel")
+	}
+}
+
+func TestManagerDropsInboundWhenBoundAgentDeleted(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+	var opsExists atomic.Bool
+	opsExists.Store(true)
+	port := &fakePort{
+		submitted:  make(chan string, 4),
+		hasAgentFn: func(id string) bool { return id == "ops" && opsExists.Load() },
+	}
+	ch := newFakeChannel("qq:ops-gone", api.IMPlatformQQ)
+
+	mgr, err := NewManager(ManagerOptions{
+		Port:     port,
+		Bindings: []Binding{{Channel: ch, AgentID: "ops", AllowUsers: []string{"*"}}},
+		DBPath:   dbPath,
+		InboxDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer func() { _ = mgr.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- mgr.Run(ctx) }()
+
+	// 运行期模拟 ops 被删除（未重启 serve）。
+	opsExists.Store(false)
+
+	for i, text := range []string{"hello", "/new"} {
+		ch.push(InboundMessage{
+			ChannelID: "qq:ops-gone",
+			ChatType:  ChatTypeC2C,
+			PeerID:    "u-1",
+			SenderID:  "u-1",
+			MessageID: "gone-" + string(rune('1'+i)),
+			Text:      text,
+		})
+		reply := waitMsg(t, ch)
+		if !strings.Contains(reply.Text, "不可用") {
+			t.Fatalf("text=%q reply=%q, want unavailable notice", text, reply.Text)
+		}
+	}
+	select {
+	case got := <-port.submitted:
+		t.Fatalf("expected dropped inbound, but submitted %q", got)
+	default:
+	}
+	sessions, err := mgr.ownedStore.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 0 {
+		t.Fatalf("sessions must remain empty when bound agent is unavailable, got %+v", sessions)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Manager.Run exit error: %v", err)
 	}
 }

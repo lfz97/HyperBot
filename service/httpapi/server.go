@@ -404,11 +404,11 @@ func (s *Server) handleBindIMChannel(c *gin.Context) {
 }
 
 func (s *Server) handleUnbindIMChannel(c *gin.Context) {
-	var req agentNameRequest
+	var req agentRequest
 	if !bindJSON(c, &req) {
 		return
 	}
-	if err := s.backend.UnbindIMChannel(req.AgentID, req.Name); err != nil {
+	if err := s.backend.UnbindIMChannel(req.AgentID); err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}

@@ -271,6 +271,14 @@ func TestMCPUpsertPreservesSecretsAndValidates(t *testing.T) {
 		`{"id":"badtype","type":"grpc","endpoint":"http://127.0.0.1/mcp"}`); err == nil {
 		t.Fatal("invalid type must be rejected")
 	}
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
+		`{"id":"noscheme","type":"streamable_http","endpoint":"127.0.0.1:8080/mcp"}`); err == nil {
+		t.Fatal("scheme-less endpoint must be rejected")
+	}
+	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,
+		`{"id":"wsone","type":"streamable_http","endpoint":"ws://127.0.0.1/mcp"}`); err == nil {
+		t.Fatal("non-http endpoint scheme must be rejected")
+	}
 
 	// 新增 stdin server 到 gateway.db
 	if _, err := callHostTool(t, gw, "main", MCPUpsertToolName,

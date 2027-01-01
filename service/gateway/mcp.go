@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -56,8 +57,17 @@ func ValidateMCPServer(id string, s config.MCPServer) error {
 	}
 	switch s.Type {
 	case config.MCPTypeStreamableHTTP, config.MCPTypeSSE:
-		if strings.TrimSpace(s.Endpoint) == "" {
+		endpoint := strings.TrimSpace(s.Endpoint)
+		if endpoint == "" {
 			return fmt.Errorf("mcp %q: endpoint is required for type %q", id, s.Type)
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Opaque != "" || strings.TrimSpace(u.Hostname()) == "" {
+			return fmt.Errorf("mcp %q: invalid endpoint URL %q for type %q", id, s.Endpoint, s.Type)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("mcp %q: endpoint URL %q must use http or https scheme for type %q", id, s.Endpoint, s.Type)
 		}
 	case config.MCPTypeStdin:
 		if strings.TrimSpace(s.Command) == "" {

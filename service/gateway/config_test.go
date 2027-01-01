@@ -410,6 +410,27 @@ func TestAgentMCPValidation(t *testing.T) {
 		{"empty http endpoint", func(c *GatewayConfig) {
 			c.MCPs["h1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP}
 		}},
+		{"missing scheme endpoint", func(c *GatewayConfig) {
+			c.MCPs["h2"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "127.0.0.1:8080/mcp"}
+		}},
+		{"empty host endpoint", func(c *GatewayConfig) {
+			c.MCPs["h3"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://"}
+		}},
+		{"slash path empty host endpoint", func(c *GatewayConfig) {
+			c.MCPs["h4"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http:///mcp"}
+		}},
+		{"port only empty hostname endpoint", func(c *GatewayConfig) {
+			c.MCPs["h5"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://:8080/mcp"}
+		}},
+		{"non-http scheme endpoint", func(c *GatewayConfig) {
+			c.MCPs["h6"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "ws://127.0.0.1:8080/mcp"}
+		}},
+		{"malformed endpoint url", func(c *GatewayConfig) {
+			c.MCPs["h7"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://bad host/mcp"}
+		}},
+		{"sse missing scheme endpoint", func(c *GatewayConfig) {
+			c.MCPs["e1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeSSE, Endpoint: "127.0.0.1/sse"}
+		}},
 		{"empty stdin command", func(c *GatewayConfig) {
 			c.MCPs["s1"] = config.MCPServer{Enabled: true, Type: config.MCPTypeStdin}
 		}},
@@ -433,6 +454,9 @@ func TestAgentMCPValidation(t *testing.T) {
 				t.Fatalf("expected MCP validation error for %s", tc.name)
 			}
 		})
+	}
+	if err := ValidateMCPServer("ipv6", config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://[::1]:8080/mcp"}); err != nil {
+		t.Fatalf("valid IPv6 endpoint rejected: %v", err)
 	}
 }
 

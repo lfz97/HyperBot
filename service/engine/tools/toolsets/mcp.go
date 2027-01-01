@@ -14,6 +14,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	mcpcfg "trpc.group/trpc-go/trpc-agent-go/tool/mcp"
 	"trpc.group/trpc-go/trpc-agent-go/tool/mcpbroker"
+	tmcp "trpc.group/trpc-go/trpc-mcp-go"
 )
 
 const (
@@ -125,6 +126,14 @@ func MCPBrokerTools(mcps []config.NamedMCP) []tool.Tool {
 	broker := mcpbroker.New(
 		mcpbroker.WithServers(servers),
 		mcpbroker.WithAllowAdHocHTTP(false),
+		mcpbroker.WithClientOptionsProvider(func(_ context.Context, req *mcpbroker.ClientOptionsRequest) (*mcpbroker.ClientOptions, error) {
+			if req == nil || req.TargetType != mcpbroker.TargetTypeHTTP || strings.EqualFold(req.Transport, string(config.MCPTypeSSE)) {
+				return nil, nil
+			}
+			return &mcpbroker.ClientOptions{
+				HTTP: []tmcp.ClientOption{tmcp.WithClientGetSSEEnabled(false)},
+			}, nil
+		}),
 	)
 	rawTools := broker.Tools()
 	wrapped := make([]tool.Tool, 0, len(rawTools))
@@ -177,15 +186,38 @@ type friendlyBrokerTool struct {
 	timeouts map[string]time.Duration
 }
 
+func (t *friendlyBrokerTool) Original() tool.Tool { return t.inner }
+
 func (t *friendlyBrokerTool) Declaration() *tool.Declaration { return t.inner.Declaration() }
 
 func (t *friendlyBrokerTool) ToolMetadata() tool.ToolMetadata { return tool.MetadataOf(t.inner) }
 
+func (t *friendlyBrokerTool) IsConcurrencySafe() bool {
+	return tool.MetadataOf(t.inner).ConcurrencySafe
+}
+
 func (t *friendlyBrokerTool) Call(ctx context.Context, jsonArgs []byte) (any, error) {
-	res, err := t.inner.Call(ctx, jsonArgs)
-	// 仅改写 DeadlineExceeded 止住模型盲目重试；ESC 中断产生 context.Canceled，不受影响
-	if errors.Is(err, context.DeadlineExceeded) {
-		if timeout, ok := matchBrokerServerTimeout(t.timeouts, jsonArgs); ok {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx := ctx
+	timeout, hasTimeout := matchBrokerServerTimeout(t.timeouts, jsonArgs)
+	if hasTimeout && timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	res, err := t.inner.Call(callCtx, jsonArgs)
+	if err == nil {
+		return res, nil
+	}
+	// 仅改写 DeadlineExceeded（含被 trpc-mcp-go %v 打平的超时错误）止住模型盲目重试；
+	// ESC 中断产生 context.Canceled，不受影响
+	timedOut := errors.Is(err, context.DeadlineExceeded) ||
+		(errors.Is(callCtx.Err(), context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.Canceled))
+	if timedOut {
+		if hasTimeout {
 			return res, fmt.Errorf(
 				"MCP server call timed out after %s (%w); the operation did not complete. "+
 					"Retrying the same call will time out again: use a narrower task, "+

@@ -40,7 +40,7 @@ func agentsUsingPreset(cfg *GatewayConfig, preset string) []string {
 }
 
 // SwitchModel 将指定 Agent 切换到已有模型预设：校验空闲后写回 gateway.db，
-// 并经 evictAgentsLocked 驱逐旧轻壳（池化 localexec 与未变 MCP 在后续重建时原样复用）。
+// 并经 evictAgentsLocked 驱逐旧轻壳（池化 localexec 在后续重建时原样复用，无状态 MCP broker 按最新配置重建）。
 func (g *Gateway) SwitchModel(agentID, preset string) error {
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)
@@ -130,7 +130,7 @@ func (g *Gateway) SwitchModel(agentID, preset string) error {
 // SaveModelPreset 在运行期新增或编辑 gateway.db 中的具名模型预设：
 // isNew=true 时校验不重名、在单事务内写入 gateway.db 并绑定到 agentID，随后驱逐受影响轻壳；
 // isNew=false 时校验所有引用该预设的 Agent 空闲，更新 gateway.db 并驱逐受影响轻壳。
-// 池化 localexec 与未变 MCP 在后续重建时原样复用。
+// 池化 localexec 在后续重建时原样复用，无状态 MCP broker 按最新配置重建。
 func (g *Gateway) SaveModelPreset(agentID, preset string, fields map[string]string, isNew bool) error {
 	agentID = strings.TrimSpace(agentID)
 	preset = strings.TrimSpace(preset)

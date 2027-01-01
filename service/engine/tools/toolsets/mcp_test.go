@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"HyperBot/service/engine/config"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
+	tmcp "trpc.group/trpc-go/trpc-mcp-go"
 )
 
 type stubBrokerCallable struct {
@@ -204,24 +208,27 @@ func TestNamedMCPToConnectionConfigSeparation(t *testing.T) {
 }
 
 func TestFriendlyBrokerToolTimeoutAndCancelHandling(t *testing.T) {
-	wantMeta := tool.ToolMetadata{ReadOnly: true, OpenWorld: true}
+	wantMeta := tool.ToolMetadata{ReadOnly: true, OpenWorld: true, ConcurrencySafe: true}
 	var retErr error
-	ft := &friendlyBrokerTool{
-		inner: &stubBrokerCallable{
-			decl:     &tool.Declaration{Name: MCPCallToolName},
-			metadata: wantMeta,
-			callFn: func(context.Context, []byte) (any, error) {
-				return "partial", retErr
-			},
+	inner := &stubBrokerCallable{
+		decl:     &tool.Declaration{Name: MCPCallToolName},
+		metadata: wantMeta,
+		callFn: func(context.Context, []byte) (any, error) {
+			return "partial", retErr
 		},
+	}
+	ft := &friendlyBrokerTool{
+		inner: inner,
 		timeouts: map[string]time.Duration{
 			"docs":    2 * time.Minute,
 			"docs.v2": 45 * time.Second,
 			"events":  30 * time.Second,
+			"flat":    40 * time.Millisecond,
 		},
 	}
-	if ft.Declaration().Name != MCPCallToolName || ft.ToolMetadata() != wantMeta {
-		t.Fatalf("wrapper did not forward Declaration/ToolMetadata: decl=%+v meta=%+v", ft.Declaration(), ft.ToolMetadata())
+	if ft.Declaration().Name != MCPCallToolName || ft.ToolMetadata() != wantMeta || ft.Original() != inner || !ft.IsConcurrencySafe() {
+		t.Fatalf("wrapper did not forward Declaration/ToolMetadata/Original/IsConcurrencySafe: decl=%+v meta=%+v orig=%v safe=%v",
+			ft.Declaration(), ft.ToolMetadata(), ft.Original() == inner, ft.IsConcurrencySafe())
 	}
 
 	// 1. Exact server name match (e.g. mcp_list_tools).
@@ -246,7 +253,25 @@ func TestFriendlyBrokerToolTimeoutAndCancelHandling(t *testing.T) {
 		t.Fatalf("fallback timeout message mismatch, got %v", err)
 	}
 
-	// 4. context.Canceled (ESC interrupt) must pass through untouched.
+	// 4. Flattened %v timeout error (no %w wrap) must still rewrite via callCtx.Err().
+	flatTool := &friendlyBrokerTool{
+		inner: &stubBrokerCallable{
+			decl: &tool.Declaration{Name: MCPCallToolName},
+			callFn: func(ctx context.Context, _ []byte) (any, error) {
+				<-ctx.Done()
+				return nil, errors.New("http request failed: context deadline exceeded")
+			},
+		},
+		timeouts: map[string]time.Duration{
+			"flat": 40 * time.Millisecond,
+		},
+	}
+	_, err = flatTool.Call(context.Background(), []byte(`{"selector":"flat.op"}`))
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "40ms") || !strings.Contains(err.Error(), "'timeout'") {
+		t.Fatalf("flattened timeout must be rewritten with DeadlineExceeded, got %v", err)
+	}
+
+	// 5. context.Canceled (ESC interrupt) must pass through untouched.
 	retErr = fmt.Errorf("aborted: %w", context.Canceled)
 	_, err = ft.Call(context.Background(), []byte(`{"selector":"events"}`))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -254,6 +279,132 @@ func TestFriendlyBrokerToolTimeoutAndCancelHandling(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("context.Canceled must not be rewritten as timeout, got %v", err)
+	}
+}
+
+type sessionTrackResponseWriter struct {
+	http.ResponseWriter
+	sawSessionID *atomic.Bool
+}
+
+func (w *sessionTrackResponseWriter) WriteHeader(code int) {
+	if w.Header().Get("Mcp-Session-Id") != "" {
+		w.sawSessionID.Store(true)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *sessionTrackResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func TestMCPBrokerToolsStreamableHTTPEndToEndTimeoutCancelAndNoGetSSE(t *testing.T) {
+	srv := tmcp.NewServer("test-mcp", "1.0.0", tmcp.WithServerPath("/mcp"))
+	srv.RegisterTool(
+		tmcp.NewTool("echo", tmcp.WithDescription("Echo text."), tmcp.WithString("text", tmcp.Required())),
+		func(_ context.Context, req *tmcp.CallToolRequest) (*tmcp.CallToolResult, error) {
+			text, _ := req.Params.Arguments["text"].(string)
+			return tmcp.NewTextResult("echo: " + text), nil
+		},
+	)
+	srv.RegisterTool(
+		tmcp.NewTool("slow_echo", tmcp.WithDescription("Slow echo."), tmcp.WithString("text", tmcp.Required())),
+		func(ctx context.Context, req *tmcp.CallToolRequest) (*tmcp.CallToolResult, error) {
+			select {
+			case <-time.After(3 * time.Second):
+				text, _ := req.Params.Arguments["text"].(string)
+				return tmcp.NewTextResult("slow: " + text), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	)
+
+	var getCount atomic.Int32
+	var sawSessionID atomic.Bool
+	baseHandler := srv.HTTPHandler()
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			getCount.Add(1)
+		}
+		baseHandler.ServeHTTP(&sessionTrackResponseWriter{
+			ResponseWriter: w,
+			sawSessionID:   &sawSessionID,
+		}, r)
+	}))
+	t.Cleanup(func() {
+		httpSrv.CloseClientConnections()
+		httpSrv.Close()
+	})
+	endpoint := httpSrv.URL + "/mcp"
+
+	tools := MCPBrokerTools([]config.NamedMCP{
+		{ID: "fast", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: endpoint, Timeout: 5}},
+		{ID: "short", Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: endpoint, Timeout: 1}},
+	})
+	listTools := findBrokerTool(t, tools, MCPListToolsToolName)
+	inspectTools := findBrokerTool(t, tools, MCPInspectToolsToolName)
+	callTool := findBrokerTool(t, tools, MCPCallToolName)
+
+	// 1. List tools on "fast".
+	listRes, err := listTools.Call(context.Background(), []byte(`{"selector":"fast"}`))
+	if err != nil {
+		t.Fatalf("mcp_list_tools failed: %v", err)
+	}
+	listRaw, _ := json.Marshal(listRes)
+	if !strings.Contains(string(listRaw), `"echo"`) || !strings.Contains(string(listRaw), `"slow_echo"`) {
+		t.Fatalf("mcp_list_tools output missing expected tools: %s", listRaw)
+	}
+
+	// 2. Inspect "echo" schema.
+	inspectRes, err := inspectTools.Call(context.Background(), []byte(`{"selector":"fast","tools":["echo"]}`))
+	if err != nil {
+		t.Fatalf("mcp_inspect_tools failed: %v", err)
+	}
+	inspectRaw, _ := json.Marshal(inspectRes)
+	if !strings.Contains(string(inspectRaw), `"echo"`) || !strings.Contains(string(inspectRaw), `"text"`) {
+		t.Fatalf("mcp_inspect_tools output missing expected schema: %s", inspectRaw)
+	}
+
+	// 3. Call "fast.echo" and confirm stateful Mcp-Session-Id was emitted.
+	callRes, err := callTool.Call(context.Background(), []byte(`{"selector":"fast.echo","arguments":{"text":"hello"}}`))
+	if err != nil {
+		t.Fatalf("mcp_call fast.echo failed: %v", err)
+	}
+	callRaw, _ := json.Marshal(callRes)
+	if !strings.Contains(string(callRaw), "echo: hello") {
+		t.Fatalf("mcp_call fast.echo output = %s, want echo: hello", callRaw)
+	}
+	if !sawSessionID.Load() {
+		t.Fatal("expected stateful MCP server to emit Mcp-Session-Id header")
+	}
+
+	// 4. Real per-server Timeout: 1 expiry must rewrite flattened transport timeout to wrap DeadlineExceeded.
+	_, err = callTool.Call(context.Background(), []byte(`{"selector":"short.slow_echo","arguments":{"text":"wait"}}`))
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "1s") || !strings.Contains(err.Error(), "'timeout'") {
+		t.Fatalf("short.slow_echo timeout err = %v, want friendly 1s timeout wrapping DeadlineExceeded", err)
+	}
+
+	// 5. Caller cancellation (ESC) must NOT be rewritten as timeout.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+	}()
+	_, err = callTool.Call(cancelCtx, []byte(`{"selector":"fast.slow_echo","arguments":{"text":"cancel"}}`))
+	if err == nil {
+		t.Fatal("canceled mcp_call must fail")
+	}
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("canceled mcp_call must not be rewritten as timeout, got %v", err)
+	}
+
+	// 6. Verify single-use streamable HTTP broker clients issued zero background GET-SSE requests.
+	time.Sleep(50 * time.Millisecond)
+	if got := getCount.Load(); got != 0 {
+		t.Fatalf("expected 0 GET-SSE requests from streamable_http broker calls, got %d", got)
 	}
 }
 

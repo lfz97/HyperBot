@@ -128,7 +128,7 @@ type mcpListResult struct {
 }
 
 type mcpUpsertRequest struct {
-	ID          string            `json:"id" jsonschema:"description=MCP server id in gateway.db (letters/digits/underscore/dash, starting with letter or digit, max 64). Determines the tool prefix {id}_{toolName}."`
+	ID          string            `json:"id" jsonschema:"description=MCP server id in gateway.db (letters/digits/underscore/dash, starting with letter or digit, max 64). Used as the named server selector (<id> / <id>.<tool>) in the MCP broker."`
 	Type        string            `json:"type,omitempty" jsonschema:"description=Transport type (required when creating).,enum=streamable_http,enum=sse,enum=stdin"`
 	Enabled     *bool             `json:"enabled,omitempty" jsonschema:"description=Whether the server is active. Defaults to true when creating."`
 	Endpoint    string            `json:"endpoint,omitempty" jsonschema:"description=HTTP MCP endpoint URL (for streamable_http or sse)."`

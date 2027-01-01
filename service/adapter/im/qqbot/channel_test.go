@@ -628,6 +628,17 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 			MaxDelay:     100 * time.Millisecond,
 		},
 	}
+	chReady.readyGrace = 20 * time.Millisecond
+	chReady.readyProbeInit = 10 * time.Millisecond
+	chReady.readyProbeMax = 20 * time.Millisecond
+
+	hookReadyCh := make(chan struct{}, 2)
+	chReady.SetOnReady(func() {
+		select {
+		case hookReadyCh <- struct{}{}:
+		default:
+		}
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -641,18 +652,26 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 		if got != "bot-42:HyperBot" {
 			t.Fatalf("OnReady = %q, want bot-42:HyperBot", got)
 		}
-		cancel()
 	case err := <-done:
 		t.Fatalf("Start exited before OnReady: %v", err)
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for OnReady")
 	}
 
+	// /gateway 返回 500 时即使 /users/@me 成功，也不得抢跑触发 ReadyHook。
+	select {
+	case <-hookReadyCh:
+		cancel()
+		t.Fatal("ReadyHook must not fire when /gateway is unavailable")
+	case <-time.After(80 * time.Millisecond):
+		cancel()
+	}
+
 	if err := <-done; err != nil {
 		t.Fatalf("expected nil on ctx cancellation, got %v", err)
 	}
 
-	// 2. 认证错误码 100016 触发终端错误立即返回
+	// 2. 认证错误码 100016 触发终端错误立即返回且不得触发 ReadyHook
 	srvAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -670,6 +689,13 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New auth: %v", err)
 	}
+	authHookCh := make(chan struct{}, 1)
+	chAuth.SetOnReady(func() {
+		select {
+		case authHookCh <- struct{}{}:
+		default:
+		}
+	})
 
 	authCtx, authCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer authCancel()
@@ -677,6 +703,198 @@ func TestStartCancellationTerminalAuthErrorAndOnReady(t *testing.T) {
 	if startErr == nil || !strings.Contains(startErr.Error(), "100016") {
 		t.Fatalf("expected terminal 100016 auth error, got %v", startErr)
 	}
+	select {
+	case <-authHookCh:
+		t.Fatal("ReadyHook must not fire on terminal auth error")
+	default:
+	}
+}
+
+func TestReadyHookGatewayProbeAndGrace(t *testing.T) {
+	t.Run("transient /gateway 500 recovers and triggers ReadyHook after grace", func(t *testing.T) {
+		var gwCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/app/getAppAccessToken":
+				_, _ = w.Write([]byte(`{"access_token":"tok-ok","expires_in":7200}`))
+			case "/gateway":
+				if gwCount.Add(1) == 1 {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"transient"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"url":"wss://gateway.qq.test/ws"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		ch, err := New(Config{
+			ID:         "qq:probe-retry",
+			AppID:      "123",
+			AppSecret:  "sec",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ch.readyProbeInit = 10 * time.Millisecond
+		ch.readyProbeMax = 20 * time.Millisecond
+		ch.readyGrace = 20 * time.Millisecond
+
+		hookCh := make(chan struct{}, 1)
+		ch.SetOnReady(func() {
+			select {
+			case hookCh <- struct{}{}:
+			default:
+			}
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		ch.waitGatewayAndNotifyReady(ctx)
+
+		if gwCount.Load() < 2 {
+			t.Fatalf("expected /gateway retry count >= 2, got %d", gwCount.Load())
+		}
+		select {
+		case <-hookCh:
+		default:
+			t.Fatal("expected ReadyHook to fire after /gateway recovered and grace elapsed")
+		}
+	})
+
+	t.Run("ctx cancel during readyGrace suppresses ReadyHook", func(t *testing.T) {
+		probed := make(chan struct{})
+		var probeOnce sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/app/getAppAccessToken":
+				_, _ = w.Write([]byte(`{"access_token":"tok-grace","expires_in":7200}`))
+			case "/gateway":
+				probeOnce.Do(func() { close(probed) })
+				_, _ = w.Write([]byte(`{"url":"wss://gateway.qq.test/ws"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		ch, err := New(Config{
+			ID:         "qq:probe-cancel",
+			AppID:      "123",
+			AppSecret:  "sec",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ch.readyGrace = 300 * time.Millisecond
+		ch.readyProbeInit = 10 * time.Millisecond
+		ch.readyProbeMax = 20 * time.Millisecond
+
+		hookCh := make(chan struct{}, 1)
+		ch.SetOnReady(func() {
+			select {
+			case hookCh <- struct{}{}:
+			default:
+			}
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ch.waitGatewayAndNotifyReady(ctx)
+		}()
+
+		select {
+		case <-probed:
+			cancel()
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("timed out waiting for /gateway probe")
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("waitGatewayAndNotifyReady did not exit promptly on cancel")
+		}
+		select {
+		case <-hookCh:
+			t.Fatal("ReadyHook must not fire when ctx is cancelled during readyGrace")
+		default:
+		}
+	})
+
+	t.Run("Start terminal error during grace cancels ReadyHook", func(t *testing.T) {
+		var gwCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/app/getAppAccessToken":
+				_, _ = w.Write([]byte(`{"access_token":"tok-term","expires_in":7200}`))
+			case "/users/@me":
+				_, _ = w.Write([]byte(`{"id":"bot-term","username":"HyperBot","bot":true}`))
+			case "/gateway":
+				if gwCount.Add(1) == 1 {
+					_, _ = w.Write([]byte(`{"url":"wss://127.0.0.1:1/ws"}`))
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":100016,"message":"invalid"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		ch, err := New(Config{
+			ID:         "qq:probe-term",
+			AppID:      "123",
+			AppSecret:  "sec",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ch.wsConfig = qqconfig.WebSocket{
+			DialTimeout: 200 * time.Millisecond,
+			Reconnect: qqconfig.Reconnect{
+				InitialDelay: 10 * time.Millisecond,
+				MaxDelay:     20 * time.Millisecond,
+			},
+		}
+		ch.readyGrace = 500 * time.Millisecond
+		ch.readyProbeInit = 10 * time.Millisecond
+		ch.readyProbeMax = 20 * time.Millisecond
+
+		hookCh := make(chan struct{}, 1)
+		ch.SetOnReady(func() {
+			select {
+			case hookCh <- struct{}{}:
+			default:
+			}
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err = ch.Start(ctx, nil)
+		if err == nil || !strings.Contains(err.Error(), "100016") {
+			t.Fatalf("expected terminal 100016 error from Start, got %v", err)
+		}
+		select {
+		case <-hookCh:
+			t.Fatal("ReadyHook must not fire when Start hits terminal error during grace")
+		default:
+		}
+	})
 }
 
 func TestSyncCommandsCreateSkipAndUpdate(t *testing.T) {

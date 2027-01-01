@@ -21,8 +21,11 @@ const (
 	ChatTypeC2C   = "c2c"
 	ChatTypeGroup = "group"
 
+	// SystemNoticePrefix 是 IM 适配器发出的系统/状态类消息统一前缀，用于与 Agent 回复和 send_message 推送区分。
+	SystemNoticePrefix = "[系统]"
+
 	// QueuedNoticeText 是运行中收到追加/插队消息时的即时回执文案。
-	QueuedNoticeText = "消息已入队，请稍等。"
+	QueuedNoticeText = SystemNoticePrefix + " 消息已入队，请稍等。"
 )
 
 // ConversationKey 唯一标识一个 IM 会话窗口（单聊或群聊），统一用于会话键派生、活跃会话映射与回邮去重。
@@ -158,6 +161,12 @@ type CommandRegistrar interface {
 // AttachmentFetcher 是 Channel 的可选扩展接口，供需要鉴权、独立代理或两阶段取链（如 Telegram getFile）的平台直接打开入站附件流。
 type AttachmentFetcher interface {
 	FetchAttachment(ctx context.Context, att InboundAttachment) (body io.ReadCloser, contentLength int64, err error)
+}
+
+// ReadyHook 是 Channel 的可选扩展接口，用于在渠道建连就绪或经监督重连恢复时向 Manager 报告上线事件。
+// Manager 在每次运行渠道前注册回调；渠道仅应在真正可服务时调用该回调，避免在 SDK 内部短闪断重连时频繁触发。
+type ReadyHook interface {
+	SetOnReady(fn func())
 }
 
 // Binding 描述单个 IM 渠道实例与目标 Agent 的严格 1:1 绑定（AgentID 必填且不可重复）、白名单与身份标签。

@@ -108,6 +108,7 @@ type Manager struct {
 	port             adapter.Port
 	channels         map[string]*boundChannel
 	replyBindings    *replyBindingStore
+	notifier         *systemNotifier
 	ownedStore       *Store
 	inboxDir         string
 	httpClient       *http.Client
@@ -241,7 +242,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		return nil, fmt.Errorf("init IM dedupe cache: %w", err)
 	}
 
-	return &Manager{
+	m := &Manager{
 		port:             opts.Port,
 		channels:         channels,
 		replyBindings:    replyBindings,
@@ -256,7 +257,15 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		now:              nowFn,
 		turns:            make(map[string]*turnTracker),
 		dedupe:           dedupe,
-	}, nil
+	}
+	m.notifier = &systemNotifier{
+		channels:      channels,
+		replyBindings: replyBindings,
+		hasAgent:      opts.Port.HasAgent,
+		isAllowed:     m.isSenderAllowed,
+		timeout:       sendTimeout,
+	}
+	return m, nil
 }
 
 var (
@@ -295,6 +304,14 @@ func (m *Manager) nowTime() time.Time {
 	return time.Now()
 }
 
+// NotifyChannelC2C 向指定渠道下已知且仍在 allow_users 白名单内的全部单聊用户尽力推送一条系统消息（自动附加 [系统] 标签）。
+func (m *Manager) NotifyChannelC2C(ctx context.Context, channelID, text string) {
+	if m == nil || m.notifier == nil {
+		return
+	}
+	m.notifier.BroadcastC2C(ctx, channelID, text)
+}
+
 // Run 挂载事件监听与出站处理器并独立监管全部已挂载渠道的长连接循环，阻塞至 ctx 取消。
 // 单个渠道异常退出或 panic 仅在渠道内做指数退避重连，绝不级联取消其他渠道或整个 Daemon。
 func (m *Manager) Run(ctx context.Context) error {
@@ -309,9 +326,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	for _, id := range ids {
 		bc := m.channels[id]
 		channelID := id
+		agentID := bc.agentID
 		ch := bc.ch
 		wg.Add(1)
-		go m.runChannelSupervised(ctx, &wg, channelID, ch)
+		go m.runChannelSupervised(ctx, &wg, channelID, agentID, ch)
 		if reg, ok := bc.ch.(CommandRegistrar); ok {
 			wg.Add(1)
 			go func() {
@@ -328,17 +346,72 @@ func (m *Manager) Run(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) runChannelSupervised(ctx context.Context, wg *sync.WaitGroup, channelID string, ch Channel) {
+func (m *Manager) runChannelSupervised(ctx context.Context, wg *sync.WaitGroup, channelID, agentID string, ch Channel) {
 	defer wg.Done()
+	hook, hasHook := ch.(ReadyHook)
+	if hasHook {
+		defer hook.SetOnReady(nil)
+	}
 	delay := m.restartInitDelay
+	canNotify := true
 	for ctx.Err() == nil {
+		attemptCtx, attemptCancel := context.WithCancel(ctx)
+		var (
+			notifyMu     sync.Mutex
+			notifyClosed bool
+			notifyOnce   sync.Once
+			notified     bool
+			notifyWg     sync.WaitGroup
+		)
+		if hasHook {
+			allow := canNotify
+			hook.SetOnReady(func() {
+				if !allow {
+					return
+				}
+				notifyOnce.Do(func() {
+					notifyMu.Lock()
+					if notifyClosed || attemptCtx.Err() != nil {
+						notifyMu.Unlock()
+						return
+					}
+					notified = true
+					notifyWg.Add(1)
+					notifyMu.Unlock()
+					go func() {
+						defer notifyWg.Done()
+						defer func() {
+							if r := recover(); r != nil {
+								logx.Adapter().Errorf("im online notice panic recovered: channel=%s agent=%s panic=%v", channelID, agentID, r)
+							}
+						}()
+						m.NotifyChannelC2C(attemptCtx, channelID, formatOnlineNotice(agentID))
+					}()
+				})
+			})
+		}
+
 		started := time.Now()
-		err := m.runChannelOnceSafe(ctx, channelID, ch)
+		err := m.runChannelOnceSafe(attemptCtx, channelID, ch)
+		attemptCancel()
+		if hasHook {
+			hook.SetOnReady(nil)
+		}
+		notifyMu.Lock()
+		notifyClosed = true
+		didNotify := notified
+		notifyMu.Unlock()
+		notifyWg.Wait()
+
 		if ctx.Err() != nil {
 			return
 		}
+		if didNotify {
+			canNotify = false
+		}
 		if time.Since(started) >= m.stableRunMin {
 			delay = m.restartInitDelay
+			canNotify = true
 		}
 		if err != nil {
 			logx.Adapter().Errorf("im channel exited with error (restarting in %s): channel=%s err=%v", delay, channelID, err)

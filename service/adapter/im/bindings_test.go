@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -606,5 +607,33 @@ func TestReplyBindingStoreConcurrentRotate(t *testing.T) {
 	recs, _ := ss.ListSessions()
 	if len(recs) != 1 || recs[0].SessionID != activeID {
 		t.Fatalf("persisted session = %+v, want SessionID=%q", recs, activeID)
+	}
+}
+
+func TestReplyBindingStoreC2CPeers(t *testing.T) {
+	var nilStore *replyBindingStore
+	if got := nilStore.C2CPeers("qq:100"); got != nil {
+		t.Fatalf("nil store C2CPeers = %v, want nil", got)
+	}
+
+	bs := newReplyBindingStore(nil)
+	if got := bs.C2CPeers("   "); got != nil {
+		t.Fatalf("empty channelID C2CPeers = %v, want nil", got)
+	}
+
+	now := time.Now().UTC()
+	bs.ResolveOrCreate("main", ConversationKey{ChannelID: "qq:100", ChatType: ChatTypeC2C, PeerID: "u-b"}, "m1", now)
+	bs.ResolveOrCreate("main", ConversationKey{ChannelID: "qq:100", ChatType: ChatTypeC2C, PeerID: "u-a"}, "m2", now)
+	bs.ResolveOrCreate("main", ConversationKey{ChannelID: "qq:100", ChatType: ChatTypeC2C, PeerID: "u-a"}, "m3", now)
+	bs.ResolveOrCreate("main", ConversationKey{ChannelID: "qq:100", ChatType: ChatTypeGroup, PeerID: "grp-1"}, "m4", now)
+	bs.ResolveOrCreate("ops", ConversationKey{ChannelID: "qq:200", ChatType: ChatTypeC2C, PeerID: "u-other"}, "m5", now)
+
+	got := bs.C2CPeers(" qq:100 ")
+	want := []string{"u-a", "u-b"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("C2CPeers(qq:100) = %v, want %v", got, want)
+	}
+	if empty := bs.C2CPeers("qq:missing"); len(empty) != 0 {
+		t.Fatalf("C2CPeers(qq:missing) = %v, want empty", empty)
 	}
 }

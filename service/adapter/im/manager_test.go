@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -749,8 +750,8 @@ func TestManagerDropsInboundWhenBoundAgentDeleted(t *testing.T) {
 			Text:      text,
 		})
 		reply := waitMsg(t, ch)
-		if !strings.Contains(reply.Text, "不可用") {
-			t.Fatalf("text=%q reply=%q, want unavailable notice", text, reply.Text)
+		if !strings.HasPrefix(reply.Text, SystemNoticePrefix+" ") || !strings.Contains(reply.Text, "不可用") {
+			t.Fatalf("text=%q reply=%q, want prefixed unavailable notice", text, reply.Text)
 		}
 	}
 	select {
@@ -770,4 +771,471 @@ func TestManagerDropsInboundWhenBoundAgentDeleted(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Manager.Run exit error: %v", err)
 	}
+}
+
+type readyFakeGroupChannel struct {
+	id         string
+	platform   string
+	mu         sync.Mutex
+	onReady    func()
+	sendErr    map[string]error
+	sendFn     func(ctx context.Context, msg OutboundMessage) (SendResult, error)
+	sentC2C    []OutboundMessage
+	sentGroup  []OutboundMessage
+	notifyC2C  chan OutboundMessage
+	disconnect chan error
+	attempts   atomic.Int32
+}
+
+func newReadyFakeGroupChannel(id, platform string) *readyFakeGroupChannel {
+	return &readyFakeGroupChannel{
+		id:         id,
+		platform:   platform,
+		sendErr:    make(map[string]error),
+		notifyC2C:  make(chan OutboundMessage, 16),
+		disconnect: make(chan error, 4),
+	}
+}
+
+func (f *readyFakeGroupChannel) ID() string       { return f.id }
+func (f *readyFakeGroupChannel) Platform() string { return f.platform }
+
+func (f *readyFakeGroupChannel) SetOnReady(fn func()) {
+	f.mu.Lock()
+	f.onReady = fn
+	f.mu.Unlock()
+}
+
+func (f *readyFakeGroupChannel) Start(ctx context.Context, _ func(context.Context, InboundMessage)) error {
+	f.attempts.Add(1)
+	f.mu.Lock()
+	fn := f.onReady
+	f.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-f.disconnect:
+		return err
+	}
+}
+
+func (f *readyFakeGroupChannel) SendC2C(ctx context.Context, msg OutboundMessage) (SendResult, error) {
+	f.mu.Lock()
+	customFn := f.sendFn
+	err := f.sendErr[msg.PeerID]
+	f.sentC2C = append(f.sentC2C, msg)
+	f.mu.Unlock()
+	if customFn != nil {
+		return customFn(ctx, msg)
+	}
+	if err != nil {
+		return SendResult{}, err
+	}
+	f.notifyC2C <- msg
+	return SendResult{MessageID: "online-" + msg.PeerID}, nil
+}
+
+func (f *readyFakeGroupChannel) SendGroup(_ context.Context, msg OutboundMessage) (SendResult, error) {
+	f.mu.Lock()
+	f.sentGroup = append(f.sentGroup, msg)
+	f.mu.Unlock()
+	return SendResult{MessageID: "grp-1"}, nil
+}
+
+func TestManagerOnlineNoticeOnReadyAndReconnect(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+	store, err := OpenStore(StoreOptions{DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := time.Now().UTC()
+	seed := []SessionRecord{
+		{ChannelID: "qq:online", ChatType: ChatTypeC2C, PeerID: "u1", AgentID: "main", UserID: "qq:online:c2c:u1", SessionID: "qq:online:c2c:u1:s1", UpdatedAt: now},
+		{ChannelID: "qq:online", ChatType: ChatTypeC2C, PeerID: "u2", AgentID: "main", UserID: "qq:online:c2c:u2", SessionID: "qq:online:c2c:u2:s1", UpdatedAt: now},
+		{ChannelID: "qq:online", ChatType: ChatTypeC2C, PeerID: "u-revoked", AgentID: "main", UserID: "qq:online:c2c:u-revoked", SessionID: "qq:online:c2c:u-revoked:s1", UpdatedAt: now},
+		{ChannelID: "qq:online", ChatType: ChatTypeGroup, PeerID: "grp-1", AgentID: "main", UserID: "qq:online:group:grp-1", SessionID: "qq:online:group:grp-1:s1", UpdatedAt: now},
+		{ChannelID: "qq:other", ChatType: ChatTypeC2C, PeerID: "u-other", AgentID: "ops", UserID: "qq:other:c2c:u-other", SessionID: "qq:other:c2c:u-other:s1", UpdatedAt: now},
+	}
+	for _, rec := range seed {
+		if err := store.UpsertSession(rec); err != nil {
+			t.Fatalf("UpsertSession(%s): %v", rec.PeerID, err)
+		}
+	}
+
+	ch := newReadyFakeGroupChannel("qq:online", api.IMPlatformQQ)
+	ch.sendErr["u1"] = errors.New("simulated transient failure")
+	port := &fakePort{submitted: make(chan string, 4)}
+
+	mgr, err := NewManager(ManagerOptions{
+		Port:                    port,
+		Bindings:                []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"u1", "u2"}}},
+		SessionStore:            store,
+		InboxDir:                t.TempDir(),
+		ChannelRestartInitDelay: 5 * time.Millisecond,
+		ChannelRestartMaxDelay:  20 * time.Millisecond,
+		ChannelStableRunMin:     250 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- mgr.Run(ctx) }()
+
+	// 1. 首次上线：u1 发送失败不影响 u2；u-revoked 与 grp-1 被跳过；不触发 LLM Submit。
+	select {
+	case msg := <-ch.notifyC2C:
+		if msg.PeerID != "u2" || msg.ReplyToMsgID != "" || !strings.HasPrefix(msg.Text, SystemNoticePrefix+" ") || !strings.Contains(msg.Text, "main") {
+			t.Fatalf("unexpected initial online notice: %+v", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial online notice to u2")
+	}
+
+	// 等待首轮并发广播全部完成（u1 失败记录写入）。
+	waitInitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitInitDeadline) {
+		ch.mu.Lock()
+		n := len(ch.sentC2C)
+		ch.mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ch.mu.Lock()
+	var initPeers []string
+	for _, m := range ch.sentC2C {
+		initPeers = append(initPeers, m.PeerID)
+	}
+	grpLen := len(ch.sentGroup)
+	ch.mu.Unlock()
+	slices.Sort(initPeers)
+	if strings.Join(initPeers, ",") != "u1,u2" {
+		t.Fatalf("initial attempted C2C peers = %v, want [u1 u2]", initPeers)
+	}
+	if grpLen != 0 {
+		t.Fatalf("group chat must not receive online notice, got %d", grpLen)
+	}
+	select {
+	case p := <-port.submitted:
+		t.Fatalf("online notice must not submit to LLM port, got %q", p)
+	default:
+	}
+
+	// 2. 短时断连（< stableRunMin）：监督重连后应抑制重复上线通知（防 crash-loop 刷屏）。
+	ch.mu.Lock()
+	ch.sentC2C = nil
+	ch.mu.Unlock()
+	ch.disconnect <- errors.New("short-lived disconnect")
+	waitAttempt2 := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitAttempt2) && ch.attempts.Load() < 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if ch.attempts.Load() < 2 {
+		t.Fatalf("expected channel restart attempt >= 2, got %d", ch.attempts.Load())
+	}
+	time.Sleep(30 * time.Millisecond)
+	ch.mu.Lock()
+	flappingSent := len(ch.sentC2C)
+	ch.mu.Unlock()
+	if flappingSent != 0 {
+		t.Fatalf("expected crash-loop reconnect to suppress online notice, got %d sends", flappingSent)
+	}
+
+	// 3. 稳定运行超过 stableRunMin 后，热更新 allow_users（仅保留 u1）并触发监督重连，验证再次推送且尊重最新白名单。
+	time.Sleep(280 * time.Millisecond)
+	ch.mu.Lock()
+	delete(ch.sendErr, "u1")
+	ch.sentC2C = nil
+	ch.mu.Unlock()
+	mgr.UpdateAllowUsers("qq:online", "main", []string{"u1"})
+	ch.disconnect <- errors.New("disconnect after stable run")
+
+	select {
+	case msg := <-ch.notifyC2C:
+		if msg.PeerID != "u1" || msg.ReplyToMsgID != "" || !strings.HasPrefix(msg.Text, SystemNoticePrefix+" ") || !strings.Contains(msg.Text, "main") {
+			t.Fatalf("unexpected reconnect online notice: %+v", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reconnect online notice to u1")
+	}
+
+	// 等待短暂时间确认没有额外发送给 u2。
+	time.Sleep(50 * time.Millisecond)
+	ch.mu.Lock()
+	var reconnectPeers []string
+	for _, m := range ch.sentC2C {
+		reconnectPeers = append(reconnectPeers, m.PeerID)
+	}
+	ch.mu.Unlock()
+	if strings.Join(reconnectPeers, ",") != "u1" {
+		t.Fatalf("reconnect attempted C2C peers = %v, want [u1]", reconnectPeers)
+	}
+	if ch.attempts.Load() < 3 {
+		t.Fatalf("expected channel restart attempt >= 3, got %d", ch.attempts.Load())
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Manager.Run exit error: %v", err)
+	}
+}
+
+func TestManagerOnlineNoticeSkipsUnavailableAgentAndHonorsCancel(t *testing.T) {
+	t.Run("skips unavailable agent", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+		store, err := OpenStore(StoreOptions{DBPath: dbPath})
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		if err := store.UpsertSession(SessionRecord{
+			ChannelID: "qq:gone",
+			ChatType:  ChatTypeC2C,
+			PeerID:    "u1",
+			AgentID:   "ops",
+			UserID:    "qq:gone:c2c:u1",
+			SessionID: "qq:gone:c2c:u1:s1",
+			UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var opsExists atomic.Bool
+		opsExists.Store(true)
+		port := &fakePort{
+			submitted:  make(chan string, 2),
+			hasAgentFn: func(id string) bool { return id == "ops" && opsExists.Load() },
+		}
+		ch := newReadyFakeGroupChannel("qq:gone", api.IMPlatformQQ)
+		mgr, err := NewManager(ManagerOptions{
+			Port:         port,
+			Bindings:     []Binding{{Channel: ch, AgentID: "ops", AllowUsers: []string{"*"}}},
+			SessionStore: store,
+			InboxDir:     t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		opsExists.Store(false)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Run(ctx) }()
+
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Manager.Run exit error: %v", err)
+		}
+		ch.mu.Lock()
+		n := len(ch.sentC2C)
+		ch.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("expected 0 online notices when agent unavailable, got %d", n)
+		}
+	})
+
+	t.Run("honors ctx cancel while SendC2C blocks", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+		store, err := OpenStore(StoreOptions{DBPath: dbPath})
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		if err := store.UpsertSession(SessionRecord{
+			ChannelID: "qq:block",
+			ChatType:  ChatTypeC2C,
+			PeerID:    "u1",
+			AgentID:   "main",
+			UserID:    "qq:block:c2c:u1",
+			SessionID: "qq:block:c2c:u1:s1",
+			UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		sending := make(chan struct{})
+		ch := newReadyFakeGroupChannel("qq:block", api.IMPlatformQQ)
+		ch.sendFn = func(ctx context.Context, _ OutboundMessage) (SendResult, error) {
+			close(sending)
+			<-ctx.Done()
+			return SendResult{}, ctx.Err()
+		}
+		port := &fakePort{submitted: make(chan string, 2)}
+		mgr, err := NewManager(ManagerOptions{
+			Port:         port,
+			Bindings:     []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
+			SessionStore: store,
+			InboxDir:     t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Run(ctx) }()
+
+		select {
+		case <-sending:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for SendC2C to start")
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Manager.Run exit error: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Manager.Run did not exit promptly on cancel while online notice blocked")
+		}
+	})
+}
+
+func TestManagerOnlineNoticeIsolatesPanicAndCancelsOnAttemptExit(t *testing.T) {
+	t.Run("recovers panic in SendC2C without killing manager", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+		store, err := OpenStore(StoreOptions{DBPath: dbPath})
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		now := time.Now().UTC()
+		for _, peer := range []string{"u-panic", "u-ok"} {
+			if err := store.UpsertSession(SessionRecord{
+				ChannelID: "qq:panic",
+				ChatType:  ChatTypeC2C,
+				PeerID:    peer,
+				AgentID:   "main",
+				UserID:    "qq:panic:c2c:" + peer,
+				SessionID: "qq:panic:c2c:" + peer + ":s1",
+				UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		ch := newReadyFakeGroupChannel("qq:panic", api.IMPlatformQQ)
+		ch.sendFn = func(_ context.Context, msg OutboundMessage) (SendResult, error) {
+			if msg.PeerID == "u-panic" {
+				panic("boom in SendC2C")
+			}
+			ch.notifyC2C <- msg
+			return SendResult{MessageID: "ok"}, nil
+		}
+		port := &fakePort{submitted: make(chan string, 2)}
+		mgr, err := NewManager(ManagerOptions{
+			Port:         port,
+			Bindings:     []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
+			SessionStore: store,
+			InboxDir:     t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Run(ctx) }()
+
+		select {
+		case msg := <-ch.notifyC2C:
+			if msg.PeerID != "u-ok" {
+				t.Fatalf("unexpected peer = %+v", msg)
+			}
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("timed out waiting for u-ok after u-panic")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Manager.Run exit error: %v", err)
+		}
+	})
+
+	t.Run("cancels in-flight broadcast when channel attempt exits", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), layout.IMDBFile)
+		store, err := OpenStore(StoreOptions{DBPath: dbPath})
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		defer func() { _ = store.Close() }()
+		if err := store.UpsertSession(SessionRecord{
+			ChannelID: "qq:attempt",
+			ChatType:  ChatTypeC2C,
+			PeerID:    "u1",
+			AgentID:   "main",
+			UserID:    "qq:attempt:c2c:u1",
+			SessionID: "qq:attempt:c2c:u1:s1",
+			UpdatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		sending := make(chan struct{})
+		sendCancelled := make(chan struct{})
+		ch := newReadyFakeGroupChannel("qq:attempt", api.IMPlatformQQ)
+		ch.sendFn = func(ctx context.Context, _ OutboundMessage) (SendResult, error) {
+			close(sending)
+			<-ctx.Done()
+			close(sendCancelled)
+			return SendResult{}, ctx.Err()
+		}
+		port := &fakePort{submitted: make(chan string, 2)}
+		mgr, err := NewManager(ManagerOptions{
+			Port:                    port,
+			Bindings:                []Binding{{Channel: ch, AgentID: "main", AllowUsers: []string{"*"}}},
+			SessionStore:            store,
+			InboxDir:                t.TempDir(),
+			ChannelRestartInitDelay: 5 * time.Millisecond,
+			ChannelRestartMaxDelay:  20 * time.Millisecond,
+			ChannelStableRunMin:     1 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- mgr.Run(ctx) }()
+
+		select {
+		case <-sending:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("timed out waiting for SendC2C to start")
+		}
+
+		// 单次 Start 退出（父 ctx 未取消）时，当轮 BroadcastC2C 必须立即被 attemptCtx 取消并顺利进入下一轮尝试。
+		ch.disconnect <- errors.New("attempt exited")
+		select {
+		case <-sendCancelled:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("in-flight online notice was not cancelled when attempt exited")
+		}
+
+		waitRestart := time.Now().Add(2 * time.Second)
+		for time.Now().Before(waitRestart) && ch.attempts.Load() < 2 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if ch.attempts.Load() < 2 {
+			cancel()
+			t.Fatalf("expected restart attempt >= 2, got %d", ch.attempts.Load())
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Manager.Run exit error: %v", err)
+		}
+	})
 }

@@ -150,6 +150,9 @@ type Channel struct {
 	tokenExpiresAt time.Time
 
 	sessionWebhooks *expirable.LRU[webhookKey, sessionWebhookEntry]
+
+	readyMu   sync.RWMutex
+	readyHook func()
 }
 
 var (
@@ -158,6 +161,7 @@ var (
 	_ im.GroupChannel      = (*Channel)(nil)
 	_ im.AttachmentFetcher = (*Channel)(nil)
 	_ im.SenderIDLabeler   = (*Channel)(nil)
+	_ im.ReadyHook         = (*Channel)(nil)
 )
 
 func validateBaseURL(raw, field string) (string, error) {
@@ -262,6 +266,22 @@ func New(cfg Config) (*Channel, error) {
 func (c *Channel) ID() string            { return c.id }
 func (c *Channel) Platform() string      { return PlatformName }
 func (c *Channel) SenderIDLabel() string { return "staff_id" }
+
+// SetOnReady 注册渠道建连就绪回调（线程安全，供 im.Manager 触发上线通知）。
+func (c *Channel) SetOnReady(fn func()) {
+	c.readyMu.Lock()
+	c.readyHook = fn
+	c.readyMu.Unlock()
+}
+
+func (c *Channel) notifyReady() {
+	c.readyMu.RLock()
+	fn := c.readyHook
+	c.readyMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 func (c *Channel) redactSecret(s string) string {
 	if s == "" {
@@ -432,6 +452,9 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 	c.logf("dingtalk[%s]: stream connected (client_id=%s)", c.id, c.clientID)
 	if c.onReady != nil {
 		c.onReady(c.clientID)
+	}
+	if ctx.Err() == nil {
+		c.notifyReady()
 	}
 
 	<-ctx.Done()

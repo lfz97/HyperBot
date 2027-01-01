@@ -64,7 +64,7 @@ func TestOutboundFallbackConsecutiveErrorsSendsOnlyLast(t *testing.T) {
 	emitTurnFinish(mgr, key, "req-1", api.TurnFinish{})
 
 	got := waitMsg(t, ch)
-	if got.Text != "执行失败: failed 3 times (last error: 401)" {
+	if got.Text != "[系统] 执行失败: failed 3 times (last error: 401)" {
 		t.Fatalf("fallback text = %q, want last error", got.Text)
 	}
 	assertNoMessage(t, ch)
@@ -129,7 +129,7 @@ func TestOutboundFallbackEarlySendMessageThenFailureSendsLastError(t *testing.T)
 	emitTurnFinish(mgr, key, "req-4", api.TurnFinish{})
 
 	got := waitMsg(t, ch)
-	if got.Text != "执行失败: boom #2" {
+	if got.Text != "[系统] 执行失败: boom #2" {
 		t.Fatalf("fallback text = %q, want last error after progress message", got.Text)
 	}
 	assertNoMessage(t, ch)
@@ -225,7 +225,7 @@ func TestOutboundFallbackTurnFinishErrText(t *testing.T) {
 	emitTurnFinish(mgr, key, "req-9", api.TurnFinish{ErrText: "ensure agent failed"})
 
 	got := waitMsg(t, ch)
-	if got.Text != "执行失败: ensure agent failed" {
+	if got.Text != "[系统] 执行失败: ensure agent failed" {
 		t.Fatalf("fallback text = %q, want ensure agent error", got.Text)
 	}
 	assertNoMessage(t, ch)

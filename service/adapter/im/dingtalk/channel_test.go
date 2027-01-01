@@ -125,6 +125,7 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 
 	var logMu sync.Mutex
 	var logs []string
+	onReadyCh := make(chan string, 1)
 	ch, err := New(Config{
 		ID:           "dingtalk:ding-test",
 		ClientID:     "ding-test",
@@ -132,6 +133,12 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 		RobotCode:    "robot-test",
 		APIBaseURL:   srv.URL,
 		OAPIBaseURL:  srv.URL,
+		OnReady: func(clientID string) {
+			select {
+			case onReadyCh <- clientID:
+			default:
+			}
+		},
 		Logger: func(format string, args ...any) {
 			logMu.Lock()
 			logs = append(logs, fmt.Sprintf(format, args...))
@@ -141,6 +148,13 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	hookReadyCh := make(chan struct{}, 2)
+	ch.SetOnReady(func() {
+		select {
+		case hookReadyCh <- struct{}{}:
+		default:
+		}
+	})
 	if ch.SenderIDLabel() != "staff_id" || ch.Platform() != PlatformName {
 		t.Fatalf("unexpected identity: label=%q platform=%q", ch.SenderIDLabel(), ch.Platform())
 	}
@@ -154,6 +168,20 @@ func TestStreamLifecyclePingDisconnectAndInboundTypes(t *testing.T) {
 			inboundCh <- msg
 		})
 	}()
+
+	select {
+	case got := <-onReadyCh:
+		if got != "ding-test" {
+			t.Fatalf("OnReady clientID = %q, want ding-test", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for OnReady")
+	}
+	select {
+	case <-hookReadyCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for SetOnReady hook")
+	}
 
 	waitInbound := func() im.InboundMessage {
 		select {
@@ -265,14 +293,14 @@ func TestParseCallbackMediaAndQuotes(t *testing.T) {
 
 func TestSendWebhookFallbackOpenAPIAndMediaUpload(t *testing.T) {
 	var (
-		mu             sync.Mutex
-		tokenCalls     int
-		webhookHits    int
-		webhookFail    bool
-		oToCalls       []map[string]any
-		groupCalls     []map[string]any
-		uploadTypes    []string
-		failNextImage  bool
+		mu            sync.Mutex
+		tokenCalls    int
+		webhookHits   int
+		webhookFail   bool
+		oToCalls      []map[string]any
+		groupCalls    []map[string]any
+		uploadTypes   []string
+		failNextImage bool
 	)
 
 	var srv *httptest.Server

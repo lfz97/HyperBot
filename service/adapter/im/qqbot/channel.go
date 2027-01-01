@@ -23,25 +23,34 @@ import (
 )
 
 const (
-	qqAPIHost            = "api.bot.qq.com"
-	maxQuoteElementDepth = 8
-	botPoolWorkers       = 8
-	botPoolQueueSize     = 128
-	botShutdownTimeout   = 10 * time.Second
+	qqAPIHost             = "api.bot.qq.com"
+	maxQuoteElementDepth  = 8
+	botPoolWorkers        = 8
+	botPoolQueueSize      = 128
+	botShutdownTimeout    = 10 * time.Second
+	defaultReadyGrace     = 2 * time.Second
+	readyProbeInitBackoff = 500 * time.Millisecond
+	readyProbeMaxBackoff  = 10 * time.Second
 )
 
 // Channel 基于 GoQQBot SDK 实现 QQ 官方机器人 WebSocket 长连接与 OpenAPI v2 单聊消息收发。
 type Channel struct {
-	id          string
-	appID       string
-	appSecret   string
-	httpClient  *http.Client
-	apiClient   *qqapi.Client
-	robotClient *qqrobot.Client
-	limiter     *passiveLimiter
-	logf        func(format string, args ...any)
-	onReady     func(botID, username string)
-	wsConfig    qqconfig.WebSocket
+	id             string
+	appID          string
+	appSecret      string
+	httpClient     *http.Client
+	apiClient      *qqapi.Client
+	robotClient    *qqrobot.Client
+	limiter        *passiveLimiter
+	logf           func(format string, args ...any)
+	onReady        func(botID, username string)
+	wsConfig       qqconfig.WebSocket
+	readyGrace     time.Duration
+	readyProbeInit time.Duration
+	readyProbeMax  time.Duration
+
+	readyMu   sync.RWMutex
+	readyHook func()
 }
 
 var (
@@ -49,6 +58,7 @@ var (
 	_ im.DirectChannel    = (*Channel)(nil)
 	_ im.TypingChannel    = (*Channel)(nil)
 	_ im.CommandRegistrar = (*Channel)(nil)
+	_ im.ReadyHook        = (*Channel)(nil)
 )
 
 // New 构造并校验一个 QQ 官方 Bot 渠道实例。
@@ -116,6 +126,22 @@ func New(cfg Config) (*Channel, error) {
 
 func (c *Channel) ID() string       { return c.id }
 func (c *Channel) Platform() string { return PlatformName }
+
+// SetOnReady 注册渠道建连就绪回调（线程安全，供 im.Manager 触发上线通知）。
+func (c *Channel) SetOnReady(fn func()) {
+	c.readyMu.Lock()
+	c.readyHook = fn
+	c.readyMu.Unlock()
+}
+
+func (c *Channel) notifyReady() {
+	c.readyMu.RLock()
+	fn := c.readyHook
+	c.readyMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 func newDefaultHTTPClient() *http.Client {
 	// Timeout stays 0 so large multipart uploads are bounded by caller ctx instead of a fixed 30s cap.
@@ -254,6 +280,11 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 			c.onReady(profile.ID, profile.Username)
 		}
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		c.waitGatewayAndNotifyReady(profileCtx)
+	}()
 	defer func() {
 		cancelProfile()
 		wg.Wait()
@@ -264,6 +295,62 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 		return nil
 	}
 	return err
+}
+
+func (c *Channel) waitGatewayAndNotifyReady(ctx context.Context) {
+	delay := c.readyProbeInit
+	if delay <= 0 {
+		delay = readyProbeInitBackoff
+	}
+	maxDelay := c.readyProbeMax
+	if maxDelay <= 0 {
+		maxDelay = readyProbeMaxBackoff
+	}
+	if maxDelay < delay {
+		maxDelay = delay
+	}
+	grace := c.readyGrace
+	if grace <= 0 {
+		grace = defaultReadyGrace
+	}
+
+	for ctx.Err() == nil {
+		var endpoint string
+		err := c.withAuthRetry(ctx, func() error {
+			endpoint = ""
+			var callErr error
+			endpoint, callErr = c.apiClient.Gateway(ctx)
+			if strings.TrimSpace(endpoint) != "" {
+				return nil
+			}
+			return callErr
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && strings.TrimSpace(endpoint) != "" {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, maxDelay)
+	}
+
+	timer := time.NewTimer(grace)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return
+	case <-timer.C:
+	}
+	if ctx.Err() == nil {
+		c.notifyReady()
+	}
 }
 
 func (c *Channel) convertC2CReceived(rec *qqmsg.Received) (im.InboundMessage, bool) {

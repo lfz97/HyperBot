@@ -1,6 +1,7 @@
 package im
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -152,6 +153,27 @@ func (s *replyBindingStore) HasDelivery(key api.SessionKey, canDeliver func(Conv
 		return false
 	}
 	return true
+}
+
+// C2CPeers 返回指定渠道在内存中已知的全部单聊（c2c）去重对端 ID（按字典序稳定排序）。
+func (s *replyBindingStore) C2CPeers(channelID string) []string {
+	if s == nil {
+		return nil
+	}
+	channelID = strings.TrimSpace(channelID)
+	if channelID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var peers []string
+	for conv := range s.activeSessions {
+		if conv.ChannelID == channelID && conv.ChatType == ChatTypeC2C && conv.PeerID != "" {
+			peers = append(peers, conv.PeerID)
+		}
+	}
+	slices.Sort(peers)
+	return peers
 }
 
 func (s *replyBindingStore) Rotate(oldKey api.SessionKey, route DeliveryRoute, onRotate func(oldKey, newKey api.SessionKey) (int, error)) (api.SessionKey, int, error) {

@@ -69,6 +69,7 @@ type Channel struct {
 	onMessage   func(context.Context, im.InboundMessage)
 	pollCancel  context.CancelFunc
 	fatalErr    error
+	readyHook   func()
 }
 
 var (
@@ -77,6 +78,7 @@ var (
 	_ im.TypingChannel     = (*Channel)(nil)
 	_ im.CommandRegistrar  = (*Channel)(nil)
 	_ im.AttachmentFetcher = (*Channel)(nil)
+	_ im.ReadyHook         = (*Channel)(nil)
 )
 
 func extractBotID(token string) string {
@@ -192,6 +194,22 @@ func New(cfg Config) (*Channel, error) {
 func (c *Channel) ID() string       { return c.id }
 func (c *Channel) Platform() string { return PlatformName }
 
+// SetOnReady 注册渠道建连就绪回调（线程安全，供 im.Manager 触发上线通知）。
+func (c *Channel) SetOnReady(fn func()) {
+	c.mu.Lock()
+	c.readyHook = fn
+	c.mu.Unlock()
+}
+
+func (c *Channel) notifyReady() {
+	c.mu.RLock()
+	fn := c.readyHook
+	c.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (c *Channel) redactToken(s string) string {
 	if c.botToken == "" || s == "" {
 		return s
@@ -302,6 +320,9 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 		c.logf("telegram[%s]: deleteWebhook warning: %v", c.id, c.redactErr(err))
 	}
 	whCancel()
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	pollCtx, pollCancel := context.WithCancel(ctx)
 	c.mu.Lock()
@@ -317,6 +338,7 @@ func (c *Channel) Start(ctx context.Context, onMessage func(context.Context, im.
 		c.mu.Unlock()
 	}()
 
+	c.notifyReady()
 	c.bot.Start(pollCtx)
 
 	c.mu.RLock()

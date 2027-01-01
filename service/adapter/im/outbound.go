@@ -20,22 +20,6 @@ func (m *Manager) CanDeliver(key api.SessionKey) bool {
 	})
 }
 
-func (m *Manager) sendText(ctx context.Context, bc *boundChannel, route DeliveryRoute, text string) {
-	if bc == nil || strings.TrimSpace(text) == "" {
-		return
-	}
-	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
-	if _, err := bc.send(sendCtx, route.Conversation.ChatType, OutboundMessage{
-		PeerID:       route.Conversation.PeerID,
-		ReplyToMsgID: route.ReplyToMsgID,
-		Text:         text,
-	}); err != nil {
-		logx.Adapter().Warnf("im send failed: channel=%s chat_type=%s peer=%s err=%v",
-			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, err)
-	}
-}
-
 func (m *Manager) handleEvent(_ context.Context, ev api.GatewayEvent) {
 	switch ev.Type {
 	case api.EventRecord:
@@ -181,30 +165,33 @@ func (m *Manager) onTurnFinish(key api.SessionKey, reqID string, cancelled bool,
 		return
 	}
 
-	var fallback string
 	if errText = strings.TrimSpace(errText); errText != "" {
-		fallback = "执行失败: " + errText
-	} else if tracker != nil && len(tracker.Events) > 0 {
-		last := tracker.Events[len(tracker.Events)-1]
-		switch last.Kind {
-		case turnEventText:
-			if !tracker.SentByTool {
-				fallback = last.Text
-			}
-		case turnEventError:
-			fallback = "执行失败: " + last.Text
-		}
-	}
-	if fallback == "" {
+		m.notifier.Send(context.Background(), bc, route, "执行失败: "+errText)
 		return
 	}
+	if tracker == nil || len(tracker.Events) == 0 {
+		return
+	}
+	last := tracker.Events[len(tracker.Events)-1]
+	switch last.Kind {
+	case turnEventText:
+		if !tracker.SentByTool && strings.TrimSpace(last.Text) != "" {
+			m.sendAgentFallback(bc, route, reqID, last.Text)
+		}
+	case turnEventError:
+		if strings.TrimSpace(last.Text) != "" {
+			m.notifier.Send(context.Background(), bc, route, "执行失败: "+last.Text)
+		}
+	}
+}
 
+func (m *Manager) sendAgentFallback(bc *boundChannel, route DeliveryRoute, reqID, text string) {
 	sendCtx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
 	if _, err := bc.send(sendCtx, route.Conversation.ChatType, OutboundMessage{
 		PeerID:       route.Conversation.PeerID,
 		ReplyToMsgID: route.ReplyToMsgID,
-		Text:         fallback,
+		Text:         text,
 	}); err != nil {
 		logx.Adapter().Warnf("im fallback send failed: channel=%s chat_type=%s peer=%s req=%s err=%v",
 			route.Conversation.ChannelID, route.Conversation.ChatType, route.Conversation.PeerID, reqID, err)

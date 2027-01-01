@@ -421,6 +421,14 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
+	hookReadyCh := make(chan struct{}, 2)
+	ch.SetOnReady(func() {
+		select {
+		case hookReadyCh <- struct{}{}:
+		default:
+		}
+	})
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -436,6 +444,12 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for OnReady")
+	}
+
+	select {
+	case <-hookReadyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SetOnReady hook")
 	}
 
 	select {
@@ -474,16 +488,28 @@ func TestLongPollingLifecycleConvertQuoteAttachmentsAndFatalAuth(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// getMe 阶段 401 致命认证错误且脱敏 token
+	// getMe 阶段 401 致命认证错误且脱敏 token，且不得触发 ReadyHook
 	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized ` + testToken + `"}`))
 	}))
 	defer badSrv.Close()
 	badCh, _ := New(Config{ID: "telegram:555666", BotToken: testToken, BaseURL: badSrv.URL, HTTPClient: badSrv.Client()})
+	badHookCh := make(chan struct{}, 1)
+	badCh.SetOnReady(func() {
+		select {
+		case badHookCh <- struct{}{}:
+		default:
+		}
+	})
 	err = badCh.Start(context.Background(), nil)
 	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), testToken) {
 		t.Fatalf("expected redacted fatal 401 error on getMe, got %v", err)
+	}
+	select {
+	case <-badHookCh:
+		t.Fatal("ReadyHook must not fire when getMe fails")
+	default:
 	}
 
 	// 轮询阶段 401 同样应立即退出并返回脱敏后的 401 错误

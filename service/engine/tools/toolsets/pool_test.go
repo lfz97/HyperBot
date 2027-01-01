@@ -3,6 +3,7 @@ package toolsets
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"HyperBot/service/engine/config"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
+	"trpc.group/trpc-go/trpc-agent-go/tool/function"
 )
 
 type fakeManagedToolSet struct {
@@ -35,10 +37,15 @@ func unwrapToolSet(ts tool.ToolSet) *fakeManagedToolSet {
 	return f
 }
 
-func newFakePool() (*ToolPool, *sync.Mutex, *[]*fakeManagedToolSet, *[]*fakeManagedToolSet) {
+type fakeBrokerBuild struct {
+	mcps  []NamedMCP
+	tools []tool.Tool
+}
+
+func newFakePool() (*ToolPool, *sync.Mutex, *[]*fakeManagedToolSet, *[]fakeBrokerBuild) {
 	var mu sync.Mutex
 	var localExecs []*fakeManagedToolSet
-	var mcps []*fakeManagedToolSet
+	var brokers []fakeBrokerBuild
 	pool := NewPoolWithOptions(PoolOptions{
 		NewLocalExec: func(workDir, outputDir string) tool.ToolSet {
 			f := &fakeManagedToolSet{name: "localexec:" + workDir + "|" + outputDir}
@@ -47,19 +54,30 @@ func newFakePool() (*ToolPool, *sync.Mutex, *[]*fakeManagedToolSet, *[]*fakeMana
 			mu.Unlock()
 			return f
 		},
-		NewMCP: func(id string, cfg config.MCPServer) tool.ToolSet {
-			f := &fakeManagedToolSet{name: id, desc: cfg.Description}
+		NewMCPBroker: func(mcps []NamedMCP) []tool.Tool {
+			tools := make([]tool.Tool, 0, 4)
+			for _, name := range []string{
+				MCPListServersToolName,
+				MCPListToolsToolName,
+				MCPInspectToolsToolName,
+				MCPCallToolName,
+			} {
+				tools = append(tools, function.NewFunctionTool(
+					func(context.Context, struct{}) (struct{}, error) { return struct{}{}, nil },
+					function.WithName(name),
+				))
+			}
 			mu.Lock()
-			mcps = append(mcps, f)
+			brokers = append(brokers, fakeBrokerBuild{mcps: mcps, tools: tools})
 			mu.Unlock()
-			return f
+			return tools
 		},
 	})
-	return pool, &mu, &localExecs, &mcps
+	return pool, &mu, &localExecs, &brokers
 }
 
 func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
-	pool, _, localExecs, mcps := newFakePool()
+	pool, mu, localExecs, brokers := newFakePool()
 	defer pool.Close()
 
 	docsCfg := config.MCPServer{
@@ -87,29 +105,26 @@ func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Acquire 1: %v", err)
 	}
-	if len(got1.MCPs) != 2 {
-		t.Fatalf("unexpected leased MCP count: %d", len(got1.MCPs))
+	if len(got1.MCPTools) != 4 || !slices.Equal(got1.MCPServers, []string{"docs", "fetch"}) {
+		t.Fatalf("unexpected leased MCP broker: tools=%d servers=%v", len(got1.MCPTools), got1.MCPServers)
 	}
 	mainLE := unwrapToolSet(got1.MainLocalExec)
 	workerLE := unwrapToolSet(got1.WorkerLocalExec)
 	if mainLE == workerLE {
 		t.Fatal("main and worker localexec instances must be isolated")
 	}
-	docs1 := unwrapToolSet(got1.MCPs[0])
-	fetch1 := unwrapToolSet(got1.MCPs[1])
-	if got1.MCPs[0].(interface{ Description() string }).Description() != "docs server" {
-		t.Fatalf("borrowedToolSet must forward Description()")
-	}
 
-	// Closing borrowed handles must be a strict no-op.
+	// Closing borrowed localexec handles must be a strict no-op.
 	_ = got1.MainLocalExec.Close()
 	_ = got1.WorkerLocalExec.Close()
-	for _, ts := range got1.MCPs {
-		_ = ts.Close()
+	if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 {
+		t.Fatal("borrowed Close() must not close pooled localexec instances")
 	}
-	if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 || docs1.closed.Load() != 0 || fetch1.closed.Load() != 0 {
-		t.Fatal("borrowed Close() must not close pooled instances")
-	}
+
+	// Mutating returned MCPTools / MCPServers slices must not corrupt pooled state.
+	origFirstTool := got1.MCPTools[0]
+	got1.MCPTools[0] = nil
+	got1.MCPServers[0] = "mutated"
 
 	// Re-acquire with equivalent normalized config (default timeout 0 vs 120) must reuse all instances.
 	docsEquiv := docsCfg
@@ -122,86 +137,127 @@ func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 		t.Fatalf("Acquire 2: %v", err)
 	}
 	if unwrapToolSet(got2.MainLocalExec) != mainLE || unwrapToolSet(got2.WorkerLocalExec) != workerLE ||
-		unwrapToolSet(got2.MCPs[0]) != docs1 || unwrapToolSet(got2.MCPs[1]) != fetch1 {
-		t.Fatal("equivalent config must reuse exact pooled instances")
+		got2.MCPTools[0] != origFirstTool || !slices.Equal(got2.MCPServers, []string{"docs", "fetch"}) {
+		t.Fatal("equivalent config must reuse exact pooled instances and defend against caller slice mutation")
 	}
-	if len(*localExecs) != 2 || len(*mcps) != 2 {
-		t.Fatalf("unexpected allocations: localExecs=%d mcps=%d", len(*localExecs), len(*mcps))
+	if len(*localExecs) != 2 || len(*brokers) != 1 {
+		t.Fatalf("unexpected allocations: localExecs=%d brokers=%d", len(*localExecs), len(*brokers))
 	}
 
-	// Another agent referencing the exact same MCP ID "docs" must receive a completely isolated pool (localexec + MCP).
+	// Another agent referencing the exact same MCP ID "docs" must receive a completely isolated pool (localexec + broker).
 	opsGot, err := pool.Acquire(1, "ops", "/ws", "/out", []NamedMCP{{ID: "docs", Config: docsCfg}})
 	if err != nil {
 		t.Fatalf("Acquire ops: %v", err)
 	}
 	opsLE := unwrapToolSet(opsGot.MainLocalExec)
 	opsWorkerLE := unwrapToolSet(opsGot.WorkerLocalExec)
-	opsDocs := unwrapToolSet(opsGot.MCPs[0])
-	if opsLE == mainLE || opsWorkerLE == workerLE || opsDocs == docs1 {
-		t.Fatal("distinct agents must have isolated localexec and MCP instances even for the same MCP ID")
+	if opsLE == mainLE || opsWorkerLE == workerLE || opsGot.MCPTools[0] == origFirstTool {
+		t.Fatal("distinct agents must have isolated localexec and MCP broker tools even for the same MCP ID")
 	}
 
-	// Change only header on docs for main: main's docs rebuilds and closes old; main's fetch/localexec and ops's pool stay alive.
+	// Rebuild on header, description, stdin args, and type changes.
+	checkRebuild := func(gen uint64, prev tool.Tool, next []NamedMCP, label string) tool.Tool {
+		t.Helper()
+		res, err := pool.Acquire(gen, "main", "/ws", "/out", next)
+		if err != nil {
+			t.Fatalf("Acquire (%s): %v", label, err)
+		}
+		if len(res.MCPTools) != 4 || res.MCPTools[0] == prev {
+			t.Fatalf("%s must rebuild MCP broker tools", label)
+		}
+		if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 {
+			t.Fatalf("%s must keep localexec alive", label)
+		}
+		return res.MCPTools[0]
+	}
+
 	docsHeader := docsCfg
 	docsHeader.Headers = map[string]string{"Authorization": "Bearer b"}
-	got3, err := pool.Acquire(2, "main", "/ws", "/out", []NamedMCP{
-		{ID: "docs", Config: docsHeader},
-		{ID: "fetch", Config: fetchCfg},
-	})
-	if err != nil {
-		t.Fatalf("Acquire 3: %v", err)
-	}
-	docs2 := unwrapToolSet(got3.MCPs[0])
-	if docs2 == docs1 {
-		t.Fatal("header change must rebuild docs MCP")
-	}
-	if docs1.closed.Load() != 1 || fetch1.closed.Load() != 0 || mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 || opsDocs.closed.Load() != 0 {
-		t.Fatalf("unexpected closes after header change: docs1=%d fetch1=%d mainLE=%d workerLE=%d opsDocs=%d",
-			docs1.closed.Load(), fetch1.closed.Load(), mainLE.closed.Load(), workerLE.closed.Load(), opsDocs.closed.Load())
-	}
+	curTool := checkRebuild(2, origFirstTool, []NamedMCP{{ID: "docs", Config: docsHeader}, {ID: "fetch", Config: fetchCfg}}, "header change")
 
-	// Change workDir for main: main's localexec pair rebuilds and closes old, MCPs stay alive.
-	got4, err := pool.Acquire(3, "main", "/ws-2", "/out", []NamedMCP{
-		{ID: "docs", Config: docsHeader},
-		{ID: "fetch", Config: fetchCfg},
+	docsDesc := docsHeader
+	docsDesc.Description = "updated description"
+	curTool = checkRebuild(2, curTool, []NamedMCP{{ID: "docs", Config: docsDesc}, {ID: "fetch", Config: fetchCfg}}, "description change")
+
+	fetchArgs := fetchCfg
+	fetchArgs.Args = []string{"mcp-server-fetch", "--verbose"}
+	curTool = checkRebuild(2, curTool, []NamedMCP{{ID: "docs", Config: docsDesc}, {ID: "fetch", Config: fetchArgs}}, "args change")
+
+	docsSSE := docsDesc
+	docsSSE.Type = config.MCPTypeSSE
+	curTool = checkRebuild(2, curTool, []NamedMCP{{ID: "docs", Config: docsSSE}, {ID: "fetch", Config: fetchArgs}}, "type change")
+
+	// Change workDir for main: main's localexec pair rebuilds and closes old, MCP broker stays cached.
+	mu.Lock()
+	beforeWorkDirBrokers := len(*brokers)
+	mu.Unlock()
+	gotWorkDir, err := pool.Acquire(3, "main", "/ws-2", "/out", []NamedMCP{
+		{ID: "docs", Config: docsSSE},
+		{ID: "fetch", Config: fetchArgs},
 	})
 	if err != nil {
-		t.Fatalf("Acquire 4: %v", err)
+		t.Fatalf("Acquire workDir change: %v", err)
 	}
-	mainLE2 := unwrapToolSet(got4.MainLocalExec)
-	workerLE2 := unwrapToolSet(got4.WorkerLocalExec)
+	mainLE2 := unwrapToolSet(gotWorkDir.MainLocalExec)
+	workerLE2 := unwrapToolSet(gotWorkDir.WorkerLocalExec)
 	if mainLE2 == mainLE || workerLE2 == workerLE {
 		t.Fatal("workDir change must rebuild localexec pair")
 	}
-	if mainLE.closed.Load() != 1 || workerLE.closed.Load() != 1 || docs2.closed.Load() != 0 || fetch1.closed.Load() != 0 {
-		t.Fatalf("unexpected closes after workDir change: mainLE=%d workerLE=%d docs2=%d fetch1=%d",
-			mainLE.closed.Load(), workerLE.closed.Load(), docs2.closed.Load(), fetch1.closed.Load())
+	if mainLE.closed.Load() != 1 || workerLE.closed.Load() != 1 {
+		t.Fatalf("old localexec must close on workDir change: mainLE=%d workerLE=%d", mainLE.closed.Load(), workerLE.closed.Load())
+	}
+	if len(*brokers) != beforeWorkDirBrokers || gotWorkDir.MCPTools[0] != curTool {
+		t.Fatal("workDir change must preserve cached MCP broker tools")
 	}
 
-	// Disable fetch via SyncExisting: fetch1 closes immediately, docs2 & new localexec stay alive, new MCP is NOT eagerly created.
+	// SyncExisting with changed MCP invalidates cache WITHOUT eagerly calling NewMCPBroker; workDir unchanged keeps localexec alive.
 	newAdded := config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:9090/mcp"}
-	fetchDisabled := fetchCfg
+	fetchDisabled := fetchArgs
 	fetchDisabled.Enabled = false
-	beforeMCPCount := len(*mcps)
+	beforeSyncBrokers := len(*brokers)
 	pool.SyncExisting(4, "main", "/ws-2", "/out", []NamedMCP{
-		{ID: "docs", Config: docsHeader},
+		{ID: "docs", Config: docsSSE},
 		{ID: "extra", Config: newAdded},
 		{ID: "fetch", Config: fetchDisabled},
 	})
-	if len(*mcps) != beforeMCPCount {
-		t.Fatalf("SyncExisting must not eagerly construct new MCPs: %d -> %d", beforeMCPCount, len(*mcps))
+	if len(*brokers) != beforeSyncBrokers {
+		t.Fatalf("SyncExisting must not eagerly construct MCP broker: %d -> %d", beforeSyncBrokers, len(*brokers))
 	}
-	if fetch1.closed.Load() != 1 || docs2.closed.Load() != 0 || mainLE2.closed.Load() != 0 || workerLE2.closed.Load() != 0 {
-		t.Fatalf("unexpected closes after SyncExisting: fetch1=%d docs2=%d mainLE2=%d workerLE2=%d",
-			fetch1.closed.Load(), docs2.closed.Load(), mainLE2.closed.Load(), workerLE2.closed.Load())
+	if mainLE2.closed.Load() != 0 || workerLE2.closed.Load() != 0 {
+		t.Fatalf("SyncExisting with same workDir must keep localexec alive: main=%d worker=%d",
+			mainLE2.closed.Load(), workerLE2.closed.Load())
+	}
+	gotAfterSync, err := pool.Acquire(4, "main", "/ws-2", "/out", []NamedMCP{
+		{ID: "docs", Config: docsSSE},
+		{ID: "extra", Config: newAdded},
+		{ID: "fetch", Config: fetchDisabled},
+	})
+	if err != nil {
+		t.Fatalf("Acquire after SyncExisting: %v", err)
+	}
+	if len(*brokers) != beforeSyncBrokers+1 || !slices.Equal(gotAfterSync.MCPServers, []string{"docs", "extra"}) {
+		t.Fatalf("Acquire after SyncExisting invalidation must rebuild broker: brokers=%d servers=%v", len(*brokers), gotAfterSync.MCPServers)
+	}
+
+	// Disabling all MCPs clears MCPTools and MCPServers to nil without calling NewMCPBroker.
+	beforeClearBrokers := len(*brokers)
+	gotCleared, err := pool.Acquire(4, "main", "/ws-2", "/out", []NamedMCP{
+		{ID: "fetch", Config: fetchDisabled},
+	})
+	if err != nil {
+		t.Fatalf("Acquire all disabled: %v", err)
+	}
+	if gotCleared.MCPTools != nil || gotCleared.MCPServers != nil || len(*brokers) != beforeClearBrokers {
+		t.Fatalf("all disabled must clear broker tools to nil without constructing broker: %+v", gotCleared)
 	}
 
 	// SyncExisting on unstarted agent must not allocate.
 	beforeLE := len(*localExecs)
+	beforeBrokersUnstarted := len(*brokers)
 	pool.SyncExisting(1, "unstarted", "/ws", "/out", []NamedMCP{{ID: "docs", Config: docsCfg}})
-	if len(*localExecs) != beforeLE || len(*mcps) != beforeMCPCount {
-		t.Fatalf("SyncExisting must ignore unstarted agents: localExecs=%d->%d mcps=%d->%d",
-			beforeLE, len(*localExecs), beforeMCPCount, len(*mcps))
+	if len(*localExecs) != beforeLE || len(*brokers) != beforeBrokersUnstarted {
+		t.Fatalf("SyncExisting must ignore unstarted agents: localExecs=%d->%d brokers=%d->%d",
+			beforeLE, len(*localExecs), beforeBrokersUnstarted, len(*brokers))
 	}
 
 	// Per-agent minGen: stale gen for main is rejected, concurrent acquire for ops still succeeds.
@@ -214,16 +270,16 @@ func TestToolPoolReuseDiffIsolationAndBorrowedClose(t *testing.T) {
 
 	// PruneRemovedAgents closes ops only; ReleaseAgent closes main.
 	pool.PruneRemovedAgents(5, func(id string) bool { return id == "main" })
-	if opsLE.closed.Load() != 1 || opsWorkerLE.closed.Load() != 1 || opsDocs.closed.Load() != 1 {
+	if opsLE.closed.Load() != 1 || opsWorkerLE.closed.Load() != 1 {
 		t.Fatal("PruneRemovedAgents must close removed agent resources")
 	}
-	if mainLE2.closed.Load() != 0 || docs2.closed.Load() != 0 {
+	if mainLE2.closed.Load() != 0 || workerLE2.closed.Load() != 0 {
 		t.Fatal("PruneRemovedAgents must keep valid agent resources alive")
 	}
 
 	pool.ReleaseAgent(6, "main")
-	if mainLE2.closed.Load() != 1 || workerLE2.closed.Load() != 1 || docs2.closed.Load() != 1 {
-		t.Fatal("ReleaseAgent must close all resources for target agent")
+	if mainLE2.closed.Load() != 1 || workerLE2.closed.Load() != 1 {
+		t.Fatal("ReleaseAgent must close all localexec resources for target agent")
 	}
 
 	// Close is idempotent and rejects future Acquire.

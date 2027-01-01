@@ -44,14 +44,12 @@ func newTokenCounter(modelName string) model.TokenCounter {
 
 // buildAgent 按角色配置构造 LLMAgent 实例。
 func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, counter model.TokenCounter) (*llmagent.LLMAgent, error) {
-	tools := make([]tool.Tool, 0, len(r.builtinTools)+len(role.extraTools))
+	tools := make([]tool.Tool, 0, len(r.builtinTools)+len(role.extraTools)+len(r.mcpTools))
 	tools = append(tools, r.builtinTools...)
 	tools = append(tools, role.extraTools...)
+	tools = append(tools, r.mcpTools...)
 
-	mcps := r.mcpToolSets
-	toolSets := make([]tool.ToolSet, 0, len(role.toolSets)+len(mcps))
-	toolSets = append(toolSets, role.toolSets...)
-	toolSets = append(toolSets, mcps...)
+	toolSets := append([]tool.ToolSet(nil), role.toolSets...)
 
 	opts := []llmagent.Option{
 		llmagent.WithGenerationConfig(buildGenerationConfig(modelConfig)), llmagent.WithTools(tools),
@@ -102,7 +100,9 @@ func (r *runtimeState) buildAgent(role agentRole, modelConfig config.Model, coun
 		))
 	}
 	opts = append(opts, role.callbacks...)
-	mdl, err := models.New(modelConfig, models.Options{AllowImageContent: modelConfig.Vision})
+	mdl, err := models.New(modelConfig, models.Options{
+		AllowImageContent: modelConfig.Vision,
+	})
 	if err != nil {
 		return nil, err
 	}

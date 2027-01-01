@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,7 +137,8 @@ type runtimeState struct {
 	memoryService      memory.Service
 	mainSystemPrompt   string
 	workerSystemPrompt string
-	mcpToolSets        []tool.ToolSet
+	mcpTools           []tool.Tool
+	mcpServers         []string
 	builtinTools       []tool.Tool
 	mainToolSets       []tool.ToolSet
 	workerToolSets     []tool.ToolSet // Worker 独立 localexec 实例，命令作业表与主 agent 隔离
@@ -188,12 +190,13 @@ func WithBuiltinSkills(repos ...skill.Repository) Option {
 	}
 }
 
-// WithBorrowedTools 注入由外部 ToolPool 托管的有状态工具集（主/Worker localexec 与 MCP）。
-// 借用工具的关闭生命周期归 ToolPool 管理，Engine.Shutdown() 不会关闭它们。
+// WithBorrowedTools 注入由外部 ToolPool 托管的有状态工具集（主/Worker localexec）与按需 MCP broker 工具。
+// 借用工具集的关闭生命周期归 ToolPool 管理，Engine.Shutdown() 不会关闭它们。
 func WithBorrowedTools(tools toolsets.AgentTools) Option {
 	return func(e *Engine) {
 		cp := tools
-		cp.MCPs = append([]tool.ToolSet(nil), tools.MCPs...)
+		cp.MCPTools = slices.Clone(tools.MCPTools)
+		cp.MCPServers = slices.Clone(tools.MCPServers)
 		e.runtime.borrowedTools = cp
 	}
 }
@@ -288,7 +291,8 @@ func (r *runtimeState) initWithConfig(ctx context.Context, cfg *config.Config) (
 	}
 	r.buildBuiltinAssets()
 	r.loadSkills()
-	r.mcpToolSets = append([]tool.ToolSet(nil), r.borrowedTools.MCPs...)
+	r.mcpTools = slices.Clone(r.borrowedTools.MCPTools)
+	r.mcpServers = slices.Clone(r.borrowedTools.MCPServers)
 	if err := r.newRunner(); err != nil {
 		return notices, err
 	}
@@ -422,6 +426,6 @@ func (r *runtimeState) runtimeInfo() RuntimeInfo {
 		WorkDir:       r.workDir,
 		Tools:         len(r.builtinTools) + len(r.mainToolSets) + len(r.hostTools),
 		Skills:        skills,
-		MCP:           len(r.mcpToolSets),
+		MCP:           len(r.mcpServers),
 	}
 }

@@ -119,14 +119,52 @@ func TestRenderMemoryEntriesLabelsChannelsAndNormalizesSeparately(t *testing.T) 
 	if strings.Contains(block, "v4") || strings.Contains(block, "v5") {
 		t.Errorf("version leaked into memory block: %q", block)
 	}
-	if got := strings.Count(block, "possibly relevant (100%)"); got != 2 {
-		t.Errorf("each channel should normalize its top entry to 100%%, got %d in %q", got, block)
+	for _, want := range []string{
+		"- possibly relevant (100%): 用户任务相似经历。",
+		"- possibly relevant (50%): 用户任务相关事实。",
+		"- possibly relevant (67%): 执行推理相似经历。",
+		"- possibly relevant (33%): 执行推理相关事实。",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("missing %q in %q", want, block)
+		}
 	}
-	if got := strings.Count(block, "possibly relevant (50%)"); got != 2 {
-		t.Errorf("each channel should normalize its second entry to 50%%, got %d in %q", got, block)
+	if strings.Contains(block, "(100%): 执行推理") {
+		t.Errorf("weak reasoning entry should be gated by 0.30 and not inflate to 100%%: %q", block)
 	}
 	if !strings.Contains(logLine, "user=2") || !strings.Contains(logLine, "reasoning=2") {
 		t.Errorf("channel counts missing from log: %q", logLine)
+	}
+}
+
+func TestMemoryRecallDefaultsAndIndependentChannels(t *testing.T) {
+	if memorySimilarityDefault != 0.22 {
+		t.Errorf("memorySimilarityDefault = %v, want 0.22", memorySimilarityDefault)
+	}
+	if memoryGatedScoreMinScale != 0.30 {
+		t.Errorf("memoryGatedScoreMinScale = %v, want 0.30", memoryGatedScoreMinScale)
+	}
+
+	block, _ := renderMemoryEntries(
+		[]*agentmemory.Entry{
+			newEntry("u1", "用户强匹配主条目。", 0.8),
+			newEntry("u2", "用户强匹配次条目。", 0.4),
+		},
+		[]*agentmemory.Entry{
+			newEntry("r1", "推理强匹配主条目。", 0.5),
+			newEntry("r2", "推理强匹配次条目。", 0.3),
+		},
+		true,
+	)
+	for _, want := range []string{
+		"- possibly relevant (100%): 用户强匹配主条目。",
+		"- possibly relevant (50%): 用户强匹配次条目。",
+		"- possibly relevant (100%): 推理强匹配主条目。",
+		"- possibly relevant (60%): 推理强匹配次条目。",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("missing %q in %q", want, block)
+		}
 	}
 }
 

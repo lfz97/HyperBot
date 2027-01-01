@@ -114,12 +114,12 @@ grep "Pre-LLM context compaction result" ~/.hyperbot/logs/agents/<agent-id>.log
 
 | MCP 字段 | 说明 |
 |----------|------|
-| `id` | 须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`；挂载后工具名自动带 `{id}_` 前缀 |
+| `id` | 须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`；作为按需 MCP Broker 的服务名，配合 `<id>.<tool>` 选择器调用 |
 | `enabled` | `false` 时不挂载，保留配置条目 |
 | `type` | `streamable_http`、`sse` 或 `stdin`（兼容 `stdio` 别名） |
 | `timeout` | **单次工具调用**超时（秒，默认 `120`）；长耗时分析/扫描类 Server 建议调大 |
 
-运行时每个 Agent 仍各自拥有**独立**的 MCP 实例与 `localexec` 工具池，互不串扰：
+运行时每个 Agent 仍各自拥有**独立**的 MCP Broker 配置与 `localexec` 工具池，互不串扰：当 Agent 至少绑定 1 个已启用 MCP 服务时，主 Agent 与 Worker 均通过按需 MCP Broker（`mcp_list_servers` → `mcp_list_tools` → `mcp_inspect_tools` → `mcp_call`，选择器 `<id>.<tool>`，禁用 ad-hoc URL）在需要时发现并调用远端工具；未启用任何 MCP 时不挂载 Broker 工具：
 
 - **Agent 增删查**：TUI `/agent` 支持 `Enter` 切换、`+ Add agent` 新建、双击 `d` 删除（拒绝删除最后一个 Agent、运行中 Agent，以及仍被 IM 渠道或计划任务引用的 Agent；删除仅移除数据库记录并**保留磁盘 `agents/<id>/` 文件**）。
 - **宿主工具**：主 Agent 内置 `gateway_list_agents` / `gateway_add_agent` / `gateway_update_agent` / `gateway_list_im_channels` / `mcp_list` / `mcp_upsert` / `mcp_remove`，直接事务写入 `gateway.db`（被任一 Agent 引用的 MCP 或模型均受外键保护拒绝删除）；变更后执行 `/reload` 或 `/reload all` 生效。

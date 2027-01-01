@@ -3,9 +3,9 @@ package toolsets
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
-	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -18,11 +18,12 @@ var (
 	ErrStaleGeneration = errors.New("stale tool pool generation")
 )
 
-// AgentTools 封装单个 Agent 从其独立池借用的只读工具集句柄（Close 均为 no-op，所有权归 ToolPool）。
+// AgentTools 封装单个 Agent 从其独立池借用的只读工具句柄（localexec Close 为 no-op，MCP broker 工具无状态）。
 type AgentTools struct {
 	MainLocalExec   tool.ToolSet
 	WorkerLocalExec tool.ToolSet
-	MCPs            []tool.ToolSet
+	MCPTools        []tool.Tool // nil when 0 enabled MCP servers; 4 mcpbroker tools otherwise
+	MCPServers      []string    // ordered enabled MCP server IDs (StartupInfo().MCP == len(MCPServers))
 }
 
 // borrowedToolSet 包裹池内真实 ToolSet，确保 Engine.Shutdown() 调用 Close() 不会误关池中活连接。
@@ -30,10 +31,10 @@ type borrowedToolSet struct {
 	inner tool.ToolSet
 }
 
-func (b *borrowedToolSet) Name() string                      { return b.inner.Name() }
+func (b *borrowedToolSet) Name() string                          { return b.inner.Name() }
 func (b *borrowedToolSet) Tools(ctx context.Context) []tool.Tool { return b.inner.Tools(ctx) }
-func (b *borrowedToolSet) Close() error                      { return nil }
-func (b *borrowedToolSet) Unwrap() tool.ToolSet              { return b.inner }
+func (b *borrowedToolSet) Close() error                          { return nil }
+func (b *borrowedToolSet) Unwrap() tool.ToolSet                  { return b.inner }
 
 func (b *borrowedToolSet) Description() string {
 	if d, ok := b.inner.(interface{ Description() string }); ok {
@@ -49,38 +50,35 @@ func wrapBorrowed(ts tool.ToolSet) tool.ToolSet {
 	return &borrowedToolSet{inner: ts}
 }
 
-// PoolOptions 允许单测注入自定义 localexec 与 MCP 构造器，以精确观测实例复用与关闭时机。
+// PoolOptions 允许单测注入自定义 localexec 与 MCP broker 构造器，以精确观测实例复用与关闭时机。
 type PoolOptions struct {
 	NewLocalExec func(workDir, outputDir string) tool.ToolSet
-	NewMCP       func(id string, cfg config.MCPServer) tool.ToolSet
+	NewMCPBroker func(mcps []NamedMCP) []tool.Tool
 }
 
-type mcpPoolEntry struct {
-	fingerprint string
-	ts          tool.ToolSet
-}
-
-// agentPool 保存单个 Agent 独占的有状态工具集（主/Worker localexec 与各 MCP 实例）。
+// agentPool 保存单个 Agent 独占的有状态 localexec 工具集与按指纹缓存的 MCP broker 工具。
 type agentPool struct {
 	workDir         string
 	outputDir       string
 	mainLocalExec   tool.ToolSet
 	workerLocalExec tool.ToolSet
-	mcps            map[string]mcpPoolEntry
+	mcpFingerprint  string
+	mcpServers      []string
+	mcpTools        []tool.Tool
 }
 
-// ToolPool 在进程内按 agentID 隔离托管各 Agent 的独立有状态工具池（主/Worker localexec 作业表与 MCP 会话），
-// 使短寿 Engine 壳子可随时重建而不打断后台命令或未变更的 MCP 会话，同时避免跨 Agent 互相干扰。
+// ToolPool 在进程内按 agentID 隔离托管各 Agent 的独立有状态工具池（主/Worker localexec 作业表与 MCP broker 配置），
+// 使短寿 Engine 壳子可随时重建而不打断后台命令，同时按指纹复用未变更的 MCP broker 工具集并避免跨 Agent 互相干扰。
 type ToolPool struct {
 	mu           sync.Mutex
 	closed       bool
 	agents       map[string]*agentPool
 	minGen       map[string]uint64
 	newLocalExec func(workDir, outputDir string) tool.ToolSet
-	newMCP       func(id string, cfg config.MCPServer) tool.ToolSet
+	newMCPBroker func(mcps []NamedMCP) []tool.Tool
 }
 
-// NewPool 构造使用真实 localexec 与 MCP 构造器的默认工具池。
+// NewPool 构造使用真实 localexec 与 MCP broker 构造器的默认工具池。
 func NewPool() *ToolPool {
 	return NewPoolWithOptions(PoolOptions{})
 }
@@ -90,14 +88,14 @@ func NewPoolWithOptions(opts PoolOptions) *ToolPool {
 	if opts.NewLocalExec == nil {
 		opts.NewLocalExec = localexec.LocalExecWithOptions
 	}
-	if opts.NewMCP == nil {
-		opts.NewMCP = MCP
+	if opts.NewMCPBroker == nil {
+		opts.NewMCPBroker = MCPBrokerTools
 	}
 	return &ToolPool{
 		agents:       make(map[string]*agentPool),
 		minGen:       make(map[string]uint64),
 		newLocalExec: opts.NewLocalExec,
-		newMCP:       opts.NewMCP,
+		newMCPBroker: opts.NewMCPBroker,
 	}
 }
 
@@ -113,28 +111,23 @@ func collectPoolToolSets(pool *agentPool) []tool.ToolSet {
 	if pool == nil {
 		return nil
 	}
-	out := make([]tool.ToolSet, 0, 2+len(pool.mcps))
+	out := make([]tool.ToolSet, 0, 2)
 	if pool.mainLocalExec != nil {
 		out = append(out, pool.mainLocalExec)
 	}
 	if pool.workerLocalExec != nil {
 		out = append(out, pool.workerLocalExec)
 	}
-	for _, me := range pool.mcps {
-		if me.ts != nil {
-			out = append(out, me.ts)
-		}
-	}
 	return out
 }
 
-// Acquire 按 agentID 独占池与目标配置指纹复用或创建有状态工具集，并在锁外关闭被替换或移除的旧实例。
+// Acquire 按 agentID 独占池与目标配置指纹复用或创建有状态工具集及 MCP broker 工具，并在锁外关闭被替换的旧 localexec 实例。
 func (p *ToolPool) Acquire(
 	gen uint64,
 	agentID, workDir, outputDir string,
 	mcps []NamedMCP,
 ) (AgentTools, error) {
-	desired := resolveEnabledMCPs(mcps, p.newMCP)
+	enabled, fp := resolveEnabledMCPs(mcps)
 
 	var toClose []tool.ToolSet
 	var leased AgentTools
@@ -151,11 +144,8 @@ func (p *ToolPool) Acquire(
 
 	pool := p.agents[agentID]
 	if pool == nil {
-		pool = &agentPool{mcps: make(map[string]mcpPoolEntry, len(desired))}
+		pool = &agentPool{}
 		p.agents[agentID] = pool
-	}
-	if pool.mcps == nil {
-		pool.mcps = make(map[string]mcpPoolEntry, len(desired))
 	}
 
 	if pool.mainLocalExec == nil || pool.workerLocalExec == nil || pool.workDir != workDir || pool.outputDir != outputDir {
@@ -171,31 +161,25 @@ func (p *ToolPool) Acquire(
 		pool.outputDir = outputDir
 	}
 
-	oldMCPs := pool.mcps
-	nextMCPs := make(map[string]mcpPoolEntry, len(desired))
-	borrowedMCPs := make([]tool.ToolSet, 0, len(desired))
-	for _, d := range desired {
-		if old, ok := oldMCPs[d.id]; ok && old.fingerprint == d.fingerprint && old.ts != nil {
-			nextMCPs[d.id] = old
-			delete(oldMCPs, d.id)
-			borrowedMCPs = append(borrowedMCPs, wrapBorrowed(old.ts))
-			continue
+	if len(enabled) == 0 {
+		pool.mcpFingerprint = ""
+		pool.mcpServers = nil
+		pool.mcpTools = nil
+	} else if pool.mcpFingerprint != fp || len(pool.mcpTools) == 0 {
+		pool.mcpTools = slices.Clone(p.newMCPBroker(enabled))
+		servers := make([]string, len(enabled))
+		for i, m := range enabled {
+			servers[i] = m.ID
 		}
-		ts := d.build()
-		nextMCPs[d.id] = mcpPoolEntry{fingerprint: d.fingerprint, ts: ts}
-		borrowedMCPs = append(borrowedMCPs, wrapBorrowed(ts))
+		pool.mcpServers = servers
+		pool.mcpFingerprint = fp
 	}
-	for _, stale := range oldMCPs {
-		if stale.ts != nil {
-			toClose = append(toClose, stale.ts)
-		}
-	}
-	pool.mcps = nextMCPs
 
 	leased = AgentTools{
 		MainLocalExec:   wrapBorrowed(pool.mainLocalExec),
 		WorkerLocalExec: wrapBorrowed(pool.workerLocalExec),
-		MCPs:            borrowedMCPs,
+		MCPTools:        slices.Clone(pool.mcpTools),
+		MCPServers:      slices.Clone(pool.mcpServers),
 	}
 	p.mu.Unlock()
 
@@ -204,17 +188,13 @@ func (p *ToolPool) Acquire(
 }
 
 // SyncExisting 仅对已存在独立池的 Agent 做增量清理（不预创建新实例）：
-// 推进该 Agent 的 minGen，立即关闭工作目录变化或被删除/禁用/改参的旧实例，未变实例继续存活。
+// 推进该 Agent 的 minGen，立即关闭工作目录变化的旧 localexec，并在 MCP 指纹变更时失效缓存（不提前重建）。
 func (p *ToolPool) SyncExisting(
 	gen uint64,
 	agentID, workDir, outputDir string,
 	mcps []NamedMCP,
 ) {
-	desired := resolveEnabledMCPs(mcps, p.newMCP)
-	desiredFP := make(map[string]string, len(desired))
-	for _, d := range desired {
-		desiredFP[d.id] = d.fingerprint
-	}
+	_, fp := resolveEnabledMCPs(mcps)
 
 	var toClose []tool.ToolSet
 
@@ -245,17 +225,11 @@ func (p *ToolPool) SyncExisting(
 		pool.outputDir = ""
 	}
 
-	kept := make(map[string]mcpPoolEntry, len(pool.mcps))
-	for id, old := range pool.mcps {
-		if fp, ok := desiredFP[id]; ok && fp == old.fingerprint {
-			kept[id] = old
-			continue
-		}
-		if old.ts != nil {
-			toClose = append(toClose, old.ts)
-		}
+	if pool.mcpFingerprint != fp {
+		pool.mcpFingerprint = ""
+		pool.mcpServers = nil
+		pool.mcpTools = nil
 	}
-	pool.mcps = kept
 	p.mu.Unlock()
 
 	closeToolSets(toClose)

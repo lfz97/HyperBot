@@ -206,8 +206,8 @@ func TestAddAgentGuardrails(t *testing.T) {
 	if st, _ := fakeStats(engines["reviewer"]); st != 1 {
 		t.Fatalf("new agent start calls = %d, want 1", st)
 	}
-	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 7 || revOpts.BuiltinSkills == nil || len(revOpts.BorrowedTools.MCPs) != 1 {
-		t.Fatalf("new agent engine must receive host tools, builtin skills, and borrowed MCP: %+v", revOpts)
+	if revOpts, ok := seenOpts["reviewer"]; !ok || len(revOpts.HostTools) != 7 || revOpts.BuiltinSkills == nil || len(revOpts.BorrowedTools.MCPTools) != 4 || !slices.Equal(revOpts.BorrowedTools.MCPServers, []string{"rea"}) {
+		t.Fatalf("new agent engine must receive host tools, builtin skills, and borrowed MCP broker: %+v", revOpts)
 	}
 
 	// 验证 invalid addAgent (如引用不存在的 MCP ID) 先校验失败，绝不留下孤儿 SOUL.md 目录
@@ -421,8 +421,8 @@ func TestHostToolMCPChangePersistsForReloadWhileBusyReloadRejects(t *testing.T) 
 		t.Fatalf("idle Reload must shut down oldEng once, shutdowns=%d", sh)
 	}
 	mustEnsureAgent(t, gw, testAgentID)
-	if st, _ := fakeStats(newEng); st != 1 || len(newBorrowed.MCPs) != 1 || newBorrowed.MCPs[0].Name() != "docs" {
-		t.Fatalf("newEng must lazily start with borrowed docs MCP, startCalls=%d mcps=%+v", st, newBorrowed.MCPs)
+	if st, _ := fakeStats(newEng); st != 1 || len(newBorrowed.MCPTools) != 4 || !slices.Equal(newBorrowed.MCPServers, []string{"docs"}) {
+		t.Fatalf("newEng must lazily start with borrowed docs MCP broker, startCalls=%d tools=%d servers=%v", st, len(newBorrowed.MCPTools), newBorrowed.MCPServers)
 	}
 }
 

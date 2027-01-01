@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,7 +117,6 @@ func (f *closeTrackToolset) Close() error                      { f.closed = true
 func (f *closeTrackToolset) Name() string                      { return f.name }
 
 func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
-	mcpTS := &closeTrackToolset{name: "mcp"}
 	builtinTS := &closeTrackToolset{name: "builtin"}
 	workerTS := &closeTrackToolset{name: "worker"}
 	r := &closeTrackRunner{fakeManagedRunner: newFakeManagedRunner()}
@@ -128,7 +128,6 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	rt.agentRunner = r
 	rt.sessionService = sess
 	rt.memoryService = mem
-	rt.mcpToolSets = []tool.ToolSet{mcpTS}
 	rt.mainToolSets = []tool.ToolSet{builtinTS}
 	rt.workerToolSets = []tool.ToolSet{workerTS}
 
@@ -141,8 +140,8 @@ func TestShutdownIsIdempotentAndReleasesAllRuntimeAssets(t *testing.T) {
 	if mem.closes != 1 {
 		t.Fatalf("memory Close count = %d, want 1", mem.closes)
 	}
-	if mcpTS.closed || builtinTS.closed || workerTS.closed {
-		t.Fatalf("Engine.Shutdown must not close externally managed toolsets: (%v,%v,%v)", mcpTS.closed, builtinTS.closed, workerTS.closed)
+	if builtinTS.closed || workerTS.closed {
+		t.Fatalf("Engine.Shutdown must not close externally managed toolsets: (%v,%v)", builtinTS.closed, workerTS.closed)
 	}
 	// 退出路径只关不清：在途回调仍无锁读取这些字段，置 nil 会形成数据竞争
 	if e.runtime.agentRunner == nil || e.runtime.sessionService == nil || e.runtime.memoryService == nil {
@@ -262,9 +261,17 @@ func TestEmitChoiceRespectsConfigStreamHotReload(t *testing.T) {
 }
 
 func TestStartLifecycleAndImmutableConfig(t *testing.T) {
+	servers := []string{"http1"}
+	brokerTools := toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+		ID:     "http1",
+		Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
+	}})
 	e := New(WithBorrowedTools(toolsets.AgentTools{
-		MCPs: []tool.ToolSet{&countingToolSet{name: "http1"}},
+		MCPTools:   brokerTools,
+		MCPServers: servers,
 	}))
+	servers[0] = "mutated"
+	brokerTools[0] = nil
 	if _, _, err := e.Start(context.Background(), nil); err == nil {
 		t.Fatal("Start with nil config must fail")
 	}
@@ -419,7 +426,11 @@ func TestConcurrentReadsOnImmutableEngineAreRaceFree(t *testing.T) {
 	}
 
 	e := New(WithBorrowedTools(toolsets.AgentTools{
-		MCPs: []tool.ToolSet{&countingToolSet{name: "http1"}},
+		MCPTools: toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+			ID:     "http1",
+			Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
+		}}),
+		MCPServers: []string{"http1"},
 	}))
 	if _, _, err := e.Start(context.Background(), cfg); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -480,11 +491,15 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 
 	mainLE := &countingToolSet{name: ""}
 	workerLE := &countingToolSet{name: ""}
-	mcpTS := &countingToolSet{name: "http1"}
+	mcpTools := toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+		ID:     "http1",
+		Config: config.MCPServer{Enabled: true, Type: config.MCPTypeStreamableHTTP, Endpoint: "http://127.0.0.1:1/mcp"},
+	}})
 	borrowed := toolsets.AgentTools{
 		MainLocalExec:   mainLE,
 		WorkerLocalExec: workerLE,
-		MCPs:            []tool.ToolSet{mcpTS},
+		MCPTools:        mcpTools,
+		MCPServers:      []string{"http1"},
 	}
 
 	initialCfg := &config.Config{
@@ -512,14 +527,15 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	if info1.MCP != 1 {
 		t.Fatalf("e1 StartupInfo.MCP = %d, want 1", info1.MCP)
 	}
-	if e1.runtime.mainToolSets[0] != mainLE || e1.runtime.workerToolSets[0] != workerLE || e1.runtime.mcpToolSets[0] != mcpTS {
-		t.Fatal("e1 must mount exact borrowed toolsets")
+	if e1.runtime.mainToolSets[0] != mainLE || e1.runtime.workerToolSets[0] != workerLE ||
+		!slices.Equal(e1.runtime.mcpTools, mcpTools) || !slices.Equal(e1.runtime.mcpServers, []string{"http1"}) {
+		t.Fatal("e1 must mount exact borrowed toolsets and MCP broker tools")
 	}
 
 	e1.Shutdown()
-	if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 || mcpTS.closed.Load() != 0 {
-		t.Fatalf("Engine.Shutdown must not close borrowed toolsets: mainLE=%d workerLE=%d mcp=%d",
-			mainLE.closed.Load(), workerLE.closed.Load(), mcpTS.closed.Load())
+	if mainLE.closed.Load() != 0 || workerLE.closed.Load() != 0 {
+		t.Fatalf("Engine.Shutdown must not close borrowed toolsets: mainLE=%d workerLE=%d",
+			mainLE.closed.Load(), workerLE.closed.Load())
 	}
 
 	// Rebuild a fresh lightweight Engine shell with a different model reusing the exact same borrowed tools.
@@ -547,8 +563,9 @@ func TestEngineBorrowedToolsPreservedAcrossRebuild(t *testing.T) {
 	if info2.Model != "claude-sonnet-4-6" || info2.ContextWindow != 200000 || info2.Endpoint != "api.anthropic.com" || info2.MCP != 1 {
 		t.Fatalf("e2 StartupInfo = %+v", info2)
 	}
-	if e2.runtime.mainToolSets[0] != mainLE || e2.runtime.workerToolSets[0] != workerLE || e2.runtime.mcpToolSets[0] != mcpTS {
-		t.Fatal("rebuilt Engine must reuse exact borrowed toolsets")
+	if e2.runtime.mainToolSets[0] != mainLE || e2.runtime.workerToolSets[0] != workerLE ||
+		!slices.Equal(e2.runtime.mcpTools, mcpTools) || !slices.Equal(e2.runtime.mcpServers, []string{"http1"}) {
+		t.Fatal("rebuilt Engine must reuse exact borrowed toolsets and MCP broker tools")
 	}
 	if got := e2.runtime.config.Load().Model.MaxViewImagesLimit(); got != 42 {
 		t.Fatalf("MaxViewImagesLimit after rebuild = %d, want 42 (deep-cloned)", got)

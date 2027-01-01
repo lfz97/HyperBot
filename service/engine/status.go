@@ -21,8 +21,10 @@ import (
 )
 
 const (
-	memoryQuerySentences = 5
-	memoryChannelResults = 5
+	memoryQuerySentences     = 5
+	memoryChannelResults     = 5
+	memorySimilarityDefault  = 0.22
+	memoryGatedScoreMinScale = 0.30
 )
 
 // injectBaseStatus 向状态栏追加当前时间、工作目录与内存占用。
@@ -89,7 +91,7 @@ func injectMemoryStatus(ctx context.Context, messages []model.Message, status *s
 			agentmemory.WithSearchOptions(agentmemory.SearchOptions{
 				Query:               query,
 				MaxResults:          memoryChannelResults,
-				SimilarityThreshold: 0.03,
+				SimilarityThreshold: memorySimilarityDefault,
 			}))
 	}
 
@@ -163,7 +165,7 @@ func tailSentences(s string, maxSentences int) string {
 	return strings.Join(sentences, " ")
 }
 
-// renderMemoryEntries 去重并按各自渠道最高分归一化渲染双路记忆检索结果。
+// renderMemoryEntries 去重并按各自渠道最高分（带门控下限）归一化渲染双路记忆检索结果。
 func renderMemoryEntries(userEntries, reasoningEntries []*agentmemory.Entry, includeReasoning bool) (string, string) {
 	seen := make(map[string]bool)
 	userEntries = prepareMemoryEntries(userEntries, seen)
@@ -206,6 +208,9 @@ func appendMemoryChannel(sb *strings.Builder, label string, entries []*agentmemo
 		if entry.Score > maxScore {
 			maxScore = entry.Score
 		}
+	}
+	if maxScore < memoryGatedScoreMinScale {
+		maxScore = memoryGatedScoreMinScale
 	}
 	for _, entry := range entries {
 		percentage := 0

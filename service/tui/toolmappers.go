@@ -51,6 +51,12 @@ var paramMappers = []ToolMapper{
 	{Name: "mcp_list", In: []string{}, Out: []string{"servers"}},
 	{Name: "mcp_upsert", In: []string{"id", "type", "enabled", "endpoint", "command"}, Out: []string{"status", "id", "type"}},
 	{Name: "mcp_remove", In: []string{"id"}, Out: []string{"status", "id"}},
+
+	// 按需 MCP Broker（发现与调用）。
+	{Name: "mcp_list_servers", In: []string{}, Out: []string{"servers"}},
+	{Name: "mcp_list_tools", In: []string{"selector"}, Out: []string{"tools"}},
+	{Name: "mcp_inspect_tools", In: []string{"selector", "tools"}, Out: []string{"tools"}},
+	{Name: "mcp_call", In: []string{"selector", "arguments"}, Out: []string{"content", "structured_content", "is_error"}},
 }
 
 // ParamMappers 返回展示字段映射的副本，供契约测试校验字段与真实工具声明一致。

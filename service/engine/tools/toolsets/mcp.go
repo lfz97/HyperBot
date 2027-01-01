@@ -1,19 +1,29 @@
 package toolsets
 
 import (
-	"HyperBot/service/engine/config"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
 
+	"HyperBot/service/engine/config"
+
 	"trpc.group/trpc-go/trpc-agent-go/tool"
-	"trpc.group/trpc-go/trpc-agent-go/tool/mcp"
+	mcpcfg "trpc.group/trpc-go/trpc-agent-go/tool/mcp"
+	"trpc.group/trpc-go/trpc-agent-go/tool/mcpbroker"
+)
+
+const (
+	MCPListServersToolName  = "mcp_list_servers"
+	MCPListToolsToolName    = "mcp_list_tools"
+	MCPInspectToolsToolName = "mcp_inspect_tools"
+	MCPCallToolName         = "mcp_call"
 )
 
 // defaultMCPTimeout 单次 MCP 工具调用的默认超时，可在配置中通过 timeout（秒）覆盖。
@@ -51,44 +61,29 @@ func normalizedMCPType(cfg config.MCPServer) config.MCPType {
 	}
 }
 
-func wrapMCP(name string, conn mcp.ConnectionConfig, timeoutSec int) tool.ToolSet {
-	timeout := mcpTimeout(timeoutSec)
-	conn.Timeout = timeout
-	inner := mcp.NewMCPToolSet(
-		conn,
-		mcp.WithName(name), // 决定 {id}_{toolName} 前缀，多 server 须唯一以防重名冲突
-		mcp.WithSessionReconnect(3),
-	)
-	return &friendlyToolSet{inner: inner, timeout: timeout}
-}
-
-// MCP 按统一 MCPServer 配置创建单个 MCP 工具集（支持 sse / streamable_http / stdin），并包装超时错误提示。
-func MCP(id string, cfg config.MCPServer) tool.ToolSet {
-	t := normalizedMCPType(cfg)
-	if t == config.MCPTypeStdin {
-		return wrapMCP(id, mcp.ConnectionConfig{
-			Transport:   "stdio",
-			Command:     cfg.Command,
-			Args:        cfg.Args,
-			Description: cfg.Description,
-		}, cfg.Timeout)
-	}
-	return wrapMCP(id, mcp.ConnectionConfig{
-		Transport:   string(t),
-		ServerURL:   cfg.Endpoint,
-		Headers:     cfg.Headers,
-		Description: cfg.Description,
-	}, cfg.Timeout)
-}
-
-type resolvedMCP struct {
-	id          string
-	fingerprint string
-	build       func() tool.ToolSet
-}
-
 func effectiveMCPTimeoutSeconds(seconds int) int {
 	return int(mcpTimeout(seconds) / time.Second)
+}
+
+func namedMCPToConnectionConfig(cfg config.MCPServer) mcpcfg.ConnectionConfig {
+	t := normalizedMCPType(cfg)
+	timeout := mcpTimeout(cfg.Timeout)
+	if t == config.MCPTypeStdin {
+		return mcpcfg.ConnectionConfig{
+			Transport:   "stdio",
+			Command:     cfg.Command,
+			Args:        append([]string(nil), cfg.Args...),
+			Timeout:     timeout,
+			Description: cfg.Description,
+		}
+	}
+	return mcpcfg.ConnectionConfig{
+		Transport:   string(t),
+		ServerURL:   cfg.Endpoint,
+		Headers:     maps.Clone(cfg.Headers),
+		Timeout:     timeout,
+		Description: cfg.Description,
+	}
 }
 
 func mcpFingerprint(id string, cfg config.MCPServer) string {
@@ -141,12 +136,9 @@ func mcpFingerprint(id string, cfg config.MCPServer) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// resolveEnabledMCPs 过滤启用项、去重并计算规范化配置指纹。
-func resolveEnabledMCPs(
-	mcps []NamedMCP,
-	newMCP func(id string, cfg config.MCPServer) tool.ToolSet,
-) []resolvedMCP {
-	var out []resolvedMCP
+// resolveEnabledMCPs 过滤启用项、按首见顺序去重并计算组合配置指纹。
+func resolveEnabledMCPs(mcps []NamedMCP) ([]NamedMCP, string) {
+	var out []NamedMCP
 	seen := make(map[string]bool, len(mcps))
 	for _, m := range mcps {
 		if !m.Config.Enabled {
@@ -159,65 +151,110 @@ func resolveEnabledMCPs(
 		seen[id] = true
 		c := m.Config.Clone()
 		c.Type = normalizedMCPType(c)
-		out = append(out, resolvedMCP{
-			id:          id,
-			fingerprint: mcpFingerprint(id, c),
-			build: func() tool.ToolSet {
-				return newMCP(id, c)
-			},
+		out = append(out, NamedMCP{
+			ID:     id,
+			Config: c,
 		})
 	}
-	return out
+	if len(out) == 0 {
+		return nil, ""
+	}
+	h := sha256.New()
+	for _, m := range out {
+		_, _ = h.Write([]byte(mcpFingerprint(m.ID, m.Config)))
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return out, hex.EncodeToString(h.Sum(nil))
 }
 
-// friendlyToolSet 包装 ToolSet，为其中的可调用工具注入超时错误提示改写。
-type friendlyToolSet struct {
-	inner   tool.ToolSet
-	timeout time.Duration
-}
-
-func (t *friendlyToolSet) Tools(ctx context.Context) []tool.Tool {
-	var wrapped []tool.Tool
-	for _, tl := range t.inner.Tools(ctx) {
+// MCPBrokerTools 为已启用的 MCP 服务构造按需发现与调用的 broker 工具集；无启用服务时返回 nil。
+func MCPBrokerTools(mcps []NamedMCP) []tool.Tool {
+	enabled, _ := resolveEnabledMCPs(mcps)
+	if len(enabled) == 0 {
+		return nil
+	}
+	servers := make(map[string]mcpcfg.ConnectionConfig, len(enabled))
+	timeouts := make(map[string]time.Duration, len(enabled))
+	for _, m := range enabled {
+		conn := namedMCPToConnectionConfig(m.Config)
+		servers[m.ID] = conn
+		timeouts[m.ID] = conn.Timeout
+	}
+	broker := mcpbroker.New(
+		mcpbroker.WithServers(servers),
+		mcpbroker.WithAllowAdHocHTTP(false),
+	)
+	rawTools := broker.Tools()
+	wrapped := make([]tool.Tool, 0, len(rawTools))
+	for _, tl := range rawTools {
 		ct, ok := tl.(tool.CallableTool)
 		if !ok {
 			wrapped = append(wrapped, tl)
 			continue
 		}
-		wrapped = append(wrapped, &friendlyTool{inner: ct, timeout: t.timeout})
+		wrapped = append(wrapped, &friendlyBrokerTool{
+			inner:    ct,
+			timeouts: timeouts,
+		})
 	}
 	return wrapped
 }
 
-func (t *friendlyToolSet) Close() error { return t.inner.Close() }
-func (t *friendlyToolSet) Name() string { return t.inner.Name() }
-
-func (t *friendlyToolSet) Description() string {
-	if d, ok := t.inner.(interface{ Description() string }); ok {
-		return d.Description()
+func matchBrokerServerTimeout(timeouts map[string]time.Duration, jsonArgs []byte) (time.Duration, bool) {
+	if len(timeouts) == 0 || len(jsonArgs) == 0 {
+		return 0, false
 	}
-	return ""
+	var payload struct {
+		Selector string `json:"selector"`
+	}
+	if err := json.Unmarshal(jsonArgs, &payload); err != nil {
+		return 0, false
+	}
+	sel := strings.TrimSpace(payload.Selector)
+	if sel == "" {
+		return 0, false
+	}
+	if d, ok := timeouts[sel]; ok {
+		return d, true
+	}
+	bestName := ""
+	for name := range timeouts {
+		if strings.HasPrefix(sel, name+".") && len(name) > len(bestName) {
+			bestName = name
+		}
+	}
+	if bestName != "" {
+		return timeouts[bestName], true
+	}
+	return 0, false
 }
 
-// friendlyTool 包装 MCP 工具调用以改写超时错误，并转发 ToolMetadata 保留并发安全等元数据（mcpTool 无流式调用）。
-type friendlyTool struct {
-	inner   tool.CallableTool
-	timeout time.Duration
+// friendlyBrokerTool 直接包装 broker 工具以统一改写 HTTP 与 stdio 的超时错误，并转发元数据。
+type friendlyBrokerTool struct {
+	inner    tool.CallableTool
+	timeouts map[string]time.Duration
 }
 
-func (t *friendlyTool) Declaration() *tool.Declaration { return t.inner.Declaration() }
+func (t *friendlyBrokerTool) Declaration() *tool.Declaration { return t.inner.Declaration() }
 
-func (t *friendlyTool) ToolMetadata() tool.ToolMetadata { return tool.MetadataOf(t.inner) }
+func (t *friendlyBrokerTool) ToolMetadata() tool.ToolMetadata { return tool.MetadataOf(t.inner) }
 
-func (t *friendlyTool) Call(ctx context.Context, jsonArgs []byte) (any, error) {
+func (t *friendlyBrokerTool) Call(ctx context.Context, jsonArgs []byte) (any, error) {
 	res, err := t.inner.Call(ctx, jsonArgs)
 	// 仅改写 DeadlineExceeded 止住模型盲目重试；ESC 中断产生 context.Canceled，不受影响
 	if errors.Is(err, context.DeadlineExceeded) {
+		if timeout, ok := matchBrokerServerTimeout(t.timeouts, jsonArgs); ok {
+			return res, fmt.Errorf(
+				"MCP server call timed out after %s (%w); the operation did not complete. "+
+					"Retrying the same call will time out again: use a narrower task, "+
+					"or raise the 'timeout' setting for this MCP server",
+				timeout, context.DeadlineExceeded)
+		}
 		return res, fmt.Errorf(
-			"MCP server call timed out after %s (context deadline exceeded); the operation did not complete. "+
+			"MCP server call timed out (%w); the operation did not complete. "+
 				"Retrying the same call will time out again: use a narrower task, "+
 				"or raise the 'timeout' setting for this MCP server",
-			t.timeout)
+			context.DeadlineExceeded)
 	}
 	return res, err
 }

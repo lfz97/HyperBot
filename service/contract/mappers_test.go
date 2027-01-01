@@ -15,6 +15,7 @@ import (
 	"HyperBot/service/engine/config"
 	"HyperBot/service/engine/taskrun"
 	"HyperBot/service/engine/tools/functions"
+	"HyperBot/service/engine/tools/toolsets"
 	"HyperBot/service/engine/tools/toolsets/localexec"
 	"HyperBot/service/gateway"
 	"HyperBot/service/layout"
@@ -80,6 +81,12 @@ var exportedToolNames = []string{
 	gateway.MCPListToolName,
 	gateway.MCPUpsertToolName,
 	gateway.MCPRemoveToolName,
+
+	// toolsets (按需 MCP Broker)
+	toolsets.MCPListServersToolName,
+	toolsets.MCPListToolsToolName,
+	toolsets.MCPInspectToolsToolName,
+	toolsets.MCPCallToolName,
 }
 
 type noopScheduleService struct{}
@@ -166,6 +173,14 @@ func realTools(t *testing.T) []tool.Tool {
 	tools = append(tools, functions.GetTodoTools()...)
 	tools = append(tools, functions.GetViewImageTools()...)
 	tools = append(tools, localexec.LocalExec().Tools(context.Background())...)
+	tools = append(tools, toolsets.MCPBrokerTools([]toolsets.NamedMCP{{
+		ID: "contract_mcp",
+		Config: config.MCPServer{
+			Enabled:  true,
+			Type:     config.MCPTypeStreamableHTTP,
+			Endpoint: "http://127.0.0.1:1/mcp",
+		},
+	}})...)
 	tools = append(tools, gatewayHostTools(t)...)
 	return tools
 }
